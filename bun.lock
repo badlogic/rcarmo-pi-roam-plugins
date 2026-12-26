@@ -123,7 +123,7 @@
     },
     "plugins/plan": {
       "name": "@rcarmo/pi-roam-plugin-plan",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "dependencies": {
         "@codemirror/commands": "^6.11.2",
         "@codemirror/lang-markdown": "^6.5.3",
