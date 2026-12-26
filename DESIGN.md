@@ -28,7 +28,7 @@ A close request names a view, not its contents. Match the session, area and rout
 
 Keep a local draft apart from saved state. [Markdown source](shared/markdown-source/README.md) edits a draft. For live collaborative text, use Pi Roam’s `TextEditor` with `useCollabText`. When saving a revisioned draft, check the revision and keep the person’s edits if another viewer saved first.
 
-Distinguish a loading view, an empty result and a refused read. Show when a reading was sampled. Keep missing samples as gaps rather than plotting zero. A [resource dashboard](shared/resource-dashboard/README.md) lets people filter one section without losing their place in another.
+Distinguish a loading view, an empty result and a refused read. Use Pi Roam’s built-in `WorkingMark`, the comet from chat and the sidebar. [Loading status](shared/loading-status/README.md) pairs it with a translated label for a pane or report. Use Elanor’s `pending` state for an action button. Show when a reading was sampled. Keep missing samples as gaps rather than plotting zero. A [resource dashboard](shared/resource-dashboard/README.md) lets people filter one section without losing their place in another.
 
 ### Keep the keyboard in the current task
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.6] - 2026-12-26
+
+- Use the same loading indicator as Pi Roam’s chat and sidebar.
+
 ## [0.3.5] - 2026-12-26
 
 - Show progress while loading telemetry settings.
