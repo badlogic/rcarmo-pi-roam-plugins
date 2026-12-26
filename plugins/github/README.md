@@ -16,9 +16,9 @@ Double-click a repository to move it to **Tracked repositories**. To move severa
 
 An agent can use `rcarmo__github__pane__open` and `rcarmo__github__pane__close` to show or close GitHub Tracker tabs for current viewers of its session. The tools do not read tracker data. The pane still requires Pi ownership, even in a shared session.
 
-To share a reference, use **Choose a public issue or PR** in the session pane. Select a visible item, then open **Send to Agent** to preview and confirm its URL. The conversation receives the URL and any note you add. GitHub still checks each visitor’s access when they follow the link.
+Hover over an issue or pull request, or move keyboard focus to its row, to find the **Send to Agent** bubble at the right. On touch screens it stays visible. Open it to review the URL and add an optional note. The URL and note go to the pane’s conversation after you confirm. You need permission to send to that conversation.
 
-The picker offers items from repositories reported public by a successful refresh on this Pi within the last hour. It has no entries for private or unverified repositories and drops items when they disappear from the list or their repository refresh fails. After a server restart, the picker stays empty until the next successful check. Visibility can change between checks. Use **Refresh now** to check it again.
+The bubble is available on visible items from repositories verified public by a successful check on this Pi less than an hour ago. If the check or item expires, the item leaves the visible list, or its repository refresh fails, the action and any open preview disappear. After a server restart, sharing needs a new successful check. Visibility can change between checks. Use **Refresh now** to check it again.
 
 ## Set the schedule
 
