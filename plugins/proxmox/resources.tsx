@@ -3,6 +3,7 @@ import { withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { type Access, ErrorLine, useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type ReactNode, useEffect, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
 import { ResourceCard, ResourceSection } from "../../shared/resource-dashboard/resource-section.tsx";
 import type { ResourceReference } from "../../shared/resource-dashboard/resource-send.tsx";
@@ -211,7 +212,8 @@ function ResourceHistory({ access, node, timeframe, refresh, guest }: HistoryPro
 		};
 	}, [access, node, type, vmid, timeframe, overlap, refresh]);
 	if (error && !data?.last) return <ErrorLine text={t("historyFailed", error)} />;
-	if (!data || !data.last) return <p className={styles.emptyText}>{t(data ? "historyEmpty" : "historyLoading")}</p>;
+	if (!data) return <LoadingStatus className={styles.emptyText} label={t("historyLoading")} />;
+	if (!data.last) return <p className={styles.emptyText}>{t("historyEmpty")}</p>;
 	const stamp = (sec: number) =>
 		new Date(sec * 1000)
 			.toISOString()

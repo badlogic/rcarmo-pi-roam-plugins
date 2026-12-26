@@ -36,6 +36,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
 import { BackdropPicker } from "./backdrop-picker.tsx";
@@ -515,6 +516,7 @@ export function ViewerSidePane({ session, conversation, route }: SidePartProps<V
 	const activeMachine = resolvedTarget?.machine ?? (matchesTarget ? cap?.machine : undefined) ?? convLoc?.machine;
 	const activeFolder = activeMachine === convLoc?.machine ? convLoc?.folder : undefined;
 	const [errorText, setErrorText] = useState<string>();
+	const [opening, setOpening] = useState(false);
 	const [cadMesh, setCadMesh] = useState<ParsedCadMesh>();
 	const [blobUrl, setBlobUrl] = useState<string>();
 	const [dimensions, setDimensions] = useState<string>();
@@ -545,6 +547,7 @@ export function ViewerSidePane({ session, conversation, route }: SidePartProps<V
 	useEffect(() => {
 		const reloadTag = `${localReload}:${serverReloadRev}`;
 		if (!svc || !resolvedTarget?.path || !reloadTag) {
+			setOpening(false);
 			setOpened(undefined);
 			setErrorText(undefined);
 			return;
@@ -560,6 +563,7 @@ export function ViewerSidePane({ session, conversation, route }: SidePartProps<V
 		void (async () => {
 			try {
 				setErrorText(undefined);
+				setOpening(true);
 				const nextCap = await svc.openCapability(
 					{
 						workspace: session,
@@ -658,6 +662,8 @@ export function ViewerSidePane({ session, conversation, route }: SidePartProps<V
 				if (!cancelled) {
 					setErrorText(err instanceof Error ? err.message : String(err));
 				}
+			} finally {
+				if (!cancelled) setOpening(false);
 			}
 		})();
 
@@ -891,8 +897,9 @@ export function ViewerSidePane({ session, conversation, route }: SidePartProps<V
 			</div>
 
 			{errorText ? <ErrorLine text={errorText} /> : null}
+			<LoadingStatus className="rcarmo-viewer-loading" label={opening ? t("loadingPreview") : undefined} />
 
-			<div className="rcarmo-viewer-body">
+			<div aria-busy={opening} className="rcarmo-viewer-body">
 				{!resolvedTarget?.path ? (
 					serviceHold.kind === "ready" ? (
 						<EmptyState.Root className="rcarmo-viewer-empty" data-viewer-empty="">

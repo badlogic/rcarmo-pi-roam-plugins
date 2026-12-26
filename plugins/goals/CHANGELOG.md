@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.4] - 2026-12-26
+
+- Show progress while loading the Goals pane or its settings.
+
 ## [0.2.3] - 2026-12-26
 
 - Use **Send to Agent** to preview and send the live goal’s objective, status and turn count to the pane’s conversation. Drafts, acceptance rubrics and checkpoints stay out of the preview.

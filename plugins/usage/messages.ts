@@ -6,6 +6,10 @@ import { usagePlugin } from "./plugin.ts";
 export const messages = usagePlugin.messages({
 	en: {
 		...sendLabels,
+		sendChartLabel: (chart: string) => `Send ${chart} to Agent`,
+		sendCacheCounts: (read: string, write: string, input: string) =>
+			`Prompt tokens: ${read} cache reads, ${write} cache writes, ${input} uncached input.`,
+		sendRebillCount: (count: number) => `Possible prompt-cache re-bills: ${count}.`,
 		sendUsageScope: (scope: string, days: number) => `${scope} · ${days} days (UTC)`,
 		sendUsageTotals: (tokens: string, batches: string) => `${tokens} tokens across ${batches} batches.`,
 		sendUsageCost: (cost: string) => `Estimated cost: ${cost}.`,
@@ -19,6 +23,7 @@ export const messages = usagePlugin.messages({
 		usagePaneDescription:
 			"Show the Usage charts pane in the session + menu and command palette to inspect token burn, prompt caching, and cache re-bill events.",
 		loading: "Loading usage ledger…",
+		refreshing: "Refreshing usage ledger…",
 		ownerOnly: "Usage charts are available to session readers and instance owners.",
 		scopeLabel: "Instance scope",
 		scopeThisInstance: "This instance",

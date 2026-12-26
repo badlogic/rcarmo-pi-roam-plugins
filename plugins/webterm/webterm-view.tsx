@@ -22,6 +22,7 @@ import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import type { SearchResults } from "ghostty-web";
 import { type ChangeEvent, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import {
 	WEBTERM_UPLOAD_MAX_BYTES,
@@ -744,7 +745,7 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 								ref={stageRef}
 							/>
 							{connection === "connecting" && !paused ? (
-								<output className="rcarmo-webterm-connecting">{t("connectingTerminal")}</output>
+								<LoadingStatus className="rcarmo-webterm-connecting" label={t("connectingTerminal")} />
 							) : null}
 						</>
 					)}

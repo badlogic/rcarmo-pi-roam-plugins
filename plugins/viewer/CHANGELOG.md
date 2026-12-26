@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.8] - 2026-12-26
+
+- Show progress while loading a preview. Waiting for a file that has not been created stays a separate state.
+
 ## [0.1.7] - 2026-12-26
 
 - Send the current Viewer file or directory reference to the session. The preview omits file contents, directory entries, and preview links.

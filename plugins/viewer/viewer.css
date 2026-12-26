@@ -95,6 +95,10 @@
 	font-size: 12px;
 }
 
+.rcarmo-viewer-loading {
+	padding-inline: var(--semantic-dimension-space-padding-small, 8px);
+}
+
 .rcarmo-viewer-body {
 	position: relative;
 	display: flex;

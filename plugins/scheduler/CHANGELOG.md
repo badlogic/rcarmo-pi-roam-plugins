@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.7] - 2026-12-26
+
+- Show progress while loading the Scheduler pane or its settings.
+
 ## [0.2.6] - 2026-12-26
 
 - Select a task or recent run from the current session to preview its scheduling or outcome metadata in **Send to Agent**. Prompts, commands and run output stay out of the preview.

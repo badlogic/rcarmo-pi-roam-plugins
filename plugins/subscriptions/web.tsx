@@ -61,6 +61,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { changesSubtree } from "../../shared/dom-observer/changes.ts";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { useRailSlots } from "../../shared/rail-slot/rail-slot.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import {
@@ -1198,6 +1199,9 @@ function SubscriptionsPanelContent({
 				</div>
 			</header>
 
+			{ordered.length === 0 && state.loading ? (
+				<LoadingStatus className="subscriptions-empty" label={t("checkingAccounts")} />
+			) : null}
 			<div
 				aria-busy={state.loading}
 				className="subscriptions-stack"
@@ -1217,10 +1221,8 @@ function SubscriptionsPanelContent({
 						now={state.now}
 					/>
 				))}
-				{ordered.length === 0 ? (
-					<p className="subscriptions-empty">
-						{state.loading ? t("checkingAccounts") : state.error ? t("couldNotCheck") : t("noAccounts")}
-					</p>
+				{ordered.length === 0 && !state.loading ? (
+					<p className="subscriptions-empty">{state.error ? t("couldNotCheck") : t("noAccounts")}</p>
 				) : null}
 			</div>
 

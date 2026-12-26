@@ -37,6 +37,7 @@ import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type SidePartProps, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
@@ -905,12 +906,14 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 		line?: number | undefined;
 	}>();
 	const [loadErr, setLoadErr] = useState<string>();
+	const [loadingFile, setLoadingFile] = useState(false);
 	const draftBlocked = useRef(false);
 	const opening = useRef(0);
 	const onDraftChange = useCallback((blocked: boolean) => {
 		draftBlocked.current = blocked;
 	}, []);
 	const onStatus = useCallback((status: Parameters<FileViewerProps["onStatus"]>[0]) => {
+		setLoadingFile(status.kind === "loading");
 		setLoadErr(status.kind === "failed" ? status.text : undefined);
 	}, []);
 	const active = localSpot ?? route.value;
@@ -992,7 +995,7 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.view} data-editor-pane="loading">
-				<RowNote>{t("loading")}</RowNote>
+				<LoadingStatus label={t("loading")} />
 			</div>
 		);
 	}
@@ -1033,6 +1036,7 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 			/>
 
 			<ErrorLine text={loadErr} />
+			<LoadingStatus label={syntheticFile && loadingFile ? t("loading") : undefined} />
 
 			{syntheticFile ? (
 				<EditorFileViewer

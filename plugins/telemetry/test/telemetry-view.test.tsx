@@ -183,6 +183,7 @@ it("shows loading, then Telemetry preview, diagnostics, and action feedback", as
 	const { service, calls } = telemetryFixture({ beforeRead: load.promise });
 	const activePage = await openSettings(service);
 	const loading = await waitFor(() => settings("loading"));
+	assert.equal(loading.querySelector("output")?.textContent, "Loading telemetry settings…");
 	assert.match(loading.textContent ?? "", /Ship token and cost metrics/);
 	assert.equal(loading.querySelectorAll("input, button").length, 0);
 	load.resolve();

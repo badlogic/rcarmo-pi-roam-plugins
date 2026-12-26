@@ -7,6 +7,7 @@ export const messages = telemetryPlugin.messages({
 		sectionTitle: "Telemetry",
 		commandOpenSettings: "Open Telemetry settings…",
 		ownerOnly: "Only the Pi owner can configure Graphite / VictoriaMetrics remote shipping.",
+		loadingSettings: "Loading telemetry settings…",
 		sectionNote:
 			"Ship token and cost metrics collected by Usage (`rcarmo.usage`) over Carbon TCP to Graphite or VictoriaMetrics, and enable multi-instance queries in the Usage pane.",
 		enableLabel: "Export token usage",

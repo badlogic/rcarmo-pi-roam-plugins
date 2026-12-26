@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.16] - 2026-12-26
+
+- Show progress while loading the Session timing pane, including older entries.
+
 ## [0.7.15] - 2026-12-26
 
 - Share a Timing waterfall summary with the pane’s conversation without including prompts, tool inputs or results.

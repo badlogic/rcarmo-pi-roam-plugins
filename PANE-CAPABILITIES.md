@@ -33,7 +33,7 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 | [System Map](plugins/systemmap/) | `pi__things__workspace__open` | `rcarmo__systemmap__map__close({ map })` | Shared cursors, selections and callouts. Send a selection with its revision. An editor or send preview can block a close request. |
 | [Telemetry](plugins/telemetry/) | No pane | No pane | `rcarmo__telemetry__status` inspects the exporter. Use Usage to share aggregate readings, not the exporter configuration. |
 | [Themes](plugins/themes/) | No pane | No pane | `rcarmo__themes__catalog__list` reads the catalogue. Personal appearance settings stay local to the person. |
-| [Usage](plugins/usage/) | `rcarmo__usage__pane__open` | `rcarmo__usage__pane__close` | Report window, scope, totals, estimated cost and cache hit rate. No instance names, routes or individual events. |
+| [Usage](plugins/usage/) | `rcarmo__usage__pane__open` | `rcarmo__usage__pane__close` | Current report or an individual chart’s aggregate, with window and scope. No instance names, routes or individual events. |
 | [Viewer](plugins/viewer/) | `rcarmo__viewer__view__open` | `rcarmo__viewer__view__close` | Path, machine and preview type. No directory listing, file contents or preview link. Target by slot. |
 | [Webterm](plugins/webterm/) | `rcarmo__webterm__pane__open` | `rcarmo__webterm__pane__close` | Window reference and an optional selection from fully visible rows. No automatic scrollback. The separate `terminal__open` and `terminal__close` tools start and stop shells. |
 

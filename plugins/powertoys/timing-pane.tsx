@@ -35,6 +35,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TimingPane } from "./contract.web.ts";
@@ -392,7 +393,7 @@ function TimingSessionHost({
 		return (
 			<div className={styles.pane} data-timing-pane="loading">
 				<div className={styles.scroll}>
-					<RowNote>{t("timingLoading")}</RowNote>
+					<LoadingStatus label={t("timingLoading")} />
 				</div>
 			</div>
 		);
@@ -783,14 +784,16 @@ export function TimingWaterfallView({
 			<div className={styles.scroll} onScroll={handlePaneScroll} ref={scrollRef}>
 				{loadError ? <ErrorLine text={loadError} /> : null}
 
-				{latestPage === null && !loadError ? <p className={styles.centerNote}>{t("timingLoading")}</p> : null}
+				{latestPage === null && !loadError ? (
+					<LoadingStatus className={styles.centerNote} label={t("timingLoading")} />
+				) : null}
 
 				{hasMoreOlder ? (
 					<div className={styles.olderWrap}>
 						<Button
 							data-timing-older=""
 							density="compact"
-							disabled={loadingOlder}
+							pending={loadingOlder}
 							hierarchy="secondary"
 							onClick={loadEarlier}
 						>

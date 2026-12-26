@@ -35,6 +35,7 @@ import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { MetricCell, MetricGrid } from "../../shared/metric-grid/metric-grid.tsx";
 import { DashboardAction } from "../../shared/resource-dashboard/dashboard-action.tsx";
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
@@ -885,8 +886,10 @@ export function PortainerEndpointDashboard({
 										access={access}
 										refresh={refresh}
 									/>
+								) : busy ? (
+									<LoadingStatus className={styles.emptyText} label={t("loadingHost")} />
 								) : (
-									<output className={styles.emptyText}>{t(busy ? "loadingHost" : "noHostDetail")}</output>
+									<output className={styles.emptyText}>{t("noHostDetail")}</output>
 								)}
 							</>
 						) : null}
@@ -919,7 +922,7 @@ function SelectedEndpointPaneBody({
 	const hold = useThing(EndpointKind, sendTarget.session, endpointId, SUMMARY_READ);
 
 	if (hold.kind === "loading") {
-		return <RowNote>{t("loading")}</RowNote>;
+		return <LoadingStatus label={t("loading")} />;
 	}
 	if (hold.kind === "unavailable") {
 		return (
@@ -965,7 +968,7 @@ export function PortainerSidePane({ session, conversation }: SidePartProps<Conve
 	if (listHold.kind === "loading") {
 		return (
 			<div className={styles.view} data-portainer-pane="loading">
-				<RowNote>{t("loading")}</RowNote>
+				<LoadingStatus label={t("loading")} />
 			</div>
 		);
 	}

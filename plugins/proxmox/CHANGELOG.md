@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.7] - 2026-12-26
+
+- Show progress while loading connections or resource history.
+
 ## [0.2.6] - 2026-12-26
 
 - Send a reference to one node, QEMU VM, LXC container or storage pool from its card. The header still shares cluster totals.

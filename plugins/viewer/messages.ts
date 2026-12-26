@@ -42,6 +42,7 @@ export const messages = viewerPlugin.messages({
 		openExternal: "Open in new tab",
 		fitToggle: "Fit",
 		actualSizeToggle: "1:1",
+		loadingPreview: "Loading preview…",
 		waitingHeading: "Waiting for file…",
 		waitingDetail: (path: string) => `${path} has not been written yet. Keep Watch enabled to load it automatically.`,
 		emptyHeading: "Open a workspace file or folder",

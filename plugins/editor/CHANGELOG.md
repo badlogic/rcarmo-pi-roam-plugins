@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.10] - 2026-12-26
+
+- Show progress while opening a file in the Editor pane.
+
 ## [0.5.9] - 2026-12-26
 
 - Fix the installed web build so Pi Roam can load the shared source editor.
