@@ -35,6 +35,7 @@ import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { MetricCell, MetricGrid } from "../../shared/metric-grid/metric-grid.tsx";
 import { DashboardAction } from "../../shared/resource-dashboard/dashboard-action.tsx";
 import { refreshInterval } from "../../shared/resource-dashboard/refresh.ts";
@@ -953,7 +954,7 @@ function SelectedClusterPaneBody({
 	const hold = useThing(ClusterKind, sendTarget.session, clusterId, SUMMARY_READ);
 
 	if (hold.kind === "loading") {
-		return <RowNote>{t("loading")}</RowNote>;
+		return <LoadingStatus label={t("loading")} />;
 	}
 	if (hold.kind === "unavailable") {
 		return (
@@ -999,7 +1000,7 @@ export function ProxmoxSidePane({ session, conversation }: SidePartProps<Convers
 	if (listHold.kind === "loading") {
 		return (
 			<div className={styles.view} data-proxmox-pane="loading">
-				<RowNote>{t("loading")}</RowNote>
+				<LoadingStatus label={t("loading")} />
 			</div>
 		);
 	}

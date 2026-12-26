@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.9] - 2026-12-26
+
+- Show progress while opening a document in the Office pane.
+
 ## [0.1.8] - 2026-12-26
 
 - Send a reference to the current file, sheet, slide, or selected grid cells from the Office session pane. The preview does not include document text or cell values.

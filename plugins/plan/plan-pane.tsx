@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect, useMemo, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import {
 	type PlanItemStatus,
@@ -99,7 +100,7 @@ function PlanSessionHost({
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.view} data-plan-pane="loading">
-				<RowNote>{t("loading")}</RowNote>
+				<LoadingStatus label={t("loading")} />
 			</div>
 		);
 	}

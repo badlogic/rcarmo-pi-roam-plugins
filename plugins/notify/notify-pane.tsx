@@ -25,6 +25,7 @@ import { ModelPicker, useSessionModels } from "@earendil-works/pi-roam/v1/web/pr
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { CompactMarkdown } from "../../shared/compact-markdown/compact-markdown.tsx";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import {
@@ -89,7 +90,7 @@ export function NotifySidePane({ session, conversation }: SidePartProps<Conversa
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.view} data-notify-pane="loading">
-				<RowNote>{t("loading")}</RowNote>
+				<LoadingStatus label={t("loading")} />
 			</div>
 		);
 	}
@@ -307,7 +308,7 @@ export function NotifyViewerPanel({
 				) : null}
 				{status === null ? (
 					error === undefined ? (
-						<RowNote>{t("loading")}</RowNote>
+						<LoadingStatus label={t("loading")} />
 					) : null
 				) : status.recentDeliveries.length === 0 ? (
 					<EmptyState.Root data-notify-empty="">
@@ -385,7 +386,7 @@ export function NotifySettingsPanel() {
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.settingsWrap} data-notify-settings-panel="loading">
-				<RowNote>{t("loadingSettings")}</RowNote>
+				<LoadingStatus label={t("loadingSettings")} />
 			</div>
 		);
 	}

@@ -18,6 +18,16 @@
 	padding: var(--semantic-dimension-space-padding-medium, 12px);
 }
 
+.report:empty {
+	display: none;
+}
+
+.report {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium, 12px);
+}
+
 .paneHeader {
 	display: flex;
 	flex-wrap: wrap;
@@ -66,7 +76,7 @@
 .chartTitleRow {
 	display: flex;
 	flex-wrap: wrap;
-	align-items: baseline;
+	align-items: center;
 	justify-content: space-between;
 	gap: var(--semantic-dimension-space-gap-small, 8px);
 }
@@ -76,6 +86,13 @@
 	font: var(--semantic-typography-ui-primary);
 	font-weight: 600;
 	color: var(--semantic-color-text-primary);
+}
+
+.chartActions {
+	display: inline-flex;
+	gap: var(--semantic-dimension-space-gap-x-small, 6px);
+	align-items: center;
+	margin-inline-start: auto;
 }
 
 .chartWindow {
@@ -172,6 +189,10 @@
 	transition: opacity 120ms ease;
 }
 
+[data-usage-highlight-active] [data-usage-segment]:not([data-usage-highlighted]) {
+	opacity: 0.25;
+}
+
 .rateLine {
 	stroke: color-mix(
 		in oklch,
@@ -217,10 +238,10 @@
 }
 
 .swatchBtn:hover,
-.swatchBtn:focus-visible {
+.swatchBtn:focus-visible,
+.swatchBtn[data-usage-highlighted] {
 	background: var(--semantic-color-background-fill-secondary);
 	color: var(--semantic-color-text-primary);
-	outline: none;
 }
 
 .swatchText {
@@ -398,7 +419,8 @@
 	white-space: nowrap;
 }
 
-.tableRow:hover td {
+.tableRow:hover td,
+.tableRow[data-usage-highlighted] td {
 	background: var(--semantic-color-background-fill-secondary);
 }
 

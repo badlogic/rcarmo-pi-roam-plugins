@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.5] - 2026-12-26
+
+- Show progress while loading connections or host details.
+
 ## [0.2.4] - 2026-12-26
 
 - Send a reference to one Docker host, stack, container or disk usage category from its card. The header still shares host status and counts.

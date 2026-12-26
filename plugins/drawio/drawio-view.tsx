@@ -5,6 +5,7 @@ import { ConfirmPopover, ErrorLine, type Held, useHeld, useMessages } from "@ear
 import type { FileViewerProps, ViewedFile, ViewerStatus } from "@earendil-works/pi-roam/v1/web/files";
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
@@ -187,7 +188,7 @@ export function DrawioEditor({
 			fallback={fallback}
 		/>
 	) : held.kind === "loading" ? (
-		<output className="drawio-note">{t("loading")}</output>
+		<LoadingStatus className="drawio-note" label={t("loading")} />
 	) : (
 		<p className="drawio-note" role="alert">
 			{t("frameFailed")}
@@ -230,7 +231,7 @@ function OpenEditor({
 			active = false;
 		};
 	}, [client, machine, workspace, path, onStatus, reload]);
-	if (!loaded || loaded.epoch !== reload) return <output className="drawio-note">{t("loading")}</output>;
+	if (!loaded || loaded.epoch !== reload) return <LoadingStatus className="drawio-note" label={t("loading")} />;
 	if ("error" in loaded)
 		return (
 			<p className="drawio-note" role="alert">
@@ -486,6 +487,7 @@ export function DrawioFrame({
 	}, [snapshot, path, t]);
 	return (
 		<div className="drawio-view" data-drawio-status={status}>
+			{status === "loading" && !frameFailed ? <LoadingStatus className="drawio-note" label={t("loading")} /> : null}
 			{frameFailed && (
 				<p className="drawio-note" role="alert">
 					{t("frameFailed")}

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.5] - 2026-12-26
+
+- Show progress while loading telemetry settings.
+
 ## [0.3.4] - 2026-12-26
 
 - Confirm before discarding pending exports. Keep unsaved settings intact and show any error in the confirmation so you can retry.

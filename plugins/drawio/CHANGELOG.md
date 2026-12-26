@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.10] - 2026-12-26
+
+- Show progress while opening a diagram or starting its editor.
+
 ## [0.1.9] - 2026-12-26
 
 - Preview and send a reference to the current diagram page from a session Draw.io pane.

@@ -6,9 +6,9 @@ Open **Usage** in a session to compare token counts, estimated costs and prompt 
 
 ## Compare models
 
-Choose **+ → Usage** in a session or run **Open usage pane** from `Cmd+K` / `Ctrl+K`. Select **7d** or **30d**. Each bar covers one UTC day. An asterisk marks today’s incomplete total.
+Choose **+ → Usage** in a session or run **Open usage pane** from `Cmd+K` / `Ctrl+K`. Select **7d** or **30d**. Each bar covers one UTC day. An asterisk marks today’s incomplete total. The pane keeps the previous charts visible while it loads a new report. Returning to a scope and window reuses its report for up to one minute unless the ledger changes. **Refresh usage charts** always asks for current data.
 
-Providers use different theme colours. Shades of the same colour distinguish models from one provider by varying OKLCH lightness. Expand **Provider / model** for token counts, cache hit rates and estimated costs in US dollars. For account limits and prepaid balances, use **Subscriptions**.
+Providers use different theme colours. Shades of the same colour distinguish models from one provider by varying OKLCH lightness. Hover over a bar segment to find its model in the legend. Hover over or focus a legend entry to highlight that model in the charts. Expand **Provider / model** for token counts, cache hit rates and estimated costs in US dollars. For account limits and prepaid balances, use **Subscriptions**.
 
 To hide the pane (`~side/rcarmo.usage.pane`) from session menus, clear **Enable usage pane** in **Your preferences → Usage**. This leaves local collection running.
 
@@ -31,6 +31,8 @@ Usage works on its own. Enabling **Telemetry** (`rcarmo.telemetry`) adds a serve
 Signed-in readers can see both sets of aggregate charts. Only Pi owners can see re-bill events across sessions. A report for one session requires **Read** access to that session or Pi ownership.
 
 In a session, **Send to Agent** previews the displayed report’s time window, instance scope, token and batch totals, estimated cost and cache hit rate when available. It leaves out instance names, model routes and re-bill events.
+
+Use the bubble on **Token usage**, **Prompt caching** or **Prompt-cache re-bill diagnostics** to share only that card’s aggregate for the displayed window and scope. No model routes, instance names or individual events are sent. The chart actions are unavailable until the current report loads.
 
 ## Read a session report in Code Mode
 

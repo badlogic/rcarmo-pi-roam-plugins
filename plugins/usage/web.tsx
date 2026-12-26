@@ -44,9 +44,16 @@ import {
 	sidePart,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
-import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
-import { CacheRebillDiagnosticsCard, UsageCachingChart, UsageTokenChart } from "./charts.tsx";
+import { type SendTarget, usePaneSend } from "../../shared/send-to-agent/send-to-agent.tsx";
+import {
+	CacheRebillDiagnosticsCard,
+	UsageCachingChart,
+	type UsageCard,
+	UsageCardActions,
+	UsageTokenChart,
+} from "./charts.tsx";
 import {
 	LEGACY_TELEMETRY_PANE_PREF_KEY,
 	messages,
@@ -227,7 +234,7 @@ export function UsageSidePane(props?: Partial<SidePartProps<undefined>>) {
 		return (
 			<div className={styles.pane} data-usage-pane="loading">
 				<div className={styles.paneInner}>
-					<RowNote>{t("loading")}</RowNote>
+					<LoadingStatus label={t("loading")} />
 				</div>
 			</div>
 		);
@@ -248,6 +255,16 @@ export function UsageSidePane(props?: Partial<SidePartProps<undefined>>) {
 	return <UsageChartsView held={hold.held} sendTarget={sendTarget} status={hold.held.data.status} />;
 }
 
+type UsageClient = Held<typeof UsageAdmin, typeof STATUS_READ>["plain"];
+type CachedReport = {
+	readonly report: UsageReport;
+	readonly queryKey: string;
+	readonly expiresAt: number;
+	readonly client: UsageClient;
+	readonly owner: boolean;
+};
+const REPORT_TTL_MS = 60_000;
+
 export function UsageChartsView({
 	held,
 	sendTarget,
@@ -260,8 +277,12 @@ export function UsageChartsView({
 	const { t } = useMessages(messages);
 	const [storedScope, setStoredScope] = usePageSlot(UsageScopeSlot);
 	const [windowDays, setWindowDays] = usePageSlot(UsageWindowSlot);
-	const [result, setResult] = useState<{ report: UsageReport; queryKey: string } | null>(null);
-	const report = result?.report;
+	const me = useMe();
+	const owner = me?.kind === "person" && me.owner;
+	const client = held.plain;
+	const [result, setResult] = useState<CachedReport | null>(null);
+	const report = result?.client === client && result.owner === owner ? result.report : undefined;
+	const cache = useRef<{ client: UsageClient; owner: boolean; rows: Map<string, CachedReport> }>(null);
 	const [loading, setLoading] = useState(false);
 	const [queryError, setQueryError] = useState<string | null>(null);
 	const inflightRef = useRef<AbortController | null>(null);
@@ -279,13 +300,26 @@ export function UsageChartsView({
 	]);
 
 	const runQuery = useCallback(
-		(targetScope: UsageScope, targetWindow: UsageWindowDays, targetKey: string) => {
+		(targetScope: UsageScope, targetWindow: UsageWindowDays, targetKey: string, force = false) => {
 			inflightRef.current?.abort();
+			if (cache.current?.client !== client || cache.current.owner !== owner) {
+				cache.current = { client, owner, rows: new Map() };
+			}
+			const rows = cache.current.rows;
+			const now = Date.now();
+			const slot = `${targetScope}:${targetWindow}`;
+			const prior = rows.get(slot);
+			setQueryError(null);
+			if (!force && prior?.queryKey === targetKey && prior.expiresAt > now) {
+				setResult(prior);
+				setLoading(false);
+				return;
+			}
+			rows.delete(slot);
 			const controller = new AbortController();
 			inflightRef.current = controller;
 			setLoading(true);
-			setQueryError(null);
-			void held.plain
+			void client
 				.queryUsage(
 					{ scope: targetScope, windowDays: targetWindow },
 					withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
@@ -293,7 +327,19 @@ export function UsageChartsView({
 				.then(
 					(result) => {
 						if (controller.signal.aborted) return;
-						setResult({ report: result, queryKey: targetKey });
+						const refreshedAt = Date.now();
+						const day = 86_400_000;
+						const entry = {
+							report: result,
+							queryKey: targetKey,
+							expiresAt: Math.min(refreshedAt + REPORT_TTL_MS, (Math.floor(refreshedAt / day) + 1) * day),
+							client,
+							owner,
+						};
+						if (result.scope === targetScope && result.windowDays === targetWindow) {
+							rows.set(slot, entry);
+						}
+						setResult(entry);
 						setLoading(false);
 					},
 					(err: unknown) => {
@@ -303,37 +349,73 @@ export function UsageChartsView({
 					},
 				);
 		},
-		[held.plain],
+		[client, owner],
 	);
 
 	useEffect(() => {
-		runQuery(effectiveScope, windowDays, queryKey);
-		return () => inflightRef.current?.abort();
+		let active = true;
+		// If this effect is immediately replaced (including Strict Mode's mount replay), do not start its request.
+		queueMicrotask(() => {
+			if (active) runQuery(effectiveScope, windowDays, queryKey);
+		});
+		return () => {
+			active = false;
+			inflightRef.current?.abort();
+		};
 	}, [effectiveScope, queryKey, runQuery, windowDays]);
 
 	// A previous report can remain visible during a refresh. Share only the current result,
 	// using its actual scope (the server can fall back to a local report).
 	const canSendReport = result?.queryKey === queryKey && report?.windowDays === windowDays && !loading && !queryError;
-	const snapshot = () => {
+	const send = usePaneSend(sendTarget);
+	const snapshot = (card?: UsageCard) => {
 		if (!report || !canSendReport) return null;
 		const { totals } = report;
 		const reportScope = t(report.scope === "all" ? "scopeAllInstances" : "scopeThisInstance");
 		const number = new Intl.NumberFormat();
 		const cost = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", currencyDisplay: "code" });
 		const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+		const tokenTotals = t("sendUsageTotals", number.format(totals.total), number.format(totals.batches));
+		const costTotal = totals.cost > 0 ? t("sendUsageCost", cost.format(totals.cost)) : null;
+		const hitRate =
+			totals.hitRatePercent === null ? null : t("sendUsageHitRate", number.format(totals.hitRatePercent));
+		const lines =
+			card === "tokens"
+				? [t("tokenChartTitle"), tokenTotals, costTotal]
+				: card === "caching"
+					? [
+							t("cacheChartTitle"),
+							t(
+								"sendCacheCounts",
+								number.format(totals.cacheRead),
+								number.format(totals.cacheWrite),
+								number.format(totals.input),
+							),
+							hitRate,
+						]
+					: card === "rebills"
+						? [t("rebillTitle"), t("sendRebillCount", report.cacheRebills.length)]
+						: [tokenTotals, costTotal, hitRate];
 		return [
 			t("sendUsageScope", reportScope, report.windowDays),
 			isDay(report.startDate) && isDay(report.endDate) ? `${report.startDate} – ${report.endDate}` : null,
-			t("sendUsageTotals", number.format(totals.total), number.format(totals.batches)),
-			totals.cost > 0 ? t("sendUsageCost", cost.format(totals.cost)) : null,
-			totals.hitRatePercent === null ? null : t("sendUsageHitRate", `${number.format(totals.hitRatePercent)}%`),
+			...lines,
 		]
 			.filter(Boolean)
 			.join("\n");
 	};
+	const chartAction = (card: UsageCard, title: string) =>
+		send({
+			compact: true,
+			source: t("paneTitle"),
+			t,
+			context: () => snapshot(card),
+			disabled: !canSendReport,
+			triggerLabel: t("sendChartLabel", title),
+		});
 
 	return (
-		<section aria-busy={loading} aria-label={t("paneTitle")} className={styles.pane} data-usage-pane="ready">
+		<section aria-label={t("paneTitle")} className={styles.pane} data-usage-pane="ready">
 			<div className={styles.paneInner}>
 				{/* The session tab/phone strip already names this pane. TitleRow would repeat that title. */}
 				<header className={styles.paneHeader}>
@@ -382,16 +464,13 @@ export function UsageChartsView({
 						) : null}
 
 						<div className={styles.paneActions}>
-							{sendTarget ? (
-								<SendToAgent
-									compact
-									context={snapshot}
-									disabled={!canSendReport}
-									source={t("paneTitle")}
-									t={t}
-									target={sendTarget}
-								/>
-							) : null}
+							{send({
+								compact: true,
+								context: () => snapshot(),
+								disabled: !canSendReport,
+								source: t("paneTitle"),
+								t,
+							})}
 							{telemetryInstalled ? (
 								<span data-usage-open-telemetry="" style={{ display: "contents" }}>
 									<IconButton
@@ -412,7 +491,7 @@ export function UsageChartsView({
 									density="compact"
 									disabled={loading}
 									hierarchy="tertiary"
-									onClick={() => runQuery(effectiveScope, windowDays, queryKey)}
+									onClick={() => runQuery(effectiveScope, windowDays, queryKey, true)}
 									title={t("refreshAction")}
 								>
 									<RefreshIcon />
@@ -424,18 +503,26 @@ export function UsageChartsView({
 
 				{queryError ? <ErrorLine text={queryError} /> : null}
 
-				{report ? (
-					<>
-						<UsageTokenChart report={report} />
-						<UsageCachingChart report={report} />
-						<CacheRebillDiagnosticsCard rebills={report.cacheRebills} />
-
-						<footer className={styles.paneFootnotes}>
-							<p className={styles.footnote}>{t("partialDayFootnote")}</p>
-							<p className={styles.footnote}>{t("retentionFootnote")}</p>
-						</footer>
-					</>
-				) : null}
+				<LoadingStatus label={loading ? t(report ? "refreshing" : "loading") : undefined} />
+				<div aria-busy={loading} className={styles.report} data-usage-report="">
+					{report ? (
+						<UsageCardActions.Provider
+							value={{
+								tokens: chartAction("tokens", t("tokenChartTitle")),
+								caching: chartAction("caching", t("cacheChartTitle")),
+								rebills: chartAction("rebills", t("rebillTitle")),
+							}}
+						>
+							<UsageTokenChart report={report} />
+							<UsageCachingChart report={report} />
+							<CacheRebillDiagnosticsCard rebills={report.cacheRebills} />
+							<footer className={styles.paneFootnotes}>
+								<p className={styles.footnote}>{t("partialDayFootnote")}</p>
+								<p className={styles.footnote}>{t("retentionFootnote")}</p>
+							</footer>
+						</UsageCardActions.Provider>
+					) : null}
+				</div>
 			</div>
 		</section>
 	);

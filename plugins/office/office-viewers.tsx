@@ -36,6 +36,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { readPackage } from "./archive.ts";
 import {
@@ -1354,7 +1355,7 @@ function SidePaneOpenedFile({
 		return <ErrorLine text={filesHold.error} />;
 	}
 	if (filesHold.kind !== "ready" || !viewedFile) {
-		return <div className={styles.emptyState}>…</div>;
+		return <LoadingStatus className={styles.emptyState} label={t("loadingDocument")} />;
 	}
 
 	const ext = officeExtensionOf(path);
@@ -1372,6 +1373,7 @@ function SidePaneOpenedFile({
 				<span className={styles.badge}>{(ext ?? "").toUpperCase()}</span>
 			</div>
 			<ErrorLine text={status.kind === "failed" ? status.text : undefined} />
+			<LoadingStatus label={status.kind === "loading" ? t("loadingDocument") : undefined} />
 			{viewerKind === "document" ? (
 				<OfficeDocumentViewer file={viewedFile} onStatus={setStatus} shareFile={{ target, machine }} />
 			) : viewerKind === "spreadsheet" ? (

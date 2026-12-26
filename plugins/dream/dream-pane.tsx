@@ -25,6 +25,7 @@ import { ModelPicker, useSessionModels } from "@earendil-works/pi-roam/v1/web/pr
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { CompactMarkdown } from "../../shared/compact-markdown/compact-markdown.tsx";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import {
@@ -78,7 +79,7 @@ export function DreamSidePane({ session, conversation }: SidePartProps<Conversat
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.view} data-dream-pane="loading">
-				<RowNote>{t("loading")}</RowNote>
+				<LoadingStatus label={t("loading")} />
 			</div>
 		);
 	}
@@ -345,7 +346,7 @@ export function DreamViewerPanel({
 					<h3 className={styles.sectionHeading}>{t("runsHeading")}</h3>
 					{status === null ? (
 						error === undefined ? (
-							<RowNote>{t("loading")}</RowNote>
+							<LoadingStatus label={t("loading")} />
 						) : null
 					) : status.recentRuns.length === 0 ? (
 						<p className={styles.empty}>{t("emptyRuns")}</p>
@@ -391,7 +392,7 @@ export function DreamSettingsPanel() {
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.settingsWrap} data-dream-settings-panel="loading">
-				<RowNote>{t("loadingSettings")}</RowNote>
+				<LoadingStatus label={t("loadingSettings")} />
 			</div>
 		);
 	}

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.10] - 2026-12-26
+
+- Show progress while loading the Notify pane, history or settings.
+
 ## [0.4.9] - 2026-12-26
 
 - Filter the owner’s log to **This session** to select a delivery for **Send to Agent**. The preview contains delivery metadata only, without titles, message bodies, channel settings or error details.

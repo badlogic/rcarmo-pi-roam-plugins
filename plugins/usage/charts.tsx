@@ -4,7 +4,7 @@
 // from the same provider remain effortlessly distinguishable without leaving the active theme palette.
 
 import { useMessages } from "@earendil-works/pi-roam/v1/web";
-import { useId, useMemo, useState } from "react";
+import { createContext, memo, type PointerEvent, type ReactNode, useContext, useId, useMemo } from "react";
 import type {
 	CacheRebillEvent,
 	UsageDayBucket,
@@ -13,6 +13,7 @@ import type {
 	UsageReport,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { useRouteHighlight } from "./route-highlight.ts";
 import styles from "./usage.module.css";
 
 const THEME_SEEDS = [
@@ -247,13 +248,15 @@ function InstanceMiniTokenPanel({
 	days,
 	miniMax,
 	colors,
-	hoveredRoute,
+	onRouteOver,
+	onRouteLeave,
 }: {
 	readonly instance: UsageInstanceSummary;
 	readonly days: readonly UsageDayBucket[];
 	readonly miniMax: number;
 	readonly colors: ReadonlyMap<string, string>;
-	readonly hoveredRoute: string | null;
+	readonly onRouteOver: (event: PointerEvent<SVGSVGElement>) => void;
+	readonly onRouteLeave: () => void;
 }) {
 	const w = 224;
 	const h = 104;
@@ -279,6 +282,8 @@ function InstanceMiniTokenPanel({
 			<svg
 				aria-label={`${instance.id} ${days.length}-day tokens`}
 				className={styles.miniSvg}
+				onPointerOver={onRouteOver}
+				onPointerLeave={onRouteLeave}
 				role="img"
 				viewBox={`0 0 ${w} ${h}`}
 			>
@@ -321,12 +326,12 @@ function InstanceMiniTokenPanel({
 									acc += val;
 									const yTop = Math.max(top, bottom - (acc / miniMax) * plotH);
 									const yBot = bottom - (prev / miniMax) * plotH;
-									const dimmed = hoveredRoute !== null && hoveredRoute !== r.routeKey;
+
 									return (
 										<rect
+											data-usage-segment={r.routeKey}
 											height={Math.max(1, yBot - yTop)}
 											key={r.routeKey}
-											opacity={dimmed ? 0.25 : 1}
 											style={{ fill: colors.get(r.routeKey) ?? providerModelColor(0, 0, 1) }}
 											width={barW}
 											x={barX}
@@ -354,12 +359,18 @@ function InstanceMiniTokenPanel({
 	);
 }
 
-export function UsageTokenChart({ report }: { readonly report: UsageReport }) {
+export type UsageCard = "tokens" | "caching" | "rebills";
+export const UsageCardActions = createContext<Readonly<Record<UsageCard, ReactNode>> | null>(null);
+
+function CardAction({ card }: { readonly card: UsageCard }) {
+	return useContext(UsageCardActions)?.[card] ?? null;
+}
+
+export const UsageTokenChart = memo(function UsageTokenChart({ report }: { readonly report: UsageReport }) {
 	const { t } = useMessages(messages);
 	const titleId = useId();
 	const descId = useId();
-	const [hoveredRoute, setHoveredRoute] = useState<string | null>(null);
-
+	const { root, clearPointer, highlightBar, routeHandlers } = useRouteHighlight(report);
 	const { colors, orderedSeries } = useMemo(() => assignRouteColors(report.series), [report.series]);
 	const maxDailyTokens = useMemo(() => Math.max(0, ...report.days.map((d) => d.total)), [report.days]);
 	const yScale = useMemo(() => niceScale(maxDailyTokens, 4), [maxDailyTokens]);
@@ -383,13 +394,16 @@ export function UsageTokenChart({ report }: { readonly report: UsageReport }) {
 	const showBarTopTotals = report.days.length <= 10;
 
 	return (
-		<section className={styles.chartCard} data-usage-chart="tokens">
+		<section className={styles.chartCard} data-usage-chart="tokens" ref={root}>
 			<header className={styles.chartHeader}>
 				<div className={styles.chartTitleRow}>
 					<h3 className={styles.chartTitle}>{t("tokenChartTitle")}</h3>
-					<span className={styles.chartWindow}>
-						{report.startDate} – {report.endDate} · UTC ({report.windowDays}d)
-					</span>
+					<div className={styles.chartActions}>
+						<span className={styles.chartWindow}>
+							{report.startDate} – {report.endDate} · UTC ({report.windowDays}d)
+						</span>
+						<CardAction card="tokens" />
+					</div>
 				</div>
 				<div className={styles.kpiRow}>
 					<span
@@ -411,6 +425,8 @@ export function UsageTokenChart({ report }: { readonly report: UsageReport }) {
 				aria-describedby={descId}
 				aria-labelledby={titleId}
 				className={styles.chartSvg}
+				onPointerOver={highlightBar}
+				onPointerLeave={clearPointer}
 				role="img"
 				viewBox={`0 0 ${width} ${height}`}
 			>
@@ -460,14 +476,13 @@ export function UsageTokenChart({ report }: { readonly report: UsageReport }) {
 										const yTop = Math.max(top, bottom - (accTokens / yScale.max) * plotH);
 										const yBottom = bottom - (prevAcc / yScale.max) * plotH;
 										const h = Math.max(1, yBottom - yTop);
-										const dimmed = hoveredRoute !== null && hoveredRoute !== routeKey;
+
 										return (
 											<rect
 												className={styles.barSegment}
 												data-usage-segment={routeKey}
 												height={h}
 												key={routeKey}
-												opacity={dimmed ? 0.25 : 1}
 												style={{ fill: colors.get(routeKey) ?? providerModelColor(0, 0, 1) }}
 												width={barW}
 												x={barX}
@@ -521,10 +536,7 @@ export function UsageTokenChart({ report }: { readonly report: UsageReport }) {
 									className={styles.swatchBtn}
 									data-usage-swatch={routeKey}
 									key={routeKey}
-									onBlur={() => setHoveredRoute(null)}
-									onFocus={() => setHoveredRoute(routeKey)}
-									onMouseEnter={() => setHoveredRoute(routeKey)}
-									onMouseLeave={() => setHoveredRoute(null)}
+									{...routeHandlers(routeKey)}
 									title={`${route.provider}/${route.model}: ${fmtInt(route.total)} tokens`}
 									type="button"
 								>
@@ -553,7 +565,8 @@ export function UsageTokenChart({ report }: { readonly report: UsageReport }) {
 									<InstanceMiniTokenPanel
 										colors={colors}
 										days={report.days}
-										hoveredRoute={hoveredRoute}
+										onRouteOver={highlightBar}
+										onRouteLeave={clearPointer}
 										instance={inst}
 										key={inst.id}
 										miniMax={miniScale.max}
@@ -598,14 +611,7 @@ export function UsageTokenChart({ report }: { readonly report: UsageReport }) {
 										return (
 											<tr className={styles.tableRow} data-usage-route={routeKey} key={routeKey}>
 												<td className={styles.routeCell}>
-													<button
-														className={styles.routeBtn}
-														onBlur={() => setHoveredRoute(null)}
-														onFocus={() => setHoveredRoute(routeKey)}
-														onMouseEnter={() => setHoveredRoute(routeKey)}
-														onMouseLeave={() => setHoveredRoute(null)}
-														type="button"
-													>
+													<button className={styles.routeBtn} {...routeHandlers(routeKey)} type="button">
 														<span
 															aria-hidden="true"
 															className={styles.swatch}
@@ -641,9 +647,9 @@ export function UsageTokenChart({ report }: { readonly report: UsageReport }) {
 			)}
 		</section>
 	);
-}
+});
 
-export function UsageCachingChart({ report }: { readonly report: UsageReport }) {
+export const UsageCachingChart = memo(function UsageCachingChart({ report }: { readonly report: UsageReport }) {
 	const { t } = useMessages(messages);
 	const titleId = useId();
 	const descId = useId();
@@ -691,9 +697,12 @@ export function UsageCachingChart({ report }: { readonly report: UsageReport }) 
 			<header className={styles.chartHeader}>
 				<div className={styles.chartTitleRow}>
 					<h3 className={styles.chartTitle}>{t("cacheChartTitle")}</h3>
-					<span className={styles.chartWindow}>
-						{report.startDate} – {report.endDate} · UTC ({report.windowDays}d)
-					</span>
+					<div className={styles.chartActions}>
+						<span className={styles.chartWindow}>
+							{report.startDate} – {report.endDate} · UTC ({report.windowDays}d)
+						</span>
+						<CardAction card="caching" />
+					</div>
 				</div>
 				<div className={styles.kpiRow}>
 					<span className={styles.kpiPrimary} data-usage-hit-rate="">
@@ -882,9 +891,13 @@ export function UsageCachingChart({ report }: { readonly report: UsageReport }) 
 			</div>
 		</section>
 	);
-}
+});
 
-export function CacheRebillDiagnosticsCard({ rebills }: { readonly rebills: readonly CacheRebillEvent[] }) {
+export const CacheRebillDiagnosticsCard = memo(function CacheRebillDiagnosticsCard({
+	rebills,
+}: {
+	readonly rebills: readonly CacheRebillEvent[];
+}) {
 	const { t } = useMessages(messages);
 
 	return (
@@ -892,9 +905,12 @@ export function CacheRebillDiagnosticsCard({ rebills }: { readonly rebills: read
 			<header className={styles.chartHeader}>
 				<div className={styles.chartTitleRow}>
 					<h3 className={styles.chartTitle}>{t("rebillTitle")}</h3>
-					<span className={styles.chartWindow}>
-						{rebills.length} {rebills.length === 1 ? "event" : "events"}
-					</span>
+					<div className={styles.chartActions}>
+						<span className={styles.chartWindow}>
+							{rebills.length} {rebills.length === 1 ? "event" : "events"}
+						</span>
+						<CardAction card="rebills" />
+					</div>
 				</div>
 			</header>
 
@@ -944,4 +960,4 @@ export function CacheRebillDiagnosticsCard({ rebills }: { readonly rebills: read
 			)}
 		</section>
 	);
-}
+});

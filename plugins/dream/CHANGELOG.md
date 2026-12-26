@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.8] - 2026-12-26
+
+- Show progress while loading the pane, settings or consolidation history.
+
 ## [0.2.7] - 2026-12-26
 
 - Choose one search result and use **Send to Agent** to review its excerpt and revision citation before sending it to the pane’s conversation.

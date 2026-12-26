@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.12] - 2026-12-26
+
+- Show progress while loading the session plan.
+
 ## [0.1.11] - 2026-12-26
 
 - Fix the installed web build so Pi Roam can load the shared source editor.

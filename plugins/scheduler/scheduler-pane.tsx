@@ -27,6 +27,7 @@ import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { ModelPicker, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
@@ -115,7 +116,7 @@ function SchedulerPaneBody({
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.view} data-scheduler-pane="loading">
-				<RowNote>{t("loading")}</RowNote>
+				<LoadingStatus label={t("loading")} />
 			</div>
 		);
 	}
@@ -886,7 +887,7 @@ export function SchedulerSettingsPanel() {
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.settingsWrap} data-scheduler-settings-panel="loading">
-				<RowNote>{t("loadingSettings")}</RowNote>
+				<LoadingStatus label={t("loadingSettings")} />
 			</div>
 		);
 	}

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.12] - 2026-12-26
+
+- Show progress while checking connected accounts before the list is available.
+
 ## [0.1.11] - 2026-12-26
 
 - Share the active provider’s quota percentages from the session pane. The sidebar and footer gauge do not offer this action.

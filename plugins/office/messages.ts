@@ -6,6 +6,7 @@ import { officePlugin } from "./plugin.ts";
 export const messages = officePlugin.messages({
 	en: {
 		...sendLabels,
+		loadingDocument: "Loading document…",
 		viewerDocument: "Document",
 		viewerSpreadsheet: "Spreadsheet",
 		viewerPresentation: "Presentation",

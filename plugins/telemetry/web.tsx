@@ -26,6 +26,7 @@ import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
 import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import {
 	DEFAULT_CARBON_PORT,
 	DEFAULT_INTERVAL_MINUTES,
@@ -98,7 +99,7 @@ export function TelemetryPreferenceSection() {
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.section} data-telemetry-settings="loading">
-				<RowNote>{t("sectionNote")}</RowNote>
+				<LoadingStatus label={t("loadingSettings")} />
 			</div>
 		);
 	}

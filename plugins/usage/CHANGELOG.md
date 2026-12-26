@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7] - 2026-12-26
+
+- Show a spinner during report loads and refreshes without hiding the previous charts.
+- Reuse recent reports when switching scope or time window. Hover changes no longer rebuild the chart.
+- Hover over a bar segment to highlight its model in the legend.
+- Send only the aggregate from one Usage card, or send the whole report from the toolbar.
+
 ## [0.1.6] - 2026-12-26
 
 - Share the displayed Usage report’s aggregate readings from a session without including re-bill events or instance names.

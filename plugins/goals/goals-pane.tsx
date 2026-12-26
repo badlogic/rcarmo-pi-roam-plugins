@@ -19,6 +19,7 @@ import {
 import { ModelPicker, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import {
@@ -71,7 +72,7 @@ function GoalsSessionHost({ closeKey, target }: { readonly closeKey: string; rea
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.view} data-goals-pane="loading">
-				<RowNote>{t("loading")}</RowNote>
+				<LoadingStatus label={t("loading")} />
 			</div>
 		);
 	}
@@ -471,7 +472,7 @@ export function GoalsSettingsPanel() {
 	if (hold.kind === "loading") {
 		return (
 			<div className={styles.settingsWrap} data-goals-settings-panel="loading">
-				<RowNote>{t("loadingSettings")}</RowNote>
+				<LoadingStatus label={t("loadingSettings")} />
 			</div>
 		);
 	}
