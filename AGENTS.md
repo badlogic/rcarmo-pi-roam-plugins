@@ -43,6 +43,7 @@ Before changing a plugin’s UI, check the [component index](shared/README.md), 
 
 When implementing or reviewing a change:
 
+- Use Pi Roam’s built-in `WorkingMark` from `@earendil-works/pi-roam/v1/web/transcript` for indeterminate loading. It is the same comet used in chat and the session sidebar. Declare `pi.transcript` in `requires`. For a labelled pane or data wait, use [Loading status](shared/loading-status/README.md), which renders `WorkingMark`. Keep Elanor’s native `pending` state on action buttons. Do not draw another spinner or copy the mark’s assets.
 - Keep source shared by catalogue plugins under `shared/`. Use `WorkspacePathFinder` for searchable workspace path inputs; see the [adoption guide](shared/workspace-finder/README.md). Editor and Viewer keep their own open handlers and do not depend on each other.
 - Keep shared code separate by facet. The consuming plugin still owns its permissions, navigation, and actions. Do not import a sibling plugin's private modules to reuse a component.
 - When adding a shared component, update the index with its entry point, consumers, and an adoption guide. Test it through each consuming plugin independently. When staging one plugin, preserve the catalogue’s `plugins/` and `shared/` layout.

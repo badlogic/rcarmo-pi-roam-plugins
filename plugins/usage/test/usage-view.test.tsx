@@ -6,7 +6,7 @@ import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
-import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
+import { SessionParts, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor, within } from "@testing-library/dom";
 import type { ReactNode } from "react";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
@@ -469,7 +469,16 @@ it("reuses completed reports for a recent scope and window but refreshes on requ
 
 it("shows a loading status until the first Usage report settles, including after failure", async () => {
 	const query = Promise.withResolvers<UsageReport>();
-	const mounted = await mountUsage(absent, () => query.promise);
+	const mounted = await mountUsage(
+		absent,
+		() => query.promise,
+		<>
+			<UsageSidePane conversation={ROOT_CONVERSATION} />
+			<div data-native-working-mark="">
+				<WorkingMark working />
+			</div>
+		</>,
+	);
 	const { screen, behavior } = mounted;
 	try {
 		await waitFor(() =>
@@ -477,11 +486,14 @@ it("shows a loading status until the first Usage report settles, including after
 		);
 		const loading = await screen.findByText("Loading usage ledger…");
 		assert.ok(loading.closest("output"));
-		assert.ok(loading.querySelector('[aria-hidden="true"]'));
+		const native = document.querySelector("[data-native-working-mark] [data-working]");
+		const mark = loading.querySelector('[aria-hidden="true"][data-working]');
+		assert.ok(native && mark, "the loading indicator is the active native WorkingMark");
+		assert.equal(mark.className, native.className);
 		assert.ok(!loading.closest('[aria-busy="true"]'), "announces outside the busy content");
 		assert.ok(!screen.queryByRole("heading", { name: "Token usage" }));
 		behavior.setViewport(PHONE, "dark");
-		assert.ok(loading.isConnected);
+		assert.ok(loading.isConnected && mark.isConnected);
 		behavior.setViewport(DESKTOP, "light");
 		query.reject(new PluginError("rcarmo.usage.query-unavailable", "Ledger offline"));
 		await screen.findByText(/Ledger offline/);

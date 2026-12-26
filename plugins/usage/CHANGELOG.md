@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.8] - 2026-12-26
+
+- Use the same loading indicator as Pi Roam’s chat and sidebar.
+
 ## [0.1.7] - 2026-12-26
 
 - Show a spinner during report loads and refreshes without hiding the previous charts.
