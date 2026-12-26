@@ -1,6 +1,5 @@
 import { Button, IconButton } from "@earendil-works/elanor-react";
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	CheckRow,
 	type Command,
@@ -30,10 +29,9 @@ import {
 	type SideTabNameProps,
 	sidePart,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
-import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
-import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
+import { type SendTarget, usePaneSend } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TransferPicker } from "../../shared/transfer-picker/transfer-picker.tsx";
 import {
 	DAY,
@@ -123,7 +121,6 @@ export function Dashboard({ client, state, target }: Props & { target?: SendTarg
 	const action = useAction();
 	const [now, setNow] = useState(Date.now);
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-	const [reference, setReference] = useState("");
 	useEffect(() => {
 		const timer = setInterval(() => setNow(Date.now()), 30_000);
 		return () => clearInterval(timer);
@@ -136,36 +133,7 @@ export function Dashboard({ client, state, target }: Props & { target?: SendTarg
 			return next;
 		});
 	}, []);
-	const sendHold = useHeld(AgentConversation, target, NO_READ);
-	const mayShare = sendHold.kind === "ready" && !!sendHold.held.can.send;
-	const shareOptions = mayShare
-		? active.flatMap((row) =>
-				row.public === true &&
-				row.at + VISIBILITY_MAX_AGE > now &&
-				state.settings.repos.includes(row.name) &&
-				!state.failed.includes(row.name)
-					? visibleItems(row, expanded.has(row.name))
-							.map((item) => ({
-								value: itemUrl(row.name, item),
-								label: t("reference", row.name, t(item.pr ? "pr" : "issue"), item.number),
-								expires: Math.min(row.at + VISIBILITY_MAX_AGE, item.updated + DAY, row.active + DAY),
-							}))
-							.filter(({ expires }) => expires > now)
-					: [],
-			)
-		: [];
-	const selection = shareOptions.find((option) => option.value === reference);
-	const shareUrl = selection?.value ?? "";
-	const expires = selection?.expires;
-	useEffect(() => {
-		// Removing or hiding an item also clears its selection; it must be chosen again if it returns.
-		if (expires === undefined) {
-			setReference("");
-			return;
-		}
-		const timer = setTimeout(() => setNow(Date.now()), Math.max(0, expires - Date.now()));
-		return () => clearTimeout(timer);
-	}, [expires]);
+	const send = usePaneSend(target);
 	useEffect(() => {
 		setExpanded((current) => {
 			const keep = [...current].filter((name) =>
@@ -205,25 +173,6 @@ export function Dashboard({ client, state, target }: Props & { target?: SendTarg
 					<SettingsIcon />
 				</IconButton>
 			</div>
-			{target && shareOptions.length > 0 && (
-				<div className={styles.share}>
-					<TargetPicker
-						items={[{ value: "", label: t("chooseReference") }, ...shareOptions]}
-						label={t("chooseReference")}
-						onChange={setReference}
-						value={shareUrl}
-					/>
-					<SendToAgent
-						key={shareUrl}
-						t={t}
-						target={target}
-						source={t("title")}
-						context={() => (selection && selection.expires > Date.now() ? selection.value : null)}
-						disabled={!shareUrl}
-						compact
-					/>
-				</div>
-			)}
 			<ErrorLine text={action.error} />
 			{state.failed.length > 0 && <ErrorLine text={t("failed", state.failed.join(", "))} />}
 			<div data-selectable="" className={styles.body}>
@@ -234,6 +183,7 @@ export function Dashboard({ client, state, target }: Props & { target?: SendTarg
 						row={row}
 						now={now}
 						stale={state.failed.includes(row.name)}
+						send={target && row.public === true && state.settings.repos.includes(row.name) ? send : undefined}
 						expanded={expanded.has(row.name)}
 						onToggle={toggle}
 					/>
@@ -246,16 +196,40 @@ const Repository = memo(function Repository({
 	row,
 	now,
 	stale,
+	send,
 	expanded,
 	onToggle,
 }: {
 	row: Repo;
 	now: number;
 	stale: boolean;
+	send: ReturnType<typeof usePaneSend> | undefined;
 	expanded: boolean;
 	onToggle: (name: string) => void;
 }) {
 	const { t } = useMessages(messages);
+	const items = visibleItems(row, expanded);
+	const checkedAt = Date.now();
+	const repoExpiry = send && !stale ? Math.min(row.at + VISIBILITY_MAX_AGE, row.active + DAY) : 0;
+	let nextExpiry = Infinity;
+	const expiry = (item: Item) => Math.min(repoExpiry, item.updated + DAY);
+	for (const item of items) {
+		const end = expiry(item);
+		if (end > checkedAt) nextExpiry = Math.min(nextExpiry, end);
+	}
+	const [, invalidateShare] = useReducer((tick: number) => tick + 1, 0);
+	useEffect(() => {
+		if (!Number.isFinite(nextExpiry)) return;
+		// Close previews at the first visible item's deadline, independently of the age display tick.
+		let timer: ReturnType<typeof setTimeout>;
+		const wake = () => {
+			const remaining = nextExpiry - Date.now();
+			if (remaining > 0) timer = setTimeout(wake, remaining);
+			else invalidateShare();
+		};
+		wake();
+		return () => clearTimeout(timer);
+	}, [nextExpiry]);
 	const age = (at: number) => {
 		const minutes = Math.max(0, Math.floor((now - at) / 60_000));
 		return minutes < 60 ? t("ageMinutes", minutes) : t("ageHours", Math.floor(minutes / 60));
@@ -279,22 +253,38 @@ const Repository = memo(function Repository({
 			{row.items.length > 0 && (
 				<table className={styles.work} aria-label={t("table", row.name)}>
 					<tbody>
-						{visibleItems(row, expanded).map((item) => (
-							<tr key={item.number}>
-								<td>
-									<a href={itemUrl(row.name, item)} rel="noreferrer" target="_blank">
-										<span className={styles.number}>
-											{item.pr ? t("pr") : t("issue")} #{item.number}
-										</span>
-										<span className={styles.title}>{item.title}</span>
-									</a>
-								</td>
-								<td>{item.created >= now - DAY && <small>{t("fresh")}</small>}</td>
-								<td>
-									<time dateTime={new Date(item.updated).toISOString()}>{age(item.updated)}</time>
-								</td>
-							</tr>
-						))}
+						{items.map((item) => {
+							const url = itemUrl(row.name, item);
+							const expiresAt = expiry(item);
+							const kind = t(item.pr ? "pr" : "issue");
+							return (
+								<tr key={url}>
+									<td>
+										<a href={url} rel="noreferrer" target="_blank">
+											<span className={styles.number}>
+												{kind} #{item.number}
+											</span>
+											<span className={styles.title}>{item.title}</span>
+										</a>
+									</td>
+									<td>{item.created >= now - DAY && <small>{t("fresh")}</small>}</td>
+									<td className={styles.age}>
+										<time dateTime={new Date(item.updated).toISOString()}>{age(item.updated)}</time>
+									</td>
+									<td className={styles.shareSlot}>
+										{expiresAt > checkedAt &&
+											send?.({
+												t,
+												source: t("title"),
+												context: url,
+												expiresAt,
+												compact: true,
+												triggerLabel: t("sendReference", row.name, kind, item.number),
+											})}
+									</td>
+								</tr>
+							);
+						})}
 					</tbody>
 				</table>
 			)}

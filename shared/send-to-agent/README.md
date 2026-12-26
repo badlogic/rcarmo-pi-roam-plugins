@@ -27,6 +27,8 @@ The preview freezes at most 4,000 UTF-16 code units and marks a truncated excerp
 
 For repeated buttons, call `const send = usePaneSend(target)` once in the parent and render `send({ source, t, context, compact: true, triggerLabel })` inside each keyed card. The buttons share one conversation permission check. Give each a translated `triggerLabel` that identifies the item. See [Resource dashboard](../resource-dashboard/README.md).
 
+For a snapshot with a time limit, remove its control when the limit is reached, even if the preview is open. Pass `expiresAt` (Unix milliseconds) to reject opening or sending if a browser delays the expiry timer.
+
 For structured submissions, retain the plugin’s own permission checks, revision checks and retry protocol. [Plan](../../plugins/plan/) and [System Map](../../plugins/systemmap/) need more than a text snapshot.
 
 ## Test the boundary

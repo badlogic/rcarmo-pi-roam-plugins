@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.4] - 2026-12-26
+
+- Send a public issue or pull request URL from the bubble at the right of its row. Hover or use the keyboard to reveal it; on touch screens it stays visible.
+- Close the send preview when the item is no longer visible or eligible for sharing.
+
 ## [0.1.3] - 2026-12-26
 
 - Refresh up to five repositories per GitHub request. Adding repositories no longer repeats the current hour’s checks.

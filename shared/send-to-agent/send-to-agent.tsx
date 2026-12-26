@@ -12,7 +12,7 @@ import {
 	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
 import { useMainConversation } from "@earendil-works/pi-roam/v1/web/sessions";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { sendLabels } from "./messages.ts";
 import styles from "./send-to-agent.module.css";
 
@@ -25,6 +25,7 @@ type Props = {
 	readonly disabled?: boolean;
 	readonly compact?: boolean;
 	readonly triggerLabel?: string;
+	readonly expiresAt?: number;
 };
 type Sender = Access<typeof AgentConversation, "send">;
 const NO_READ = [] as const;
@@ -38,18 +39,21 @@ export function SendToAgent({ target, ...props }: Props) {
 
 /** A pane with repeated actions needs only one conversation permission subscription. */
 export function usePaneSend(target: SendTarget | undefined) {
-	const hold = useHeld(
-		AgentConversation,
-		target && { session: target.session, conversation: target.conversation },
-		NO_READ,
-	);
+	const { session, conversation } = target ?? {};
+	const params = session !== undefined && conversation !== undefined ? { session, conversation } : undefined;
+	const hold = useHeld(AgentConversation, params, NO_READ);
 	const sender = hold.kind === "ready" ? hold.held.can.send : undefined;
-	return (props: Omit<Props, "target">) => {
-		if (!target || !sender) return null;
-		const key = JSON.stringify([target.session, target.conversation, Boolean(props.disabled)]);
-		return <SendPopup key={key} {...props} target={target} sender={sender} />;
-	};
+	return useCallback(
+		(props: Omit<Props, "target">) => {
+			if (session === undefined || conversation === undefined || !sender) return null;
+			const key = JSON.stringify([session, conversation, Boolean(props.disabled)]);
+			return <SendPopup key={key} {...props} target={{ session, conversation }} sender={sender} />;
+		},
+		[session, conversation, sender],
+	);
 }
+
+const expired = (expiresAt: number | undefined) => expiresAt !== undefined && Date.now() >= expiresAt;
 
 function SendPopup(props: Props & { target: SendTarget; sender: Sender }) {
 	const { target, compact, disabled, t, sender } = props;
@@ -64,6 +68,10 @@ function SendPopup(props: Props & { target: SendTarget; sender: Sender }) {
 	const open = !disabled && popup.open;
 	const onOpenChange = (next: boolean) => {
 		if (next) {
+			if (expired(props.expiresAt)) {
+				pointerText.current = undefined;
+				return;
+			}
 			const raw = pointerText.current ?? capture();
 			const text = raw.slice(0, MAX).toWellFormed();
 			setSnapshot({ id: ++opening.current, source: props.source, text, truncated: raw.length > MAX });
@@ -106,6 +114,7 @@ function SendPopup(props: Props & { target: SendTarget; sender: Sender }) {
 								target={target}
 								t={t}
 								sender={sender}
+								expiresAt={props.expiresAt}
 								close={() => {
 									if (opening.current === snapshot.id) onOpenChange(false);
 								}}
@@ -124,9 +133,10 @@ function Preview({
 	truncated,
 	target,
 	sender,
+	expiresAt,
 	t,
 	close,
-}: Pick<Props, "source" | "t"> & {
+}: Pick<Props, "source" | "t" | "expiresAt"> & {
 	text: string;
 	truncated: boolean;
 	target: SendTarget;
@@ -139,6 +149,10 @@ function Preview({
 	const [note, setNote] = useState("");
 	const request = useRef<{ id: string; message: string; to: SendTo }>(undefined);
 	async function submit(to: SendTo) {
+		if (expired(expiresAt)) {
+			close();
+			return;
+		}
 		if (action.pending || !text.trim() || (to === "people" && !chat)) return;
 		const data = JSON.stringify({ source, context: text })
 			.replaceAll("<", "\\u003c")
