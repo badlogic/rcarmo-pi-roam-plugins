@@ -100,6 +100,7 @@ export function TelemetryPreferenceSection() {
 		return (
 			<div className={styles.section} data-telemetry-settings="loading">
 				<LoadingStatus label={t("loadingSettings")} />
+				<RowNote>{t("sectionNote")}</RowNote>
 			</div>
 		);
 	}
