@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.13] - 2026-12-26
+
+- Show the agent the restored checklist on the next request when you undo a change. After a conversation reset or a context edit removes the checklist, Plan adds it once to the new history.
+
 ## [0.1.12] - 2026-12-26
 
 - Show progress while loading the session plan.

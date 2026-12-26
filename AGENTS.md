@@ -64,6 +64,12 @@ Start with two actual consumers and write down which decisions differ. Extract o
 
 Add a short `shared/<component>/README.md` with a task-led introduction, entry points, adoption example, limitations and a test. Link it from the [index](shared/README.md); the catalogue builds its Components page from these guides. Use [`stagePlugin`](scripts/lib/stage-plugin.ts) for isolated fixtures. When resolving shared imports, stage the catalogue layout and pass its root to the test server, not just `plugins/<slug>`. A test that copies only the plugin directory can break even on the server if `messages.ts` imports shared labels. Run each consumer independently, then the full checks for shared changes.
 
+## Preserve the model prompt prefix
+
+- Keep tool declarations and system instructions stable. Some providers fold every system section into the leading prompt. Put changing data in a new conversation entry, not in those instructions. Never add a clock or revision just to refresh a prompt.
+- A Durable `beforeRequest` replacement affects one attempt only. If the next turn needs the same suffix, persist it in the target conversation and mirror the committed messages in the current request. Compare the latest visible contribution, not any matching text or a fixed number of raw entries.
+- Capture `messages` in a `testHarness` faux response. Compare the serialised prefix across turns and against the active history before the answer. Exercise unchanged content, A → B → A, a tool round and a new baseline after reset or compaction. Entry counts alone miss request-only changes. See `plugins/plan/test/server.test.ts`.
+
 ## Profiling plugin stalls
 
 1. Keep captures local, outside the checkout. Profiles can contain private URLs, page text and source maps. For Zen or Firefox `.jslb.gz` files, gunzip the bytes and decode them with `json-slabs` in a scratch directory. Share only anonymised measurements.

@@ -486,34 +486,26 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 						const conv = await open.durable.conversation(api.conversationId, context);
 						if (!conv) return undefined;
 
-						const view = await conv.context(context);
-						let latestPlanEntryMarkdown: string | undefined;
-						for (let i = view.entries.length - 1; i >= 0; i--) {
-							const entry = view.entries[i]!;
-							if (entry.kind === PlanContextEntry.kind) {
-								const data = entry.data as PlanContextEntryData | undefined;
-								latestPlanEntryMarkdown = data?.markdown;
-								break;
-							}
-						}
-
-						// Prefix-preserving deduplication: when the active context window already carries this exact
-						// checklist snapshot, emit nothing so the provider prompt-cache prefix stays byte-for-byte intact.
-						if (
-							latestPlanEntryMarkdown === stored.markdown &&
-							request.messages.some((m) => messageHasRenderedPlanText(m, renderedText))
-						) {
-							return undefined;
-						}
-
 						const snapshotMessage: UserMessage = {
 							role: "user",
 							content: [{ type: "text", text: renderedText }],
 							timestamp: 0,
 						};
+						const data: PlanContextEntryData = { revision: stored.revision, markdown: stored.markdown };
 
-						if (latestPlanEntryMarkdown !== stored.markdown) {
-							await conv.commit(async (tx) => {
+						// Only the last visible Plan contribution counts. An older match can precede a
+						// different plan (A → B → A), and raw history includes omitted and pre-reset entries.
+						for (;;) {
+							const view = await conv.context(context);
+							const index = view.entries.findLastIndex(
+								(entry, i) => entry.kind === PlanContextEntry.kind && view.contributions[i]!.length > 0,
+							);
+							const latest = view.contributions[index]?.[0];
+							if (latest && messageHasRenderedPlanText(latest, renderedText)) return undefined;
+
+							// The head marker precedes any retained entries in the view, even when newer.
+							const tail = Math.max(view.head?.id ?? 0, view.entries.at(-1)?.id ?? 0);
+							const result = await conv.commit(async (tx) => {
 								const task = await tx.task(api.taskId);
 								const live = await tx.doc(LiveDoc, api.conversationId);
 								if (
@@ -521,37 +513,21 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 									task.abortRequested ||
 									task.state.status === "terminal" ||
 									live.run?.taskId !== api.taskId
-								) {
-									return;
-								}
-								// Re-check latest `PlanContextEntry` inside transaction so concurrent retries never double-append.
-								const recent = await tx.scanEntries(
-									{ conversationId: api.conversationId, order: "descending" },
-									8,
-								);
-								const recentPlan = recent.items.find((e) => e.kind === PlanContextEntry.kind);
-								if ((recentPlan?.data as PlanContextEntryData | undefined)?.markdown === stored.markdown) {
-									return;
-								}
-								const data: PlanContextEntryData = {
-									revision: stored.revision,
-									markdown: stored.markdown,
-								};
+								)
+									return "inactive";
+								if ((await tx.latestEntryId(api.conversationId)) !== tail) return "retry";
 								await tx.appendEntry(api.conversationId, {
 									kind: PlanContextEntry.kind,
 									data,
 									model: [snapshotMessage],
 								});
+								return "appended";
 							}, context);
+							if (result === "retry") continue;
+							if (result === "inactive") return undefined;
+							// Durable froze this request before the hook. Mirror only the committed suffix.
+							return { messages: [...request.messages, snapshotMessage] };
 						}
-
-						if (request.messages.some((m) => messageHasRenderedPlanText(m, renderedText))) {
-							return undefined;
-						}
-
-						return {
-							messages: [...request.messages, snapshotMessage],
-						};
 					},
 				}),
 			],

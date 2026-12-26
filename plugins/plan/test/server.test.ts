@@ -409,3 +409,90 @@ it("persists session plan across turns, guards revision conflicts, and deduplica
 		await server.close(context);
 	}
 });
+
+it("keeps the model prefix in sync with durable history across reversions and context cuts", async (test) => {
+	const isolated = await mkdtemp(join(tmpdir(), "plan-prefix-"));
+	test.after(() => rm(isolated, { recursive: true, force: true }));
+	await stagePlugin(isolated, "plan");
+	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+	test.after(() => server.close(context));
+	const harness = await testHarness(server, { plugins: [isolated, TEST_PLACES] }, context);
+	test.after(() => harness.close(context));
+	const root = async () => (await harness.harness(context)).durable.root(context);
+	let conv = await root();
+	const write = async (label: string) => {
+		const result = await harness.host.root(async (ctx) => {
+			const remote = await ctx.get(SessionPlan, { session: harness.session });
+			return remote.write!({ markdown: `- [ ] ${label}` }, ctx);
+		}, context);
+		assert.ok(result.ok);
+	};
+	const request = async (expected: string[], newBaseline = false) => {
+		const before = (await conv.context(context)).messages.map((message) => JSON.stringify(message));
+		let sent: string[] = [];
+		let snapshots: string[] = [];
+		let planSections: string[] = [];
+		harness.respond([
+			({ messages }) => {
+				sent = messages.map((message) => JSON.stringify(message));
+				planSections = messages.flatMap((m) => (m.role === "system" && m.sections?.plan ? [m.sections.plan] : []));
+				snapshots = messages.flatMap((m) =>
+					m.role === "user" && m.timestamp === 0 && Array.isArray(m.content)
+						? m.content.flatMap((p) => (p.type === "text" ? [p.text] : []))
+						: [],
+				);
+				return fauxAssistantMessage("Acknowledged.");
+			},
+		]);
+		assert.equal((await harness.ask("Check status.", context)).status, "done");
+		assert.equal(planSections.length, 1);
+		assert.doesNotMatch(planSections[0]!, /Alpha|Beta/);
+		assert.deepEqual(
+			snapshots,
+			expected.map((label) => `Current session Plan checklist:\n\n- [ ] ${label}`),
+		);
+		const after = (await conv.context(context)).messages.map((message) => JSON.stringify(message));
+		if (!newBaseline)
+			assert.ok(
+				sent.length > before.length && before.every((m, i) => sent[i] === m),
+				"existing message bytes stay at the start of the next request",
+			);
+		assert.ok(
+			sent.length === after.length - 1 && sent.every((m, i) => after[i] === m),
+			"the complete request is durable before the answer",
+		);
+	};
+	await request([]);
+	await write("Alpha");
+	await request(["Alpha"]);
+	await write("Alpha"); // New revision, identical text.
+	await request(["Alpha"]);
+	await write("Beta");
+	await request(["Alpha", "Beta"]);
+	await write("Alpha");
+	await request(["Alpha", "Beta", "Alpha"]);
+	await harness.restart(context);
+	conv = await root();
+	await request(["Alpha", "Beta", "Alpha"]);
+
+	// Simulate compaction retaining only the most recent checklist and the following messages.
+	const retained = (await conv.context(context)).entries.findLast((entry) => entry.kind === PlanContextEntry.kind);
+	assert.ok(retained);
+	await conv.commit((tx) => tx.appendEntry(conv.id, { kind: "test.compact", head: retained.id }), context);
+	await request(["Alpha"], true);
+	await request(["Alpha"]);
+
+	await conv.reset(undefined, context);
+	await request(["Alpha"], true);
+	await request(["Alpha"]);
+	const last = (await conv.context(context)).entries.findLast((entry) => entry.kind === PlanContextEntry.kind);
+	assert.ok(last);
+	await conv.commit(
+		(tx) => tx.appendEntry(conv.id, { kind: "test.omit", edits: [{ target: last.id, action: "omit" }] }),
+		context,
+	);
+	await request(["Alpha"]);
+	await request(["Alpha"]);
+	assert.deepEqual(harness.errors, []);
+	assert.deepEqual(server.errors, []);
+});

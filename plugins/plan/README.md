@@ -21,7 +21,7 @@ You can also run **Open plan pane** from `Cmd+K` or `Ctrl+K`. To hide the pane f
 
 ## How the agent follows the checklist
 
-The pane and Code Mode tools share a session document (`rcarmo.plan.session`). The checklist survives restarts and stays available when Pi Roam compacts a long conversation. The worker keeps the system instructions fixed and adds a checklist snapshot to the model’s context only when the plan changes. This lets providers reuse the unchanged prompt prefix.
+The pane and Code Mode tools share a session document (`rcarmo.plan.session`). The checklist survives restarts and stays available when Pi Roam compacts a long conversation. The worker keeps the system instructions fixed. It appends the checklist when it differs from the last one the agent can see, even if you have restored an earlier version. If a reset or compaction removes the checklist, the worker adds it once to the new conversation history. This lets providers reuse the unchanged prompt prefix.
 
 ```mermaid
 ---
@@ -37,7 +37,7 @@ Edit steps · change status`"]
   Doc["`**Session checklist**
 64 KiB limit · one active step`"]
   Hook["`**Model context**
-Only when changed`"]
+New or missing checklist`"]
   Tools --> Doc
   Pane --> Doc
   Doc --> Pane
