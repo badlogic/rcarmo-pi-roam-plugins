@@ -53,6 +53,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 		"ActiveAgentsPreference",
 		"ComposerResizePreference",
 		"VoiceDictationPreference",
+		"IPadScribblePreference",
 		"HideInvitePreference",
 		"LinkPreviewsPreference",
 		"LocalImagesPreference",

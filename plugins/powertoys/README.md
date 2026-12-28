@@ -113,6 +113,10 @@ The microphone starts only when you press it. Your browser may send audio to its
 
 Dictation uses the composer controls in Pi Roam 1.12 or later. The Web Speech API approach is adapted from [Pepijn Senders’ Voice plugin](https://github.com/PepijnSenders/pi-roam-plugins/tree/9fe38debd781c480f26e82edeb9c0afe678f204c/voice) (MIT).
 
+## Write with Apple Pencil
+
+On iPad, turn on **Use the iPad Scribble workaround** in **Your preferences → PowerToys**. Tap the compose box to place the caret, then write with Apple Pencil. The workaround applies to plain drafts after the caret or text selection settles. It does not apply to drafts containing mention or attachment chips, and it does not turn on the microphone or send the draft. It is off by default. This temporary workaround has not been verified on an iPad.
+
 ## Resize the compose box
 
 Turn on **Enable resizable compose box**. Drag the handle above the compose box in a session or on the start screen. The minimum height is 32 pixels on narrow screens and 34 pixels at widths of 1,024 pixels or more. The maximum is half the window height or 520 pixels, whichever is smaller. The browser remembers your choice across tabs.
