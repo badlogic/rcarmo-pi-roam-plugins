@@ -1,10 +1,10 @@
 name: Hydra Linux packages
 on:
   pull_request:
-    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE']
+    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE', '!**/*.md']
   push:
     branches: [main]
-    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE']
+    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE', '!**/*.md']
   workflow_dispatch:
     inputs:
       publish:

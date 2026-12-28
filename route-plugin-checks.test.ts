@@ -13,10 +13,15 @@ describe("route-plugin-checks", () => {
 		expect(selectPluginsForChangedFiles(["scripts/sync-catalog.ts", "plugins/alpha/web.tsx"], slugs)).toEqual(slugs);
 	});
 
-	test("only direct site changes can skip the plugin suites", () => {
+	test("routes docs-only and site-only diffs without plugin suites", () => {
 		const site = [
 			"README.md",
 			"DESIGN.md",
+			"PANE-CAPABILITIES.md",
+			"plugins/beta/CHANGELOG.md",
+			"plugins/beta/README.md",
+			"plugins/beta/docs/agent-guide.md",
+			"tools/hydra/README.md",
 			"build.ts",
 			"site-layout.test.ts",
 			"scripts/site/previews.ts",
@@ -30,7 +35,6 @@ describe("route-plugin-checks", () => {
 		];
 		expect(selectPluginsForChangedFiles(site, slugs)).toEqual([]);
 		expect(selectPluginsForChangedFiles([...site, "plugins/alpha/web.tsx"], slugs)).toEqual(["alpha"]);
-		expect(selectPluginsForChangedFiles(["plugins/beta/README.md"], slugs)).toEqual(["beta"]);
 		for (const file of [
 			"shared/send-to-agent/messages.ts",
 			"shared/target-picker/preview.ts",
