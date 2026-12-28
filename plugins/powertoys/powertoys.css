@@ -261,3 +261,17 @@
 	flex: none;
 	max-inline-size: min(14rem, 55cqi);
 }
+
+/* Keep the drawer's flexible spacer after the Pi logo and active-agents group. */
+[data-coding-drawer]
+	[data-coding-rail-foot]
+	> [data-coding-pi-mark]:has(+ [data-rcarmo-rail-foot-slot="powertoys-active-agents"]) {
+	margin-inline-end: 0;
+}
+
+[data-coding-drawer]
+	[data-coding-rail-foot]
+	> [data-coding-pi-mark]
+	+ [data-rcarmo-rail-foot-slot="powertoys-active-agents"] {
+	margin-inline-end: auto;
+}

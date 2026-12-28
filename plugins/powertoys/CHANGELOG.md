@@ -2,7 +2,7 @@
 
 ## [0.7.25] - 2026-12-28
 
-- Move the active-agent count before the other rail footer controls. Group working subagents under their session in the list.
+- Move the active-agent count directly after the Pi logo. Group working subagents under their session in the list.
 - Show readable working locations and the last confirmed context measurement for the current model. Clear the bar after a model change, reset or compaction.
 
 ## [0.7.24] - 2026-12-28

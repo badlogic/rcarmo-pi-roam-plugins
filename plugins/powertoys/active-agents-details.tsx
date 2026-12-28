@@ -31,8 +31,11 @@ export function ActiveAgentDetails({
 		row.lastActivityAt,
 		row.contextAfter,
 	);
-	const tokens = sample?.tokens.toLocaleString();
-	const limit = sample?.capacity.toLocaleString();
+	const tokenText = sample
+		? t("activeAgentTokens", sample.tokens.toLocaleString(), sample.capacity.toLocaleString())
+		: undefined;
+	const share = sample ? sample.tokens / sample.capacity : 0;
+	const semantic = share < 0.8 ? "neutral" : share < 0.95 ? "warning" : "negative";
 	return (
 		<div className={styles.details}>
 			<div data-powertoys-agent-location="">
@@ -40,21 +43,19 @@ export function ActiveAgentDetails({
 					? t("activeAgentLocation", location.folder, machine.name)
 					: t("activeAgentLocationUnavailable")}
 			</div>
-			{sample && tokens && limit ? (
+			{sample ? (
 				<Meter.Root
+					className={styles.context}
+					semantic={semantic}
 					min={0}
 					max={sample.capacity}
 					value={Math.min(sample.tokens, sample.capacity)}
-					aria-valuetext={t("activeAgentTokens", tokens, limit)}
+					aria-valuetext={tokenText}
+					title={tokenText}
 				>
-					<div className={styles.contextCaption}>
-						<Meter.Label className={styles.contextLabel}>{t("activeAgentContext")}</Meter.Label>
-						<span className={styles.contextValue} aria-hidden="true">
-							{t("activeAgentTokens", tokens, limit)}
-						</span>
-					</div>
-					<Meter.Track className={styles.contextTrack}>
-						<Meter.Indicator />
+					<Meter.Label className={styles.contextLabel}>{t("activeAgentContext")}</Meter.Label>
+					<Meter.Track className={styles.contextTrack} data-powertoys-context-track="">
+						<Meter.Indicator className={semantic === "neutral" ? styles.contextNeutral : undefined} />
 					</Meter.Track>
 				</Meter.Root>
 			) : (

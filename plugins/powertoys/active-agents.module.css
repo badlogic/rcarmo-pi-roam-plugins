@@ -67,24 +67,27 @@
 	overflow-wrap: anywhere;
 }
 
-.contextCaption {
+.context {
 	display: flex;
-	flex-wrap: wrap;
-	align-items: baseline;
-	justify-content: space-between;
-	gap: 0 var(--semantic-dimension-space-gap-x-small);
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
 	font: var(--semantic-typography-ui-tertiary);
 }
 
-.contextCaption .contextLabel {
+.context .contextLabel {
 	font: inherit;
 }
 
-.contextValue {
-	font-variant-numeric: tabular-nums;
-	text-wrap: balance;
+/* Match the compact context meter under the composer. */
+.context .contextTrack {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-x-large);
+	block-size: var(--semantic-dimension-size-xxx-small);
+	margin-inline-start: auto;
 }
 
-.contextTrack {
-	margin-block-start: var(--semantic-dimension-space-gap-xx-small);
+@media not (forced-colors: active) {
+	.contextNeutral {
+		background: var(--semantic-color-background-fill-primary);
+	}
 }

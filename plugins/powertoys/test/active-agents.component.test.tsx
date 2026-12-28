@@ -42,6 +42,7 @@ const trigger = "[data-powertoys-active-agents]";
 const popup = "[data-powertoys-active-agents-popover]";
 const slot = '[data-rcarmo-rail-foot-slot="powertoys-active-agents"]';
 const dock = "[data-rcarmo-rail-dock]";
+const logo = "[data-coding-pi-mark]";
 
 function Root() {
 	const Page = useRegistry(PageRoot);
@@ -278,14 +279,30 @@ it(
 		const desktop = await (await rail("[data-coding-sidebar] [data-coding-rail-foot]")).findByRole("button", {
 			name: "2 active agents",
 		});
-		assert.ok(desktop.closest(slot) === foot.firstElementChild);
-		assert.equal(foot.children.length, originalControls.length + 1);
-		assert.ok(originalControls.every((control, index) => foot.children[index + 1] === control));
+		function checkAfterLogo(button: HTMLElement, gutter: "row" | "column") {
+			const target = button.closest<HTMLElement>(slot)!;
+			const footer = target.parentElement!;
+			const mark = footer.querySelector<HTMLElement>(`:scope > ${logo}`)!;
+			assert.ok(mark.nextElementSibling === target);
+			const anchorBox = mark.getBoundingClientRect();
+			const targetBox = target.getBoundingClientRect();
+			const gap = gutter === "row" ? targetBox.left - anchorBox.right : targetBox.top - anchorBox.bottom;
+			const style = getComputedStyle(footer);
+			const nativeGap = parseFloat(gutter === "row" ? style.columnGap : style.rowGap);
+			assert.ok(gap >= 0 && gap <= nativeGap + 1, `indicator gap ${gap}; expected at most ${nativeGap + 1}`);
+			return mark;
+		}
+		const desktopLogo = checkAfterLogo(desktop, "row");
+		const nativeControls = [...foot.children].filter((child) => !child.matches(slot));
+		assert.equal(nativeControls.length, originalControls.length);
+		assert.ok(originalControls.every((control, index) => nativeControls[index] === control));
 		assert.equal(readsStarted, 0);
 		assert.ok(desktop.querySelector("[data-working]"));
 		assert.ok(document.querySelector("[data-coding-rail-collapse]"));
 		assert.ok(document.querySelector(dock) === null);
-		desktop.focus();
+		desktopLogo.focus();
+		await page.user.keyboard("{Tab}");
+		assert.ok(document.activeElement === desktop);
 		await page.user.keyboard("{Enter}");
 		const dialog = await page.screen.findByRole("dialog", { name: "Active agents" });
 		const links = within(dialog).getAllByRole<HTMLAnchorElement>("link");
@@ -299,6 +316,26 @@ it(
 		assert.ok(links[1]?.closest("[data-powertoys-subagents]"));
 		await waitFor(() => assert.equal(activeReads, 1));
 		const meter = await within(dialog).findByRole("meter", { name: "Last confirmed context" });
+		function checkCompactMeter(meter: HTMLElement) {
+			const track = meter.querySelector<HTMLElement>("[data-powertoys-context-track]")!;
+			const expected = document.createElement("span");
+			expected.style.cssText =
+				"position:absolute;visibility:hidden;inline-size:var(--semantic-dimension-size-x-large);block-size:var(--semantic-dimension-size-xxx-small)";
+			meter.append(expected);
+			try {
+				const trackBox = track.getBoundingClientRect();
+				const expectedBox = expected.getBoundingClientRect();
+				assert.ok(trackBox.width > 0);
+				// Drawer motion can leave fractional transform differences between adjacent boxes.
+				assert.ok(Math.abs(trackBox.width - expectedBox.width) < 0.25);
+				assert.ok(Math.abs(trackBox.height - expectedBox.height) < 0.25);
+				assert.ok(Math.abs(trackBox.right - meter.getBoundingClientRect().right) < 1);
+			} finally {
+				expected.remove();
+			}
+		}
+		checkCompactMeter(meter);
+		assert.equal(meter.getAttribute("aria-valuetext"), "12,000 / 80,000 tokens");
 		assert.equal(meter.getAttribute("aria-valuenow"), "12000");
 		assert.equal(meter.getAttribute("aria-valuemax"), "80000");
 		await within(dialog).findByText("/work/main on Build host");
@@ -317,6 +354,15 @@ it(
 		await waitFor(() => assert.ok(document.activeElement === desktop));
 		await waitFor(() => assert.equal(activeReads, 0));
 
+		const collapse = foot.querySelector<HTMLElement>("[data-coding-rail-collapse]")!;
+		await page.user.click(collapse);
+		const compactLogo = await waitFor(() => checkAfterLogo(desktop, "column"));
+		compactLogo.focus();
+		await page.user.keyboard("{Tab}");
+		assert.ok(document.activeElement === desktop);
+		await page.user.click(collapse);
+		await waitFor(() => checkAfterLogo(desktop, "row"));
+
 		await page.behavior.setViewport({ width: 390, height: 844, phone: true }, "light");
 		const drawerOpen = await waitFor(() => {
 			const button = document.querySelector<HTMLElement>("[data-coding-rail-open]");
@@ -326,9 +372,10 @@ it(
 		await page.user.click(drawerOpen);
 		const phoneRail = await rail("[data-coding-drawer] [data-coding-rail-foot]");
 		const phone = await phoneRail.findByRole("button", { name: "2 active agents" });
-		assert.ok(
-			phone.closest(slot) === phone.closest("[data-coding-drawer] [data-coding-rail-foot]")?.firstElementChild,
-		);
+		const phoneLogo = checkAfterLogo(phone, "row");
+		phoneLogo.focus();
+		await page.user.keyboard("{Tab}");
+		assert.ok(document.activeElement === phone);
 		await page.user.click(phone);
 		const phoneDialog = await page.screen.findByRole("dialog", { name: "Active agents" });
 		assert.ok(phoneDialog.closest("[data-coding-drawer]"));
@@ -337,7 +384,7 @@ it(
 		await page.behavior.setViewport({ width: 390, height: 844, phone: true }, "dark");
 		assert.ok(phoneDialog.contains(document.activeElement));
 
-		await within(phoneDialog).findByRole("meter", { name: "Last confirmed context" });
+		checkCompactMeter(await within(phoneDialog).findByRole("meter", { name: "Last confirmed context" }));
 		assert.equal(readsStarted, 2);
 		subagents.set([{ ...sub, model: { ...model, model: sonnet.model } }]);
 		await waitFor(() => assert.ok(within(phoneDialog).queryByRole("meter") === null));
