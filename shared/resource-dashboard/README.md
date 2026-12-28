@@ -12,6 +12,28 @@ Used by the Proxmox and Portainer cluster/endpoint pages and session panes. The 
 
 Use the stylesheet’s `compact` class on session dashboards for 11.5 px labels and 12.5 px headings at the default browser text size. It also sets the metric grid’s type scale, without changing host controls or full-page dashboards.
 
+## Save a person’s layout
+
+Use [`dashboardSectionSchema`](view-layout.ts) to declare a bounded, versioned preference in the plugin contract. Register it with `Preferences` in the server facet. Give each section a fixed name and restrict pins to its stable resource ID. Portainer’s detail sections also require the numeric Docker environment ID. The preference stores only the Thing ID, environment where applicable, section, collapse flag and pin IDs. Do not store names, connection details, filter text, page or an open card.
+
+Call [`useDashboardLayout`](view-layout.web.ts) once per dashboard with its Thing ID, existing access check and translated unavailable message. Render its `error` in `ErrorLine`. Local collapse controls still work without a signed-in person or when the native preference cannot be opened. A person’s saved layout controls wait for the preference to load and for an outstanding save in the same page. Other browser pages use the native last-write-wins policy; the API does not expose a compare-and-set. No writes go to the dashboard’s data source or the conversation.
+
+```tsx
+const layout = useDashboardLayout(DashboardPreference, thing, canRead, t("viewLayoutUnavailable"));
+<ResourceSection
+    {...sectionProps}
+    layout={layout.section("containers", host.id)}
+    pinning={{ id: (item) => item.id, label: (item, pinned) => t(pinned ? "unpin" : "pin", item.name) }}
+    render={(item, pin) => <ResourceCard key={item.id}>{item.name}{pin}</ResourceCard>}
+/>;
+```
+
+Apply the dashboard’s resource-type or status filters before passing `items`. `ResourceSection` then applies its search and moves matching pins to the front before pagination. Both groups keep inventory order. Pin and unpin return to the first page after saving unless the person has moved focus, clicked elsewhere or changed page or filter in the meantime. Keyboard focus follows the edited pin button, or goes to the section’s collapse button when that card is no longer visible. Disclosure-only sections omit `pinning`.
+
+The preference keeps the latest 24 pins per list and the last edited 64 non-default sections. Adding a pin or section above those limits drops the oldest entry, including IDs absent from the current inventory. A default expanded section with no pins uses no entry.
+
+Test both catalogue consumers independently with their Chromium page suites (`SELECTED_PLUGINS=proxmox` or `portainer`, `COMPONENT_TEST=-page`). Exercise an overlapping click while a write is held, a refused write, source isolation, live Use revocation and regrant, remount, filtered order and focus in narrow light and dark views. Navigate or move focus while a pin reply is held to verify that the newer interaction wins. The staged server/browser tests exercise the production registration and browser reload.
+
 ## Format byte readings
 
 Proxmox and Portainer use [`byte-readings.ts`](byte-readings.ts) for the value next to each reading. Import `formatRamBytes` for decimal MB, GB or TB, `formatBinaryBytes` for storage and cumulative counters, and `formatByteRate` for binary bytes per second. Pass the original byte count or rate, not a value already scaled to the chart axis. Each reading picks its own unit; the formatter never changes the chart scale. `null` or invalid readings show a dash, whereas zero is a reading.

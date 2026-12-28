@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.16] - 2026-12-28
+
+- Keep Nodes, Guests and Storage collapsed or expanded per cluster, and pin nodes and QEMU or LXC guests above other matching cards.
+
 ## [0.2.15] - 2026-12-28
 
 - Remove expired cluster overview entries after a successful check and keep at most 128 recent overviews in memory.

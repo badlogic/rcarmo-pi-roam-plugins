@@ -21,6 +21,10 @@ Choose **+ → Proxmox** in a session and select a cluster. Each section has its
 - Under **Guests**, select **VMs** for QEMU virtual machines or **LXC** for containers. Open **Details** to see CPU, RAM, disk activity and network traffic. Opening another guest closes the first.
 - Under **Storage**, check each pool’s node, content types, used space and total capacity.
 
+Use the pin button on a node, QEMU VM or LXC card to move it to the top of its matching list. Use **Unpin** to return it to its original order. Pi Roam saves your pins and which of **Nodes**, **Guests** and **Storage** are collapsed for each cluster, including on read-only dashboards. Closing the pane or reloading keeps these choices. Search text, page number and open guest details are not saved.
+
+Pi Roam keeps the most recent 24 pins per list and 64 changed sections across your clusters. These choices do not affect other people. If you edit the layout from two browser tabs, the last saved Proxmox layout wins.
+
 ## Use an SSH Machine with a guest
 
 In a guest’s **Details**, open **SSH Machine association**. **Add SSH host** opens Pi’s native SSH form if the workspace lets you add one. Enter the guest’s own SSH destination and approved account, preferably non-root, and verify its host-key fingerprint through a trusted channel before accepting it. **Open workspace settings** lets you find existing SSH hosts. These native controls work without a Proxmox association. Adding a host opens its settings; it does not associate it with the guest or move a conversation.

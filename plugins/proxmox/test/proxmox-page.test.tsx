@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, invalid, QUERY_MAX } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { SshHost } from "@earendil-works/pi-roam/v1/ssh";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import {
@@ -32,6 +33,7 @@ import {
 	type ProxmoxClusterInput,
 	type ProxmoxClusterOverview,
 	type ProxmoxClusterSummary,
+	ProxmoxDashboardPreference,
 	ProxmoxDefaultTimeframePreference,
 	ProxmoxDraft,
 	ProxmoxPanePreference,
@@ -200,7 +202,7 @@ function Page() {
 function StandaloneProxmoxPane() {
 	const route = useHostedRoute(proxmoxPaneRoute, EMPTY_PIECE, NOOP);
 	return (
-		<div style={{ display: "flex", flexDirection: "column", width: "460px", height: "640px" }}>
+		<div style={{ display: "flex", flexDirection: "column", width: "min(100%, 460px)", height: "640px" }}>
 			<ProxmoxSidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />
 		</div>
 	);
@@ -551,9 +553,11 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	assert.equal(document.querySelectorAll("[data-proxmox-node]").length, 1);
 	assert.ok(document.querySelector('[data-proxmox-node="pve-staging"]'));
 	await user.click(screen.getByRole("button", { name: "Collapse Nodes" }));
-	assert.ok(!document.querySelector("[data-proxmox-nodes]"));
-	await user.click(screen.getByRole("button", { name: "Expand Nodes" }));
-	assert.equal(screen.getByRole<HTMLInputElement>("searchbox", { name: /Filter nodes/ }).value, "STAGING online");
+	await user.click(await screen.findByRole("button", { name: "Expand Nodes" }));
+	assert.equal(
+		(await screen.findByRole<HTMLInputElement>("searchbox", { name: /Filter nodes/ })).value,
+		"STAGING online",
+	);
 	await user.type(storageSearch, "nfs");
 	assert.ok(screen.getByText("No matching storage pools."));
 	assert.equal(search.value, "117");
@@ -1425,6 +1429,240 @@ it("offers native SSH setup independently after Proxmox refuses an unpinned gues
 	assert.deepEqual(opens, [{ target: { kind: "workspace", workspace: pi }, to: { kind: "settings" } }]);
 	assert.deepEqual(
 		page.log.calls.filter(({ method }) => /^(?:makeThing|saveMachineLink|test|configure)$/.test(method)),
+		[],
+	);
+	assert.deepEqual(page.errors, []);
+});
+
+it("stores personal Proxmox disclosures and typed pins across source changes and pane remounts", async (t) => {
+	const summary = { ...SAMPLE_SUMMARY, readOnly: true, baseUrlHost: "redacted.example" };
+	const nodes = Array.from({ length: 8 }, (_, i) => ({
+		...SAMPLE_OVERVIEW.nodes[0]!,
+		node: `node-${i + 1}`,
+		status: "offline",
+	}));
+	const guests = [
+		SAMPLE_OVERVIEW.guests[0]!,
+		{ ...SAMPLE_OVERVIEW.guests[1]!, vmid: 117 },
+		...Array.from({ length: 12 }, (_, i) => ({
+			...SAMPLE_OVERVIEW.guests[0]!,
+			vmid: 301 + i,
+			name: `guest-${i + 1}`,
+		})),
+	];
+	const unexpected = async () => {
+		throw invalid("args", "Unexpected dashboard action");
+	};
+	const page = await fixturePage(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				things: [
+					{ thing: secondCluster, kind: ClusterKind.name, name: "Peer cluster", ticks: ["use"] },
+					{ thing: cluster, kind: ClusterKind.name, name: "Primary cluster", ticks: ["use"] },
+				],
+				children: [{ workspace: testSession, kind: ids.kind("pi.sessions.session"), name: "Ops session" }],
+			},
+			serve: [
+				standIn(ClusterKind, () => ({
+					summary: () => constant(summary),
+					config: () => constant(SAMPLE_CONFIG),
+					workflow: unexpected,
+					request: unexpected,
+					setConnection: unexpected,
+					setSafety: unexpected,
+					testConnection: unexpected,
+					setToken: unexpected,
+					clearToken: unexpected,
+					...NO_MACHINE_LINK,
+
+					overview: async () => ({ ...SAMPLE_OVERVIEW, summary, nodes, guests }),
+				})),
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.proxmox", facet: proxmoxWeb }],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	const { screen, user } = page;
+	const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+	const press = async (name: string) => user.click(await screen.findByRole("button", { name }));
+	const select = async (name: string) => {
+		const picker = document.querySelector<HTMLElement>("[data-proxmox-cluster-switcher]")!;
+		const combo = within(picker).getByRole("combobox");
+		if (combo.textContent !== name) {
+			await user.click(combo);
+			await user.click(await screen.findByRole("option", { name }));
+		}
+	};
+	const order = () =>
+		[...document.querySelectorAll<HTMLElement>("[data-proxmox-node]")].map((n) => n.dataset.proxmoxNode);
+	const ready = (name: string) => waitFor(() => assert.notEqual(button(name).getAttribute("aria-disabled"), "true"));
+	const activate = async (name: string) => {
+		await ready(name);
+		button(name).focus();
+		await user.keyboard("{Enter}");
+	};
+	const saved = () => page.readPreference(ProxmoxDashboardPreference);
+	const isActive = (name: string) => waitFor(() => assert.equal(document.activeElement === button(name), true));
+	page.calls.refuseHolds(MyPreferences, "Preferences unavailable");
+	page.render(<StandaloneProxmoxPane key="without-preferences" />);
+	await screen.findByText(/preferences (?:are )?unavailable/i);
+	await activate("Collapse Nodes");
+	assert.equal(button("Expand Nodes").getAttribute("aria-expanded"), "false");
+	assert.equal(screen.queryAllByRole("button", { name: /^(Pin|Unpin) / }).length, 0);
+	assert.deepEqual(await saved(), { version: 1, value: [] });
+	page.calls.refuseHolds(MyPreferences, null);
+	page.render(<StandaloneProxmoxPane />);
+	await screen.findByText("Read-only");
+	await select("Primary cluster");
+	assert.equal(screen.queryAllByRole("button", { name: "Open Proxmox settings" }).length, 0);
+	await ready("Collapse Nodes");
+	await press("Next page: Nodes");
+	assert.deepEqual(order(), ["node-7", "node-8"]);
+
+	const delayed = page.calls.holdAnswer(MyPreferences, "set");
+	try {
+		button("Pin node-7").focus();
+		await user.keyboard("{Enter}");
+		await delayed.made;
+		await delayed.answered;
+		await waitFor(() => assert.equal(button("Collapse Storage").getAttribute("aria-disabled"), "true"));
+		// Dispatch another click without moving keyboard focus away.
+		button("Collapse Storage").click();
+		button("Collapse Nodes").click();
+		assert.equal(button("Collapse Storage").getAttribute("aria-expanded"), "true");
+	} finally {
+		delayed.release();
+	}
+	await ready("Unpin node-7");
+	await isActive("Unpin node-7");
+	assert.deepEqual(order(), ["node-7", "node-1", "node-2", "node-3", "node-4", "node-5"]);
+	const idlePin = page.calls.holdAnswer(MyPreferences, "set");
+	try {
+		await activate("Pin node-2");
+		await idlePin.answered;
+		await waitFor(() => assert.equal(order()[0], "node-2"));
+		await user.click(screen.getByRole("heading", { name: /^Nodes/ }));
+		assert.equal(document.activeElement === document.body, true);
+	} finally {
+		idlePin.release();
+	}
+	await ready("Unpin node-2");
+	assert.equal(document.activeElement === document.body, true, "clicking non-focusable space gives up focus");
+	await activate("Unpin node-2");
+	await ready("Pin node-2");
+	const latePin = page.calls.holdAnswer(MyPreferences, "set");
+	try {
+		await activate("Pin node-3");
+		await latePin.answered;
+		await press("Next page: Nodes");
+		await waitFor(() => assert.deepEqual(order(), ["node-6", "node-8"]));
+		button("Pin node-8").focus();
+	} finally {
+		latePin.release();
+	}
+	await ready("Pin node-8");
+	await isActive("Pin node-8");
+	assert.deepEqual(order(), ["node-6", "node-8"], "the newer page survives the pin reply");
+	await press("Previous page: Nodes");
+	await ready("Unpin node-3");
+	assert.deepEqual(order(), ["node-3", "node-7", "node-1", "node-2", "node-4", "node-5"]);
+	button("Unpin node-7").focus();
+	await user.keyboard("{Enter}");
+	await isActive("Collapse Nodes");
+	assert.deepEqual(order(), ["node-3", "node-1", "node-2", "node-4", "node-5", "node-6"]);
+	const nodeSearch = screen.getByRole<HTMLInputElement>("searchbox", { name: /Filter nodes/ });
+	await user.type(nodeSearch, "node-4");
+	assert.deepEqual(order(), ["node-4"]);
+
+	await press("Next page: Guests");
+	button("Pin guest-12 #312").focus();
+	await user.keyboard("{Enter}");
+	await isActive("Unpin guest-12 #312");
+	assert.equal(document.querySelector("[data-proxmox-guest]")?.getAttribute("data-proxmox-guest"), "312");
+	await press("Pin dns-cache #117");
+	await ready("Unpin dns-cache #117");
+	await user.click(document.querySelector<HTMLElement>('[data-proxmox-guest-filter="qemu"]')!);
+	assert.equal(screen.queryAllByRole("button", { name: "Unpin dns-cache #117" }).length, 0);
+	assert.ok(button("Pin k3s-worker #117"));
+	assert.ok(button("Unpin guest-12 #312"));
+
+	page.calls.refuse(MyPreferences, "set", invalid("args", "Personal save refused"));
+	const beforeRefusal = await saved();
+	await press("Collapse Storage");
+	await screen.findByText("Personal save refused");
+	assert.deepEqual(await saved(), beforeRefusal);
+	assert.equal(button("Collapse Storage").getAttribute("aria-expanded"), "true");
+	for (const section of ["Nodes", "Guests", "Storage"]) {
+		await ready(`Collapse ${section}`);
+		await press(`Collapse ${section}`);
+		await ready(`Expand ${section}`);
+	}
+	const expandNodes = button("Expand Nodes");
+	expandNodes.focus();
+	for (const viewport of [PHONE, DESKTOP]) {
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(viewport, scheme);
+			assert.equal(document.activeElement === expandNodes, true);
+			const pane = document.querySelector<HTMLElement>("[data-proxmox-dashboard]")!;
+			assert.ok(pane.scrollWidth <= pane.clientWidth + 1);
+		}
+	}
+	await select("Peer cluster");
+	await ready("Pin node-3");
+	assert.deepEqual(order(), ["node-1", "node-2", "node-3", "node-4", "node-5", "node-6"]);
+	assert.ok(button("Collapse Guests"));
+	assert.ok(button("Collapse Storage"));
+	await select("Primary cluster");
+	await ready("Expand Nodes");
+	page.render(null);
+	await waitFor(() => assert.equal(screen.queryAllByRole("button", { name: "Expand Nodes" }).length, 0));
+	page.render(<StandaloneProxmoxPane />);
+	await screen.findByText("Read-only");
+	await select("Primary cluster");
+	await ready("Expand Nodes");
+	assert.ok(button("Expand Guests"));
+	assert.ok(button("Expand Storage"));
+	assert.deepEqual(await saved(), {
+		version: 1,
+		value: [
+			{ thing: cluster, environment: null, section: "storage", collapsed: true, pins: [] },
+			{ thing: cluster, environment: null, section: "guests", collapsed: true, pins: ["lxc-117", "qemu-312"] },
+			{ thing: cluster, environment: null, section: "nodes", collapsed: true, pins: ["node-3"] },
+		],
+	});
+	await activate("Expand Nodes");
+	await ready("Unpin node-3");
+	assert.equal(screen.getByRole<HTMLInputElement>("searchbox", { name: /Filter nodes/ }).value, "");
+	const writeCount = () =>
+		page.log.calls.filter(
+			({ contract, method, params }) =>
+				contract === MyPreferences.name && method === "set" && params.key === ProxmoxDashboardPreference.name,
+		).length;
+	const writes = writeCount();
+	const beforeRevoke = await saved();
+	const detachedPin = button("Unpin node-3");
+	page.behavior.setTicks(secondCluster, []);
+	page.behavior.setTicks(cluster, []);
+	await waitFor(() => assert.equal(document.querySelectorAll("[data-proxmox-dashboard]").length, 0));
+	assert.equal(
+		screen.queryAllByRole("button", { name: /^(Pin|Unpin|Collapse|Expand) (node|Nodes|Guests|Storage)/ }).length,
+		0,
+	);
+	detachedPin.click();
+	assert.equal(writeCount(), writes);
+	assert.deepEqual(await saved(), beforeRevoke);
+	page.behavior.setTicks(cluster, ["use"]);
+	await ready("Unpin node-3");
+	assert.equal(order()[0], "node-3");
+	assert.ok(button("Expand Guests"));
+	assert.equal(writeCount(), writes);
+	assert.deepEqual(
+		page.log.calls.filter(({ contract, method }) => contract === ClusterKind.contract.name && method !== "overview"),
 		[],
 	);
 	assert.deepEqual(page.errors, []);

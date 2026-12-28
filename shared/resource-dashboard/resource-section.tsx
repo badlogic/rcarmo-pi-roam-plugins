@@ -1,7 +1,15 @@
-import { ChevronLeftIcon, ChevronRightIcon, ExpandMoreIcon, SearchField } from "@earendil-works/pi-roam/v1/web";
-import { type ComponentProps, type ReactNode, useId, useState } from "react";
+import {
+	ChevronLeftIcon,
+	ChevronRightIcon,
+	ExpandMoreIcon,
+	KeepIcon,
+	KeepOffIcon,
+	SearchField,
+} from "@earendil-works/pi-roam/v1/web";
+import { type ComponentProps, type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import { DashboardAction } from "./dashboard-action.tsx";
 import styles from "./resource-dashboard.module.css";
+import type { ResourceSectionLayout } from "./view-layout.web.ts";
 
 type Data = Readonly<Record<`data-${string}`, string>>;
 export type ResourceSectionLabels = {
@@ -29,6 +37,8 @@ export function ResourceSection<T>({
 	pageSize = 12,
 	searchData,
 	listData,
+	layout,
+	pinning,
 }: {
 	title: string;
 	labels: ResourceSectionLabels;
@@ -37,7 +47,7 @@ export function ResourceSection<T>({
 	placeholder: string;
 	clearLabel: string;
 	empty: string;
-	render: (item: T) => ReactNode;
+	render: (item: T, pin: ReactNode) => ReactNode;
 	controls?: (resetPage: () => void) => ReactNode;
 	total?: number;
 	loading?: boolean;
@@ -45,19 +55,98 @@ export function ResourceSection<T>({
 	pageSize?: number;
 	searchData?: Data;
 	listData?: Data;
+	layout?: ResourceSectionLayout | undefined;
+	pinning?: { id: (item: T) => string; label: (item: T, pinned: boolean) => string };
 }) {
 	const id = useId();
 	const [query, setQuery] = useState("");
 	const [page, setPage] = useState(0);
-	const [collapsed, setCollapsed] = useState(false);
+	const [localCollapsed, setLocalCollapsed] = useState(false);
+	const collapsed = layout?.collapsed ?? localCollapsed;
+	const disclosure = useRef<HTMLButtonElement>(null);
+	const pinButtons = useRef(new Map<string, HTMLButtonElement>());
+	const interaction = useRef(0);
+	const [focus, setFocus] = useState<{ key: string; trigger: HTMLElement; turn: number }>();
+	const canPin = !!(layout && pinning);
+	useLayoutEffect(() => {
+		const doc = disclosure.current?.ownerDocument;
+		if (!canPin || !doc) return;
+		const changed = () => {
+			interaction.current += 1;
+		};
+		const moved = (event: FocusEvent) => {
+			// Removing a card can leave focus on the document. A later gesture or actual focus move wins.
+			if (event.target !== doc.body && event.target !== doc.documentElement) changed();
+		};
+		const tabbed = (event: KeyboardEvent) => {
+			if (event.key === "Tab") changed();
+		};
+		doc.addEventListener("focusin", moved, true);
+		doc.addEventListener("pointerdown", changed, true);
+		doc.addEventListener("keydown", tabbed, true);
+		return () => {
+			changed();
+			doc.removeEventListener("focusin", moved, true);
+			doc.removeEventListener("pointerdown", changed, true);
+			doc.removeEventListener("keydown", tabbed, true);
+		};
+	}, [canPin]);
+	useLayoutEffect(() => {
+		if (!focus) return;
+		const doc = focus.trigger.ownerDocument;
+		if (
+			focus.turn === interaction.current &&
+			(doc.activeElement === focus.trigger || doc.activeElement === doc.body)
+		) {
+			(pinButtons.current.get(focus.key) ?? disclosure.current)?.focus();
+		}
+		setFocus(undefined);
+	}, [focus]);
+	const changePage = (next: number) => {
+		interaction.current += 1;
+		setPage(next);
+	};
+
 	const terms = query.trim().toLowerCase().split(/\s+/);
-	const matches = items.filter((item) => {
+	const pins = new Set(layout?.pins);
+	const pinned: T[] = [];
+	const unpinned: T[] = [];
+	for (const item of items) {
 		const text = searchText(item).toLowerCase();
-		return terms.every((term) => text.includes(term));
-	});
+		if (terms.every((term) => text.includes(term))) {
+			(pinning && pins.has(pinning.id(item)) ? pinned : unpinned).push(item);
+		}
+	}
+	const matches = [...pinned, ...unpinned];
 	const pages = Math.ceil(matches.length / pageSize);
 	const current = Math.max(0, Math.min(page, pages - 1));
 	const start = current * pageSize;
+	const pinAction = (item: T) => {
+		if (!layout || !pinning) return null;
+		const key = pinning.id(item);
+		const pinned = pins.has(key);
+		return (
+			<DashboardAction
+				label={pinning.label(item, pinned)}
+				disabled={layout.disabled}
+				focusableWhenDisabled
+				ref={(button) => {
+					if (button) pinButtons.current.set(key, button);
+					else pinButtons.current.delete(key);
+				}}
+				onClick={async (event) => {
+					const trigger = event.currentTarget;
+					const restore = trigger.ownerDocument.activeElement === trigger;
+					const turn = interaction.current;
+					if (!(await layout.togglePin(key)) || turn !== interaction.current) return;
+					setPage(0);
+					if (restore) setFocus({ key, trigger, turn });
+				}}
+			>
+				{pinned ? <KeepOffIcon /> : <KeepIcon />}
+			</DashboardAction>
+		);
+	};
 	return (
 		<section className={styles.section}>
 			<div className={styles.filterRow}>
@@ -65,7 +154,10 @@ export function ResourceSection<T>({
 					label={collapsed ? labels.expand : labels.collapse}
 					aria-expanded={!collapsed}
 					aria-controls={id}
-					onClick={() => setCollapsed(!collapsed)}
+					disabled={layout?.disabled ?? false}
+					focusableWhenDisabled
+					ref={disclosure}
+					onClick={layout ? layout.toggleCollapsed : () => setLocalCollapsed(!collapsed)}
 				>
 					{collapsed ? <ChevronRightIcon /> : <ExpandMoreIcon />}
 				</DashboardAction>
@@ -83,7 +175,7 @@ export function ResourceSection<T>({
 				</h3>
 				{!collapsed && !unavailable ? (
 					<>
-						{controls?.(() => setPage(0))}
+						{controls?.(() => changePage(0))}
 						<div className={styles.searchSlot}>
 							<SearchField
 								autoFocus={false}
@@ -91,7 +183,7 @@ export function ResourceSection<T>({
 								{...(searchData ? { data: searchData } : {})}
 								onChange={(value) => {
 									setQuery(value);
-									setPage(0);
+									changePage(0);
 								}}
 								placeholder={placeholder}
 								value={query}
@@ -103,7 +195,7 @@ export function ResourceSection<T>({
 			<div className={styles.sectionBody} id={id} hidden={collapsed}>
 				{collapsed ? null : pages > 1 && !loading && !unavailable ? (
 					<div className={styles.pager}>
-						<DashboardAction label={labels.previous} disabled={!current} onClick={() => setPage(current - 1)}>
+						<DashboardAction label={labels.previous} disabled={!current} onClick={() => changePage(current - 1)}>
 							<ChevronLeftIcon />
 						</DashboardAction>
 						<span>
@@ -112,7 +204,7 @@ export function ResourceSection<T>({
 						<DashboardAction
 							label={labels.next}
 							disabled={current === pages - 1}
-							onClick={() => setPage(current + 1)}
+							onClick={() => changePage(current + 1)}
 						>
 							<ChevronRightIcon />
 						</DashboardAction>
@@ -122,7 +214,7 @@ export function ResourceSection<T>({
 					<p className={styles.empty}>{loading ? labels.loading : (unavailable ?? empty)}</p>
 				) : (
 					<ul className={styles.cards} {...listData}>
-						{matches.slice(start, start + pageSize).map(render)}
+						{matches.slice(start, start + pageSize).map((item) => render(item, pinAction(item)))}
 					</ul>
 				)}
 			</div>

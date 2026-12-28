@@ -8,6 +8,7 @@ import { formatBinaryBytes, formatRamBytes } from "../../shared/resource-dashboa
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
 import { ResourceCard, ResourceSection } from "../../shared/resource-dashboard/resource-section.tsx";
 import type { ResourceReference } from "../../shared/resource-dashboard/resource-send.tsx";
+import type { DashboardLayout, ResourceSectionLayout } from "../../shared/resource-dashboard/view-layout.web.ts";
 import { readContainerStats } from "./container-stats.ts";
 import {
 	type EndpointKind,
@@ -61,6 +62,7 @@ function ResourceName({
 
 export function HostCards({
 	reference,
+	layout,
 	environments,
 	selected,
 	loading,
@@ -68,6 +70,7 @@ export function HostCards({
 	detailId,
 }: {
 	reference: ResourceReference;
+	layout: ResourceSectionLayout | undefined;
 	environments: readonly PortainerEnvironmentSummary[];
 	selected: number | undefined;
 	loading: boolean;
@@ -80,6 +83,11 @@ export function HostCards({
 	return (
 		<ResourceSection
 			title={title}
+			layout={layout}
+			pinning={{
+				id: (host) => String(host.id),
+				label: (host, pinned) => t(pinned ? "unpinResource" : "pinResource", `${host.name} #${host.id}`),
+			}}
 			labels={labels}
 			items={environments}
 			loading={loading}
@@ -90,12 +98,17 @@ export function HostCards({
 			listData={{ "data-portainer-environments": "" }}
 			searchText={(host) => `${host.name} #${host.id} ${host.status} ${host.dockerVersion ?? ""}`}
 			empty={t(environments.length ? "noMatchingHosts" : "emptyEnvironments")}
-			render={(host) => {
+			render={(host, pin) => {
 				const active = host.id === selected;
 				return (
 					<ResourceCard key={host.id} data-portainer-env={host.id} className={active ? styles.selectedHost : ""}>
 						<ResourceName
-							action={reference(t("sendHost", host.id, host.name))}
+							action={
+								<>
+									{pin}
+									{reference(t("sendHost", host.id, host.name))}
+								</>
+							}
 							name={host.name}
 							status={host.status}
 							label={host.status === "unknown" ? t("unknown") : t(host.status)}
@@ -138,12 +151,14 @@ export function HostCards({
 
 export function HostResources({
 	reference,
+	layout,
 	overview,
 	host,
 	access,
 	refresh,
 }: {
 	reference: ResourceReference;
+	layout: DashboardLayout<"hosts" | "stacks" | "containers" | "disk">;
 	overview: PortainerOverview;
 	host: PortainerEnvironmentSummary;
 	access: EndpointUse;
@@ -186,6 +201,7 @@ export function HostResources({
 			{host.status === "offline" ? <RowNote>{t("hostOffline")}</RowNote> : null}
 			<ResourceSection
 				title={stacksTitle}
+				layout={layout.section("stacks", host.id)}
 				labels={stacksLabels}
 				items={stacks}
 				placeholder={t("searchStacks")}
@@ -212,6 +228,12 @@ export function HostResources({
 			/>
 			<ResourceSection
 				title={containersTitle}
+				layout={layout.section("containers", host.id)}
+				pinning={{
+					id: (container) => container.id,
+					label: (container, pinned) =>
+						t(pinned ? "unpinResource" : "pinResource", `${container.name} #${container.shortId}`),
+				}}
 				labels={containersLabels}
 				items={containers}
 				total={overview.containers.length}
@@ -245,9 +267,14 @@ export function HostResources({
 						))}
 					</SegmentedControl.Root>
 				)}
-				render={(container) => (
+				render={(container, pin) => (
 					<ContainerCard
-						action={reference(t("sendContainer", container.name, container.shortId, host.id))}
+						action={
+							<>
+								{pin}
+								{reference(t("sendContainer", container.name, container.shortId, host.id))}
+							</>
+						}
 						key={container.id}
 						container={container}
 						hostId={host.id}
@@ -260,6 +287,7 @@ export function HostResources({
 			/>
 			<ResourceSection
 				title={diskTitle}
+				layout={layout.section("disk", host.id)}
 				labels={diskLabels}
 				items={diskCategories}
 				placeholder={t("searchDisk")}

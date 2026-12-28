@@ -35,6 +35,7 @@ import {
 	REFRESH_SCALES,
 	type RefreshScale,
 } from "../../shared/resource-dashboard/refresh.ts";
+import { dashboardSectionSchema, MAX_LAYOUT_SECTIONS } from "../../shared/resource-dashboard/view-layout.ts";
 import { messages } from "./messages.ts";
 import { portainerPlugin } from "./plugin.ts";
 import { PORTAINER_WORKFLOW_FAMILIES, PORTAINER_WORKFLOW_IDS } from "./workflows.ts";
@@ -122,6 +123,20 @@ export const PortainerRefreshScalePreference = portainerPlugin.preference<Refres
 	schema: oneOf(...REFRESH_SCALES),
 	default: "hour",
 });
+
+const PortainerDashboardSchema = arr(
+	union([
+		dashboardSectionSchema("hosts", str({ pattern: "^[1-9][0-9]{0,15}$" })),
+		dashboardSectionSchema("stacks", undefined, true),
+		dashboardSectionSchema("containers", str({ pattern: "^[a-fA-F0-9]{64}$" }), true),
+		dashboardSectionSchema("disk", undefined, true),
+	]),
+	{ max: MAX_LAYOUT_SECTIONS },
+);
+export const PortainerDashboardPreference = portainerPlugin.preference<Static<typeof PortainerDashboardSchema>>(
+	"dashboard-layout",
+	{ version: 1, schema: PortainerDashboardSchema, default: [] },
+);
 
 // Live request to close Portainer side-pane tabs in this session.
 export const PortainerPaneCloseEvent = obj({ id: int({ min: 1 }) });

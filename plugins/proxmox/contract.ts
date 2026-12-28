@@ -34,6 +34,7 @@ import {
 	MAX_REFRESH_MINUTES,
 	MIN_REFRESH_MINUTES,
 } from "../../shared/resource-dashboard/refresh.ts";
+import { dashboardSectionSchema, MAX_LAYOUT_SECTIONS } from "../../shared/resource-dashboard/view-layout.ts";
 import { messages } from "./messages.ts";
 import { proxmoxPlugin } from "./plugin.ts";
 import { PROXMOX_WORKFLOW_FAMILIES, PROXMOX_WORKFLOW_IDS } from "./workflows.ts";
@@ -114,6 +115,19 @@ export const ProxmoxRefreshMinutesPreference = proxmoxPlugin.preference<number>(
 	schema: int({ min: MIN_REFRESH_MINUTES, max: MAX_REFRESH_MINUTES }),
 	default: DEFAULT_REFRESH_MINUTES,
 });
+
+const ProxmoxDashboardSchema = arr(
+	union([
+		dashboardSectionSchema("nodes", str({ min: 1, max: 253, pattern: "^[a-zA-Z0-9_.-]+$" })),
+		dashboardSectionSchema("guests", str({ pattern: "^(qemu|lxc)-[0-9]{1,16}$" })),
+		dashboardSectionSchema("storage"),
+	]),
+	{ max: MAX_LAYOUT_SECTIONS },
+);
+export const ProxmoxDashboardPreference = proxmoxPlugin.preference<Static<typeof ProxmoxDashboardSchema>>(
+	"dashboard-layout",
+	{ version: 1, schema: ProxmoxDashboardSchema, default: [] },
+);
 
 // A live request to close Proxmox tabs in this session, not a saved layout change.
 export const ProxmoxPaneCloseEvent = obj({ id: int({ min: 1 }) });

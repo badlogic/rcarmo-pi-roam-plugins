@@ -8,7 +8,7 @@ export function DashboardAction({
 	...props
 }: Pick<
 	ComponentProps<typeof IconButton>,
-	"children" | "onClick" | "disabled" | "focusableWhenDisabled" | "aria-expanded" | "aria-controls"
+	"children" | "onClick" | "disabled" | "focusableWhenDisabled" | "aria-expanded" | "aria-controls" | "ref"
 > & {
 	label: string;
 }) {
