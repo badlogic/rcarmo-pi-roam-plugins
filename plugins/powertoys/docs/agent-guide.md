@@ -14,6 +14,10 @@ Call `rcarmo__powertoys__system_metrics({})` for a live sample. Compare CPU, mem
 
 The System sidebar is for owners. Personal preview options, model filters and horizontal terminal tabs have no agent controls. Filtering a model picker does not change model permissions.
 
+## Active agents in the sidebar
+
+Only the person can turn on **Show active agents in the sidebar footer** in **Your preferences → PowerToys**. The footer lists working chats the person can read through Pi’s session list. Its links open those chats. The indicator has no agent tool and does not start session workers.
+
 ## Composer dictation
 
 Only a person can turn on **Enable voice dictation** in **Your preferences → PowerToys** and press **Dictate** in their composer. It is off by default. There is no agent tool or Pi-hosted recognition service. The browser may send audio to its speech service; only final text enters the draft, and the person still has to send it. The recognition adapter is internal to the web facet.

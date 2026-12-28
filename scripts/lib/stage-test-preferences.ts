@@ -50,6 +50,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 	powertoys: [
 		"TimingPanePreference",
 		"SystemMetersPreference",
+		"ActiveAgentsPreference",
 		"ComposerResizePreference",
 		"VoiceDictationPreference",
 		"HideInvitePreference",
