@@ -201,9 +201,36 @@ export function TimingWaterfallIcon(props: SVGProps<SVGSVGElement>) {
 			{...props}
 		>
 			<path d="M3.5 3.5v17h17" />
-			<rect fill="currentColor" height="3" rx="1" stroke="none" width="7" x="6.5" y="5.5" />
-			<rect fill="currentColor" height="3" rx="1" stroke="none" width="9" x="10.5" y="10.5" />
-			<rect fill="currentColor" height="3" rx="1" stroke="none" width="5.5" x="8.5" y="15.5" />
+			<rect
+				className={styles.iconTime}
+				fill="currentColor"
+				height="3"
+				rx="1"
+				stroke="none"
+				width="7"
+				x="6.5"
+				y="5.5"
+			/>
+			<rect
+				className={styles.iconData}
+				fill="currentColor"
+				height="3"
+				rx="1"
+				stroke="none"
+				width="9"
+				x="10.5"
+				y="10.5"
+			/>
+			<rect
+				className={styles.iconFlow}
+				fill="currentColor"
+				height="3"
+				rx="1"
+				stroke="none"
+				width="5.5"
+				x="8.5"
+				y="15.5"
+			/>
 		</svg>
 	);
 }
