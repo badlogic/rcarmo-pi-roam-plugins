@@ -44,6 +44,9 @@
 
 .link {
 	display: block;
+	justify-self: start;
+	box-sizing: border-box;
+	max-inline-size: 100%;
 	padding: var(--semantic-dimension-space-padding-x-small);
 	border-radius: var(--semantic-dimension-radius-small);
 	color: var(--semantic-color-text-primary);
@@ -53,8 +56,10 @@
 	text-overflow: ellipsis;
 }
 
-.link:is(:hover, :focus-visible) {
-	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+@media (hover: hover) {
+	.link:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
 }
 
 .link:focus-visible {

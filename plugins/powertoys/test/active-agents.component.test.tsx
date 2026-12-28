@@ -348,6 +348,12 @@ it(
 				assert.ok(Math.abs(trackBox.width - expectedBox.width) < 0.25);
 				assert.ok(Math.abs(trackBox.height - expectedBox.height) < 0.25);
 				const nameBox = name.getBoundingClientRect();
+				const label = document.createRange();
+				label.selectNodeContents(name);
+				const linkStyle = getComputedStyle(name);
+				const labelWidth = label.getBoundingClientRect().width;
+				const padding = parseFloat(linkStyle.paddingLeft) + parseFloat(linkStyle.paddingRight);
+				assert.ok(nameBox.width <= labelWidth + padding + 1, "the link's focus area hugs the name");
 				const rowStyle = getComputedStyle(row);
 				assert.ok(
 					Math.abs(trackBox.right - (row.getBoundingClientRect().right - parseFloat(rowStyle.paddingRight))) < 1,
@@ -440,6 +446,7 @@ it(
 		await page.user.keyboard("{Tab}");
 		const phoneChat = within(phoneDialog).getByRole("link", { name: "Scout in Visible chat" });
 		assert.ok(document.activeElement === phoneChat);
+		assert.equal(getComputedStyle(phoneChat).outlineStyle, "solid");
 		await page.behavior.setViewport({ width: 390, height: 844, phone: true }, "dark");
 		assert.ok(phoneDialog.contains(document.activeElement));
 
