@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.23] - 2026-12-28
+
+- Add **Badge the location icon when working on a remote machine** to **Your preferences → PowerToys**: below the compose box, the machine is named beside the location icon whenever the session works somewhere other than This device. Off by default; the icon still moves the session as before.
+
 ## [0.7.22] - 2026-12-27
 
 - Move composer dictation from the standalone Voice plugin into PowerToys. Turn on **Enable voice dictation** in **Your preferences → PowerToys** to show the microphone. Updating does not turn it on.

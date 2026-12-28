@@ -46,6 +46,7 @@ import { preferenceSection, usePreference } from "@earendil-works/pi-roam/v1/web
 import { ModelChoices, ModelCommands, ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { markOf } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
+	ComposerFooterView,
 	type SessionPart,
 	SessionParts,
 	type SideCommandsProps,
@@ -61,6 +62,7 @@ import {
 	LocalImagesPreference,
 	PaneControlsPreference,
 	PowertoysTerminalUpload,
+	RemoteLocationPreference,
 	SystemMetersPreference,
 	TerminalDropPastePreference,
 	TimingPanePreference,
@@ -75,6 +77,7 @@ import { PowertoysModelCommands } from "./model-commands.tsx";
 import { ModelAllowlistSection, PowertoysModelChoices, PowertoysModelPicker } from "./model-picker.tsx";
 import { mountPaneControlsController } from "./pane-controls.ts";
 import { powertoysPlugin } from "./plugin.ts";
+import { PowertoysComposerFooter } from "./remote-location.tsx";
 import { mountComposerResizeController } from "./resize.ts";
 import { PowertoysSessionHere } from "./session-here.tsx";
 import {
@@ -180,6 +183,7 @@ export default defineFacet((host, self) => {
 		componentOf(ModelPicker, PowertoysModelPicker, { replaces: true }),
 		componentOf(ModelChoices, PowertoysModelChoices, { replaces: true }),
 		componentOf(ModelCommands, PowertoysModelCommands, { replaces: true }),
+		componentOf(ComposerFooterView, PowertoysComposerFooter, { replaces: true }),
 	]);
 	pageHold(self, PowertoysPageHold);
 	contributeDictation(host, self);
@@ -534,6 +538,7 @@ function PowertoysPreferenceSection() {
 	const [focusTitleEnabled, setFocusTitleEnabled] = usePreference(FocusTitlePreference);
 	const [paneControlsEnabled, setPaneControlsEnabled] = usePreference(PaneControlsPreference);
 	const [termDropEnabled, setTermDropEnabled] = usePreference(TerminalDropPastePreference);
+	const [remoteLocationEnabled, setRemoteLocationEnabled] = usePreference(RemoteLocationPreference);
 
 	const [horizontalTabs, setHorizontalTabs] = usePreference(HorizontalTerminalTabsPreference);
 	const horizontalTabsAction = useAction();
@@ -546,6 +551,7 @@ function PowertoysPreferenceSection() {
 	const focusTitleAction = useAction();
 	const paneControlsAction = useAction();
 	const termDropAction = useAction();
+	const remoteLocationAction = useAction();
 
 	const activeError =
 		linkPreviewsAction.error ??
@@ -558,6 +564,7 @@ function PowertoysPreferenceSection() {
 		focusTitleAction.error ??
 		paneControlsAction.error ??
 		termDropAction.error ??
+		remoteLocationAction.error ??
 		horizontalTabsAction.error;
 	return (
 		<Stack
@@ -647,6 +654,14 @@ function PowertoysPreferenceSection() {
 					disabled={termDropAction.pending}
 					label={t("terminalDropPasteLabel")}
 					onChange={(next) => void termDropAction.run((ctx) => setTermDropEnabled(next, ctx))}
+				/>
+				<CheckRow
+					checked={remoteLocationEnabled}
+					data={{ "data-powertoys-remote-location-checkbox": "" }}
+					description={t("remoteLocationDescription")}
+					disabled={remoteLocationAction.pending}
+					label={t("remoteLocationLabel")}
+					onChange={(next) => void remoteLocationAction.run((ctx) => setRemoteLocationEnabled(next, ctx))}
 				/>
 				<CheckRow
 					checked={horizontalTabs}

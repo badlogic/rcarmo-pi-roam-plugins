@@ -261,3 +261,30 @@
 	flex: none;
 	max-inline-size: min(14rem, 55cqi);
 }
+
+/* Remote-location badge beside the composer-footer location icon (opt-in preference). */
+.powertoys-remote-location {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.powertoys-remote-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 8px;
+	border-radius: 999px;
+	border: 1px solid var(--semantic-color-border-primary);
+	background: var(--semantic-color-background-fill-selected);
+	color: var(--semantic-color-text-primary);
+	font-size: 12px;
+	line-height: 18px;
+	white-space: nowrap;
+}
+
+.powertoys-remote-badge svg {
+	inline-size: 14px;
+	block-size: 14px;
+	flex: none;
+}

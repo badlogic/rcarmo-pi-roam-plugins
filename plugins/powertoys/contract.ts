@@ -410,6 +410,13 @@ export const HorizontalTerminalTabsPreference = powertoysPlugin.preference<boole
 	default: false,
 });
 
+/** Badges the composer-footer location icon with the machine name when the session works remotely. */
+export const RemoteLocationPreference = powertoysPlugin.preference<boolean>("remote-location-badge", {
+	version: 1,
+	schema: bool(),
+	default: false,
+});
+
 export const ModelAllowlistItemSchema = obj({
 	provider: ProviderId,
 	model: ModelId,

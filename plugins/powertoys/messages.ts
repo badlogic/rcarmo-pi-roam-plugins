@@ -96,6 +96,11 @@ export const messages = powertoysPlugin.messages({
 		paneMoveRightLabel: "Move pane right",
 		paneMoveUpLabel: "Move pane up",
 		paneMoveDownLabel: "Move pane down",
+		remoteLocationLabel: "Badge the location icon when working on a remote machine",
+		remoteLocationDescription:
+			"Below the compose box, name the machine beside the location icon whenever the session works somewhere other than This device.",
+		remoteLocationBadge: "Remote",
+		remoteLocationNamed: (name: string) => `Remote · ${name}`,
 		handleLabel: "Resize compose box",
 		handleHint: "Drag vertically to resize compose box; double-click to reset height",
 		defaultPaneTitle: "Chat",

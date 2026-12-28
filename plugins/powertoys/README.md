@@ -111,6 +111,7 @@ Double-click the handle to restore automatic sizing. With the handle focused, us
 
 - **Show quick pane zoom and split controls** adds buttons to desktop pane tabs. Use `Shift+Mod+Enter` to zoom or restore a pane. Use the arrows to move a pane. You can split a group to the right or below when it contains at least two tabs.
 - **Hide "Invite people" from the compose box** removes the invitation when you work alone. You still see who is present in shared sessions.
+- **Badge the location icon when working on a remote machine** names the machine beside the location icon below the compose box whenever the session works somewhere other than This device, so a remote context is obvious at a glance. The icon still moves the session as before. Off by default.
 - **Update browser title with current focus** puts the session name and focused pane in the browser tab. It also shows the parent project where applicable, the active view or dialog and the turn status: `⟳` working, `●` needs attention or `!` failed. Turn it off to restore Pi Roam’s title.
 
 ## Drop files or paste images into a terminal
