@@ -77,7 +77,10 @@ if (import.meta.main) {
 	}
 	const { plugins, siteOnly, matrix } = planPluginChecks(EVENT_NAME, files, slugs);
 	if (GITHUB_OUTPUT) {
-		await Bun.write(GITHUB_OUTPUT, `plugins=${plugins}\nsite_only=${siteOnly}\ntest_matrix=${JSON.stringify(matrix)}\n`);
+		await Bun.write(
+			GITHUB_OUTPUT,
+			`plugins=${plugins}\nsite_only=${siteOnly}\ntest_matrix=${JSON.stringify(matrix)}\n`,
+		);
 	}
 	console.log(siteOnly ? "Site only: repository tests and static build" : `Plugin checks: ${plugins}`);
 }
