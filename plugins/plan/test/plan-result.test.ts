@@ -82,18 +82,18 @@ it("uses top-level Markdown headings and source identities, ignoring headings wi
 	assert.deepEqual(previewPlanMarkdown("# No checklist").sections, []);
 });
 
-it("counts the full plan and keeps the late current step within six rows", () => {
+it("shows a contiguous tail with its headings and counts the whole plan", () => {
 	const preview = previewPlanMarkdown(
 		[
 			"# Starting",
 			...Array.from({ length: 5 }, (_, i) => `- [ ] Step ${i + 1}`),
 			"",
 			"## Done",
-			"- [x] A hidden completed step",
+			"- [x] Completed step",
 			"",
 			"## Current",
 			"- [-] Keep this step",
-			"- [x] Another hidden completed step",
+			"- [x] Last completed step",
 		].join("\n"),
 	);
 	assert.equal(preview.omitted, 2);
@@ -101,10 +101,30 @@ it("counts the full plan and keeps the late current step within six rows", () =>
 	assert.equal(preview.summary.completed, 2);
 	assert.deepEqual(
 		preview.sections.map(({ heading }) => heading?.label),
-		["Starting", "Current"],
+		["Starting", "Done", "Current"],
 	);
-	assert.equal(preview.sections[1]?.steps[0]?.step, "Keep this step");
-	assert.equal(preview.sections.flatMap(({ steps }) => steps).length, 6);
+	assert.deepEqual(
+		preview.sections.flatMap(({ steps }) => steps.map(({ step }) => step)),
+		["Step 3", "Step 4", "Step 5", "Completed step", "Keep this step", "Last completed step"],
+	);
+});
+
+it("omits only earlier steps, even when an old current step precedes the tail", () => {
+	const markdown = [
+		"# Work",
+		"- [-] Early current",
+		...Array.from({ length: 7 }, (_, i) => `- [ ] Step ${i + 1}`),
+	].join("\n");
+	const preview = previewPlanMarkdown(markdown);
+	assert.equal(preview.omitted, 2);
+	assert.equal(preview.summary.inProgress, 1);
+	assert.deepEqual(
+		preview.sections.flatMap(({ steps }) => steps.map(({ step }) => step)),
+		["Step 2", "Step 3", "Step 4", "Step 5", "Step 6", "Step 7"],
+	);
+	assert.equal(preview.sections[0]?.heading?.label, "Work");
+	assert.equal(previewPlanMarkdown(Array.from({ length: 6 }, (_, i) => `- [ ] Step ${i + 1}`).join("\n")).omitted, 0);
+	assert.equal(previewPlanMarkdown(Array.from({ length: 7 }, (_, i) => `- [ ] Step ${i + 1}`).join("\n")).omitted, 1);
 });
 
 it("accepts only positive safe revision-only subjects", () => {

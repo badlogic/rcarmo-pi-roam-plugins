@@ -6,7 +6,7 @@ Share a checklist with the agent and other people in a session. Open **Plan** fr
 
 ## Follow progress in the conversation
 
-A successful Plan tool update shows a read-only **Plan** card while that revision is still current. The count covers the whole checklist. The card shows up to six steps, including the in-progress step, and uses top-level Markdown headings to group them. An ellipsis marks a shortened label. A newer change anywhere in the session removes the old card.
+A successful Plan tool update shows a read-only **Plan** card while that revision is still current. The count covers the whole checklist. The card shows the last six steps in their original order, with a count of earlier steps above them, and uses top-level Markdown headings to group them. Open Plan to see an in-progress step outside those six. An ellipsis marks a shortened label. A newer change anywhere in the session removes the old card.
 
 Choose **Open Plan** to see the full checklist. This focuses an existing Plan tab without changing its draft or conversation. A new tab follows the session view’s conversation. **Enable plan pane** also controls whether the card offers this button. Read access is required to see the card.
 

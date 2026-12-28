@@ -249,21 +249,27 @@ it(
 			);
 			assert.deepEqual(
 				await browser.evaluate(`[...document.querySelectorAll('${result} h4')].map(e => e.textContent)`),
-				["Investigate", "Fix and verify"],
+				["Investigate", "Omitted section", "Fix and verify"],
 			);
 			assert.deepEqual(
 				await browser.evaluate(
 					`[...document.querySelectorAll('${result} li')].map(e => e.getAttribute('data-checklist-status'))`,
 				),
-				["completed", "pending", "pending", "pending", "pending", "in_progress"],
+				["pending", "pending", "pending", "completed", "in_progress", "pending"],
 			);
 			assert.equal(
 				await browser.evaluate(`${find(result)}.textContent.includes('2/8 completed') &&
-			${find(result)}.textContent.includes('2 more steps in Plan') &&
-			${find(result)}.textContent.includes('Completed Same label') &&
-			${find(result)}.textContent.includes('Pending Same label') &&
+			${find(result)}.textContent.includes('2 earlier steps in Plan') &&
+			!${find(result)}.textContent.includes('Same label') &&
+			${find(result)}.textContent.includes('Pending Report back') &&
 			${find(result)}.textContent.includes('<img src=x onerror=alert(1)>') && !${find(`${result} img`)} &&
 			!document.body.innerText.includes('Current session Plan checklist:')`),
+				true,
+			);
+			assert.equal(
+				await browser.evaluate(
+					`${find(result)}.textContent.indexOf("2 earlier steps in Plan") < ${find(result)}.textContent.indexOf("Investigate")`,
+				),
 				true,
 			);
 			await checkTheme(browser, DESKTOP, "light");
