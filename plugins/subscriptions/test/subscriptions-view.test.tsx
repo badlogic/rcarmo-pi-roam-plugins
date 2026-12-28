@@ -885,6 +885,7 @@ it(
 				total: tokens,
 			},
 			partial: false,
+			refreshAfterMs: null,
 		});
 		const activePage = await startPage(
 			t,
@@ -932,12 +933,12 @@ it(
 			await screen.findByText("Checking session token usage…");
 			await waitFor(() => assert.deepEqual(requests, ["Small model"]));
 			model.set({ ...choice, model: "Large model" as ModelId });
-			await screen.findByText("90 tokens in this run");
-			await secondScreen.findByText("90 tokens in this run");
+			await screen.findByText("90 tokens in the last 12 hours");
+			await secondScreen.findByText("90 tokens in the last 12 hours");
 			slow.resolve(stretch(42));
 			await slow.promise;
 			await activePage.loaded();
-			assert.ok(!screen.queryByText("42 tokens in this run"));
+			assert.ok(!screen.queryByText("42 tokens in the last 12 hours"));
 			assert.ok(!screen.queryByText("Small model"));
 			const bars = graph()?.querySelectorAll("[data-token-bin]");
 			assert.equal(bars?.length, 2, "the empty time interval stays blank");
@@ -945,8 +946,13 @@ it(
 				Number(bars?.[0]?.querySelector("rect")?.getAttribute("x")) <
 					Number(bars?.[1]?.querySelector("rect")?.getAttribute("x")),
 			);
-			assert.match(bars?.[1]?.textContent ?? "", /70 tokens · 30 cache reads · 40 other/);
+			const chart = screen.getByRole<HTMLInputElement>("slider", { name: /Tokens per time interval/ });
+			assert.match(chart.getAttribute("aria-valuetext") ?? "", /70 tokens · 30 cache reads · 40 other/);
 			assert.equal(bars?.[1]?.querySelectorAll("rect").length, 2);
+			const { left, top, width, height } = chart.getBoundingClientRect();
+			await activePage.user.mouse.move({ x: left + width / 2, y: top + height / 2 });
+			await activePage.screen.findByText("0 tokens");
+			assert.deepEqual(requests, ["Small model", "Large model"], "inspect locally without reading history again");
 			const axis = graph()?.querySelector<HTMLElement>(".subscriptions-model-times time");
 			const totalLabel = graph()?.querySelector<HTMLElement>("small");
 			assert.ok(axis && totalLabel);
@@ -956,11 +962,11 @@ it(
 			const drawing = graph();
 			await activePage.behavior.setViewport(DESKTOP, "light");
 			assert.equal(graph() === drawing, true);
-			assert.ok(screen.getByText("90 tokens in this run"));
+			assert.ok(screen.getByText("90 tokens in the last 12 hours"));
 			total = 120;
 			revision.set(1);
-			await screen.findByText("120 tokens in this run");
-			await secondScreen.findByText("120 tokens in this run");
+			await screen.findByText("120 tokens in the last 12 hours");
+			await secondScreen.findByText("120 tokens in the last 12 hours");
 			assert.deepEqual(requests, ["Small model", "Large model", "Large model"]);
 			model.set({ ...choice, provider: copilotId });
 			await waitFor(() => assert.equal(Boolean(graph()), false));
@@ -970,5 +976,67 @@ it(
 		} finally {
 			slow.resolve(stretch(42));
 		}
+	},
+);
+
+it(
+	"expires the 12-hour chart once, skips clock reads in hidden panes and resumes on reveal",
+	{ timeout: 35_000 },
+	async (t) => {
+		const session = ids.session("rolling-window-fixture");
+		const choice = {
+			provider: ids.thing("rolling-window", ModelProvider),
+			model: "Fixture model" as ModelId,
+			thinking: "off",
+		} as const;
+		const model = standInValue<ModelChoice | null>(choice);
+		const revision = standInValue(0);
+		const now = Date.now();
+		const cutoff = now - 12 * 60 * 60 * 1000;
+		let calls = 0;
+		const activePage = await startPage(t, [COPILOT_ACCOUNT], "/", DESKTOP, {
+			session,
+			model,
+			usage: {
+				revision,
+				stretch: async () => {
+					calls++;
+					if (calls === 3) return { histogram: null, partial: true, refreshAfterMs: null };
+					const tokens = calls === 1 ? 17 : 19;
+					return {
+						histogram: { start: cutoff, end: now, bars: [{ total: tokens, cacheRead: 9 }], total: tokens },
+						partial: false,
+						refreshAfterMs: 1200,
+					};
+				},
+			},
+		});
+		const routeShape = { parse: () => ({ value: undefined, inner: [] }), format: () => [] };
+		function VisiblePane() {
+			const route = useHostedRoute(routeShape, [], () => {});
+			return (
+				<div style={{ inlineSize: "min(42rem, 95vw)", blockSize: "82vh" }} data-rolling-chart="">
+					<SubscriptionsSidePane conversation={ROOT_CONVERSATION} session={session} route={route} />
+				</div>
+			);
+		}
+		activePage.render(<VisiblePane />);
+		const { screen } = activePage;
+		await screen.findByText("17 tokens in the last 12 hours");
+		const chart = document.querySelector<HTMLElement>("[data-rolling-chart]")!;
+		const dates = Array.from(chart.querySelectorAll<HTMLTimeElement>(".subscriptions-model-tick time"));
+		assert.equal(Date.parse(dates[0]!.dateTime), cutoff);
+		assert.equal(Date.parse(dates.at(-1)!.dateTime), now);
+		chart.style.display = "none";
+		await new Promise((resolve) => setTimeout(resolve, 1450));
+		assert.equal(calls, 1, "a hidden pane must not refresh when its deadline passes");
+		chart.style.removeProperty("display");
+		await screen.findByText("19 tokens in the last 12 hours");
+		assert.equal(calls, 2);
+		await screen.findByText(/No tokens from this run in the last 12 hours/);
+		assert.equal(calls, 3, "a visible pane expires without a new reply or manual refresh");
+		assert.ok(screen.getByText(/Earlier history not included/));
+		assert.equal(Boolean(screen.queryByRole("slider")), false);
+		assert.deepEqual(activePage.errors, []);
 	},
 );
