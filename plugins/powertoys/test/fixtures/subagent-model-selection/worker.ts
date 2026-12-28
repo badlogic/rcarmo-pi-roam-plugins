@@ -7,13 +7,14 @@ export const MODELS = "pi__providers__model_provider__models";
 export const WAIT = "fixture__model_selection__wait";
 
 export default defineFacet((host, self) => {
-	let release: (() => void) | undefined;
+	const releases = new Set<() => void>();
 	host.serve(
 		Gate,
 		() => ({
-			waiting: async () => release !== undefined,
-			unblock: async () => {
-				release?.();
+			waiting: async ({ min }) => releases.size >= (min ?? 1),
+			unblock: async ({ latest }) => {
+				if (latest) [...releases].at(-1)?.();
+				else for (const release of releases) release();
 				return null;
 			},
 		}),
@@ -33,13 +34,13 @@ export default defineFacet((host, self) => {
 					execute: async (_args, _api, context) => {
 						const gate = Promise.withResolvers<void>();
 						const end = () => gate.resolve();
-						release = end;
+						releases.add(end);
 						context.abortSignal?.addEventListener("abort", end, { once: true });
 						try {
 							await gate.promise;
 						} finally {
 							context.abortSignal?.removeEventListener("abort", end);
-							release = undefined;
+							releases.delete(end);
 						}
 						return { output: [{ type: "text", text: "Released" }] };
 					},

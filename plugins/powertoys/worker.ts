@@ -42,6 +42,7 @@ import {
 	type LiveState,
 	type Message,
 	type NestedToolCalls,
+	type ToolRegistration,
 	type ToolResultMessage,
 	ToolTask,
 	type Usage,
@@ -74,6 +75,7 @@ import {
 	type TimingToolModelUsage,
 } from "./own.ts";
 import { powertoysPlugin } from "./plugin.ts";
+import { ModelReportOrigins, subagentModelOriginWraps } from "./subagent-model-origin.worker.ts";
 import { subagentModelSelectionHook } from "./subagent-model-selection.worker.ts";
 import {
 	attachSubagentTurns,
@@ -853,7 +855,8 @@ function entryStartsTurn(entry: EntryRecord): boolean {
 export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost<PiRoamPrincipal>) => {
 	const collector = new TimingCollector();
 	const contexts = new AgentContextRequests();
-	const checkSubagentModels = subagentModelSelectionHook(host);
+	const reportOrigins = new ModelReportOrigins();
+	const checkSubagentModels = subagentModelSelectionHook(host, reportOrigins);
 
 	// 1. Install Durable hooks on `GenerationTask`, `ToolTask`, and `CompactionTask`, expose Code Mode tools, + LiveDoc observer.
 	contribute(host, powertoysPlugin.id("timing-recorder"), (self) => {
@@ -984,7 +987,12 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			},
 		});
 
-		const extension = defineExtension({
+		const { catalogWrap, admissionHook } = checkSubagentModels(
+			session,
+			() => harness.value,
+			() => settings.value,
+		);
+		const extension = defineExtension<ToolRegistration>({
 			name: powertoysPlugin.id("timing-hooks"),
 			namespace: {
 				name: "rcarmo__powertoys",
@@ -992,12 +1000,9 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					"PowerToys diagnostics: read live host CPU/RAM/storage/I/O/RSS/GPU metrics, inspect session turn timing waterfalls, and open or close the Timing pane.",
 			},
 			tools: [systemMetricsTool, timingReadTool, timingOpenTool, timingCloseTool],
+			wraps: [catalogWrap, ...subagentModelOriginWraps(reportOrigins)],
 			hooks: [
-				checkSubagentModels(
-					session,
-					() => harness.value,
-					() => settings.value,
-				),
+				admissionHook,
 				hook(GenerationTask, {
 					beforeRequest(request, api) {
 						contexts.forget(api.conversationId);
@@ -1072,9 +1077,12 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				commitObs?.detach();
 				commitObs = undefined;
 				contexts.clear();
+				reportOrigins.clear();
 				if (!open || open.closing) return;
 				commitObs = open.durable.observeCommits({
-					advance: ({ changes, seq }) => {
+					advance: (publication) => {
+						reportOrigins.observe(publication);
+						const { changes, seq } = publication;
 						const updates = contexts.committed(changes);
 						if (updates !== undefined) {
 							// Leave the Durable observer before sending; a reader never calls back into this worker.
@@ -1147,6 +1155,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			} finally {
 				collector.cancelPendingTimers();
 				commitObs?.detach();
+				reportOrigins.clear();
 				await watch.stop();
 			}
 		});

@@ -10,26 +10,20 @@ import {
 	type SessionId,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import {
-	type ConversationKey,
-	conversationId,
-	InputAuthor,
-	inputAuthor,
-	ModelChoice,
-} from "@earendil-works/pi-roam/v1/harness";
+import { type ConversationKey, conversationId, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import {
 	AgentDoc,
 	chord,
 	type HookApi,
 	hook,
-	LiveDoc,
-	type TaskId,
 	type ToolExecutionResult,
 	ToolTask,
 	uuidv7,
+	type Wrap,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { activeModelOrigin, type ModelReportOrigins, SEND, SPAWN } from "./subagent-model-origin.worker.ts";
 import {
 	CheckSubagentSelection,
 	type ModelSelectionAction,
@@ -39,9 +33,7 @@ import {
 	UnverifiedSelection,
 } from "./subagent-model-selection.ts";
 
-const SPAWN = "pi__subagents__tools__spawn";
 const MODEL_LIST = "pi__providers__model_provider__models";
-const SEND = "pi__subagents__tools__send";
 const CONFIGURE = "pi__sessions__session__configure";
 const CHILD_MODEL =
 	"PowerToys could not verify the originating model selection. Ask the main agent to update your model.";
@@ -56,9 +48,13 @@ const LIST_ERROR = {
 		},
 	],
 };
+const CATALOG_ERROR = {
+	isError: true,
+	output: [{ type: "text" as const, text: "The model catalog is unavailable. Try again." }],
+};
 const EXCLUDED = "PowerToys refused this subagent model because it is outside the active model selection.";
 
-export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>) {
+export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>, reports: ModelReportOrigins) {
 	const pending = new Map<string, { session: SessionId; read(): Promise<SubagentSelectionEvidence> }>();
 	const allowed = allow({});
 	const denied = deny("PowerToys subagent evidence is available only to the server");
@@ -79,7 +75,7 @@ export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>) {
 	async function decide(
 		session: SessionId,
 		open: () => OpenHarness | undefined,
-		api: HookApi,
+		api: Pick<HookApi, "conversationId" | "taskId">,
 		action: ModelSelectionAction | { kind: "target"; name: string },
 		settings: () => SessionSettings | null | undefined,
 		context: Context,
@@ -96,42 +92,10 @@ export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>) {
 			session,
 			read: () =>
 				durable.commit(async (tx) => {
-					const live = await tx.doc(LiveDoc, api.conversationId);
-					const run = live.run;
-					if (!run || run.inputs.length === 0) return UnverifiedSelection;
-					// Direct tools belong to the generation; Code Mode adds one or more task owners in between.
-					// A background tool must not borrow a newer run's participants in the same conversation.
-					let taskId: TaskId | undefined = api.taskId;
-					while (taskId !== undefined && taskId !== run.taskId) {
-						const task = await tx.task(taskId);
-						if (task?.conversationId !== api.conversationId) return UnverifiedSelection;
-						taskId = task.owner;
-					}
-					if (taskId !== run.taskId) return UnverifiedSelection;
-					const people = new Map<string, Extract<InputAuthor, { kind: "person" }>>();
-					for (const id of run.inputs) {
-						const input = await tx.submission(id);
-						if (
-							input?.type !== "input" ||
-							input.status !== "placed" ||
-							input.conversationId !== api.conversationId
-						)
-							return UnverifiedSelection;
-						const entry = await tx.entry(input.entry);
-						if (entry?.conversationId !== api.conversationId || entry.model?.[0]?.role !== "user")
-							return UnverifiedSelection;
-						const author = inputAuthor(entry);
-						if (author === undefined || checkValue(InputAuthor, author) !== undefined) return UnverifiedSelection;
-						if (author.kind === "person" && marked(input.requestId, `sessions:${author.person}:`)) {
-							// AgentConversation.submit binds both the marker and author to its authenticated Send caller.
-							people.set(author.person, author);
-						} else if (author.kind !== "plugin" || !marked(input.requestId, `inputs:plugin:${author.plugin}:`)) {
-							// A non-person author alone does not establish autonomous work (e.g. delegated or resumed work).
-							return UnverifiedSelection;
-						}
-					}
-					if (people.size === 0) return { kind: "autonomous" };
-					if (action.kind !== "target") return { kind: "people", people: [...people.values()], action };
+					const people = await activeModelOrigin(tx, api, reports);
+					if (people === null) return UnverifiedSelection;
+					if (people.length === 0) return { kind: "autonomous" };
+					if (action.kind !== "target") return { kind: "people", people, action };
 					const known = settings();
 					let target: ConversationKey | undefined;
 					if (known?.known === true && !known.ended) {
@@ -151,7 +115,7 @@ export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>) {
 						desired?.provider === applied?.provider && desired?.model === applied?.modelId ? desired : undefined;
 					return {
 						kind: "people",
-						people: [...people.values()],
+						people,
 						action: {
 							kind: "deliver",
 							name: action.name,
@@ -174,8 +138,29 @@ export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>) {
 		session: SessionId,
 		open: () => OpenHarness | undefined,
 		settings: () => SessionSettings | null | undefined,
-	) =>
-		hook(ToolTask, {
+	) => {
+		const catalogWrap: Wrap = {
+			kind: "tool",
+			tool: MODEL_LIST,
+			wrap: (tool) => ({
+				...tool,
+				async execute(args, api, context) {
+					try {
+						const result = await tool.execute(args, api, context);
+						if (result.kind !== undefined) return result;
+						return (
+							(await filterAgentModelList(result, (rows) =>
+								decide(session, open, api, { kind: "list", rows }, settings, context),
+							)) ?? result
+						);
+					} catch {
+						context.abortSignal?.throwIfAborted();
+						return CATALOG_ERROR;
+					}
+				},
+			}),
+		};
+		const admissionHook = hook(ToolTask, {
 			async beforeTool(call, api, context) {
 				const configure = call.name === CONFIGURE;
 				const send = call.name === SEND;
@@ -192,9 +177,8 @@ export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>) {
 							context,
 						);
 						if (conversation === undefined) return { block: unknown };
-						// Top-level settings remain native; continued sibling messaging has no authenticated initiator.
-						if ((configure && conversation.owner === undefined) || (send && conversation.owner !== undefined))
-							return;
+						// Top-level settings and sibling-send admission remain native.
+						if (configure ? conversation.owner === undefined : conversation.owner !== undefined) return;
 					}
 					if (chosen != null && checkValue(ModelChoice, chosen) !== undefined) return { block: unknown };
 					const model = chosen == null ? undefined : (chosen as ModelChoice);
@@ -231,36 +215,35 @@ export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>) {
 					return { block: unknown };
 				}
 			},
-			afterTool(call, result, api, context) {
-				if (call.name !== MODEL_LIST || result.isError === true) return;
-				return filterAgentModelList(result, (rows) =>
-					decide(session, open, api, { kind: "list", rows }, settings, context),
-				);
+			// Validate the composed result, including wrappers outside ours, before it reaches the transcript.
+			afterTool(call, result) {
+				if (call.name !== MODEL_LIST) return;
+				if (result.isError === true) {
+					if (result.structuredOutput !== undefined) return CATALOG_ERROR;
+				} else if (checkValue(OfferedModelRows, result.structuredOutput) !== undefined) return LIST_ERROR;
 			},
 		});
+		return { catalogWrap, admissionHook };
+	};
 }
 
-/** Native results have two channels. Replace both, including on failure, before Durable publishes either. */
+/** Filter inside execute, before Durable can keep either native result channel. */
 export async function filterAgentModelList(
 	result: ToolExecutionResult,
 	filter: (rows: ProviderRows[]) => Promise<ModelSelectionDecision>,
 ): Promise<ToolExecutionResult | undefined> {
 	try {
+		if (result.isError === true) return CATALOG_ERROR;
 		if (checkValue(OfferedModelRows, result.structuredOutput) !== undefined) return LIST_ERROR;
 		const decision = await filter(result.structuredOutput as ProviderRows[]);
 		if (decision.kind === "unfiltered") return;
 		if (decision.kind !== "listed") return LIST_ERROR;
 		return {
-			...result,
 			structuredOutput: decision.rows,
 			output: [{ type: "text", text: JSON.stringify(decision.rows) }],
 		};
 	} catch {
-		// Durable reports and skips a throwing afterTool hook. Always replace the native output on failure.
+		// Do not return or include the native output when attribution, validation or filtering failed.
 		return LIST_ERROR;
 	}
-}
-
-function marked(id: string | undefined, prefix: string): boolean {
-	return id?.startsWith(prefix) === true && id.length > prefix.length;
 }

@@ -16,9 +16,13 @@ The System sidebar is for owners. Personal preview options, model filters, horiz
 
 ## Choose a model for a subagent
 
-`pi__providers__model_provider__models` lists the offered choices for the current tool turn. `pi__subagents__tools__spawn` and `pi__subagents__tools__update` check explicit and inherited choices against every verified participant’s enabled, nonempty model selection. An update without a `model` leaves it alone. A top-level `pi__subagents__tools__send` to an existing subagent checks its current pair before queuing the send. A delegated child without verified participants cannot use discovery or change its own model with `pi__sessions__session__configure`. Have the main agent list choices or update the child on a verified turn. Do not retry with a guessed person, change preferences on their behalf or use another path to get around a refusal.
+`pi__providers__model_provider__models` lists the offered choices for the current tool turn, including inside children started with `pi__subagents__tools__spawn` or reached through `pi__subagents__tools__send`. A model must match every verified initiator’s enabled, nonempty selection. Disabled and empty selections leave the offers unchanged.
 
-Only people edit the selection in PowerToys preferences. The filter leaves model permissions, direct configuration RPC and later requests by existing subagents unchanged.
+`pi__subagents__tools__spawn`, `pi__subagents__tools__update` and a child's `pi__sessions__session__configure` check explicit and inherited choices. An update without a `model` leaves it alone. A top-level send to an existing subagent checks its current pair before queuing the send, including when restoring an archived subagent.
+
+An automatic answer report can carry the initiating selection when PowerToys observed the full child settlement and report delivery on this worker. A missing link, such as a report that crosses a worker restart, can make discovery or a checked follow-up unavailable. Ask the person for a fresh message. Do not retry with a guessed person or use another path to get around a refusal.
+
+Only people edit the selection in PowerToys preferences. The filter leaves model permissions, direct configuration RPC, native sibling-send admission and dispatch of later requests unchanged.
 
 ## Active agents in the sidebar
 

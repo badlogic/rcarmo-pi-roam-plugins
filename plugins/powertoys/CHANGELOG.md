@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.29] - 2026-12-28
+
+- Keep the agent model catalog available in delegated subagents. Lists and model changes use the initiating people’s current selections.
+- Carry the same selection through verified subagent answer reports, so the main agent can list models and send follow-up work on those turns.
+
 ## [0.7.28] - 2026-12-28
 
 - Apply verified participants’ model selections to standard agent model lists and subagent model actions, including checks before sending to an existing subagent.
