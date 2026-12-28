@@ -40,6 +40,21 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 | [Viewer](plugins/viewer/) | `rcarmo__viewer__view__open` | `rcarmo__viewer__view__close` | Path, machine and preview type. No directory listing, file contents or preview link. Target by slot. |
 | [Webterm](plugins/webterm/) | `rcarmo__webterm__pane__open` | `rcarmo__webterm__pane__close` | Send to Agent in the window controls previews a window reference and an optional selection from fully visible rows. No automatic scrollback. An unavailable explicit window ID leaves the pane unselected. Live session and machine access govern the connection. Watching never takes control. New picks an admitted machine’s home or the conversation’s working folder without moving it. The separate `terminal__open` and `terminal__close` tools start and stop shells. File upload is UI-only; on Windows, copy PowerShell-quoted paths explicitly. |
 
+## Data shared by pane instances
+
+| Surface | Shared source and scope | What stays local |
+| --- | --- | --- |
+| Usage | Page cache for the admitted reader, scope, UTC window and ledger revision. Warm for up to a minute; manual refresh bypasses completed reads. | Pinned chart details and each reviewed send preview. |
+| PowerToys | One browser controller for all System meter rails; one recent admitted host sample at the server. Timing pages share session, conversation, entry window and pulse. | Timing scroll position, zoom and expanded turns. |
+| Proxmox and Portainer | Credential-checked server overview cache per Thing and, for Portainer, environment. Matching pending overview, RRD chart and container snapshot requests join in the browser. RRD and container snapshots do not retain completed browser results. | Host, resource and timeframe selection and expanded cards. |
+| Hydra | Live metrics keyed by workspace, machine and scale; the server shares refresh work by machine and window. | Selected machine, window and navigation. |
+| GitHub and Gitea Tracker | One server-owned tracker snapshot feeds all panes. Gitea's selected detail and diff requests stay separate from the tracker snapshot. | Repository expansion, selected item and diff review. |
+| Dream, Notify and Scheduler | Page caches use the admitted client and revision. Notify and Scheduler include the selected session scope. Dream note excerpts join pending identical searches only. | Query, selection, local formats, edit drafts and send previews. |
+| Subscriptions | Shared browser account snapshot for the sidebar, footer and session pane; polling and provider refresh use the same service cache. | Each pane's reviewed send target. Disclosure choices follow the shared page preference. |
+| Goals, Plan, Sample counter and System Map | Host live state for the exact session, conversation or Thing. No additional cache between the view and the live hold. | Drafts, navigation and selections where the plugin does not share them. |
+| Draw.io, Editor, Office and Viewer | Explicit workspace file reads with native access. Cache changes here do not cover documents, local drafts or previews. | The selected file, navigation, draft, cursor and preview state. |
+| Webterm | Session-bound live terminal stream under native access. No cached scrollback between windows. | Window selection and focus. |
+
 ## Extend the catalogue
 
 Check the [development checklist](AGENTS.md#session-panes-and-collaboration) and the [component index](shared/README.md). Follow the [close matching](shared/pane-close/README.md) and [Send to Agent](shared/send-to-agent/README.md) guides. A live readout, a revision-checked save and concurrent text editing are different capabilities. Document exactly which one the plugin supports.

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.23] - 2026-12-28
+
+- The sidebar and drawer share system readings, and concurrent requests reuse one server sample. Matching Timing panes share timeline reads.
+- The collapsed System summary keeps updating and no longer repeats the section title.
+
 ## [0.7.22] - 2026-12-27
 
 - Move composer dictation from the standalone Voice plugin into PowerToys. Turn on **Enable voice dictation** in **Your preferences → PowerToys** to show the microphone. Updating does not turn it on.

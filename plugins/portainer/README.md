@@ -36,6 +36,8 @@ Check the preview, add an optional note and choose **Send**. Everyone who can re
 
 ## Refresh the inventory
 
+The session pane and the standalone dashboard share matching inventory reads. Their host selections and expanded cards are independent.
+
 The header shows when Pi Roam last fetched the inventory. **Refresh** updates it and the open container’s stats. If the refresh fails, the last successful inventory for that host stays on screen. Offline hosts and refused requests can leave counts unavailable.
 
 In **Your preferences → Portainer**, choose the initial container filter (default **All**), hide the pane from session menus or turn off **Auto-refresh while visible**. **Refresh scale** controls how often Pi Roam checks the host. With **Refresh minutes per hour of scale** set to the default of 5, **Hour** refreshes every five minutes, **Day** every two hours and **Week** every 14 hours.

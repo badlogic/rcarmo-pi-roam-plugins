@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.12] - 2026-12-28
+
+- Notify panes share delivery log reads for the same scope and revision.
+
 ## [0.4.11] - 2026-12-26
 
 - Add an agent guide for `rcarmo.notify:agent-guide` in Pi Roam’s built-in Docs.

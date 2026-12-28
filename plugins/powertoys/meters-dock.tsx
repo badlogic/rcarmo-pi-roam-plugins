@@ -4,7 +4,7 @@
 import { IconButton } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { Popover, RefreshIcon, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRailSlots } from "../../shared/rail-slot/rail-slot.ts";
 import { Sparkline } from "../../shared/sparkline/sparkline.tsx";
@@ -71,7 +71,8 @@ export function SystemMetersDockController() {
 	const refresh = useRef<((manual: boolean) => void) | null>(null);
 
 	const [collapsed, setCollapsed] = useState<boolean>(() => readStoredCollapsed());
-	const [snapshot, setSnapshot] = useState<SystemMetricsSnapshot | null>(null);
+	const [reading, setReading] = useState<{ source: NonNullable<typeof client>; snapshot: SystemMetricsSnapshot }>();
+	const snapshot = reading?.source === client ? (reading?.snapshot ?? null) : null;
 	const [loading, setLoading] = useState(false);
 
 	const toggleCollapsed = useCallback(() => {
@@ -99,7 +100,7 @@ export function SystemMetersDockController() {
 			inFlight = true;
 			try {
 				const next = await client.read({}, withAbortSignal(abort.signal, BACKGROUND_CONTEXT));
-				if (!abort.signal.aborted) setSnapshot(next);
+				if (!abort.signal.aborted) setReading({ source: client, snapshot: next });
 			} catch {
 				// Keep previous reading on transient reconnects.
 			} finally {
@@ -120,17 +121,16 @@ export function SystemMetersDockController() {
 		if (!client) return;
 		const tick = () => refresh.current?.(false);
 		tick();
-		if (collapsed) return;
 		document.addEventListener("visibilitychange", tick);
 		return () => document.removeEventListener("visibilitychange", tick);
-	}, [client, collapsed]);
+	}, [client]);
 
 	const intervalMs = snapshot?.sampleIntervalMs ?? DEFAULT_POLL_MS;
 	useEffect(() => {
-		if (!client || collapsed) return;
+		if (!client) return;
 		const timer = window.setInterval(() => refresh.current?.(false), intervalMs);
 		return () => window.clearInterval(timer);
-	}, [client, collapsed, intervalMs]);
+	}, [client, intervalMs]);
 
 	if (activeMounts.length === 0) return null;
 
@@ -167,6 +167,7 @@ export function SystemMetersRailSection({
 	readonly onRefresh: () => void;
 }) {
 	const { t } = useMessages(messages);
+	const summaryId = useId();
 
 	const rows = useMemo(() => (!collapsed && snapshot ? resolveSystemMeterRows(snapshot) : []), [collapsed, snapshot]);
 
@@ -186,20 +187,24 @@ export function SystemMetersRailSection({
 			<header className={styles.header}>
 				<button
 					aria-expanded={!collapsed}
+					aria-label={t("metersTitle")}
+					aria-describedby={collapsed && compactHeadline ? summaryId : undefined}
 					className={styles.toggleBtn}
 					data-powertoys-meters-toggle=""
 					onClick={onToggleCollapsed}
 					type="button"
 				>
 					<DisclosureChevron open={!collapsed} />
-					<span>{t("metersTitle")}</span>
+					{collapsed ? (
+						compactHeadline ? (
+							<span id={summaryId} className={styles.collapsedSummary} data-powertoys-meters-summary="">
+								{compactHeadline}
+							</span>
+						) : null
+					) : (
+						<span>{t("metersTitle")}</span>
+					)}
 				</button>
-
-				{collapsed && compactHeadline ? (
-					<span className={styles.collapsedSummary} data-powertoys-meters-summary="">
-						{compactHeadline}
-					</span>
-				) : null}
 
 				<div className={styles.actions}>
 					<IconButton

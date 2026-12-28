@@ -2,7 +2,7 @@
 // and owner-only `NotifySettingsPanel` rendered exclusively inside `Your preferences -> Notify` (`?modal=pi.chrome.me/notify`).
 
 import { Button, EmptyState, Field, IconButton, Input, SegmentedControl, TextArea } from "@earendil-works/elanor-react";
-import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
 	CheckRow,
@@ -26,6 +26,7 @@ import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { CompactMarkdown } from "../../shared/compact-markdown/compact-markdown.tsx";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
+import { PaneReadCache } from "../../shared/pane-read-cache/cache.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import {
@@ -42,6 +43,7 @@ import { messages } from "./messages.ts";
 import styles from "./notify.module.css";
 
 const REVISION_READ = ["revision"] as const;
+const deliveryReads = new PaneReadCache<NotifyPublicStatus>(8);
 type ViewerScope = "all" | "session";
 const intFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
@@ -142,6 +144,7 @@ export function NotifyViewerPanel({
 	const [snapshot, setSnapshot] = useState<{ session: typeof session; value: NotifyPublicStatus } | null>(null);
 	const [selectedId, setSelectedId] = useState("");
 	const loadId = useRef(0);
+	const loadAbort = useRef<AbortController | null>(null);
 	const status = snapshot && snapshot.session === session ? snapshot.value : null;
 	const delivery = session && selectedId ? status?.recentDeliveries.find((row) => row.id === selectedId) : undefined;
 	const [busy, setBusy] = useState(true);
@@ -157,24 +160,36 @@ export function NotifyViewerPanel({
 			});
 	};
 
-	const load = useCallback(async () => {
-		const id = ++loadId.current;
-		setBusy(true);
-		setError(undefined);
-		try {
-			const next = await client.status(session === undefined ? {} : { session }, BACKGROUND_CONTEXT);
-			if (id !== loadId.current) return;
-			setSnapshot({ session, value: next });
-			setSelectedId((before) => (next.recentDeliveries.some((row) => row.id === before) ? before : ""));
-		} catch (err) {
-			if (id === loadId.current) setError(err instanceof Error ? err.message : String(err));
-		} finally {
-			if (id === loadId.current) setBusy(false);
-		}
-	}, [client, session]);
+	const load = useCallback(
+		async (force = false) => {
+			loadAbort.current?.abort();
+			const request = new AbortController();
+			loadAbort.current = request;
+			const id = ++loadId.current;
+			setBusy(true);
+			setError(undefined);
+			try {
+				const next = await deliveryReads.consume(
+					client,
+					JSON.stringify([session, revision]),
+					(signal) =>
+						client.status(session === undefined ? {} : { session }, withAbortSignal(signal, BACKGROUND_CONTEXT)),
+					{ expiresAt: (at) => at + 10_000, force },
+					request.signal,
+				);
+				if (id !== loadId.current) return;
+				setSnapshot({ session, value: next });
+				setSelectedId((before) => (next.recentDeliveries.some((row) => row.id === before) ? before : ""));
+			} catch (err) {
+				if (id === loadId.current) setError(err instanceof Error ? err.message : String(err));
+			} finally {
+				if (id === loadId.current) setBusy(false);
+			}
+		},
+		[client, revision, session],
+	);
 
 	useEffect(() => {
-		void revision;
 		// A strict-mode remount or immediate scope change can invalidate this read before it starts.
 		const pending = loadId.current;
 		queueMicrotask(() => {
@@ -182,8 +197,9 @@ export function NotifyViewerPanel({
 		});
 		return () => {
 			loadId.current++;
+			loadAbort.current?.abort();
 		};
-	}, [load, revision]);
+	}, [load]);
 
 	const sendContext = (): string | null => {
 		if (!delivery || busy || error !== undefined) return null;
@@ -247,7 +263,7 @@ export function NotifyViewerPanel({
 							density="compact"
 							disabled={busy}
 							hierarchy="tertiary"
-							onClick={() => void load()}
+							onClick={() => void load(true)}
 							title={t("refreshButton")}
 						>
 							<RefreshIcon />

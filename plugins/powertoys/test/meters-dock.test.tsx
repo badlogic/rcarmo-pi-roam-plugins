@@ -314,6 +314,49 @@ function metersPreference() {
 	return checkbox;
 }
 
+it("uses one read for both system meter rails and paints the same snapshot", async (t) => {
+	const gate = Promise.withResolvers<SystemMetricsSnapshot>();
+	let reads = 0;
+	const page = await fixturePage(
+		{
+			serve: [
+				{
+					serve: (host) => {
+						host.serve(
+							PowertoysSystemMetrics,
+							() => ({
+								read: () => {
+									reads++;
+									return gate.promise;
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+					},
+				},
+			],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	const { rail: sidebar } = addRail("data-coding-sidebar");
+	const { rail: drawer } = addRail("data-coding-drawer-kept");
+	t.after(() => {
+		sidebar.remove();
+		drawer.remove();
+	});
+	page.render(<SystemMetersDockController />);
+	try {
+		await waitFor(() => assert.equal(reads, 1));
+		gate.resolve(sample());
+		const cpu = (rail: HTMLElement) => rail.querySelector('[data-powertoys-meter-value="cpu"]')?.textContent;
+		await waitFor(() => assert.deepEqual([cpu(sidebar), cpu(drawer)], ["24%", "24%"]));
+		assert.equal(reads, 1);
+	} finally {
+		gate.resolve(sample());
+	}
+});
+
 it("commits once per background sample and shares pending reads with manual refresh", async (t) => {
 	let reads = 0;
 	let renders = 0;
@@ -386,6 +429,47 @@ it("commits once per background sample and shares pending reads with manual refr
 	} finally {
 		pending.resolve(snapshot);
 	}
+});
+
+it("keeps collapsed readings fresh without repeating the System label", async (t) => {
+	const initial = sample();
+	let reads = 0;
+	const page = await fixturePage(
+		{
+			serve: [
+				{
+					serve: (host) => {
+						host.serve(
+							PowertoysSystemMetrics,
+							() => ({ read: async () => ({ ...initial, cpuPercent: ++reads === 1 ? 24 : 52 }) }),
+							{ admit: () => constant(allow({})) },
+						);
+					},
+				},
+			],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	const { rail } = addRail("data-coding-sidebar");
+	t.after(() => {
+		rail.remove();
+		window.localStorage.removeItem("rcarmo.powertoys.meters.collapsed");
+	});
+	const timers = t.mock.method(window, "setInterval");
+	page.render(<SystemMetersDockController />);
+	await waitFor(() => assert.equal(rail.querySelector('[data-powertoys-meter-value="cpu"]')?.textContent, "24%"));
+	const toggle = page.screen.getByRole("button", { name: "System" });
+	await page.user.click(toggle);
+	assert.equal(toggle.textContent, "CPU 24% · RAM 38% · 210G free");
+	assert.equal(toggle.getAttribute("aria-expanded"), "false");
+	const tick = timers.mock.calls.find((call) => call.arguments[1] === initial.sampleIntervalMs)?.arguments[0];
+	assert.equal(typeof tick, "function");
+	if (typeof tick === "function") tick();
+	await waitFor(() => assert.equal(toggle.textContent, "CPU 52% · RAM 38% · 210G free"));
+	assert.equal(document.activeElement === toggle, true);
+	assert.ok(!rail.querySelector("[data-powertoys-meters-rows]"));
+	assert.equal(reads, 2);
 });
 
 it("formats a collapsed summary without visiting sparkline history", async () => {

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.17] - 2026-12-28
+
+- The dashboard and session pane share matching overview and chart history requests.
+
 ## [0.2.16] - 2026-12-28
 
 - Keep Nodes, Guests and Storage collapsed or expanded per cluster, and pin nodes and QEMU or LXC guests above other matching cards.
