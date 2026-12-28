@@ -45,6 +45,12 @@ Select the meters for more detail. The desktop rail and drawer show the same ser
 
 To hide the graphs, turn off **Show system resource meters in sidebar**. Owners can also use the command menu to show or hide **System** and **Subscriptions** independently. Agents can read a sample with `rcarmo__powertoys__system_metrics` in Code Mode.
 
+## Find working chats
+
+Turn on **Show active agents in the sidebar footer** in **Your preferences → PowerToys**. The setting is off by default. When Pi reports foreground work in chats you can read, the footer shows its working mark and a count. Select the count to open a list of working agents. A session name opens its main chat. When Pi’s Subagents plugin is enabled, a subagent name opens its own chat tab.
+
+The indicator updates as work starts or stops and disappears when no readable chats are working. It requires access to the Pi-wide session list. A sign-in with access only to an individual session can still open that session, but won’t see the indicator.
+
 ## Find slow steps in a session
 
 Choose **Timing** from the session’s **+** menu or run **Open timing pane** from `Cmd+K` or `Ctrl+K`. Each turn has its own chart. Read it from left to right to separate the wait for the first token from the time the model spent streaming its answer.

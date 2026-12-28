@@ -52,7 +52,9 @@ import {
 	sidePart,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ActiveAgentsController } from "./active-agents-footer.tsx";
 import {
+	ActiveAgentsPreference,
 	ComposerResizePreference,
 	FocusTitlePreference,
 	HideInvitePreference,
@@ -343,6 +345,7 @@ export function PowertoysHold({ onTimingMenuChange }: { readonly onTimingMenuCha
 			{termDropEnabled && signedIn ? <TerminalUploadController /> : null}
 			{focusTitleEnabled ? <FocusTitleFollower /> : null}
 			{signedIn ? <LinkPreviews owner={isOwner} /> : null}
+			{signedIn ? <ActiveAgentsController /> : null}
 			{isOwner && systemMetersEnabled ? <SystemMetersDockController /> : null}
 		</>
 	);
@@ -528,6 +531,8 @@ function PowertoysPreferenceSection() {
 	const localImagesAction = useAction();
 	const [timingPaneEnabled, setTimingPaneEnabled] = usePreference(TimingPanePreference);
 	const [systemMetersEnabled, setSystemMetersEnabled] = usePreference(SystemMetersPreference);
+	const [activeAgentsEnabled, setActiveAgentsEnabled] = usePreference(ActiveAgentsPreference);
+	const activeAgentsAction = useAction();
 	const [resizeEnabled, setResizeEnabled] = usePreference(ComposerResizePreference);
 	const [dictationEnabled, setDictationEnabled] = usePreference(VoiceDictationPreference);
 	const [hideInviteEnabled, setHideInviteEnabled] = usePreference(HideInvitePreference);
@@ -552,6 +557,7 @@ function PowertoysPreferenceSection() {
 		localImagesAction.error ??
 		timingPaneAction.error ??
 		systemMetersAction.error ??
+		activeAgentsAction.error ??
 		resizeAction.error ??
 		dictationAction.error ??
 		hideInviteAction.error ??
@@ -582,6 +588,14 @@ function PowertoysPreferenceSection() {
 					disabled={systemMetersAction.pending}
 					label={t("systemMetersLabel")}
 					onChange={(next) => void systemMetersAction.run((ctx) => setSystemMetersEnabled(next, ctx))}
+				/>
+				<CheckRow
+					checked={activeAgentsEnabled}
+					data={{ "data-powertoys-active-agents-checkbox": "" }}
+					description={t("activeAgentsDescription")}
+					disabled={activeAgentsAction.pending}
+					label={t("activeAgentsLabel")}
+					onChange={(next) => void activeAgentsAction.run((ctx) => setActiveAgentsEnabled(next, ctx))}
 				/>
 				{me?.kind === "person" && me.owner ? (
 					<CheckRow

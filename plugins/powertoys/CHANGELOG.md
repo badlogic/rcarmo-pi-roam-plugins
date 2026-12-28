@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.24] - 2026-12-28
+
+- Add an optional active-agent count in the rail footer. Open it for links to working chats; it disappears when none are active.
+
 ## [0.7.23] - 2026-12-28
 
 - The sidebar and drawer share system readings, and concurrent requests reuse one server sample. Matching Timing panes share timeline reads.

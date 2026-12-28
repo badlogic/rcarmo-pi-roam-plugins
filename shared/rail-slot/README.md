@@ -20,10 +20,16 @@ function DockController() {
 
 The hook loads the shared dock CSS. It leaves the panel, data, polling, Popovers, and visibility rules to the consumer. Subscriptions also owns a separate quota gauge inside the footer beside Inbox; it stays available when its panel is hidden.
 
+## Put one control inside the footer
+
+PowerToys’ active-agents button uses `useRailFooterSlots` from `footer-slot.ts`. Call it from a component that mounts only while there is a control to draw. It creates targets in the footers without creating a dock. The desktop collapse state and phone drawer element are returned with each target; use the drawer as the portal container for an interactive Popover so it stays inside the drawer’s focus boundary.
+
+The controller owns the data and renders each target from the same feed. The hook appends its own target without moving native controls or the quota gauge and removes the target on unmount. It listens for host footer replacements, without scanning the document for unrelated portal updates.
+
 ## Host dependency and cleanup
 
 Pi Roam 1.11.0 exposes header and body positions through `CodingRailSections`. The adapter uses the existing `[data-coding-rail-foot]` marker and its immediate parent to locate each footer, including the phone drawer. Desktop collapse is read from the enclosing `[data-coding-sidebar]`. This dependency can be removed when the host exposes a footer slot; the adapter leaves `RailFootView` in place.
 
 A replacement footer in the same parent retains the dock and slot nodes. If a footer disappears, the hook releases its own slot; it recreates the slot when a footer appears. Independent bundles find the same dock through its DOM marker. Use one controller per name: if two overlap during remount, only one owns and renders into the slot at a time. Cleanup removes the dock only after its last slot goes away.
 
-Run the Subscriptions and PowerToys page suites when changing this adapter. They cover both plugins independently and together, the host drawer, footer changes, focus, and cleanup in both orders.
+Run the Subscriptions and PowerToys page suites when changing the dock adapter. They cover both plugins independently and together, the host drawer, footer changes, focus, and cleanup in both orders. For the in-footer adapter, run `SELECTED_PLUGINS=powertoys COMPONENT_TEST=active-agents bun run test:plugins`.

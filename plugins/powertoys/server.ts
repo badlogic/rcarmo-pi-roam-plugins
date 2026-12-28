@@ -31,7 +31,14 @@ import {
 import { Machines } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import { ModelProvider, type ProviderId, type ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { admitOwner, callerOfPrincipal, ServerRuntime, Things, thingAs } from "@earendil-works/pi-roam/v1/server";
+import {
+	admitOwner,
+	callerOfPrincipal,
+	ServerRuntime,
+	serveSelections,
+	Things,
+	thingAs,
+} from "@earendil-works/pi-roam/v1/server";
 import {
 	checkMachine,
 	MachineConnections,
@@ -40,7 +47,9 @@ import {
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { PaneReadCache } from "../../shared/pane-read-cache/cache.ts";
+import { ActiveAgentSessions } from "./active-agents.ts";
 import {
+	ActiveAgentsPreference,
 	ComposerResizePreference,
 	FocusTitlePreference,
 	HideInvitePreference,
@@ -105,9 +114,11 @@ async function listCallerWorkspaces(callCtx: Ctx<PiRoamPrincipal>): Promise<read
 }
 
 export default defineFacet((host, self) => {
+	serveSelections(host, [ActiveAgentSessions]);
 	self.contribute(Preferences, [
 		TimingPanePreference,
 		SystemMetersPreference,
+		ActiveAgentsPreference,
 		ComposerResizePreference,
 		VoiceDictationPreference,
 		HideInvitePreference,
