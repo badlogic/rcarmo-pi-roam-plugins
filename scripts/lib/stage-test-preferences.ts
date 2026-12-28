@@ -60,6 +60,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 		"PaneControlsPreference",
 		"TerminalDropPastePreference",
 		"HorizontalTerminalTabsPreference",
+		"HydraLocationIconPreference",
 		"ModelAllowlistPreference",
 	],
 	proxmox: [

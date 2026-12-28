@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.26] - 2026-12-28
+
+- Add **Use the Hydra icon in the compose box** in **Your preferences → PowerToys**. Off by default. It changes only the glyph in the location button for the conversation’s Hydra machine.
+
+## [0.7.25] - 2026-12-28
+
+- Use theme-aware accent colours for the Timing pane and command icon.
+
+
 ## [0.7.24] - 2026-12-28
 
 - Add an optional active-agent count in the rail footer. Open it for links to working chats; it disappears when none are active.
