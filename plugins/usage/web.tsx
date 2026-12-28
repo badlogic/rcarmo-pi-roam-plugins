@@ -282,10 +282,21 @@ export function UsageChartsView({
 	const [storedScope, setStoredScope] = usePageSlot(UsageScopeSlot);
 	const [windowDays, setWindowDays] = usePageSlot(UsageWindowSlot);
 	const me = useMe();
-	const owner = me?.kind === "person" && me.owner;
+	const owner = me?.kind === "person" ? me.owner : undefined;
 	const client = held.plain;
+	const previousAuthority = useRef({ client, owner });
+	useEffect(() => {
+		const before = previousAuthority.current;
+		if (before.client === client && before.owner !== owner) {
+			// An earlier role's admitted result must not become warm again after a role change.
+			reports.owner.forget(client);
+			reports.reader.forget(client);
+		}
+		previousAuthority.current = { client, owner };
+	}, [client, owner]);
 	const [result, setResult] = useState<CachedReport | null>(null);
-	const report = result?.client === client && result.owner === owner ? result.report : undefined;
+	const report =
+		owner !== undefined && result?.client === client && result.owner === owner ? result.report : undefined;
 	const [pending, setPending] = useState<"manual" | "automatic" | null>(null);
 	const [queryError, setQueryError] = useState<{ slot: QuerySlot; text: string } | null>(null);
 	const cancelRead = useRef<(() => void) | null>(null);
@@ -306,6 +317,7 @@ export function UsageChartsView({
 	const runQuery = useCallback(
 		(targetScope: UsageScope, targetWindow: UsageWindowDays, targetKey: string, force = false) => {
 			cancelRead.current?.();
+			if (owner === undefined) return;
 			const slot: QuerySlot = `${targetScope}:${targetWindow}`;
 			// Keep an error visible during automatic retries of the same selection.
 			setQueryError((error) => (!force && error?.slot === slot ? error : null));
