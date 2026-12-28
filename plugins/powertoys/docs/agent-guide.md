@@ -12,7 +12,7 @@ Compare `durationMs`, `status`, `modelCalls`, `toolCalls` and `subagentRuns`. A 
 
 Call `rcarmo__powertoys__system_metrics({})` for a live sample. Compare CPU, memory pressure, I/O and event loop delay over the affected period when possible. A later sample cannot establish what caused a past delay. The host can differ from the project’s machine.
 
-The System sidebar is for owners. Personal preview options, model filters and horizontal terminal tabs have no agent controls. Filtering a model picker does not change model permissions.
+The System sidebar is for owners. Personal preview options, model filters, horizontal terminal tabs and the Hydra composer icon have no agent controls. Only a person can turn on **Use the Hydra icon in the compose box** in **Your preferences → PowerToys**; it is off by default and changes only the glyph in the existing location button. Filtering a model picker does not change model permissions.
 
 ## Active agents in the sidebar
 

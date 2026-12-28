@@ -54,6 +54,7 @@ import {
 	FocusTitlePreference,
 	HideInvitePreference,
 	HorizontalTerminalTabsPreference,
+	HydraLocationIconPreference,
 	LinkPreviewsPreference,
 	LocalImagesPreference,
 	ModelAllowlistPreference,
@@ -128,6 +129,7 @@ export default defineFacet((host, self) => {
 		PaneControlsPreference,
 		TerminalDropPastePreference,
 		HorizontalTerminalTabsPreference,
+		HydraLocationIconPreference,
 		ModelAllowlistPreference,
 	]);
 

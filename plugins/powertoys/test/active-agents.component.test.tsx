@@ -24,6 +24,8 @@ import { ActiveAgentSessions } from "../active-agents.ts";
 import {
 	ActiveAgentsPreference,
 	PowertoysModelCatalog,
+	PowertoysSystemMetrics,
+	PowertoysTerminalUpload,
 	SystemMetersPreference,
 	TerminalDropPastePreference,
 } from "../contract.ts";
@@ -141,6 +143,10 @@ it(
 					})),
 					{
 						serve(host) {
+							// Default-on page holds can start before the disabled preferences reach the browser.
+							const disabled = { admit: () => constant(deny("Disabled for this fixture")) };
+							host.serve(PowertoysSystemMetrics, () => ({ read: noWrites }), disabled);
+							host.serve(PowertoysTerminalUpload, () => ({ uploadFiles: noWrites }), disabled);
 							host.serve(PiKeys, () => ({ keys: constant({}), admin: constant({}) }), {
 								admit: (_params, principal) =>
 									constant(
