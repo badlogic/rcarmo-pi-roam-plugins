@@ -1,3 +1,19 @@
+/* Compact Timing icon, shared by the pane and command. In forced colours
+ * or without light-dark(), the bars inherit the same ink as the axis. */
+@media (forced-colors: none) {
+	.iconTime {
+		color: var(--pmw-yellow, light-dark(#dc9d26, #f1be58));
+	}
+
+	.iconData {
+		color: var(--pmw-blue, light-dark(#3683aa, #4d9abf));
+	}
+
+	.iconFlow {
+		color: var(--pmw-cyan, light-dark(#45a3ae, #83ccd2));
+	}
+}
+
 /* Theme-native styles for the `rcarmo.powertoys` Timing waterfall pane (`~side/rcarmo.powertoys.timing`).
  * Derives every surface, ink, bar fill, bar stroke, and legend swatch from Pi Roam's active `--semantic-color-*`
  * tokens in perceptual `oklch` space — zero hardcoded `#hex` or `rgb(...)` values. */
