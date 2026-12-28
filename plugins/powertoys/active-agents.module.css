@@ -67,9 +67,22 @@
 	overflow-wrap: anywhere;
 }
 
+.contextCaption {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 0 var(--semantic-dimension-space-gap-x-small);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.contextCaption .contextLabel {
+	font: inherit;
+}
+
 .contextValue {
-	margin-inline-start: var(--semantic-dimension-space-gap-small);
 	font-variant-numeric: tabular-nums;
+	text-wrap: balance;
 }
 
 .contextTrack {

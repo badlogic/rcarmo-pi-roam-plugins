@@ -47,10 +47,12 @@ export function ActiveAgentDetails({
 					value={Math.min(sample.tokens, sample.capacity)}
 					aria-valuetext={t("activeAgentTokens", tokens, limit)}
 				>
-					<Meter.Label>{t("activeAgentContext")}</Meter.Label>
-					<span className={styles.contextValue} aria-hidden="true">
-						{t("activeAgentTokens", tokens, limit)}
-					</span>
+					<div className={styles.contextCaption}>
+						<Meter.Label className={styles.contextLabel}>{t("activeAgentContext")}</Meter.Label>
+						<span className={styles.contextValue} aria-hidden="true">
+							{t("activeAgentTokens", tokens, limit)}
+						</span>
+					</div>
 					<Meter.Track className={styles.contextTrack}>
 						<Meter.Indicator />
 					</Meter.Track>
