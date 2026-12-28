@@ -253,13 +253,14 @@ export async function generateCatalog(repoRoot: string): Promise<Catalog> {
 		assertPureCommonMark(readme, `plugins/${slug}/README.md`);
 		assertPureCommonMark(changelog, `plugins/${slug}/CHANGELOG.md`);
 		const pluginDocsDir = join(pluginDir, "docs");
-		if (existsSync(pluginDocsDir)) {
-			for (const docEntry of await readdir(pluginDocsDir, { withFileTypes: true })) {
-				if (docEntry.isFile() && docEntry.name.endsWith(".md")) {
-					const docText = await readFile(join(pluginDocsDir, docEntry.name), "utf8");
-					assertPureCommonMark(docText, `plugins/${slug}/docs/${docEntry.name}`);
-				}
-			}
+		const docs = existsSync(pluginDocsDir) ? await readdir(pluginDocsDir, { withFileTypes: true }) : [];
+		const markdownDocs = docs.filter((entry) => entry.isFile() && entry.name.endsWith(".md"));
+		if (!markdownDocs.some((entry) => entry.name === "agent-guide.md")) {
+			throw new Error(`plugins/${slug}: missing docs/agent-guide.md`);
+		}
+		for (const docEntry of markdownDocs) {
+			const docText = await readFile(join(pluginDocsDir, docEntry.name), "utf8");
+			assertPureCommonMark(docText, `plugins/${slug}/docs/${docEntry.name}`);
 		}
 
 		const firstHeading = readme.split(/\r?\n/).find((line) => line.startsWith("# "));

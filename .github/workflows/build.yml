@@ -50,6 +50,7 @@ jobs:
         with:
           bun-version-file: BUN_VERSION
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.routes.outputs.site_only != 'true' # The site and repository tests run on Bun.
         with:
           node-version-file: NODE_VERSION
       - name: Install workspace devDependencies

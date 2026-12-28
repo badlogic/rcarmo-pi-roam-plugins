@@ -21,7 +21,9 @@ describe("route-plugin-checks", () => {
 			"plugins/beta/CHANGELOG.md",
 			"plugins/beta/README.md",
 			"plugins/beta/docs/agent-guide.md",
+			"plugins/beta/docs/help.md",
 			"tools/hydra/README.md",
+			"docs/pages.md",
 			"build.ts",
 			"site-layout.test.ts",
 			"scripts/site/previews.ts",
@@ -34,19 +36,41 @@ describe("route-plugin-checks", () => {
 			"assets/screenshots/demo.png",
 		];
 		expect(selectPluginsForChangedFiles(site, slugs)).toEqual([]);
-		expect(selectPluginsForChangedFiles([...site, "plugins/alpha/web.tsx"], slugs)).toEqual(["alpha"]);
+		expect(selectPluginsForChangedFiles([...site, "catalog.json"], slugs)).toEqual([]);
+		expect(selectPluginsForChangedFiles([...site, "catalog.json", "plugins/alpha/web.tsx"], slugs)).toEqual([
+			"alpha",
+		]);
+		expect(selectPluginsForChangedFiles(["catalog.json"], slugs)).toEqual(slugs);
 		for (const file of [
 			"shared/send-to-agent/messages.ts",
 			"shared/target-picker/preview.ts",
 			"plugins/deleted/web.tsx",
 			"bun.lock",
-			"catalog.json",
+			"shared/metric-grid/test/fixture.md",
+			"runtime-data.md",
 			"scripts/generate-icons.ts",
 			".github/workflows/build.yml",
 		]) {
 			expect(selectPluginsForChangedFiles([...site, file], slugs)).toEqual(slugs);
 		}
 		expect(selectPluginsForChangedFiles([], slugs)).toEqual(slugs);
+	});
+
+	test("keeps packaged skill Markdown and plugin fixtures in the plugin checks", () => {
+		const plugins = [...slugs, "hydra"];
+		const docs = ["README.md", "plugins/hydra/README.md", "catalog.json"];
+		for (const path of [
+			"plugins/hydra/docs/hydra-provision.md",
+			"plugins/hydra/skills/hydra-provision/SKILL.md",
+			"plugins/hydra/test/fixtures/example.md",
+			"plugins/hydra/vendor/PROVENANCE.md",
+		]) {
+			const pr = planPluginChecks("pull_request", [...docs, path], plugins);
+			expect(pr.siteOnly).toBe(false);
+			expect(pr.plugins).toBe("hydra");
+			expect(pr.matrix.include).toEqual([{ shard: 1, plugins: "hydra" }]);
+			expect(planPluginChecks("push", [...docs, path], plugins).plugins).toBe(plugins.join(","));
+		}
 	});
 
 	test("builds one test shard per selected plugin for small PRs", () => {
@@ -70,6 +94,8 @@ describe("route-plugin-checks", () => {
 			["pull_request", ["shared/component.ts"]],
 			["pull_request", []], // If the diff is unavailable, test everything.
 			["workflow_dispatch", []],
+			["pull_request", ["catalog.json"]],
+			["pull_request", ["README.md", "catalog.json", "shared/component.ts"]],
 		] as const) {
 			const plan = planPluginChecks(event, files, all);
 			expect(plan.siteOnly).toBe(false);
@@ -82,11 +108,19 @@ describe("route-plugin-checks", () => {
 
 	test("does not start any plugin test shard for site-only PRs or pushes", () => {
 		for (const event of ["pull_request", "push"]) {
-			expect(planPluginChecks(event, ["plugins/beta/README.md"], slugs)).toEqual({
-				plugins: "",
-				siteOnly: true,
-				matrix: { include: [] },
-			});
+			for (const docs of [
+				["README.md"],
+				["plugins/beta/README.md"],
+				["plugins/beta/CHANGELOG.md", "catalog.json"],
+				["plugins/beta/docs/agent-guide.md"],
+				["docs/design.md"],
+			]) {
+				expect(planPluginChecks(event, docs, slugs)).toEqual({
+					plugins: "",
+					siteOnly: true,
+					matrix: { include: [] },
+				});
+			}
 		}
 	});
 

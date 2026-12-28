@@ -4,25 +4,45 @@ import { join, resolve } from "node:path";
 
 // Prose and static site changes use the catalogue workflow, not plugin integration suites.
 const siteFiles = new Set([
+	"AGENTS.md",
+	"DESIGN.md",
+	"PANE-CAPABILITIES.md",
+	"PATCHES.md",
+	"README.md",
 	"build.ts",
 	"site-layout.test.ts",
 	"scripts/lib/catalog-order.ts",
 	"scripts/lib/catalog-theme.ts",
 	"scripts/lib/social-cards.ts",
+	".pi/skills/plugin-docs/SKILL.md",
+	"demo-data/README.md",
+	"shared/README.md",
+	"shared/saved-connection/credential-cleanup.md",
+	"tools/hydra/README.md",
+	"tools/hydra/forwarding.md",
+	"tools/hydra/installation.md",
 ]);
 
 function siteFile(file: string): boolean {
+	// Hydra's plugin integration verifies this topic against the skill shipped in its archive.
+	if (file === "plugins/hydra/docs/hydra-provision.md") return false;
 	return (
-		file.endsWith(".md") ||
 		siteFiles.has(file) ||
+		/^plugins\/[a-z][a-z0-9]*\/(?:(?:README|CHANGELOG)\.md|docs\/[^/]+\.md)$/.test(file) ||
 		/^(docs|assets\/screenshots|scripts\/site)\//.test(file) ||
-		/^shared\/[a-z][a-z0-9-]*\/preview\/(?:index\.ts|client\.ts|style\.css)$/.test(file)
+		/^shared\/[a-z][a-z0-9-]*\/(?:README\.md|preview\/(?:index\.ts|client\.ts|style\.css))$/.test(file)
 	);
+}
+
+function isSiteOnly(files: readonly string[]): boolean {
+	// A regeneration may accompany a docs edit. It still goes through check:catalog.
+	// A catalog edit on its own or an unrecognised path is not a docs-only change.
+	return files.some(siteFile) && files.every((file) => file === "catalog.json" || siteFile(file));
 }
 
 export function selectPluginsForChangedFiles(changedFiles: readonly string[], allSlugs: readonly string[]): string[] {
 	if (!changedFiles.length) return [...allSlugs];
-	if (changedFiles.every(siteFile)) return [];
+	if (isSiteOnly(changedFiles)) return [];
 	const touched = new Set<string>();
 	for (const file of changedFiles) {
 		if (file === "catalog.json" || siteFile(file)) continue;
@@ -38,7 +58,7 @@ export function selectPluginsForChangedFiles(changedFiles: readonly string[], al
 
 export function planPluginChecks(event: string, changedFiles: readonly string[], allSlugs: readonly string[]) {
 	const selected = selectPluginsForChangedFiles(changedFiles, allSlugs);
-	const siteOnly = changedFiles.length > 0 && selected.length === 0 && changedFiles.every(siteFile);
+	const siteOnly = isSiteOnly(changedFiles);
 	// Keep the full integration suite on main whenever a runtime file changes.
 	const plugins = event === "push" && !siteOnly ? allSlugs : selected;
 
