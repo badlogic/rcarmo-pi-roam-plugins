@@ -3,7 +3,7 @@
 ## [0.7.29] - 2026-12-28
 
 - Keep the agent model catalog available in delegated subagents. Lists and model changes use the initiating people’s current selections.
-- Carry the same selection through verified subagent answer reports, so the main agent can list models and send follow-up work on those turns.
+- Carry the initiating selections through verified subagent replies and worker restarts. Intersect overlapping work and use a new selection when reusing an idle child.
 
 ## [0.7.28] - 2026-12-28
 

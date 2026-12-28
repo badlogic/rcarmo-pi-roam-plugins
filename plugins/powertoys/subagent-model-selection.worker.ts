@@ -23,7 +23,7 @@ import {
 	type Wrap,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
-import { activeModelOrigin, type ModelReportOrigins, SEND, SPAWN } from "./subagent-model-origin.worker.ts";
+import { activeModelOrigin, SEND, SPAWN } from "./subagent-model-origin.worker.ts";
 import {
 	CheckSubagentSelection,
 	type ModelSelectionAction,
@@ -54,7 +54,7 @@ const CATALOG_ERROR = {
 };
 const EXCLUDED = "PowerToys refused this subagent model because it is outside the active model selection.";
 
-export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>, reports: ModelReportOrigins) {
+export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>) {
 	const pending = new Map<string, { session: SessionId; read(): Promise<SubagentSelectionEvidence> }>();
 	const allowed = allow({});
 	const denied = deny("PowerToys subagent evidence is available only to the server");
@@ -92,7 +92,7 @@ export function subagentModelSelectionHook(host: FacetHost<PiRoamPrincipal>, rep
 			session,
 			read: () =>
 				durable.commit(async (tx) => {
-					const people = await activeModelOrigin(tx, api, reports);
+					const people = await activeModelOrigin(tx, api);
 					if (people === null) return UnverifiedSelection;
 					if (people.length === 0) return { kind: "autonomous" };
 					if (action.kind !== "target") return { kind: "people", people, action };

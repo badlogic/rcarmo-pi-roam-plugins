@@ -75,7 +75,7 @@ import {
 	type TimingToolModelUsage,
 } from "./own.ts";
 import { powertoysPlugin } from "./plugin.ts";
-import { ModelReportOrigins, subagentModelOriginWraps } from "./subagent-model-origin.worker.ts";
+import { subagentModelOriginWraps, witnessSubagentAnswer } from "./subagent-model-origin.worker.ts";
 import { subagentModelSelectionHook } from "./subagent-model-selection.worker.ts";
 import {
 	attachSubagentTurns,
@@ -855,8 +855,7 @@ function entryStartsTurn(entry: EntryRecord): boolean {
 export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost<PiRoamPrincipal>) => {
 	const collector = new TimingCollector();
 	const contexts = new AgentContextRequests();
-	const reportOrigins = new ModelReportOrigins();
-	const checkSubagentModels = subagentModelSelectionHook(host, reportOrigins);
+	const checkSubagentModels = subagentModelSelectionHook(host);
 
 	// 1. Install Durable hooks on `GenerationTask`, `ToolTask`, and `CompactionTask`, expose Code Mode tools, + LiveDoc observer.
 	contribute(host, powertoysPlugin.id("timing-recorder"), (self) => {
@@ -1000,13 +999,14 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					"PowerToys diagnostics: read live host CPU/RAM/storage/I/O/RSS/GPU metrics, inspect session turn timing waterfalls, and open or close the Timing pane.",
 			},
 			tools: [systemMetricsTool, timingReadTool, timingOpenTool, timingCloseTool],
-			wraps: [catalogWrap, ...subagentModelOriginWraps(reportOrigins)],
+			wraps: [catalogWrap, ...subagentModelOriginWraps],
 			hooks: [
 				admissionHook,
 				hook(GenerationTask, {
-					beforeRequest(request, api) {
+					async beforeRequest(request, api, ctx) {
 						contexts.forget(api.conversationId);
 						collector.recordPayload(api.conversationId, request.messages, Date.now());
+						await witnessSubagentAnswer(harness.value, api, ctx);
 						return undefined;
 					},
 					beforeProviderRequest(request, api) {
@@ -1077,12 +1077,9 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				commitObs?.detach();
 				commitObs = undefined;
 				contexts.clear();
-				reportOrigins.clear();
 				if (!open || open.closing) return;
 				commitObs = open.durable.observeCommits({
-					advance: (publication) => {
-						reportOrigins.observe(publication);
-						const { changes, seq } = publication;
+					advance: ({ changes, seq }) => {
 						const updates = contexts.committed(changes);
 						if (updates !== undefined) {
 							// Leave the Durable observer before sending; a reader never calls back into this worker.
@@ -1155,7 +1152,6 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			} finally {
 				collector.cancelPendingTimers();
 				commitObs?.detach();
-				reportOrigins.clear();
 				await watch.stop();
 			}
 		});

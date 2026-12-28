@@ -20,7 +20,7 @@ The System sidebar is for owners. Personal preview options, model filters, horiz
 
 `pi__subagents__tools__spawn`, `pi__subagents__tools__update` and a child's `pi__sessions__session__configure` check explicit and inherited choices. An update without a `model` leaves it alone. A top-level send to an existing subagent checks its current pair before queuing the send, including when restoring an archived subagent.
 
-An automatic answer report can carry the initiating selection when PowerToys observed the full child settlement and report delivery on this worker. A missing link, such as a report that crosses a worker restart, can make discovery or a checked follow-up unavailable. Ask the person for a fresh message. Do not retry with a guessed person or use another path to get around a refusal.
+Initiators are recorded with the delegated work. Overlapping sends intersect their selections, and a later send to an idle child starts a new scope. An authenticated message sent directly to the child also contributes to the turn it joins. Automatic answer reports and explicit replies to main carry their verified scope across worker restarts and main-conversation changes. Older deliveries and reports missing this evidence may still be refused. Ask the person to start a new delegation to an idle child; do not retry with a guessed person or bypass a refusal.
 
 Only people edit the selection in PowerToys preferences. The filter leaves model permissions, direct configuration RPC, native sibling-send admission and dispatch of later requests unchanged.
 
