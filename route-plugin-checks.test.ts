@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { diffRange, planPluginChecks, selectPluginsForChangedFiles } from "./scripts/route-plugin-checks.ts";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { lastValidatedMainPush, PUSH_VALIDATION_MARKER, readActions } from "./scripts/lib/main-push-baseline.ts";
+import {
+	changedFilesForEvent,
+	diffRange,
+	planPluginChecks,
+	selectPluginsForChangedFiles,
+} from "./scripts/route-plugin-checks.ts";
 
 describe("route-plugin-checks", () => {
 	const slugs = ["alpha", "beta", "gamma"];
@@ -132,5 +141,295 @@ describe("route-plugin-checks", () => {
 		expect(diffRange("push", "0".repeat(40), b)).toBeUndefined();
 		expect(diffRange("push", a, "")).toBeUndefined();
 		expect(diffRange("workflow_dispatch", a, b)).toBeUndefined();
+	});
+});
+
+const repository = "rcarmo/pi-roam-plugins";
+const exampleSha = "a".repeat(40);
+const completed = (name: string, conclusion = "success") => ({ name, conclusion, status: "completed" });
+const attemptJobs = (siteOnly = false) => [
+	{
+		...completed("deploy"),
+		steps: [completed(PUSH_VALIDATION_MARKER), completed("Deploy to GitHub Pages", "skipped")],
+	},
+	{
+		...completed("build"),
+		steps: [
+			completed("Build the catalogue and run repository and site tests"),
+			completed("Validate catalog, manifests, TypeScript, and Biome", siteOnly ? "skipped" : "success"),
+			completed("Validate catalogue metadata for the site", siteOnly ? "success" : "skipped"),
+		],
+	},
+	{
+		...completed("Plugin tests (shard 1)", siteOnly ? "skipped" : "success"),
+		steps: siteOnly ? [] : [completed("Run plugin test suites")],
+	},
+];
+const pushRun = (head_sha = exampleSha) => ({
+	id: 42,
+	run_attempt: 2,
+	path: ".github/workflows/build.yml",
+	event: "push",
+	head_branch: "main",
+	status: "completed",
+	conclusion: "success",
+	repository: { full_name: repository },
+	head_repository: { full_name: repository },
+	head_sha,
+});
+const jobsPage = (jobs: ReturnType<typeof attemptJobs>, head_sha = exampleSha) => ({
+	total_count: jobs.length,
+	jobs: jobs.map((job) => ({ ...job, run_id: 42, run_attempt: 2, head_sha })),
+});
+const fixtureRead = (runs: unknown, jobs: unknown) => async (path: string) => {
+	if (path.includes("/workflows/")) return { workflow_runs: runs };
+	return jobs;
+};
+
+describe("validated main push baseline", () => {
+	test("reads only the latest main push and the exact successful attempt, including a validated stale tip", async () => {
+		const paths: string[] = [];
+		for (const siteOnly of [false, true]) {
+			const read = fixtureRead([pushRun()], jobsPage(attemptJobs(siteOnly)));
+			expect(
+				await lastValidatedMainPush(repository, async (path) => {
+					paths.push(path);
+					return await read(path);
+				}),
+			).toBe(exampleSha);
+		}
+		const expected = [
+			`repos/${repository}/actions/workflows/build.yml/runs?branch=main&event=push&status=success&per_page=1`,
+			`repos/${repository}/actions/runs/42/attempts/2/jobs?per_page=100`,
+		];
+		expect(paths).toEqual([...expected, ...expected]);
+	});
+
+	test("rejects unsuccessful, manual, forked, foreign, or unavailable run records", async () => {
+		const run = pushRun();
+		for (const runs of [
+			[],
+			{},
+			[{ ...run, status: "in_progress" }],
+			[{ ...run, conclusion: "failure" }],
+			[{ ...run, conclusion: "cancelled" }],
+			[{ ...run, event: "workflow_dispatch" }],
+			[{ ...run, event: "pull_request" }],
+			[{ ...run, head_branch: "another-branch" }],
+			[{ ...run, head_repository: { full_name: "somebody/fork" } }],
+			[{ ...run, repository: { full_name: "somebody/other-repo" } }],
+			[{ ...run, path: ".github/workflows/other.yml" }],
+			[{ ...run, head_sha: "0".repeat(40) }],
+			[{ ...run, run_attempt: 0 }],
+		]) {
+			expect(await lastValidatedMainPush(repository, fixtureRead(runs, jobsPage(attemptJobs())))).toBeUndefined();
+		}
+	});
+
+	test("rejects truncated jobs pages, deploy-only retries, old marker-less runs and incorrect matrix results", async () => {
+		const jobs = attemptJobs();
+		const [deploy, build, shard] = jobs;
+		const complete = jobsPage(jobs);
+		for (const page of [
+			{ ...complete, total_count: 101 }, // Do not trust a potentially incomplete page.
+			{ ...complete, jobs: complete.jobs.map((job) => ({ ...job, run_attempt: 1 })) },
+			jobsPage(jobs, "b".repeat(40)), // Never read results for a different commit.
+			jobsPage([deploy!]), // A deploy-only retry is missing this attempt's checks.
+			jobsPage([{ ...deploy!, steps: [completed("Deploy to GitHub Pages")] }, build!, shard!]),
+			jobsPage([deploy!, build!]),
+			jobsPage([deploy!, build!, { ...shard!, conclusion: "skipped" }]),
+			jobsPage([deploy!, build!, { ...shard!, conclusion: "failure" }]),
+			jobsPage([deploy!, build!, { ...shard!, steps: [completed("Run plugin test suites", "failure")] }]),
+		]) {
+			expect(await lastValidatedMainPush(repository, fixtureRead([pushRun()], page))).toBeUndefined();
+		}
+	});
+
+	test("falls back for either API lookup failure without forwarding or exposing the token", async () => {
+		const token = "fixture-not-a-real-token";
+		const options: RequestInit[] = [];
+		const read = readActions("https://api.example.invalid/", token, async (_url, init) => {
+			options.push(init);
+			return new Response(token, { status: 403 });
+		});
+		expect(await lastValidatedMainPush(repository, read)).toBeUndefined();
+		expect(options).toHaveLength(1);
+		expect(options[0]?.redirect).toBe("error");
+		expect(new Headers(options[0]?.headers).get("authorization")).toBe(`Bearer ${token}`);
+		await expect(read("some-path")).rejects.toThrow(/^GitHub Actions API returned 403$/);
+		expect(
+			await lastValidatedMainPush(repository, async (path) => {
+				if (path.includes("/workflows/")) return { workflow_runs: [pushRun()] };
+				throw new Error("jobs request unavailable");
+			}),
+		).toBeUndefined();
+		expect(
+			await lastValidatedMainPush(
+				repository,
+				readActions("https://api.example.invalid", "", async () => {
+					throw new Error("should not make an unauthenticated request");
+				}),
+			),
+		).toBeUndefined();
+	});
+
+	test("routes queued docs behind unseen runtime commits from a checked ancestor", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "plugin-route-history-"));
+		try {
+			const git = (...args: string[]) => {
+				const res = Bun.spawnSync(
+					[
+						"git",
+						"-c",
+						"user.name=CI fixture",
+						"-c",
+						"user.email=ci@example.invalid",
+						"-c",
+						"commit.gpgsign=false",
+						...args,
+					],
+					{ cwd: dir },
+				);
+				if (res.exitCode !== 0) throw new Error(res.stderr.toString());
+				return res.stdout.toString().trim();
+			};
+			const commit = (name: string) => {
+				git("add", ".");
+				git("commit", "-qm", name);
+				return git("rev-parse", "HEAD");
+			};
+			git("init", "-q", "--initial-branch=main", "--object-format=sha1");
+			await mkdir(join(dir, "plugins/alpha"), { recursive: true });
+			await writeFile(join(dir, "plugins/alpha/server.ts"), "previous runtime");
+			await writeFile(join(dir, "README.md"), "previous docs");
+			const trusted = commit("verified push");
+			await writeFile(join(dir, "plugins/alpha/server.ts"), "unvalidated runtime");
+			const pendingCode = commit("pending push replaced by docs");
+			await writeFile(join(dir, "README.md"), "new docs");
+			const head = commit("docs push");
+			const divergent = git("commit-tree", git("rev-parse", `${trusted}^{tree}`), "-p", trusted, "-m", "sibling");
+			const context = { repository, ref: "refs/heads/main", event: "push", prBase: pendingCode, head };
+			const read = (sha: string, siteOnly = false) =>
+				fixtureRead([pushRun(sha)], jobsPage(attemptJobs(siteOnly), sha));
+			const plugins = ["alpha", "beta"];
+			const plan = async (api: ReturnType<typeof fixtureRead>, change = context) =>
+				planPluginChecks(change.event, await changedFilesForEvent(dir, change, api), plugins);
+			expect(git("diff", "--name-only", `${pendingCode}..${head}`, "--")).toBe("README.md");
+			expect(await changedFilesForEvent(dir, context, read(trusted))).toEqual([
+				"README.md",
+				"plugins/alpha/server.ts",
+			]);
+			expect((await plan(read(trusted))).plugins).toBe("alpha,beta");
+			for (const invalid of [divergent, exampleSha, head]) {
+				expect((await plan(read(invalid))).plugins).toBe("alpha,beta");
+			}
+			expect((await plan(fixtureRead([], {}))).plugins).toBe("alpha,beta");
+			expect((await plan(read(trusted), { ...context, head: pendingCode })).plugins).toBe("alpha,beta");
+			expect((await plan(read(trusted, true))).siteOnly).toBe(false);
+			expect((await plan(read(pendingCode))).siteOnly).toBe(true);
+
+			let lookups = 0;
+			const noLookup = async () => {
+				lookups++;
+				return {};
+			};
+			expect((await plan(noLookup, { ...context, event: "pull_request" })).siteOnly).toBe(true);
+			expect((await plan(noLookup, { ...context, event: "pull_request", prBase: trusted })).plugins).toBe("alpha");
+			expect((await plan(noLookup, { ...context, event: "workflow_dispatch" })).plugins).toBe("alpha,beta");
+			expect((await plan(noLookup, { ...context, ref: "refs/heads/other" })).plugins).toBe("alpha,beta");
+			expect(lookups).toBe(0);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("publication workflow", () => {
+	type Step = {
+		name?: string;
+		id?: string;
+		if?: string;
+		run?: string;
+		env?: Record<string, string>;
+		uses?: string;
+		with?: Record<string, string>;
+	};
+	type Job = { steps: Step[]; needs?: string[]; if?: string; permissions?: Record<string, string> };
+	const workflow = async () =>
+		Bun.YAML.parse(await Bun.file(join(import.meta.dir, ".github/workflows/build.yml")).text()) as {
+			permissions: Record<string, string>;
+			jobs: Record<string, Job>;
+		};
+
+	test("keeps credential and artifact boundaries and the baseline marker on the gated job", async () => {
+		const { permissions, jobs } = await workflow();
+		expect(permissions).toEqual({ contents: "read" });
+		const { routes, deploy, build, "plugin-tests": plugins } = jobs;
+		expect(routes?.permissions).toEqual({ contents: "read", actions: "read" });
+		const route = routes?.steps.find(({ id }) => id === "route");
+		expect(route?.env?.PR_BASE_SHA).toBe(`\${{ github.event.pull_request.base.sha }}`);
+		expect(route?.env?.GITHUB_ACTIONS_READ_TOKEN).toBe(
+			`\${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}`,
+		);
+		expect(build?.steps.map(({ name }) => name)).toEqual(
+			expect.arrayContaining(attemptJobs()[1]!.steps.map(({ name }) => name)),
+		);
+		expect(plugins?.steps.some(({ name }) => name === "Run plugin test suites")).toBe(true);
+		expect(deploy?.permissions).toEqual({ contents: "write" });
+		expect(deploy?.needs).toEqual(["routes", "build", "plugin-tests"]);
+		expect(deploy?.if).toContain("!cancelled() && needs.build.result == 'success'");
+		expect(deploy?.if).toContain("needs.plugin-tests.result == 'success'");
+		expect(deploy?.if).toContain(
+			"needs.plugin-tests.result == 'skipped' && needs.routes.outputs.site_only == 'true'",
+		);
+		expect(deploy?.if).toContain("github.ref == 'refs/heads/main'");
+		expect(deploy?.steps[0]?.name).toBe(PUSH_VALIDATION_MARKER);
+		expect(deploy?.steps.slice(1).map((step) => step.if)).toEqual([
+			"steps.main-tip.outputs.current == 'true'",
+			"steps.main-tip.outputs.current == 'true'",
+		]);
+		expect(deploy?.steps[1]?.with).toEqual({ name: "catalog-site", path: "docs/" });
+		expect(deploy?.steps.slice(1).map((step) => step.uses?.split("@")[0])).toEqual([
+			"actions/download-artifact",
+			"peaceiris/actions-gh-pages",
+		]);
+	});
+
+	test("the live main check skips obsolete publication and fails closed on lookup errors", async () => {
+		const { jobs } = await workflow();
+		const run = jobs.deploy?.steps[0]?.run;
+		expect(run).toBeDefined();
+		const dir = await mkdtemp(join(tmpdir(), "plugin-route-tip-"));
+		try {
+			await writeFile(
+				join(dir, "gh"),
+				'#!/bin/sh\n[ "$1" = api ] && [ "$2" = "repos/$GITHUB_REPOSITORY/git/ref/heads/main" ] || exit 99\n[ "$LOOKUP_EXIT" = 0 ] || exit "$LOOKUP_EXIT"\nprintf "%s\\n" "$MAIN_TIP"\n',
+				{ mode: 0o700 },
+			);
+			const output = join(dir, "github-output");
+			for (const [tip, lookupExit, expectedExit, shouldPublish] of [
+				[exampleSha, "0", 0, true],
+				["b".repeat(40), "0", 0, false],
+				["not-a-commit", "0", 1, false],
+				["", "14", 14, false],
+			] as const) {
+				await writeFile(output, "");
+				const result = Bun.spawnSync(["bash", "-c", run!], {
+					env: {
+						...process.env,
+						PATH: `${dir}:${process.env.PATH}`,
+						GITHUB_REPOSITORY: repository,
+						GITHUB_SHA: exampleSha,
+						GITHUB_OUTPUT: output,
+						MAIN_TIP: tip,
+						LOOKUP_EXIT: lookupExit,
+					},
+				});
+				expect(result.exitCode).toBe(expectedExit);
+				expect(await Bun.file(output).text()).toBe(shouldPublish ? "current=true\n" : "");
+			}
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });

@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { isCommitSha, lastValidatedMainPush, type ReadActions, readActions } from "./lib/main-push-baseline.ts";
 
 // Prose and static site changes use the catalogue workflow, not plugin integration suites.
 const siteFiles = new Set([
@@ -74,10 +75,39 @@ export function planPluginChecks(event: string, changedFiles: readonly string[],
 }
 
 export function diffRange(event: string, base: string, head: string): string | undefined {
-	const valid = (sha: string) => /^[0-9a-f]{40}$/.test(sha) && !/^0+$/.test(sha);
-	if (!valid(base) || !valid(head)) return;
+	if (!isCommitSha(base) || !isCommitSha(head)) return;
 	if (event === "pull_request") return `${base}...${head}`;
 	if (event === "push") return `${base}..${head}`;
+}
+
+export async function changedFilesForEvent(
+	cwd: string,
+	{
+		event,
+		ref,
+		repository,
+		prBase,
+		head,
+	}: { event: string; ref: string; repository: string; prBase: string; head: string },
+	read: ReadActions,
+): Promise<string[]> {
+	const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd, stderr: "ignore" });
+	let base = prBase;
+	if (event === "push") {
+		if (ref !== "refs/heads/main" || !isCommitSha(head)) return [];
+		const checkout = git("rev-parse", "--verify", "HEAD");
+		if (checkout.exitCode !== 0 || checkout.stdout.toString().trim() !== head) return [];
+		// event.before may be a push that was cancelled, replaced, or failed. Only a
+		// successfully checked ancestor can be the starting point for a docs-only push.
+		const validated = await lastValidatedMainPush(repository, read);
+		if (!validated || git("merge-base", "--is-ancestor", validated, head).exitCode !== 0) return [];
+		base = validated;
+	}
+	const range = diffRange(event, base, head);
+	if (!range) return [];
+	// See both ends of a rename. NUL separates paths even when a name contains a newline.
+	const diff = git("diff", "--no-renames", "--name-only", "-z", range, "--");
+	return diff.exitCode === 0 ? diff.stdout.toString().split("\0").filter(Boolean) : [];
 }
 
 if (import.meta.main) {
@@ -87,14 +117,24 @@ if (import.meta.main) {
 		.filter((e) => e.isDirectory() && !e.name.startsWith("."))
 		.map((e) => e.name)
 		.sort();
-	const { EVENT_NAME = "", BASE_SHA = "", HEAD_SHA = "", GITHUB_OUTPUT } = process.env;
-	const range = diffRange(EVENT_NAME, BASE_SHA, HEAD_SHA);
-	let files: string[] = [];
-	if (range) {
-		// See both ends of a rename. NUL separates paths even when a name contains a newline.
-		const diff = Bun.spawnSync(["git", "diff", "--no-renames", "--name-only", "-z", range, "--"], { cwd: root });
-		if (diff.exitCode === 0) files = diff.stdout.toString().split("\0").filter(Boolean);
-	}
+	const {
+		EVENT_NAME = "",
+		PR_BASE_SHA = "",
+		HEAD_SHA = "",
+		GITHUB_REF = "",
+		GITHUB_REPOSITORY = "",
+		GITHUB_API_URL = "",
+		GITHUB_ACTIONS_READ_TOKEN = "",
+		GITHUB_OUTPUT,
+	} = process.env;
+	// Only the API request needs the token; don't pass it on to Git child processes.
+	delete process.env.GITHUB_ACTIONS_READ_TOKEN;
+	const files = await changedFilesForEvent(
+		root,
+		{ event: EVENT_NAME, ref: GITHUB_REF, repository: GITHUB_REPOSITORY, prBase: PR_BASE_SHA, head: HEAD_SHA },
+		readActions(GITHUB_API_URL, GITHUB_ACTIONS_READ_TOKEN),
+	);
+	if (EVENT_NAME === "push" && !files.length) console.log("No usable validated main diff; running all plugin checks.");
 	const { plugins, siteOnly, matrix } = planPluginChecks(EVENT_NAME, files, slugs);
 	if (GITHUB_OUTPUT) {
 		await Bun.write(
