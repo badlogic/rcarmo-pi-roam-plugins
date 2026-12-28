@@ -1,6 +1,7 @@
 // Exercise the real host composer and native Chromium events with no audio device or speech service.
 // catalogue-test: preferences
 // roam-test: server shared/test/scheme.node.ts
+// roam-test: server plugins/powertoys/test/touch.node.ts
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { IconButton } from "@earendil-works/elanor-react";
@@ -21,12 +22,14 @@ import { ComposerResizePreference, VoiceDictationPreference } from "../contract.
 import powertoysWeb from "../web.tsx";
 import { allowlistPageServices } from "./allowlist-page-services.ts";
 import { speechFixture } from "./speech-fixture.ts";
+import { tap } from "./touch.node.ts";
 
 const session = ids.session("voice-session");
 const main = "main" as ConversationKey;
 const other = "another" as ConversationKey;
 const changed = "Dictation stopped because the draft changed.";
 const stopped = "Dictation stopped.";
+const finishing = "Finishing dictation. Press again to cancel.";
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const remap = defineFacet((_host, self) =>
@@ -44,6 +47,11 @@ const siblings = defineFacet((_host, self) => {
 			component: () => <IconButton aria-label={label}>{label.at(-1)}</IconButton>,
 		});
 });
+
+const tapControl = (element: HTMLElement) => {
+	const { left, top, width, height } = element.getBoundingClientRect();
+	return tap(left + width / 2, top + height / 2);
+};
 
 function OpenPreferences() {
 	const Page = useRegistry(PageRoot);
@@ -192,6 +200,137 @@ it("inserts only unique final words at the latest caret, with native spacing and
 	assert.deepEqual(ctx.sent, []);
 });
 
+it("keeps a prefixed phone recognizer's final words delivered after Stop", { timeout: 10000 }, async () => {
+	const ctx = await open({ recognition: "prefixed", viewport: PHONE });
+	ctx.render();
+	const mic = await ctx.button();
+	const prompt = await ctx.prompt();
+	await ctx.page.user.type(prompt, "before after");
+	await ctx.page.user.keyboard("{End}{Control>}{ArrowLeft}{/Control}");
+	await tapControl(mic);
+	const speech = ctx.latest();
+	assert.equal(speech.activated, true);
+	assert.equal(speech.lang, "en");
+	speech.onstart?.();
+	speech.onspeechstart?.();
+	await ctx.say("Listening. Press to stop dictation.");
+	speech.onspeechend?.();
+	await ctx.say("Processing speech. Press to stop dictation.");
+	assert.equal(prompt.textContent, "before after");
+	await tapControl(mic);
+	assert.equal(speech.stops, 1, "Stop asks the engine to return any pending final result");
+	await ctx.say(finishing);
+	const notice = await ctx.page.screen.findByRole("tooltip");
+	assert.equal(notice.textContent, finishing);
+	const rect = notice.getBoundingClientRect();
+	assert.ok(rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight);
+	assert.equal(document.activeElement === prompt, true);
+	speech.onaudioend?.();
+	speech.emit("spoken words");
+	speech.emit("duplicate", true, 0);
+	speech.onend?.();
+	await ctx.say(stopped);
+	assert.equal(speech.aborts, 0);
+	assert.equal(mic.getAttribute("aria-pressed"), "false");
+	assert.equal(document.activeElement === prompt, true);
+	assert.equal(prompt.textContent, "before spoken words after");
+	assert.equal(ctx.engines.length, 1);
+	assert.deepEqual(ctx.sent, []);
+});
+
+it("can finish while listening, cancel pending words and explain an end without finals", async () => {
+	const ctx = await open({ recognition: "prefixed", viewport: PHONE });
+	ctx.render();
+	const mic = await ctx.button();
+	const prompt = await ctx.prompt();
+	await tapControl(mic);
+	const speech = ctx.latest();
+	speech.onstart?.();
+	await ctx.say("Listening. Press to stop dictation.");
+	await tapControl(mic);
+	await ctx.say(finishing);
+	assert.equal((await ctx.page.screen.findByRole("tooltip")).textContent, finishing);
+	assert.equal(mic.getAttribute("aria-pressed"), "true");
+	assert.equal(speech.stops, 1);
+	assert.equal(speech.aborts, 0);
+	// An engine may keep emitting phase changes while its outstanding result is processed.
+	speech.onaudioend?.();
+	await ctx.say(finishing);
+	await tapControl(mic);
+	await ctx.say(stopped);
+	assert.equal((await ctx.page.screen.findByRole("tooltip")).textContent, stopped);
+	assert.equal(speech.aborts, 1);
+	assert.equal(speech.stops, 1);
+	speech.emit("late after cancel");
+	await settle();
+	assert.equal(prompt.textContent, "");
+	assert.equal(ctx.engines.length, 1);
+
+	await tapControl(mic);
+	const second = ctx.latest();
+	second.onstart?.();
+	second.onaudioend?.();
+	await ctx.say("Processing speech. Press to stop dictation.");
+	await tapControl(mic);
+	await ctx.say(finishing);
+	assert.equal(second.stops, 0, "audio has already ended");
+	second.emit("unconfirmed", false);
+	second.onend?.();
+	await ctx.say("The browser returned no words. Press Dictate to try again.");
+	assert.equal(prompt.textContent, "");
+	assert.equal(second.aborts, 0);
+	assert.equal(ctx.engines.length, 2);
+	assert.deepEqual(ctx.sent, []);
+});
+
+it("cleans up a throwing Stop or speech service failure during finish and allows an explicit retry", async () => {
+	const ctx = await open({ recognition: "prefixed", viewport: PHONE });
+	ctx.render();
+	const mic = await ctx.button();
+	const prompt = await ctx.prompt();
+	await ctx.page.user.click(mic);
+	const first = ctx.latest();
+	first.onstart?.();
+	first.onStop = () => {
+		throw new DOMException("Synthetic stop failure", "InvalidStateError");
+	};
+	await ctx.page.user.click(mic);
+	await ctx.say("Speech recognition failed. Try again or use your keyboard’s dictation.");
+	assert.equal(first.stops, 1);
+	assert.equal(first.aborts, 1);
+	assert.equal(first.onresult, null);
+	assert.equal(first.onend, null);
+	first.emit("late after throw");
+	assert.equal(ctx.engines.length, 1);
+
+	await ctx.page.user.click(mic);
+	const second = ctx.latest();
+	second.onstart?.();
+	await ctx.page.user.click(mic);
+	await ctx.say(finishing);
+	second.emit("pending when error arrived");
+	second.onerror?.({ error: "network" });
+	await ctx.say("The browser speech service is unavailable. Try again or use your keyboard’s dictation.");
+	assert.equal(second.stops, 1);
+	assert.equal(second.aborts, 1);
+	assert.equal(second.onresult, null);
+	assert.equal(second.onend, null);
+	second.emit("late after error");
+	await settle();
+	assert.equal(prompt.textContent, "");
+	assert.equal(ctx.engines.length, 2);
+
+	await ctx.page.user.click(mic);
+	const third = ctx.latest();
+	third.onstart?.();
+	third.emit("successful retry");
+	third.onend?.();
+	await ctx.say(stopped);
+	assert.equal(prompt.textContent, "successful retry");
+	assert.equal(ctx.engines.length, 3);
+	assert.deepEqual(ctx.sent, []);
+});
+
 for (const action of ["click", "default key", "remapped key", "queue key"] as const) {
 	it(`drops finals from the native ${action} event and after sending in the same conversation`, async () => {
 		const ctx = await open({ keys: action === "remapped key" });
@@ -201,6 +340,12 @@ for (const action of ["click", "default key", "remapped key", "queue key"] as co
 		await ctx.page.user.type(prompt, "send me");
 		await ctx.page.user.click(mic);
 		const speech = ctx.latest();
+		if (action === "click" || action === "remapped key") {
+			speech.onstart?.();
+			// Use the toggle without moving the caret away from the editor for the native submit tests.
+			mic.click();
+			await ctx.say(finishing);
+		}
 		const fire = () => speech.emit("late during submit");
 		if (action === "click") {
 			const send = await ctx.button("Send");
@@ -255,7 +400,8 @@ it("does not write after a manual edit, an IME start or a separate Stop and rest
 	await ctx.page.user.click(mic);
 	const third = ctx.latest();
 	third.emit("queued");
-	// Stop and start in one event turn while the last words are still queued.
+	// Finish, cancel, and start in one event turn while the last words are still queued.
+	mic.click();
 	mic.click();
 	mic.click();
 	third.emit("late after stop");
@@ -294,6 +440,9 @@ it("keeps capture in the current shown composer and revokes callbacks on hide, n
 	fourth.emit("wrong conversation");
 	await ctx.page.user.click(await ctx.button());
 	const fifth = ctx.latest();
+	fifth.onstart?.();
+	await ctx.page.user.click(await ctx.button());
+	await ctx.say(finishing);
 	const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
 	Object.defineProperty(document, "hidden", { configurable: true, value: true });
 	try {
@@ -399,6 +548,9 @@ for (const viewport of [DESKTOP, PHONE])
 				await ctx.page.user.tab();
 				assert.equal(document.activeElement === mic, true);
 				await ctx.page.user.keyboard(" ");
+				await ctx.say(finishing);
+				assert.equal(speech.stops, 1);
+				speech.onend?.();
 				await ctx.say(stopped);
 				const feedback = await ctx.page.screen.findByRole("tooltip");
 				assert.equal(feedback.textContent, stopped);

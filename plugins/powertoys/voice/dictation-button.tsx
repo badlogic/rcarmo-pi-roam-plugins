@@ -35,7 +35,8 @@ function MicIcon() {
 }
 
 const identity = (value: ComposerValue<ComposerChip>) => value;
-const isActive = (state: DictationState) => state === "starting" || state === "listening" || state === "processing";
+const isActive = (state: DictationState) =>
+	state === "starting" || state === "listening" || state === "processing" || state === "finishing";
 
 function BoundButton({ insert, focus }: Pick<ComposerButtonProps, "insert" | "focus">) {
 	const { t, locale } = useMessages(messages);
@@ -58,7 +59,7 @@ function BoundButton({ insert, focus }: Pick<ComposerButtonProps, "insert" | "fo
 				insert: (text) => binding.current?.insert(text),
 				show: (next) => {
 					setState(next);
-					setHintOpen(!isActive(next));
+					setHintOpen(next === "finishing" || !isActive(next));
 				},
 				watch: (signal, cancel) => {
 					document.addEventListener(
@@ -90,7 +91,7 @@ function BoundButton({ insert, focus }: Pick<ComposerButtonProps, "insert" | "fo
 
 	const supported = recognition.kind === "available";
 	const pressed = isActive(state);
-	const waiting = state === "starting" || state === "processing";
+	const waiting = pressed && state !== "listening";
 	const status = t(!supported ? recognition.kind : writable ? state : "unavailable");
 	const description = supported && writable && state === "ready" ? `${status} ${t("privacy")}` : status;
 	return (

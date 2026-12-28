@@ -22,6 +22,7 @@ export type BrowserRecognizer = {
 	onerror: ((event: { readonly error: string }) => void) | null;
 	onend: (() => void) | null;
 	start(): void;
+	stop?(): void;
 	abort(): void;
 };
 
@@ -103,7 +104,14 @@ export function createBrowserBackend(Recognizer: RecognizerClass): RecognitionBa
 				report({ kind: "ended" });
 			};
 			speech.start();
-			return undefined;
+			const stop = typeof speech.stop === "function" ? speech.stop.bind(speech) : undefined;
+			if (!stop) return;
+			return {
+				finish: () => {
+					// The browser may already have stopped acquiring audio and still owe its final result.
+					if (!closed && !audioEnded) stop();
+				},
+			};
 		},
 	};
 }

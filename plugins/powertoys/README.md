@@ -107,9 +107,9 @@ In **Your preferences → PowerToys**, turn on **Enable voice dictation**. It is
 
 1. In a conversation, place the caret and press **Dictate** beside Send or Stop. Allow microphone access if your browser asks.
 2. Speak in the language of your Pi Roam interface, or your browser’s language if there is no interface language. Only final words enter the draft, with the composer’s normal spacing, selection and undo. You decide when to send the message.
-3. Press **Dictate** again to stop. Words already inserted stay in the draft; the browser’s pending words are discarded. Editing or sending the draft, leaving the conversation, or turning off the preference also stops dictation.
+3. Press **Dictate** again to stop listening and let the browser finish the last words. While **Finishing dictation** is shown, press again to discard the pending words. Words already inserted stay in the draft. Editing or sending the draft, leaving the conversation, or turning off the preference cancels any pending words.
 
-The microphone starts only when you press it. Your browser may send audio to its own speech service. PowerToys sends no audio to Pi Roam. Browser recognition may require HTTPS or localhost, permission and a connection to the speech service. Use your device’s keyboard dictation if the browser lacks support. On phones, if other controls push **Dictate** into **More**, closing that menu stops dictation. Use an inline microphone on a wider screen or your device’s keyboard dictation.
+The microphone starts only when you press it. Your browser may send audio to its own speech service. PowerToys sends no audio to Pi Roam. Browser recognition may require HTTPS or localhost, permission and a connection to the speech service. If the browser cannot recognise speech, use your device’s keyboard dictation. On phones, if other controls push **Dictate** into **More**, closing that menu stops dictation. Use an inline microphone on a wider screen or your device’s keyboard dictation.
 
 Dictation uses the composer controls in Pi Roam 1.12 or later. The Web Speech API approach is adapted from [Pepijn Senders’ Voice plugin](https://github.com/PepijnSenders/pi-roam-plugins/tree/9fe38debd781c480f26e82edeb9c0afe678f204c/voice) (MIT).
 

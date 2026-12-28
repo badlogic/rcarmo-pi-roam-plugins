@@ -17,6 +17,8 @@ export function speechFixture(which: "standard" | "prefixed" | "unsupported" | "
 		/** Callbacks kept to simulate already-queued events after the engine has been abandoned. */
 		queuedResult: BrowserRecognizer["onresult"] = null;
 		aborts = 0;
+		stops = 0;
+		onStop?: () => void;
 		activated = false;
 		results: { isFinal: boolean; 0: { transcript: string } }[] = [];
 		constructor() {
@@ -25,6 +27,10 @@ export function speechFixture(which: "standard" | "prefixed" | "unsupported" | "
 		start() {
 			this.activated = navigator.userActivation.isActive;
 			this.queuedResult = this.onresult;
+		}
+		stop() {
+			this.stops++;
+			this.onStop?.();
 		}
 		abort() {
 			this.aborts++;
