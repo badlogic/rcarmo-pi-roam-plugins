@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.17] - 2026-12-28
+
+- Show the last six checklist steps in the conversation preview and count omitted earlier steps above them.
+
 ## [0.1.16] - 2026-12-27
 
 - Show a read-only Plan checklist after a successful Plan tool update in the conversation. The card follows the current revision, groups up to six steps by existing Markdown headings and keeps the in-progress step visible.
