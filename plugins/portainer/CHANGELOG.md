@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.2] - 2026-12-28
+
+- The dashboard and session pane share matching inventory and container snapshot requests.
+
 ## [0.3.1] - 2026-12-28
 
 - Keep Docker hosts and each environment’s resource sections collapsed or expanded, and pin hosts and containers above other matching cards.

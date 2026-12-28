@@ -37,6 +37,7 @@ import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { MetricCell, MetricGrid } from "../../shared/metric-grid/metric-grid.tsx";
+import { PaneReadCache, pendingOnly } from "../../shared/pane-read-cache/cache.ts";
 import { DashboardAction } from "../../shared/resource-dashboard/dashboard-action.tsx";
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
 import { refreshInterval } from "../../shared/resource-dashboard/refresh.ts";
@@ -635,6 +636,8 @@ export function PortainerEndpointSettings({
 	);
 }
 
+const overviewReads = new PaneReadCache<PortainerOverview>(0);
+
 // ── 3. Live Dashboard (`EndpointView` & `PortainerSidePane`) ─────────────────
 
 export function PortainerEndpointDashboard({
@@ -684,9 +687,16 @@ export function PortainerEndpointDashboard({
 			setBusy(true);
 			setError(undefined);
 			try {
-				const next = await access.overview(
-					{ refresh: force, ...(host === undefined ? {} : { environmentId: host }) },
-					withAbortSignal(running.signal, BACKGROUND_CONTEXT),
+				const next = await overviewReads.consume(
+					access,
+					JSON.stringify([thing, host, force]),
+					(signal) =>
+						access.overview(
+							{ refresh: force, ...(host === undefined ? {} : { environmentId: host }) },
+							withAbortSignal(signal, BACKGROUND_CONTEXT),
+						),
+					pendingOnly,
+					running.signal,
 				);
 				if (running.signal.aborted) return;
 				setSelected(next.selectedEnvironmentId ?? undefined);
@@ -701,7 +711,7 @@ export function PortainerEndpointDashboard({
 				}
 			}
 		},
-		[access, summary.keyConfigured],
+		[access, summary.keyConfigured, thing],
 	);
 
 	useEffect(() => {

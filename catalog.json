@@ -51,7 +51,7 @@
       "pluginName": "rcarmo.dream",
       "packageName": "@rcarmo/pi-roam-plugin-dream",
       "title": "Dream",
-      "version": "0.2.10",
+      "version": "0.2.11",
       "description": "Nightly 4-phase memory consolidation with optional model synthesis, derived SQLite FTS5 Markdown chunk index, and fail-closed revision-cited note recall.",
       "icon": "neurology",
       "iconSvg": "plugins/dream/icon.svg",
@@ -87,7 +87,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.dream"
       },
-      "updatedAt": "2026-12-27",
+      "updatedAt": "2026-12-28",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
@@ -368,7 +368,7 @@
       "pluginName": "rcarmo.notify",
       "packageName": "@rcarmo/pi-roam-plugin-notify",
       "title": "Notify",
-      "version": "0.4.11",
+      "version": "0.4.12",
       "description": "Pushover and HTTPS Web Push / webhook operator alerts with pi.secrets vault sealing, optional model summarizer, session triggers, and quiet-hour suppression.",
       "icon": "bolt",
       "iconSvg": "plugins/notify/icon.svg",
@@ -405,7 +405,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.notify"
       },
-      "updatedAt": "2026-12-26",
+      "updatedAt": "2026-12-28",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
@@ -510,7 +510,7 @@
       "pluginName": "rcarmo.portainer",
       "packageName": "@rcarmo/pi-roam-plugin-portainer",
       "title": "Portainer",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "description": "Workspace-inheritable Portainer endpoint things with pi.secrets API keys, live container and stack inspection, and safe upgrade, image, network, and volume workflows.",
       "icon": "layers",
       "iconSvg": "plugins/portainer/icon.svg",
@@ -558,7 +558,7 @@
       "pluginName": "rcarmo.powertoys",
       "packageName": "@rcarmo/pi-roam-plugin-powertoys",
       "title": "PowerToys",
-      "version": "0.7.23",
+      "version": "0.7.25",
       "description": "Choose which remote links and local images to preview in the timeline. Filter the model picker, monitor system resources, inspect session timing, dictate into drafts and customise panes, terminals, the compose box and browser titles.",
       "icon": "build",
       "iconSvg": "plugins/powertoys/icon.svg",
@@ -618,7 +618,7 @@
       "pluginName": "rcarmo.proxmox",
       "packageName": "@rcarmo/pi-roam-plugin-proxmox",
       "title": "Proxmox",
-      "version": "0.2.16",
+      "version": "0.2.17",
       "description": "Workspace-inheritable Proxmox VE cluster things with pi.secrets API tokens, live cluster inspection, and VM, LXC, snapshot, backup, guest-agent, and RRD metrics workflows.",
       "icon": "computer",
       "iconSvg": "plugins/proxmox/icon.svg",
@@ -704,7 +704,7 @@
       "pluginName": "rcarmo.scheduler",
       "packageName": "@rcarmo/pi-roam-plugin-scheduler",
       "title": "Scheduler",
-      "version": "0.2.10",
+      "version": "0.2.11",
       "description": "Cron and one-shot scheduled agent prompts and shell scripts with IANA timezones, quiet-hour gates, per-task model overrides, Preferences defaults, and a session Scheduler pane.",
       "icon": "calendar_month",
       "iconSvg": "plugins/scheduler/icon.svg",
@@ -739,7 +739,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.scheduler"
       },
-      "updatedAt": "2026-12-26",
+      "updatedAt": "2026-12-28",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
@@ -751,7 +751,7 @@
       "pluginName": "rcarmo.subscriptions",
       "packageName": "@rcarmo/pi-roam-plugin-subscriptions",
       "title": "Subscriptions",
-      "version": "0.1.16",
+      "version": "0.1.17",
       "description": "Provider subscription window, pacing, and prepaid credit meters for Pi Roam with a sidebar dock, footer gauge, and session split pane.",
       "icon": "dock_to_right",
       "iconSvg": "plugins/subscriptions/icon.svg",
@@ -926,7 +926,7 @@
       "pluginName": "rcarmo.usage",
       "packageName": "@rcarmo/pi-roam-plugin-usage",
       "title": "Usage",
-      "version": "0.1.11",
+      "version": "0.1.12",
       "description": "Local 30-day token and cost ledger, prompt-cache re-bill diagnostics, and Usage charts pane for Pi Roam.",
       "icon": "monitoring",
       "iconSvg": "plugins/usage/icon.svg",
@@ -961,7 +961,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.usage"
       },
-      "updatedAt": "2026-12-27",
+      "updatedAt": "2026-12-28",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"

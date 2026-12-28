@@ -361,6 +361,13 @@ export const SystemMetersPreference = powertoysPlugin.preference<boolean>("syste
 	default: true,
 });
 
+/** Opts this person into showing active agent chats in the Coding rail footer. */
+export const ActiveAgentsPreference = powertoysPlugin.preference<boolean>("active-agents", {
+	version: 1,
+	schema: bool(),
+	default: false,
+});
+
 /** Enables the vertical thumb dragger on Pi Roam compose boxes when `rcarmo.powertoys` is active. */
 export const ComposerResizePreference = powertoysPlugin.preference<boolean>("composer-resize", {
 	version: 1,
@@ -410,8 +417,8 @@ export const HorizontalTerminalTabsPreference = powertoysPlugin.preference<boole
 	default: false,
 });
 
-/** Badges the composer-footer location icon with the machine name when the session works remotely. */
-export const RemoteLocationPreference = powertoysPlugin.preference<boolean>("remote-location-badge", {
+/** Shows the Hydra glyph in the native location button while composing on a Hydra machine. */
+export const HydraLocationIconPreference = powertoysPlugin.preference<boolean>("hydra-location-icon", {
 	version: 1,
 	schema: bool(),
 	default: false,

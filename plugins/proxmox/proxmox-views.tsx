@@ -38,6 +38,7 @@ import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { MetricCell, MetricGrid } from "../../shared/metric-grid/metric-grid.tsx";
+import { PaneReadCache, pendingOnly } from "../../shared/pane-read-cache/cache.ts";
 import { DashboardAction } from "../../shared/resource-dashboard/dashboard-action.tsx";
 import { refreshInterval } from "../../shared/resource-dashboard/refresh.ts";
 import { useDashboardRefresh } from "../../shared/resource-dashboard/refresh.web.ts";
@@ -716,6 +717,8 @@ export function ProxmoxClusterSettings({
 
 // ── 3. Live Cluster Dashboard (`ClusterView` & `ProxmoxSidePane`) ────────────
 
+const overviewReads = new PaneReadCache<ProxmoxClusterOverview>(0);
+
 export function ProxmoxClusterDashboard({
 	workspace,
 	thing,
@@ -762,7 +765,13 @@ export function ProxmoxClusterDashboard({
 			setBusy(true);
 			setError(undefined);
 			try {
-				const next = await useAccess.overview({ refresh }, withAbortSignal(running.signal, BACKGROUND_CONTEXT));
+				const next = await overviewReads.consume(
+					useAccess,
+					JSON.stringify([thing, refresh]),
+					(signal) => useAccess.overview({ refresh }, withAbortSignal(signal, BACKGROUND_CONTEXT)),
+					pendingOnly,
+					running.signal,
+				);
 				if (running.signal.aborted) return;
 				setOverview(next);
 				if (refresh) setHistoryRefresh((r) => r + 1);
@@ -775,7 +784,7 @@ export function ProxmoxClusterDashboard({
 				}
 			}
 		},
-		[useAccess, summary.tokenConfigured],
+		[useAccess, summary.tokenConfigured, thing],
 	);
 
 	useEffect(() => {

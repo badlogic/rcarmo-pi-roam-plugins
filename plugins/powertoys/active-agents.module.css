@@ -1,0 +1,49 @@
+.trigger[data-powertoys-active-agents] {
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	font-variant-numeric: tabular-nums;
+}
+
+.popup {
+	inline-size: min(16rem, var(--available-width, 16rem));
+	max-block-size: min(20rem, var(--available-height, 20rem));
+	overflow: auto;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.title {
+	margin: 0 0 var(--semantic-dimension-space-gap-small);
+}
+
+.list {
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.link {
+	display: block;
+	padding: var(--semantic-dimension-space-padding-x-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-text-primary);
+	text-decoration: underline;
+	text-underline-offset: 0.15em;
+	overflow-wrap: anywhere;
+}
+
+.link:is(:hover, :focus-visible) {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.link:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+.sessionName {
+	display: block;
+	color: var(--semantic-color-text-secondary);
+	text-decoration: none;
+}

@@ -12,7 +12,11 @@ Compare `durationMs`, `status`, `modelCalls`, `toolCalls` and `subagentRuns`. A 
 
 Call `rcarmo__powertoys__system_metrics({})` for a live sample. Compare CPU, memory pressure, I/O and event loop delay over the affected period when possible. A later sample cannot establish what caused a past delay. The host can differ from the project’s machine.
 
-The System sidebar is for owners. Personal preview options, model filters, horizontal terminal tabs and the remote-location badge have no agent controls. Only a person can turn on **Badge the location icon when working on a remote machine** in **Your preferences → PowerToys**; it is off by default and only changes how the composer footer names a remote machine. Filtering a model picker does not change model permissions.
+The System sidebar is for owners. Personal preview options, model filters, horizontal terminal tabs and the Hydra composer icon have no agent controls. Only a person can turn on **Use the Hydra icon in the compose box** in **Your preferences → PowerToys**; it is off by default and changes only the glyph in the existing location button. Filtering a model picker does not change model permissions.
+
+## Active agents in the sidebar
+
+Only the person can turn on **Show active agents in the sidebar footer** in **Your preferences → PowerToys**. The footer lists working chats the person can read through Pi’s session list. Its links open those chats. The indicator has no agent tool and does not start session workers.
 
 ## Composer dictation
 

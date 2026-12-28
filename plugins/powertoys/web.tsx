@@ -53,16 +53,18 @@ import {
 	sidePart,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ActiveAgentsController } from "./active-agents-footer.tsx";
 import {
+	ActiveAgentsPreference,
 	ComposerResizePreference,
 	FocusTitlePreference,
 	HideInvitePreference,
 	HorizontalTerminalTabsPreference,
+	HydraLocationIconPreference,
 	LinkPreviewsPreference,
 	LocalImagesPreference,
 	PaneControlsPreference,
 	PowertoysTerminalUpload,
-	RemoteLocationPreference,
 	SystemMetersPreference,
 	TerminalDropPastePreference,
 	TimingPanePreference,
@@ -347,6 +349,7 @@ export function PowertoysHold({ onTimingMenuChange }: { readonly onTimingMenuCha
 			{termDropEnabled && signedIn ? <TerminalUploadController /> : null}
 			{focusTitleEnabled ? <FocusTitleFollower /> : null}
 			{signedIn ? <LinkPreviews owner={isOwner} /> : null}
+			{signedIn ? <ActiveAgentsController /> : null}
 			{isOwner && systemMetersEnabled ? <SystemMetersDockController /> : null}
 		</>
 	);
@@ -532,13 +535,15 @@ function PowertoysPreferenceSection() {
 	const localImagesAction = useAction();
 	const [timingPaneEnabled, setTimingPaneEnabled] = usePreference(TimingPanePreference);
 	const [systemMetersEnabled, setSystemMetersEnabled] = usePreference(SystemMetersPreference);
+	const [activeAgentsEnabled, setActiveAgentsEnabled] = usePreference(ActiveAgentsPreference);
+	const activeAgentsAction = useAction();
 	const [resizeEnabled, setResizeEnabled] = usePreference(ComposerResizePreference);
 	const [dictationEnabled, setDictationEnabled] = usePreference(VoiceDictationPreference);
 	const [hideInviteEnabled, setHideInviteEnabled] = usePreference(HideInvitePreference);
 	const [focusTitleEnabled, setFocusTitleEnabled] = usePreference(FocusTitlePreference);
 	const [paneControlsEnabled, setPaneControlsEnabled] = usePreference(PaneControlsPreference);
 	const [termDropEnabled, setTermDropEnabled] = usePreference(TerminalDropPastePreference);
-	const [remoteLocationEnabled, setRemoteLocationEnabled] = usePreference(RemoteLocationPreference);
+	const [hydraLocationIconEnabled, setHydraLocationIconEnabled] = usePreference(HydraLocationIconPreference);
 
 	const [horizontalTabs, setHorizontalTabs] = usePreference(HorizontalTerminalTabsPreference);
 	const horizontalTabsAction = useAction();
@@ -551,20 +556,21 @@ function PowertoysPreferenceSection() {
 	const focusTitleAction = useAction();
 	const paneControlsAction = useAction();
 	const termDropAction = useAction();
-	const remoteLocationAction = useAction();
+	const hydraLocationIconAction = useAction();
 
 	const activeError =
 		linkPreviewsAction.error ??
 		localImagesAction.error ??
 		timingPaneAction.error ??
 		systemMetersAction.error ??
+		activeAgentsAction.error ??
 		resizeAction.error ??
 		dictationAction.error ??
 		hideInviteAction.error ??
 		focusTitleAction.error ??
 		paneControlsAction.error ??
 		termDropAction.error ??
-		remoteLocationAction.error ??
+		hydraLocationIconAction.error ??
 		horizontalTabsAction.error;
 	return (
 		<Stack
@@ -589,6 +595,14 @@ function PowertoysPreferenceSection() {
 					disabled={systemMetersAction.pending}
 					label={t("systemMetersLabel")}
 					onChange={(next) => void systemMetersAction.run((ctx) => setSystemMetersEnabled(next, ctx))}
+				/>
+				<CheckRow
+					checked={activeAgentsEnabled}
+					data={{ "data-powertoys-active-agents-checkbox": "" }}
+					description={t("activeAgentsDescription")}
+					disabled={activeAgentsAction.pending}
+					label={t("activeAgentsLabel")}
+					onChange={(next) => void activeAgentsAction.run((ctx) => setActiveAgentsEnabled(next, ctx))}
 				/>
 				{me?.kind === "person" && me.owner ? (
 					<CheckRow
@@ -656,12 +670,12 @@ function PowertoysPreferenceSection() {
 					onChange={(next) => void termDropAction.run((ctx) => setTermDropEnabled(next, ctx))}
 				/>
 				<CheckRow
-					checked={remoteLocationEnabled}
-					data={{ "data-powertoys-remote-location-checkbox": "" }}
-					description={t("remoteLocationDescription")}
-					disabled={remoteLocationAction.pending}
-					label={t("remoteLocationLabel")}
-					onChange={(next) => void remoteLocationAction.run((ctx) => setRemoteLocationEnabled(next, ctx))}
+					checked={hydraLocationIconEnabled}
+					data={{ "data-powertoys-hydra-icon-checkbox": "" }}
+					description={t("hydraLocationIconDescription")}
+					disabled={hydraLocationIconAction.pending}
+					label={t("hydraLocationIconLabel")}
+					onChange={(next) => void hydraLocationIconAction.run((ctx) => setHydraLocationIconEnabled(next, ctx))}
 				/>
 				<CheckRow
 					checked={horizontalTabs}

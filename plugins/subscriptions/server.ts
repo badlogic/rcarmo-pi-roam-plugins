@@ -24,7 +24,16 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { builtInKindOf, ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
-import { admitOwner, OneThing, ServerRuntime, ThingRecords, Things } from "@earendil-works/pi-roam/v1/server";
+import {
+	admitOwner,
+	callerKey,
+	OneThing,
+	OwnerAccess,
+	ServerRuntime,
+	SessionAccess,
+	ThingRecords,
+	Things,
+} from "@earendil-works/pi-roam/v1/server";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { redactedAnswer } from "@earendil-works/pi-roam/v1/server/providers";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
@@ -35,6 +44,7 @@ import {
 	Subscriptions,
 	SubscriptionsWorkerReader,
 } from "./contract.ts";
+import { SubscriptionsModelUsage, SubscriptionsModelUsageWorker } from "./model-usage.ts";
 import { createSubscriptionService, type ResolvedSubscriptionAccount } from "./service.ts";
 
 interface StoredSecretPayload {
@@ -339,6 +349,50 @@ export default defineFacet((host, self) => {
 			};
 		},
 		{ admit: admitOwner },
+	);
+
+	host.serve(
+		SubscriptionsModelUsage,
+		(params, _principal, _admitted, self) => {
+			const runtime = self.registry(ServerRuntime);
+			const revision = self.writable(0);
+			self.onLive((ctx) =>
+				runtime.value.host.root(async (root) => {
+					const worker = await root.get(SubscriptionsModelUsageWorker, params);
+					const watch = await worker.revision.watch(root);
+					let sequence = 0;
+					try {
+						watch.start(async () => revision.set(++sequence));
+						revision.set(++sequence);
+						await new Promise<void>((done) => {
+							if (root.abortSignal?.aborted) done();
+							else root.abortSignal?.addEventListener("abort", () => done(), { once: true });
+						});
+					} finally {
+						await watch.stop();
+					}
+				}, ctx),
+			);
+			return {
+				revision: self.derive([revision], ([value]) => value),
+				stretch: (selection, ctx) =>
+					runtime.value.host.root(
+						async (root) => (await root.get(SubscriptionsModelUsageWorker, params)).stretch(selection, root),
+						ctx,
+					),
+			};
+		},
+		{
+			admit: ({ session }, principal, self) => {
+				if (principal.kind !== "person") return constant(deny("Person only"));
+				const key = callerKey(principal);
+				const { owner } = self.get(OwnerAccess, { callerKey: key });
+				const { answer } = self.get(SessionAccess, { session, callerKey: key });
+				return self.derive([owner, answer], ([isOwner, grant]) =>
+					isOwner && grant?.ticks.includes("read") ? allow({}) : deny("Owner with session read only"),
+				);
+			},
+		},
 	);
 
 	host.serve(

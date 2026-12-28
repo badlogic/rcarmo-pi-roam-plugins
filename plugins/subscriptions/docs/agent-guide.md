@@ -19,3 +19,5 @@ Radius checks billing only at this Pi’s configured gateway. If the sign-in bel
 For `mistral`, the `API month` window is the monthly API allowance, not a balance or Vibe usage. The beta endpoint can refuse an inference key.
 
 `rcarmo__subscriptions__pane__open({})` shows the owner’s meters. **Send to Agent** previews only the active provider’s quota percentages. The plugin cannot buy credit or change plans.
+
+The session token sparkline for models without a quota account is UI-only. It follows committed requests in the active conversation and is not included in `status` or **Send to Agent**.

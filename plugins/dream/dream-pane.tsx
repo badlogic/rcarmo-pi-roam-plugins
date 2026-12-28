@@ -2,7 +2,7 @@
 // and owner-only `DreamSettingsPanel` rendered exclusively inside `Your preferences -> Dream` (`?modal=pi.chrome.me/dream`).
 
 import { Button, Field, IconButton, Input, Search, SegmentedControl, TextArea } from "@earendil-works/elanor-react";
-import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
 	CheckRow,
@@ -26,6 +26,7 @@ import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { CompactMarkdown } from "../../shared/compact-markdown/compact-markdown.tsx";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
+import { PaneReadCache, pendingOnly } from "../../shared/pane-read-cache/cache.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import {
@@ -42,6 +43,8 @@ import styles from "./dream.module.css";
 import { messages } from "./messages.ts";
 
 const REVISION_READ = ["revision"] as const;
+const statusReads = new PaneReadCache<DreamStatus>(4);
+const searchReads = new PaneReadCache<{ results: readonly DreamChunkCitation[] }>(0);
 const intFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
 const timeFmt = new Intl.DateTimeFormat(undefined, {
@@ -149,23 +152,39 @@ export function DreamViewerPanel({
 			});
 	};
 
-	const loadStatus = useCallback(async () => {
-		setBusy(true);
-		setError(undefined);
-		try {
-			const next = await client.status({}, BACKGROUND_CONTEXT);
-			setStatus(next);
-		} catch (err) {
-			setError(err instanceof Error ? err.message : String(err));
-		} finally {
-			setBusy(false);
-		}
-	}, [client]);
+	const statusAbort = useRef<AbortController | null>(null);
+	const searchAbort = useRef<AbortController | null>(null);
+	const loadStatus = useCallback(
+		async (force = false) => {
+			statusAbort.current?.abort();
+			const request = new AbortController();
+			statusAbort.current = request;
+			setBusy(true);
+			setError(undefined);
+			try {
+				const next = await statusReads.consume(
+					client,
+					String(revision),
+					(signal) => client.status({}, withAbortSignal(signal, BACKGROUND_CONTEXT)),
+					{ expiresAt: (at) => at + 10_000, force },
+					request.signal,
+				);
+				if (!request.signal.aborted) setStatus(next);
+			} catch (err) {
+				if (!request.signal.aborted) setError(err instanceof Error ? err.message : String(err));
+			} finally {
+				if (!request.signal.aborted) setBusy(false);
+			}
+		},
+		[client, revision],
+	);
 
 	useEffect(() => {
-		void revision;
 		void loadStatus();
-	}, [loadStatus, revision]);
+		return () => statusAbort.current?.abort();
+	}, [loadStatus]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: retire searches when their admitted client changes.
+	useEffect(() => () => searchAbort.current?.abort(), [client]);
 
 	const clearSearch = () => {
 		if (searching) return;
@@ -187,13 +206,23 @@ export function DreamViewerPanel({
 			return;
 		}
 		setSearching(true);
+		searchAbort.current?.abort();
+		const request = new AbortController();
+		searchAbort.current = request;
 		try {
-			const res = await client.queryNotes({ query: searchQuery, limit: 12 }, BACKGROUND_CONTEXT);
-			setResults(res.results);
+			const res = await searchReads.consume(
+				client,
+				JSON.stringify([searchQuery, revision]),
+				(signal) =>
+					client.queryNotes({ query: searchQuery, limit: 12 }, withAbortSignal(signal, BACKGROUND_CONTEXT)),
+				pendingOnly,
+				request.signal,
+			);
+			if (!request.signal.aborted) setResults(res.results);
 		} catch (err) {
-			setSearchError(err instanceof Error ? err.message : String(err));
+			if (!request.signal.aborted) setSearchError(err instanceof Error ? err.message : String(err));
 		} finally {
-			setSearching(false);
+			if (!request.signal.aborted) setSearching(false);
 		}
 	};
 
@@ -239,7 +268,7 @@ export function DreamViewerPanel({
 							density="compact"
 							disabled={busy || searching}
 							hierarchy="tertiary"
-							onClick={() => void loadStatus()}
+							onClick={() => void loadStatus(true)}
 							title={t("refreshButton")}
 						>
 							<RefreshIcon />

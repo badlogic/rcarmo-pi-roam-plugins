@@ -36,6 +36,12 @@ export const messages = powertoysPlugin.messages({
 		systemMetersLabel: "Show system resource meters in sidebar",
 		systemMetersDescription:
 			"Display live CPU, host memory, disk space, I/O pressure, process RSS, and GPU sparklines under Subscriptions in the sidebar.",
+		activeAgentsLabel: "Show active agents in the sidebar footer",
+		activeAgentsDescription:
+			"Show the number of agents working in chats you can read. Select the count to open a chat.",
+		activeAgentsTitle: "Active agents",
+		activeAgentsCount: (count: number) => (count === 1 ? "1 active agent" : `${count} active agents`),
+		activeAgentInSession: (agent: string, session: string) => `${agent} in ${session}`,
 		metersTitle: "System",
 		metersDetailsTitle: "System metrics",
 		metersRefresh: "Refresh system meters",
@@ -96,11 +102,9 @@ export const messages = powertoysPlugin.messages({
 		paneMoveRightLabel: "Move pane right",
 		paneMoveUpLabel: "Move pane up",
 		paneMoveDownLabel: "Move pane down",
-		remoteLocationLabel: "Badge the location icon when working on a remote machine",
-		remoteLocationDescription:
-			"Below the compose box, name the machine beside the location icon whenever the session works somewhere other than This device.",
-		remoteLocationBadge: "Remote",
-		remoteLocationNamed: (name: string) => `Remote · ${name}`,
+		hydraLocationIconLabel: "Use the Hydra icon in the compose box",
+		hydraLocationIconDescription:
+			"When the conversation works on a Hydra machine, change the location icon. The button and its tooltip still work as before.",
 		handleLabel: "Resize compose box",
 		handleHint: "Drag vertically to resize compose box; double-click to reset height",
 		defaultPaneTitle: "Chat",

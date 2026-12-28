@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.11] - 2026-12-28
+
+- Dream panes share status reads and combine simultaneous searches for the same query.
+
 ## [0.2.10] - 2026-12-27
 
 - Require Pi ownership to change storage, rebuild the index or start a consolidation. Workers can record only their own session signals.

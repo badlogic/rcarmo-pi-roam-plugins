@@ -50,6 +50,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 	powertoys: [
 		"TimingPanePreference",
 		"SystemMetersPreference",
+		"ActiveAgentsPreference",
 		"ComposerResizePreference",
 		"VoiceDictationPreference",
 		"HideInvitePreference",
@@ -59,6 +60,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 		"PaneControlsPreference",
 		"TerminalDropPastePreference",
 		"HorizontalTerminalTabsPreference",
+		"HydraLocationIconPreference",
 		"ModelAllowlistPreference",
 	],
 	proxmox: [

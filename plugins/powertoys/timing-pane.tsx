@@ -37,6 +37,7 @@ import {
 } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
+import { PaneReadCache } from "../../shared/pane-read-cache/cache.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TimingPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
@@ -445,6 +446,9 @@ function TimingSessionHost({
 	);
 }
 
+const timingReads = new PaneReadCache<TimingPage>(16);
+const timingExpiry = (at: number) => at + 10_000;
+
 export function TimingWaterfallView({
 	session,
 	conversation,
@@ -478,7 +482,10 @@ export function TimingWaterfallView({
 	const [paneWidth, setPaneWidth] = useState(640);
 
 	const scrollRef = useRef<HTMLDivElement | null>(null);
-	const inflightRef = useRef<AbortController | null>(null);
+	const olderRead = useRef<AbortController | null>(null);
+	const lastManual = useRef(manualRefresh);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: retire paging when its authorised source changes.
+	useEffect(() => () => olderRead.current?.abort(), [conversation, reader, session]);
 	const hasLoadedRef = useRef(false);
 	const prevTurnsByIdRef = useRef<Map<string, TimingTurn>>(new Map());
 
@@ -511,18 +518,26 @@ export function TimingWaterfallView({
 
 	// Load latest page whenever `pulse` or `manualRefresh` advances.
 	useEffect(() => {
-		void pulse;
-		void manualRefresh;
-		inflightRef.current?.abort();
+		const force = lastManual.current !== manualRefresh;
+		lastManual.current = manualRefresh;
 		const controller = new AbortController();
-		inflightRef.current = controller;
 
 		const scrollEl = scrollRef.current;
 		const stickToBottom =
 			!scrollEl || !hasLoadedRef.current || scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 44;
 
-		void reader
-			.timing({ conversation, limit: INITIAL_ENTRIES_LIMIT }, withAbortSignal(controller.signal, BACKGROUND_CONTEXT))
+		void timingReads
+			.consume(
+				reader,
+				JSON.stringify([session, conversation, pulse, INITIAL_ENTRIES_LIMIT]),
+				async (signal) =>
+					(await reader.timing(
+						{ conversation, limit: INITIAL_ENTRIES_LIMIT },
+						withAbortSignal(signal, BACKGROUND_CONTEXT),
+					)) as TimingPage,
+				{ expiresAt: timingExpiry, force },
+				controller.signal,
+			)
 			.then(
 				(raw) => {
 					if (controller.signal.aborted) return;
@@ -551,7 +566,7 @@ export function TimingWaterfallView({
 			);
 
 		return () => controller.abort();
-	}, [conversation, manualRefresh, pulse, reader]);
+	}, [conversation, manualRefresh, pulse, reader, session]);
 
 	// Advance `nowSec` smoothly every 1s only while a turn (or subagent run) is live.
 	const isLive = Boolean(latestPage?.live || latestPage?.turns.some(isTurnRunning));
@@ -567,10 +582,24 @@ export function TimingWaterfallView({
 		const scrollEl = scrollRef.current;
 		const prevFromBottom = scrollEl ? scrollEl.scrollHeight - scrollEl.scrollTop : 0;
 
-		void reader
-			.timing({ conversation, before: earliestEntry, limit: EARLIER_ENTRIES_LIMIT }, BACKGROUND_CONTEXT)
+		olderRead.current?.abort();
+		const controller = new AbortController();
+		olderRead.current = controller;
+		void timingReads
+			.consume(
+				reader,
+				JSON.stringify([session, conversation, pulse, EARLIER_ENTRIES_LIMIT, earliestEntry]),
+				async (signal) =>
+					(await reader.timing(
+						{ conversation, before: earliestEntry, limit: EARLIER_ENTRIES_LIMIT },
+						withAbortSignal(signal, BACKGROUND_CONTEXT),
+					)) as TimingPage,
+				{ expiresAt: timingExpiry },
+				controller.signal,
+			)
 			.then(
 				(raw) => {
+					if (controller.signal.aborted) return;
 					const page = raw as TimingPage;
 					setOlderTurns((prev) => {
 						const existingIds = new Set(prev.map((x) => x.id));
@@ -585,11 +614,12 @@ export function TimingWaterfallView({
 					});
 				},
 				(err: unknown) => {
+					if (controller.signal.aborted) return;
 					setLoadError(err instanceof Error ? err.message : String(err));
 					setLoadingOlder(false);
 				},
 			);
-	}, [conversation, earliestEntry, hasMoreOlder, loadingOlder, reader]);
+	}, [conversation, earliestEntry, hasMoreOlder, loadingOlder, pulse, reader, session]);
 
 	// Preserve completed `TimingTurn` object identity across live updates so `React.memo(TurnWaterfallCard)` skips them in O(1).
 	const turns = useMemo(() => {

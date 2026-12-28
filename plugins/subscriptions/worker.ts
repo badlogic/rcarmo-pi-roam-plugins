@@ -4,15 +4,18 @@
 import { arr, bool, contribute, defineFacet, lit, obj, opt, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { chord, defineExtension, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
-import { answered, defineTool, HarnessPlugins, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
+import { answered, defineTool, HarnessPlugins, SessionHarness, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
 import { SubscriptionAccountSchema, SubscriptionsWorkerReader } from "./contract.ts";
+import { recordRequestIdentity, serveModelUsageWorker } from "./model-usage.worker.ts";
 import { SubscriptionsPaneCloseRequests, serveSubscriptionsPaneClose } from "./pane-close.worker.ts";
 import { subscriptionsPlugin } from "./plugin.ts";
 
 export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost<PiRoamPrincipal>) => {
 	serveSubscriptionsPaneClose(host);
+	serveModelUsageWorker(host);
 	contribute(host, subscriptionsPlugin.id("tools"), (self) => {
 		const _session = self.registry(WorkerRuntime).value.session;
+		const harness = self.registry(SessionHarness);
 
 		const statusTool = defineTool({
 			name: "rcarmo__subscriptions__status",
@@ -76,6 +79,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				description:
 					"Provider subscription & credit meters: inspect quota windows, remaining percentages, and open or close the Subscriptions pane.",
 			},
+			hooks: [recordRequestIdentity(() => harness.value)],
 			tools: [statusTool, openPaneTool, closePaneTool],
 		});
 
