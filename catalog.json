@@ -922,6 +922,48 @@
       "contributors": []
     },
     {
+      "slug": "turnstile",
+      "pluginName": "rcarmo.turnstile",
+      "packageName": "@rcarmo/pi-roam-plugin-turnstile",
+      "title": "Turnstile",
+      "version": "0.1.0",
+      "description": "Passkey and authenticator-code sign-in for existing Pi Roam accounts.",
+      "icon": "lock",
+      "iconSvg": "plugins/turnstile/icon.svg",
+      "default": "off",
+      "path": "plugins/turnstile",
+      "facets": [
+        "server",
+        "web"
+      ],
+      "requires": [
+        "pi.preferences",
+        "pi.secrets",
+        "pi.sign-in",
+        "pi.transcript"
+      ],
+      "tags": [
+        "authenticator",
+        "passkeys",
+        "security",
+        "sign-in",
+        "totp",
+        "webauthn"
+      ],
+      "compatibleVersions": "^1.12.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/turnstile/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.turnstile"
+      },
+      "updatedAt": "2026-12-28",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "usage",
       "pluginName": "rcarmo.usage",
       "packageName": "@rcarmo/pi-roam-plugin-usage",
