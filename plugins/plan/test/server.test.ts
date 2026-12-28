@@ -3,13 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import {
-	checkValue,
-	collectedByKey,
-	BACKGROUND_CONTEXT as context,
-	defineFacet,
-	type PiRoamPrincipal,
-} from "@earendil-works/pi-roam/v1";
+import { checkValue, BACKGROUND_CONTEXT as context, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { type ConversationKey, conversationId } from "@earendil-works/pi-roam/v1/harness";
 import { readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
@@ -20,7 +14,6 @@ import {
 	TEST_MODEL_PROVIDER,
 	TEST_PLACES,
 	testHarness,
-	testPlugin,
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
@@ -50,12 +43,6 @@ import {
 	toggleChecklistItemStatus,
 	updatePlanArgsToMarkdown,
 } from "../contract.ts";
-
-const preferencesStub = defineFacet((host) => {
-	host.serve(Preferences, {
-		compose: (entries, { report }) => collectedByKey(entries, ({ name }) => name, report),
-	});
-});
 
 it("normalizes 3-state checklists, enforces at most one in_progress step, and applies edit/patch/update/toggle", () => {
 	const parsedDefault = parsePlanMarkdown(DEFAULT_PLAN);
@@ -407,21 +394,11 @@ it("persists session plan across turns, guards revision conflicts, and deduplica
 	test.after(() => rm(isolated, { recursive: true, force: true }));
 	const pluginDir = await stagePlugin(isolated, "plan", ["@lezer/markdown", "@lezer/common", "@lezer/highlight"]);
 
-	const tested = await testPlugin(
-		pluginDir,
-		{ kind: "server", stubs: [{ name: "pi.preferences", facet: preferencesStub }] },
-		context,
-	);
-	try {
-		const declared = (await tested.host.registry(Preferences, context)).value;
-		assert.equal(declared.get(PlanPanePreference.name)?.value.default, true);
-		assert.equal(readPreferenceValue(PlanPanePreference, { version: 1, value: false }), false);
-	} finally {
-		await tested.close(context);
-	}
-
 	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 	try {
+		const declared = (await server.host.registry(Preferences, context)).value;
+		assert.equal(declared.get(PlanPanePreference.name)?.value.default, true);
+		assert.equal(readPreferenceValue(PlanPanePreference, { version: 1, value: false }), false);
 		const harness = await testHarness(server, { plugins: [pluginDir, TEST_PLACES] }, context);
 		try {
 			// Initial read before adoption seeds `DEFAULT_PLAN` with `adopted: false`, `revision: 0`.

@@ -265,16 +265,14 @@ const PREVIEW_LIMIT = 6;
 type PreviewStep = PlanItem & { readonly from: number };
 type PreviewSection = { readonly heading: PlanHeading | undefined; readonly steps: PreviewStep[] };
 
-/** Bound the displayed rows, keeping the current step and the original source order. */
+/** Show the latest rows in source order, omitting only earlier steps. */
 export function previewPlanMarkdown(markdownInput: string): {
 	readonly sections: readonly PreviewSection[];
 	readonly summary: PlanProgressSummary;
 	readonly omitted: number;
 } {
 	const { items, headings } = scanPlan(normalizeLineEndings(markdownInput), { trackHeadings: true });
-	const shown = items.slice(0, PREVIEW_LIMIT);
-	const current = items.findIndex(({ status }) => status === "in_progress");
-	if (current >= PREVIEW_LIMIT) shown[PREVIEW_LIMIT - 1] = items[current]!;
+	const shown = items.slice(-PREVIEW_LIMIT);
 
 	const sections: PreviewSection[] = [];
 	let headingIndex = -1;

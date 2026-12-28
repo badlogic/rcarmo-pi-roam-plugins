@@ -47,7 +47,7 @@ function StandaloneChecklist() {
 	return (
 		<ChecklistPreview
 			action={<Button onClick={() => setReversed(!reversed)}>Reverse order</Button>}
-			omitted="One more item"
+			omitted="One earlier item"
 			progress="No items done"
 			sections={[{ id: "section", heading: "Review", steps: reversed ? steps.toReversed() : steps }]}
 			statusLabels={{ pending: "Waiting", in_progress: "Current", completed: "Done" }}
@@ -63,7 +63,11 @@ it("renders standalone props and preserves item identity when repeated labels mo
 	const preview = within(await page.screen.findByRole("region", { name: "Standalone checklist" }));
 	assert.equal(preview.getByRole("heading", { name: "Review" }).textContent, "Review");
 	assert.equal(preview.getByText("No items done").textContent, "No items done");
-	assert.equal(preview.getByText("One more item").textContent, "One more item");
+	assert.equal(preview.getByText("One earlier item").textContent, "One earlier item");
+	assert.ok(
+		preview.getByText("One earlier item").compareDocumentPosition(preview.getByRole("heading", { name: "Review" })) &
+			Node.DOCUMENT_POSITION_FOLLOWING,
+	);
 	const current = preview.getAllByRole("listitem")[1];
 	assert.equal(current?.textContent, "Current Repeated label");
 	assert.equal(current?.getAttribute("aria-current"), "step");

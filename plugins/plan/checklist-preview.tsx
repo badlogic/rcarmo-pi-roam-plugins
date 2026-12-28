@@ -31,6 +31,7 @@ export function ChecklistPreview({ title, progress, sections, statusLabels, omit
 				<span className={styles.count}>{progress}</span>
 				{action ? <div className={styles.action}>{action}</div> : null}
 			</header>
+			{omitted ? <p className={styles.count}>{omitted}</p> : null}
 			{sections.map(({ id, heading, steps }) => (
 				<div key={id}>
 					{heading ? <h4 className={styles.heading}>{heading}</h4> : null}
@@ -54,7 +55,6 @@ export function ChecklistPreview({ title, progress, sections, statusLabels, omit
 					</ul>
 				</div>
 			))}
-			{omitted ? <p className={styles.count}>{omitted}</p> : null}
 		</section>
 	);
 }

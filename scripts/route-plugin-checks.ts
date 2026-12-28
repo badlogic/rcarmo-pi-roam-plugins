@@ -2,10 +2,8 @@
 import { readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-// Only files used by the static site. Plugin Markdown also ships in Settings.
+// Prose and static site changes use the catalogue workflow, not plugin integration suites.
 const siteFiles = new Set([
-	"README.md",
-	"DESIGN.md",
 	"build.ts",
 	"site-layout.test.ts",
 	"scripts/lib/catalog-order.ts",
@@ -15,9 +13,9 @@ const siteFiles = new Set([
 
 function siteFile(file: string): boolean {
 	return (
+		file.endsWith(".md") ||
 		siteFiles.has(file) ||
 		/^(docs|assets\/screenshots|scripts\/site)\//.test(file) ||
-		/^shared\/(?:[\w-]+\/)?README\.md$/.test(file) ||
 		/^shared\/[a-z][a-z0-9-]*\/preview\/(?:index\.ts|client\.ts|style\.css)$/.test(file)
 	);
 }

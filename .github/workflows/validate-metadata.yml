@@ -57,9 +57,13 @@ jobs:
       - name: Install workspace devDependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Validate catalog, manifests, TypeScript, and Biome
+        if: needs.routes.outputs.site_only != 'true'
         run: bun run check
         env:
           SELECTED_PLUGINS: ${{ needs.routes.outputs.plugins }}
+      - name: Validate catalogue metadata for the site
+        if: needs.routes.outputs.site_only == 'true'
+        run: bun run check:catalog
       - name: Run repository and site tests
         run: bun run test:repo
       - name: Run plugin test suites
