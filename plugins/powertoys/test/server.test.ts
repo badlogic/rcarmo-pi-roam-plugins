@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, until, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
@@ -24,6 +24,7 @@ import {
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { ActiveAgentContext } from "../active-agent-context.ts";
 import {
 	approvalBands,
 	attachSubagentTurns,
@@ -685,6 +686,7 @@ it("builds production facets, registers personal preferences, and captures live 
 		await assertPersonalPreferences(server);
 		const harness = await testHarness(server, { plugins: [isolated, TEST_PLACES] }, context);
 		try {
+			let expectedContext: { at: number; capacity: number } | undefined;
 			harness.respond([
 				() =>
 					fauxAssistantMessage(
@@ -696,10 +698,39 @@ it("builds production facets, registers personal preferences, and captures live 
 						],
 						{ stopReason: "toolUse" },
 					),
-				() => fauxAssistantMessage("Listed workspaces and verified timing and close tools."),
+				async (_context, options, _state, model) => {
+					// The faux provider normally skips request-body transforms. Exercise the real owning-worker hook.
+					assert.ok(options?.onPayload);
+					await options.onPayload({ fixture: true }, model);
+					const answer = fauxAssistantMessage("Listed workspaces and verified timing and close tools.");
+					expectedContext = { at: answer.timestamp, capacity: model.contextWindow };
+					return answer;
+				},
 			]);
 			const sub = await harness.ask("Run a tool step and record timing", context);
 			assert.equal(sub.status, "done");
+			assert.ok(expectedContext);
+			const admin = await server.client(await owner(server, context), context);
+			try {
+				await admin.root(
+					async (call) => {
+						const reading = await call.get(ActiveAgentContext, {
+							session: harness.session,
+							conversation: ROOT_CONVERSATION,
+						});
+						try {
+							const measured = await until(reading.sample, (sample) => sample?.at === expectedContext?.at, call);
+							assert.ok(measured && measured.tokens > 0);
+							assert.equal(measured.capacity, expectedContext?.capacity);
+						} finally {
+							reading.release();
+						}
+					},
+					withAbortSignal(test.signal, context),
+				);
+			} finally {
+				await admin.close(context);
+			}
 
 			const page = await harness.host.root(async (rootCtx) => {
 				const timing = await rootCtx.get(SessionTiming, { session: harness.session });

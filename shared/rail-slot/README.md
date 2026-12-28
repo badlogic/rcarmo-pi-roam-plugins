@@ -24,7 +24,7 @@ The hook loads the shared dock CSS. It leaves the panel, data, polling, Popovers
 
 PowerToys’ active-agents button uses `useRailFooterSlots` from `footer-slot.ts`. Call it from a component that mounts only while there is a control to draw. It creates targets in the footers without creating a dock. The desktop collapse state and phone drawer element are returned with each target; use the drawer as the portal container for an interactive Popover so it stays inside the drawer’s focus boundary.
 
-The controller owns the data and renders each target from the same feed. The hook appends its own target without moving native controls or the quota gauge and removes the target on unmount. It listens for host footer replacements, without scanning the document for unrelated portal updates.
+The controller owns the data and renders each target from the same feed. The hook inserts its target immediately after the native Pi logo (`[data-coding-pi-mark]`) in visual and tab order, without reordering native controls or the quota gauge. It removes the target when the mark is absent or the controller unmounts. It listens for host footer replacements, without scanning the document for unrelated portal updates.
 
 ## Host dependency and cleanup
 

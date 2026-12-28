@@ -262,6 +262,20 @@
 	max-inline-size: min(14rem, 55cqi);
 }
 
+/* Keep the drawer's flexible spacer after the Pi logo and active-agents group. */
+[data-coding-drawer]
+	[data-coding-rail-foot]
+	> [data-coding-pi-mark]:has(+ [data-rcarmo-rail-foot-slot="powertoys-active-agents"]) {
+	margin-inline-end: 0;
+}
+
+[data-coding-drawer]
+	[data-coding-rail-foot]
+	> [data-coding-pi-mark]
+	+ [data-rcarmo-rail-foot-slot="powertoys-active-agents"] {
+	margin-inline-end: auto;
+}
+
 /* Only paint the native location SVG’s path. The path uses the computer glyph’s view box,
    so an unrecognised host icon keeps its own drawing, size, focus ring and hit area. */
 @supports (d: path("M0 0")) {

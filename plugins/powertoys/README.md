@@ -47,7 +47,9 @@ To hide the graphs, turn off **Show system resource meters in sidebar**. Owners 
 
 ## Find working chats
 
-Turn on **Show active agents in the sidebar footer** in **Your preferences → PowerToys**. The setting is off by default. When Pi reports foreground work in chats you can read, the footer shows its working mark and a count. Select the count to open a list of working agents. A session name opens its main chat. When Pi’s Subagents plugin is enabled, a subagent name opens its own chat tab.
+Turn on **Show active agents in the sidebar footer** in **Your preferences → PowerToys**. The setting is off by default. When Pi reports foreground work in chats you can read, its working mark and count appear immediately after the Pi logo in the footer. Select the count to open the list. A working main agent links to its chat. When Pi’s Subagents plugin is enabled, working subagents are indented under their session and link to their own chat tabs. An idle main agent appears only as its session name, with no link or count.
+
+Each agent has one row. Select the machine icon beside the chat name to read its working folder and machine, if you have access. The compact **Last confirmed context** meter sits at the right and matches the one below the composer. Hover over it to see the last committed response’s token count and the model’s context capacity. The meter keeps that reading while tools run or new messages arrive. A model change, reset or compaction clears it until another response confirms both values. It does not estimate the next request’s size.
 
 The indicator updates as work starts or stops and disappears when no readable chats are working. It requires access to the Pi-wide session list. A sign-in with access only to an individual session can still open that session, but won’t see the indicator.
 

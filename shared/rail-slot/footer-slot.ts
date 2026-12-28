@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from "react";
 import { changesSubtree } from "../dom-observer/changes.ts";
 
 const FOOTER = "[data-coding-rail-foot]";
+const PI_MARK = "[data-coding-pi-mark]";
 const DRAWER = "[data-coding-drawer-kept]";
 const SIDEBAR = "[data-coding-sidebar]";
 const SLOT = "[data-rcarmo-rail-foot-slot]";
@@ -29,7 +30,8 @@ export function useRailFooterSlots(name: string): readonly FooterSlot[] {
 			for (const footer of footers) {
 				const drawer = footer.closest<HTMLElement>(DRAWER);
 				const sidebar = footer.closest(SIDEBAR);
-				if ((!drawer && !sidebar) || (drawer && !drawer.hasAttribute("data-coding-drawer"))) {
+				const mark = footer.querySelector(`:scope > ${PI_MARK}`);
+				if (!mark || (!drawer && !sidebar) || (drawer && !drawer.hasAttribute("data-coding-drawer"))) {
 					footers.delete(footer);
 					continue;
 				}
@@ -51,8 +53,8 @@ export function useRailFooterSlots(name: string): readonly FooterSlot[] {
 					slot.dataset.rcarmoRailFootSlot = name;
 					target = { id: ++nextId, slot };
 					targets.set(footer, target);
-					footer.append(slot);
 				}
+				placeAfterMark(footer, mark, target.slot);
 				next.push({ ...target, collapsed: sidebar?.hasAttribute("data-collapsed") ?? false, drawer });
 			}
 			for (const [footer, { slot }] of targets) {
@@ -79,7 +81,7 @@ export function useRailFooterSlots(name: string): readonly FooterSlot[] {
 					if (record.type === "attributes") {
 						return record.attributeName !== "data-collapsed" || target.matches(SIDEBAR);
 					}
-					return changesSubtree(record, `${FOOTER},${SLOT}`);
+					return targets.has(target) || changesSubtree(record, `${FOOTER},${PI_MARK},${SLOT}`);
 				})
 			)
 				sync();
@@ -88,7 +90,13 @@ export function useRailFooterSlots(name: string): readonly FooterSlot[] {
 			childList: true,
 			subtree: true,
 			attributes: true,
-			attributeFilter: ["data-coding-rail-foot", "data-coding-sidebar", "data-collapsed", "data-coding-drawer"],
+			attributeFilter: [
+				"data-coding-rail-foot",
+				"data-coding-pi-mark",
+				"data-coding-sidebar",
+				"data-collapsed",
+				"data-coding-drawer",
+			],
 		});
 		sync();
 		return () => {
@@ -99,4 +107,19 @@ export function useRailFooterSlots(name: string): readonly FooterSlot[] {
 	}, [name]);
 
 	return slots;
+}
+
+/** Follow the native home link in DOM and tab order without moving any host control. */
+function placeAfterMark(footer: HTMLElement, mark: Element, slot: HTMLElement) {
+	const after = mark.nextElementSibling;
+	if (after === slot) return;
+	if (slot.parentElement === footer && typeof footer.moveBefore === "function") {
+		footer.moveBefore(slot, after);
+		return;
+	}
+	const focused = footer.ownerDocument.activeElement;
+	footer.insertBefore(slot, after);
+	if (focused instanceof HTMLElement && slot.contains(focused) && footer.ownerDocument.activeElement !== focused) {
+		focused.focus({ preventScroll: true });
+	}
 }
