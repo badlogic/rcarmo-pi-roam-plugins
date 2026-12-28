@@ -28,7 +28,7 @@ import {
 	activeSessions,
 	sameActiveAgents,
 } from "./active-agents.ts";
-import { ActiveAgentDetails } from "./active-agents-details.tsx";
+import { ActiveAgentContextMeter, ActiveAgentLocation } from "./active-agents-details.tsx";
 import { ActiveAgentsPreference } from "./contract.ts";
 import { messages } from "./messages.ts";
 
@@ -166,7 +166,7 @@ function ActiveAgentsPopover({
 				>
 					<Popover.Popup className={styles.popup} data-powertoys-active-agents-popover="">
 						<Popover.Title className={styles.title}>{t("activeAgentsTitle")}</Popover.Title>
-						{popup.open ? <ActiveAgentGroups agents={agents} /> : null}
+						{popup.open ? <ActiveAgentGroups agents={agents} drawer={drawer} /> : null}
 					</Popover.Popup>
 				</Popover.Positioner>
 			</Popover.Portal>
@@ -174,18 +174,32 @@ function ActiveAgentsPopover({
 	);
 }
 
-function ActiveAgentGroups({ agents }: { readonly agents: readonly LinkableAgent[] }) {
+function ActiveAgentGroups({
+	agents,
+	drawer,
+}: {
+	readonly agents: readonly LinkableAgent[];
+	readonly drawer: HTMLElement | null;
+}) {
 	const groups = Map.groupBy(agents, (row) => row.session);
 	return (
 		<ul className={styles.list}>
 			{[...groups].map(([session, rows]) => (
-				<ActiveAgentGroup key={session} session={session} rows={rows} />
+				<ActiveAgentGroup key={session} session={session} rows={rows} drawer={drawer} />
 			))}
 		</ul>
 	);
 }
 
-function ActiveAgentGroup({ session, rows }: { readonly session: SessionId; readonly rows: readonly LinkableAgent[] }) {
+function ActiveAgentGroup({
+	session,
+	rows,
+	drawer,
+}: {
+	readonly session: SessionId;
+	readonly rows: readonly LinkableAgent[];
+	readonly drawer: HTMLElement | null;
+}) {
 	const { t } = useMessages(messages);
 	const { href } = useLinks();
 	const hold = useMachines(session);
@@ -194,10 +208,12 @@ function ActiveAgentGroup({ session, rows }: { readonly session: SessionId; read
 	const subagents = rows.filter((row) => row.conversation !== row.main);
 	function agent(row: LinkableAgent) {
 		return (
-			<>
+			<div className={styles.agentRow} data-powertoys-agent-row="">
+				<ActiveAgentLocation row={row} machines={machines} drawer={drawer} />
 				<a
 					aria-label={row === main ? undefined : t("activeAgentInSession", row.agentName, row.name)}
 					className={styles.link}
+					title={row.agentName}
 					href={href(
 						{ kind: "workspace", workspace: row.session },
 						{ kind: "app", app: CodingApp, piece: row.piece },
@@ -205,8 +221,8 @@ function ActiveAgentGroup({ session, rows }: { readonly session: SessionId; read
 				>
 					{row.agentName}
 				</a>
-				<ActiveAgentDetails row={row} machines={machines} />
-			</>
+				<ActiveAgentContextMeter row={row} />
+			</div>
 		);
 	}
 	return (

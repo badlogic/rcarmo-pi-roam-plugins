@@ -16,7 +16,7 @@ The System sidebar is for owners. Personal preview options, model filters and ho
 
 ## Active agents in the sidebar
 
-Only the person can turn on **Show active agents in the sidebar footer** in **Your preferences → PowerToys**. The footer links to working chats the person can read through Pi’s session list. The open list shows reported locations on machines the person can read and the last confirmed context for the current model. The worker publishes only the token count, capacity, model identity, timestamp and commit revision. A model change, reset or compaction clears the measurement. The browser does not read transcripts or start session workers for these details. The indicator has no agent tool.
+Only the person can turn on **Show active agents in the sidebar footer** in **Your preferences → PowerToys**. The footer links to working chats the person can read through Pi’s session list. The person can select the machine icon beside a chat to see its reported working location, if readable. The compact meter beside the name shows the last confirmed context for the current model. The worker publishes only the token count, capacity, model identity, timestamp and commit revision. A model change, reset or compaction clears the measurement. The browser does not read transcripts or start session workers for these details. The indicator has no agent tool.
 
 ## Composer dictation
 

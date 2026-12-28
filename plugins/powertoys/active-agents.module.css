@@ -33,14 +33,24 @@
 	padding-inline-start: var(--semantic-dimension-space-padding-large);
 }
 
+.agentRow {
+	position: relative;
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) max-content;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding-inline-end: var(--semantic-dimension-space-padding-x-small);
+}
+
 .link {
 	display: block;
 	padding: var(--semantic-dimension-space-padding-x-small);
 	border-radius: var(--semantic-dimension-radius-small);
 	color: var(--semantic-color-text-primary);
-	text-decoration: underline;
-	text-underline-offset: 0.15em;
-	overflow-wrap: anywhere;
+	text-decoration: none;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .link:is(:hover, :focus-visible) {
@@ -58,32 +68,34 @@
 	overflow-wrap: anywhere;
 }
 
-.details {
-	display: grid;
-	gap: var(--semantic-dimension-space-gap-xx-small);
-	padding-inline: var(--semantic-dimension-space-padding-x-small);
-	padding-block-end: var(--semantic-dimension-space-padding-x-small);
-	color: var(--semantic-color-text-secondary);
+.locationButton[data-icon-button] {
+	color: var(--semantic-color-icon-secondary);
+}
+
+/* A location hint must not intercept taps on another chat in the list. */
+.locationPositioner,
+.locationTip {
+	pointer-events: none;
+}
+
+.locationTip {
+	max-inline-size: min(19rem, var(--available-width, 19rem));
 	overflow-wrap: anywhere;
 }
 
-.context {
-	display: flex;
-	align-items: center;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	font: var(--semantic-typography-ui-tertiary);
-}
-
-.context .contextLabel {
-	font: inherit;
+.contextUnavailable {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	clip-path: inset(50%);
+	overflow: hidden;
+	white-space: nowrap;
 }
 
 /* Match the compact context meter under the composer. */
 .context .contextTrack {
-	flex: none;
 	inline-size: var(--semantic-dimension-size-x-large);
 	block-size: var(--semantic-dimension-size-xxx-small);
-	margin-inline-start: auto;
 }
 
 @media not (forced-colors: active) {

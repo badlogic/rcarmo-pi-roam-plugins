@@ -3,7 +3,7 @@
 ## [0.7.25] - 2026-12-28
 
 - Move the active-agent count directly after the Pi logo. Group working subagents under their session in the list.
-- Show readable working locations and the last confirmed context measurement for the current model. Clear the bar after a model change, reset or compaction.
+- Put the working location behind an icon for the machine type, and the compact context meter on the right of the chat link. Clear the meter after a model change, reset or compaction.
 
 ## [0.7.24] - 2026-12-28
 

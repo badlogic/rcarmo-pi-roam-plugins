@@ -79,6 +79,9 @@ it(
 			"name" | "conversation"
 		>;
 		const machine = ids.thing("build-host", Machine);
+		const scoutMachine = ids.thing("cloud-builder", Machine);
+		const sshKind = ids.kind("pi.ssh.host");
+		const radiusKind = ids.kind("pi.radius.machine");
 		const model = { provider: openai, model: gpt.model, thinking: "off" } as const;
 		const at = ids.epochMs(90_000);
 		const access = standInValue<MachineAccess>("read");
@@ -101,7 +104,7 @@ it(
 			forked: false,
 			model,
 			lastActivityAt: at,
-			location: { machine: ids.thing("hidden-host", Machine), folder: ids.folder("/hidden/scout") },
+			location: { machine: scoutMachine, folder: ids.folder("/work/scout") },
 		};
 		const agents = standInValue<ConversationInfo[]>([main, sub]);
 		const subagents = standInValue<Array<Omit<typeof sub, "model"> & { model: ConversationInfo["model"] }>>([sub]);
@@ -146,7 +149,11 @@ it(
 							workspace: open,
 							kind: SessionWorkspace.name,
 							name: "Visible chat",
-							things: [{ thing, kind: AgentKind.name, name: "Agent", ticks: ["read"] }],
+							things: [
+								{ thing, kind: AgentKind.name, name: "Agent", ticks: ["read"] },
+								{ thing: machine, kind: sshKind, name: "Build host", ticks: ["read"] },
+								{ thing: scoutMachine, kind: radiusKind, name: "Cloud builder", ticks: ["read"] },
+							],
 						},
 						{ workspace: refused, kind: SessionWorkspace.name, name: "Unreadable chat" },
 					],
@@ -192,6 +199,14 @@ it(
 															name: "Build host",
 															sortName: "build host",
 															access,
+															agentsWork: true,
+															status: "ready" as const,
+														},
+														{
+															machine: scoutMachine,
+															name: "Cloud builder",
+															sortName: "cloud builder",
+															access: "read" as const,
 															agentsWork: true,
 															status: "ready" as const,
 														},
@@ -317,6 +332,9 @@ it(
 		await waitFor(() => assert.equal(activeReads, 1));
 		const meter = await within(dialog).findByRole("meter", { name: "Last confirmed context" });
 		function checkCompactMeter(meter: HTMLElement) {
+			const row = meter.closest<HTMLElement>("[data-powertoys-agent-row]")!;
+			const name = row.querySelector<HTMLAnchorElement>("a")!;
+			assert.equal(getComputedStyle(name).textDecorationLine, "none");
 			const track = meter.querySelector<HTMLElement>("[data-powertoys-context-track]")!;
 			const expected = document.createElement("span");
 			expected.style.cssText =
@@ -329,7 +347,12 @@ it(
 				// Drawer motion can leave fractional transform differences between adjacent boxes.
 				assert.ok(Math.abs(trackBox.width - expectedBox.width) < 0.25);
 				assert.ok(Math.abs(trackBox.height - expectedBox.height) < 0.25);
-				assert.ok(Math.abs(trackBox.right - meter.getBoundingClientRect().right) < 1);
+				const nameBox = name.getBoundingClientRect();
+				const rowStyle = getComputedStyle(row);
+				assert.ok(
+					Math.abs(trackBox.right - (row.getBoundingClientRect().right - parseFloat(rowStyle.paddingRight))) < 1,
+				);
+				assert.ok(Math.abs(trackBox.top + trackBox.height / 2 - (nameBox.top + nameBox.height / 2)) < 1);
 			} finally {
 				expected.remove();
 			}
@@ -338,13 +361,37 @@ it(
 		assert.equal(meter.getAttribute("aria-valuetext"), "12,000 / 80,000 tokens");
 		assert.equal(meter.getAttribute("aria-valuenow"), "12000");
 		assert.equal(meter.getAttribute("aria-valuemax"), "80000");
-		await within(dialog).findByText("/work/main on Build host");
-		assert.ok(within(dialog).queryByText(/hidden\/scout/) === null);
-		assert.ok(within(dialog).getByText("No confirmed context"));
+		const mainLocation = within(dialog).getByRole("button", { name: "Working location for Visible chat" });
+		const scoutLocation = within(dialog).getByRole("button", { name: "Working location for Scout" });
+		await waitFor(() => {
+			assert.equal(mainLocation.getAttribute("data-powertoys-location-kind"), sshKind);
+			assert.equal(scoutLocation.getAttribute("data-powertoys-location-kind"), radiusKind);
+		});
+		assert.ok(scoutLocation.nextElementSibling === links[1]);
+		assert.notEqual(
+			mainLocation.querySelector("path")?.getAttribute("d"),
+			scoutLocation.querySelector("path")?.getAttribute("d"),
+		);
+		assert.equal(getComputedStyle(links[0]!).textDecorationLine, "none");
+		assert.ok(within(dialog).queryByText(/\/work\//) === null);
+		mainLocation.focus();
+		const locationPopup = await page.screen.findByRole("tooltip");
+		assert.ok(within(locationPopup).getByText("/work/main on Build host"));
+		await page.user.keyboard("{Escape}");
+		await waitFor(() => assert.ok(document.activeElement === mainLocation));
+		await waitFor(() => assert.ok(page.screen.queryByRole("tooltip") === null));
 		assert.equal(activeReads, 1);
 		assert.equal(readsStarted, 1);
+		await page.user.click(mainLocation);
+		await page.screen.findByRole("tooltip");
 		access.set("none");
-		await waitFor(() => assert.ok(within(dialog).queryByText(/work\/main/) === null));
+		await waitFor(() => {
+			assert.ok(page.screen.queryByText("/work/main on Build host") === null);
+			assert.ok(within(dialog).queryByRole("button", { name: "Working location for Visible chat" }) === null);
+			const unavailable = within(dialog).getByRole("button", { name: "Working location unavailable" });
+			assert.ok(unavailable === mainLocation);
+			assert.equal(unavailable.getAttribute("aria-disabled"), "true");
+		});
 		access.set("read");
 		links[1]!.focus();
 		await page.behavior.setViewport({ width: 1200, height: 800, phone: false }, "dark");
@@ -379,8 +426,20 @@ it(
 		await page.user.click(phone);
 		const phoneDialog = await page.screen.findByRole("dialog", { name: "Active agents" });
 		assert.ok(phoneDialog.closest("[data-coding-drawer]"));
+		const phoneLocation = await within(phoneDialog).findByRole("button", { name: "Working location for Scout" });
+		await page.user.click(phoneLocation);
+		const phoneDetail = await page.screen.findByText("/work/scout on Cloud builder");
+		const phoneLocationPopup = phoneDetail.closest<HTMLElement>("[role=tooltip]")!;
+		assert.ok(phoneLocationPopup.closest("[data-coding-drawer]"));
+		assert.ok(within(phoneLocationPopup).getByText("/work/scout on Cloud builder"));
+		await page.user.keyboard("{Escape}");
+		await waitFor(() => {
+			assert.ok(document.activeElement === phoneLocation);
+			assert.ok(page.screen.queryByRole("tooltip") === null);
+		});
 		await page.user.keyboard("{Tab}");
-		assert.ok(phoneDialog.contains(document.activeElement));
+		const phoneChat = within(phoneDialog).getByRole("link", { name: "Scout in Visible chat" });
+		assert.ok(document.activeElement === phoneChat);
 		await page.behavior.setViewport({ width: 390, height: 844, phone: true }, "dark");
 		assert.ok(phoneDialog.contains(document.activeElement));
 
