@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.12] - 2026-12-28
+
+- Instances of the Usage pane now share reads for the same scope, window and ledger revision.
+
 ## [0.1.11] - 2026-12-27
 
 - Share the Usage feed contract with Dream so it can report consolidation tokens. Existing Usage worker messages are unchanged.

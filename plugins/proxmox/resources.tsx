@@ -1,9 +1,10 @@
 import { Button, SegmentedControl } from "@earendil-works/elanor-react";
-import { withAbortSignal } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { type Access, ErrorLine, useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type ReactNode, useEffect, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
+import { PaneReadCache, pendingOnly } from "../../shared/pane-read-cache/cache.ts";
 import { formatBinaryBytes, formatByteRate, formatRamBytes } from "../../shared/resource-dashboard/byte-readings.ts";
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
 import { ResourceCard, ResourceSection } from "../../shared/resource-dashboard/resource-section.tsx";
@@ -141,6 +142,8 @@ type HistoryProps = {
 	refresh: number;
 	guest?: ProxmoxGuestSummary;
 };
+const historyReads = new PaneReadCache<ReturnType<typeof buildHistory>>(0);
+
 function ResourceHistory({ access, node, timeframe, refresh, guest }: HistoryProps) {
 	const { t } = useMessages(messages);
 	const { overlap } = useAction(access);
@@ -154,37 +157,45 @@ function ResourceHistory({ access, node, timeframe, refresh, guest }: HistoryPro
 		const abort = new AbortController();
 		// Avoid starting new reads for every intermediate result during typeahead.
 		const timer = setTimeout(() => {
-			void overlap(async (context) => {
-				const ctx = withAbortSignal(abort.signal, context);
-				if (type === "lxc") {
-					// metrics.vm targets QEMU only. Use the same read-only API as the LXC workflow examples.
-					const response = await access.request(
-						{
-							method: "GET",
-							path: `/nodes/${encodeURIComponent(node)}/lxc/${vmid}/rrddata`,
-							query: { timeframe, cf: "AVERAGE" },
-						},
-						ctx,
-					);
-					const body = response.mode === "single" ? response.response.body : null;
-					return buildHistory(body && typeof body === "object" && "data" in body ? body.data : null, true);
-				}
-				const { result } = await access.workflow(
-					{
-						node,
-						timeframe,
-						cf: "AVERAGE",
-						...(vmid
-							? { workflow: "metrics.vm", vmid, metrics: GUEST_KEYS }
-							: { workflow: "metrics.node", metrics: NODE_KEYS }),
+			void overlap((context) =>
+				historyReads.consume(
+					access,
+					JSON.stringify([node, type, vmid, timeframe]),
+					async (signal) => {
+						const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT);
+						if (type === "lxc") {
+							// metrics.vm targets QEMU only. Use the same read-only API as the LXC workflow examples.
+							const response = await access.request(
+								{
+									method: "GET",
+									path: `/nodes/${encodeURIComponent(node)}/lxc/${vmid}/rrddata`,
+									query: { timeframe, cf: "AVERAGE" },
+								},
+								ctx,
+							);
+							const body = response.mode === "single" ? response.response.body : null;
+							return buildHistory(body && typeof body === "object" && "data" in body ? body.data : null, true);
+						}
+						const { result } = await access.workflow(
+							{
+								node,
+								timeframe,
+								cf: "AVERAGE",
+								...(vmid
+									? { workflow: "metrics.vm", vmid, metrics: GUEST_KEYS }
+									: { workflow: "metrics.node", metrics: NODE_KEYS }),
+							},
+							ctx,
+						);
+						return buildHistory(
+							result && typeof result === "object" && "points" in result ? result.points : null,
+							!!vmid,
+						);
 					},
-					ctx,
-				);
-				return buildHistory(
-					result && typeof result === "object" && "points" in result ? result.points : null,
-					!!vmid,
-				);
-			}).then((res) => {
+					pendingOnly,
+					withAbortSignal(abort.signal, context).abortSignal,
+				),
+			).then((res) => {
 				if (!current) return;
 				if (res.kind === "done") {
 					setData(res.value);

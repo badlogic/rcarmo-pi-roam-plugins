@@ -210,7 +210,7 @@ it("offers only selected current-session delivery metadata, not private log cont
 	await page.user.click(page.screen.getByText("All notifications"));
 	await page.screen.findByText("Other session delivery");
 	assert.ok(page.screen.queryByRole("button", { name: "Send to Agent" }) === null);
-	assert.deepEqual(scopes, [undefined, testSession, undefined]);
+	assert.deepEqual(scopes, [undefined, testSession], "the all-notifications read is still warm");
 	assert.deepEqual(page.errors, []);
 });
 

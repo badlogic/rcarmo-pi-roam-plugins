@@ -20,9 +20,15 @@ Open the ring beside **Inbox** to see how much of the current allowance remains.
 
 [![Dark-mode sidebar with the footer gauge expanded beside Inbox. The popover shows 36% of Kiteforge AI’s current allowance left and $48.60 in Mint Lantern credit.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/subscriptions-footer.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/subscriptions-footer.png)
 
-The sidebar puts the active account first. It follows the selected model in the conversation, focused subagent tab or New Session composer. Switching providers does not expand or collapse account cards. The sidebar and session pane remember your manual choices for each account until you reload the page. If the active provider has no meter, the ring shows no quota. Open it to see other accounts.
+The sidebar puts the active account first. It follows the selected model in the conversation, focused subagent tab or New Session composer. Switching providers does not expand or collapse account cards. The sidebar and session pane remember your manual choices for each account until you reload the page. If the active provider has no account, use the session token sparkline in the same slot. Open it to see the run and any other accounts.
 
-Choose **Show in sidebar** or **Hide in sidebar** in the footer, or change **Show subscriptions in the sidebar** in **Your preferences → Subscriptions**. The list sits above the optional PowerToys host meters (`order: 20`). Both the list and the ring disappear when there are no supported accounts.
+Choose **Show in sidebar** or **Hide in sidebar** in the footer, or change **Show subscriptions in the sidebar** in **Your preferences → Subscriptions**. The list sits above the optional PowerToys host meters (`order: 20`). The list and footer stay hidden when there is neither an account nor an active model reading.
+
+## Read session token use without a quota account
+
+The sparkline shows cumulative tokens against request time in the active conversation. It starts at the latest consecutive stretch of replies from the exact selected provider account and model. A committed reply from a different provider or model ends that stretch. Moving the picker without sending a request does not change the recorded history.
+
+The chart updates after a reply is committed. A partial reading means the pane reached its history limit. Older replies may be unavailable if their records identify only a provider family, rather than the account that served the request. The chart does not estimate allowances or costs. It is available to owners with Read access to the conversation and stays out of **Send to Agent** and agent tools.
 
 ## Supported accounts
 

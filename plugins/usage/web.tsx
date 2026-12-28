@@ -47,6 +47,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
+import { PaneReadCache } from "../../shared/pane-read-cache/cache.ts";
 import { type SendTarget, usePaneSend } from "../../shared/send-to-agent/send-to-agent.tsx";
 import {
 	CacheRebillDiagnosticsCard,
@@ -262,11 +263,11 @@ type CachedReport = {
 	readonly report: UsageReport;
 	readonly slot: QuerySlot;
 	readonly queryKey: string;
-	readonly expiresAt: number;
 	readonly client: UsageClient;
 	readonly owner: boolean;
 };
 const REPORT_TTL_MS = 60_000;
+const reports = { owner: new PaneReadCache<UsageReport>(12), reader: new PaneReadCache<UsageReport>(12) };
 
 export function UsageChartsView({
 	held,
@@ -281,14 +282,24 @@ export function UsageChartsView({
 	const [storedScope, setStoredScope] = usePageSlot(UsageScopeSlot);
 	const [windowDays, setWindowDays] = usePageSlot(UsageWindowSlot);
 	const me = useMe();
-	const owner = me?.kind === "person" && me.owner;
+	const owner = me?.kind === "person" ? me.owner : undefined;
 	const client = held.plain;
+	const previousAuthority = useRef({ client, owner });
+	useEffect(() => {
+		const before = previousAuthority.current;
+		if (before.client === client && before.owner !== owner) {
+			// An earlier role's admitted result must not become warm again after a role change.
+			reports.owner.forget(client);
+			reports.reader.forget(client);
+		}
+		previousAuthority.current = { client, owner };
+	}, [client, owner]);
 	const [result, setResult] = useState<CachedReport | null>(null);
-	const report = result?.client === client && result.owner === owner ? result.report : undefined;
-	const cache = useRef<{ client: UsageClient; owner: boolean; rows: Map<QuerySlot, CachedReport> }>(null);
+	const report =
+		owner !== undefined && result?.client === client && result.owner === owner ? result.report : undefined;
 	const [pending, setPending] = useState<"manual" | "automatic" | null>(null);
 	const [queryError, setQueryError] = useState<{ slot: QuerySlot; text: string } | null>(null);
-	const inflightRef = useRef<AbortController | null>(null);
+	const cancelRead = useRef<(() => void) | null>(null);
 
 	// Only allow `all` scope when `rcarmo.telemetry` is installed and active!
 	const telemetryInstalled = status.remoteAvailable;
@@ -305,57 +316,56 @@ export function UsageChartsView({
 
 	const runQuery = useCallback(
 		(targetScope: UsageScope, targetWindow: UsageWindowDays, targetKey: string, force = false) => {
-			inflightRef.current?.abort();
-			if (cache.current?.client !== client || cache.current.owner !== owner) {
-				cache.current = { client, owner, rows: new Map() };
-			}
-			const rows = cache.current.rows;
-			const now = Date.now();
+			cancelRead.current?.();
+			if (owner === undefined) return;
 			const slot: QuerySlot = `${targetScope}:${targetWindow}`;
-			const prior = rows.get(slot);
 			// Keep an error visible during automatic retries of the same selection.
 			setQueryError((error) => (!force && error?.slot === slot ? error : null));
-			if (!force && prior?.queryKey === targetKey && prior.expiresAt > now) {
-				setResult(prior);
+			const request = (owner ? reports.owner : reports.reader).read(
+				client,
+				targetKey,
+				(signal) =>
+					client.queryUsage(
+						{ scope: targetScope, windowDays: targetWindow },
+						withAbortSignal(signal, BACKGROUND_CONTEXT),
+					),
+				{
+					force,
+					expiresAt: (at, report) => {
+						if (report.scope !== targetScope || report.windowDays !== targetWindow) return at;
+						const day = 86_400_000;
+						return Math.min(at + REPORT_TTL_MS, (Math.floor(at / day) + 1) * day);
+					},
+				},
+			);
+			const publish = (report: UsageReport) => {
+				setResult({ report, slot, queryKey: targetKey, client, owner });
 				setQueryError(null);
 				setPending(null);
+			};
+			if (request.cached) {
+				publish(request.cached.value);
+				request.release();
 				return;
 			}
-			rows.delete(slot);
-			const controller = new AbortController();
-			inflightRef.current = controller;
+			let active = true;
+			cancelRead.current = () => {
+				active = false;
+				request.release();
+			};
 			setPending(force ? "manual" : "automatic");
-			void client
-				.queryUsage(
-					{ scope: targetScope, windowDays: targetWindow },
-					withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
-				)
+			void request.promise
 				.then(
-					(result) => {
-						if (controller.signal.aborted) return;
-						const refreshedAt = Date.now();
-						const day = 86_400_000;
-						const entry = {
-							report: result,
-							slot,
-							queryKey: targetKey,
-							expiresAt: Math.min(refreshedAt + REPORT_TTL_MS, (Math.floor(refreshedAt / day) + 1) * day),
-							client,
-							owner,
-						};
-						if (result.scope === targetScope && result.windowDays === targetWindow) {
-							rows.set(slot, entry);
-						}
-						setResult(entry);
-						setQueryError(null);
-						setPending(null);
+					(report) => {
+						if (active) publish(report);
 					},
 					(err: unknown) => {
-						if (controller.signal.aborted) return;
+						if (!active) return;
 						setQueryError({ slot, text: err instanceof Error ? err.message : String(err) });
 						setPending(null);
 					},
-				);
+				)
+				.finally(request.release);
 		},
 		[client, owner],
 	);
@@ -368,7 +378,7 @@ export function UsageChartsView({
 		});
 		return () => {
 			active = false;
-			inflightRef.current?.abort();
+			cancelRead.current?.();
 		};
 	}, [effectiveScope, queryKey, runQuery, windowDays]);
 

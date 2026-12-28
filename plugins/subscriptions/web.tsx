@@ -42,7 +42,7 @@ import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { preferenceSection, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { ProviderMark } from "@earendil-works/pi-roam/v1/web/providers";
-import { useMainConversation, usePaneConversations } from "@earendil-works/pi-roam/v1/web/sessions";
+import { useMainConversation } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	SessionParts,
 	type SideCommandsProps,
@@ -79,6 +79,13 @@ import {
 import { SubscriptionAccountOpenSlot, SubscriptionRailDefaultSlot, SubscriptionsPane } from "./contract.web.ts";
 import { SubscriptionsIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
+import {
+	type ActiveModel,
+	ModelUsageChart,
+	TokenSparkline,
+	useModelUsage,
+	useModelUsageLabel,
+} from "./model-usage-view.tsx";
 import { subscriptionsPlugin } from "./plugin.ts";
 import { isExhaustedWindow, selectSummaryWindow } from "./window-math.ts";
 
@@ -348,6 +355,7 @@ function SubscriptionsSessionCommands({ open }: SideCommandsProps<undefined>) {
 }
 
 interface SubscriptionPollState {
+	readonly checked: boolean;
 	readonly accounts: readonly SubscriptionAccount[];
 	readonly loading: boolean;
 	readonly error: string | undefined;
@@ -357,12 +365,13 @@ interface SubscriptionPollState {
 }
 
 type StoreSnapshot = {
+	readonly checked: boolean;
 	readonly accounts: readonly SubscriptionAccount[];
 	readonly loading: boolean;
 	readonly error: string | undefined;
 };
 
-const INITIAL_STORE: StoreSnapshot = { accounts: [], loading: false, error: undefined };
+const INITIAL_STORE: StoreSnapshot = { checked: false, accounts: [], loading: false, error: undefined };
 let sharedSnapshot: StoreSnapshot = INITIAL_STORE;
 let sharedInflight: AbortController | null = null;
 const storeListeners = new Set<() => void>();
@@ -419,11 +428,12 @@ function triggerSharedLoad(
 						nextAccounts.splice(index < 0 ? nextAccounts.length : index, 0, replacement);
 					}
 				}
-				publishStore({ accounts: nextAccounts, loading: false, error: undefined });
+				publishStore({ checked: true, accounts: nextAccounts, loading: false, error: undefined });
 			},
 			(err: unknown) => {
 				if (controller.signal.aborted && sharedInflight !== controller) return;
 				publishStore({
+					...sharedSnapshot,
 					accounts: sharedSnapshot.accounts.map((a) => (a.usage ? { ...a, stale: true } : a)),
 					loading: false,
 					error: err instanceof Error ? err.message : "Could not check subscriptions.",
@@ -496,6 +506,7 @@ function useSubscriptionsData(enabled: boolean): SubscriptionPollState {
 	const unavailableError = hold.kind === "failed" ? hold.error : hold.kind === "unavailable" ? hold.why : snap.error;
 
 	return {
+		checked: snap.checked,
 		accounts: snap.accounts,
 		loading: snap.loading || (enabled && hold.kind === "loading" && snap.accounts.length === 0),
 		error: unavailableError,
@@ -521,24 +532,27 @@ function readActiveComposerProviderLabel(): string | undefined {
 	return match?.[1]?.trim() || undefined;
 }
 
-/** Reads the focused pane's title inside an active Coding session (so focused subagent tabs resolve their own model). */
-function readFocusedSessionPaneTitle(): string | undefined {
-	return document
-		.querySelector<HTMLElement>("[data-coding-session] [data-focused] [data-active] [data-pane-title]")
-		?.textContent?.trim();
+/** Resolve a visible subagent by its conversation key, not by a possibly duplicated tab label. */
+export function readFocusedSubagent(root: HTMLElement): ConversationKey | undefined {
+	const body =
+		root.querySelector("[data-pane-group][data-focused] > [data-pane-body]") ??
+		root.querySelector('[data-pane-layout][data-form="chips"] [data-pane-body]');
+	const key = body?.querySelector<HTMLElement>("[data-subagents-pane]")?.dataset.subagentsPane;
+	return key && /^[1-9]\d{0,19}$/.test(key) ? (key as ConversationKey) : undefined;
 }
 
 interface ActiveChatContext {
 	readonly session: SessionId | undefined;
-	readonly focusedPaneTitle: string | undefined;
+	readonly focusedConversation: ConversationKey | undefined;
 	readonly pickerProviderLabel: string | undefined;
 }
 
 function readDomChatContext(): ActiveChatContext {
-	const rawSession = document.querySelector<HTMLElement>("[data-coding-session]")?.dataset.codingSession?.trim();
+	const root = document.querySelector<HTMLElement>("[data-coding-session]");
+	const rawSession = root?.dataset.codingSession?.trim();
 	return {
 		session: rawSession ? (rawSession as SessionId) : undefined,
-		focusedPaneTitle: readFocusedSessionPaneTitle(),
+		focusedConversation: root ? readFocusedSubagent(root) : undefined,
 		pickerProviderLabel: readActiveComposerProviderLabel(),
 	};
 }
@@ -553,21 +567,24 @@ function useDomChatContext(): ActiveChatContext {
 				const target = record.target instanceof Element ? record.target : record.target.parentElement;
 				if (!target) return false;
 				if (record.type === "attributes") {
-					if (record.attributeName === "data-active") return target.querySelector("[data-pane-title]") !== null;
 					if (record.attributeName === "data-focused")
-						return target.querySelector("[data-pane-title],[data-composer-root]") !== null;
+						return (
+							target.hasAttribute("data-pane-group") || target.querySelector("[data-composer-root]") !== null
+						);
 					return true;
 				}
-				if (target.closest("[data-pane-title]")) return true;
 				// The account label is a sibling of the model name. Ignore edits to the prompt itself.
 				if (target.closest("[data-composer-root]") && !target.closest("[data-message]")) return true;
-				return changesSubtree(record, "[data-coding-session],[data-pane-title],[data-providers-name]");
+				return changesSubtree(
+					record,
+					"[data-coding-session],[data-subagents-pane],[data-pane-body],[data-providers-name]",
+				);
 			});
 			if (!relevant) return;
 			const next = readDomChatContext();
 			setCtx((prev) =>
 				prev.session === next.session &&
-				prev.focusedPaneTitle === next.focusedPaneTitle &&
+				prev.focusedConversation === next.focusedConversation &&
 				prev.pickerProviderLabel === next.pickerProviderLabel
 					? prev
 					: next,
@@ -581,8 +598,9 @@ function useDomChatContext(): ActiveChatContext {
 			attributeFilter: [
 				"data-coding-session",
 				"data-focused",
-				"data-active",
-				"data-pane-title",
+				"data-form",
+				"data-pane",
+				"data-subagents-pane",
 				"data-composer-root",
 				"data-providers-name",
 			],
@@ -593,37 +611,29 @@ function useDomChatContext(): ActiveChatContext {
 	return ctx;
 }
 
-/** Resolves the live `ProviderId` selected in an active Coding session (main chat or focused subagent chat). */
-function SessionActiveProviderProbe({
+/** Read executed-history scope from the focused subagent or the session's current main conversation. */
+function SessionActiveModelProbe({
 	session,
-	focusedPaneTitle,
-	onProvider,
+	focusedConversation,
+	onModel,
 }: {
 	readonly session: SessionId;
-	readonly focusedPaneTitle: string | undefined;
-	readonly onProvider: (providerId: ProviderId | undefined) => void;
+	readonly focusedConversation: ConversationKey | undefined;
+	readonly onModel: (activeModel: ActiveModel | undefined) => void;
 }) {
-	const mainHold = useMainConversation(session);
-	const panesHold = usePaneConversations(session);
-
-	const activeConversation = useMemo<ConversationKey | undefined>(() => {
-		if (panesHold.kind === "ready" && focusedPaneTitle) {
-			const sub = panesHold.conversations.find((c) => c.kind === "subagent" && c.name === focusedPaneTitle);
-			if (sub) return sub.conversation;
-		}
-		return mainHold.kind === "ready" ? mainHold.main : undefined;
-	}, [panesHold, focusedPaneTitle, mainHold]);
+	const main = useMainConversation(session);
+	const activeConversation = focusedConversation ?? (main.kind === "ready" ? main.main : undefined);
 
 	const choiceHold = useHeld(
 		ConversationChoice,
 		activeConversation !== undefined ? { session, conversation: activeConversation } : undefined,
 		CHOICE_MODEL,
 	);
-	const providerId = choiceHold.kind === "ready" ? (choiceHold.held.data.model?.provider ?? undefined) : undefined;
+	const choice = choiceHold.kind === "ready" ? choiceHold.held.data.model : null;
 
-	useEffect(() => {
-		onProvider(providerId);
-	}, [providerId, onProvider]);
+	useLayoutEffect(() => {
+		onModel(choice && activeConversation ? { session, conversation: activeConversation, choice } : undefined);
+	}, [session, activeConversation, choice, onModel]);
 
 	return null;
 }
@@ -701,8 +711,9 @@ function SubscriptionsBottomDockController({
 	readonly onToggleRail: () => void;
 }) {
 	const domChat = useDomChatContext();
-	const [sessionProviderId, setSessionProviderId] = useState<ProviderId | undefined>(undefined);
-	const effectiveProviderId = domChat.session !== undefined ? sessionProviderId : undefined;
+	const [sessionModel, setSessionModel] = useState<ActiveModel | undefined>(undefined);
+	const activeModel = sessionModel?.session === domChat.session ? sessionModel : undefined;
+	const effectiveProviderId = activeModel?.choice.provider;
 
 	const state = useSubscriptionsData(true);
 	const featured = useMemo(
@@ -729,26 +740,28 @@ function SubscriptionsBottomDockController({
 		() => orderAccountsByActive(state.accounts, activeAccountId),
 		[state.accounts, activeAccountId],
 	);
-	const hasConnectedAccounts = orderedAccounts.length > 0;
+	const modelUsage = useModelUsage(state.checked && !featured && mounts.length > 0 ? activeModel : undefined);
+	const hasReadout = orderedAccounts.length > 0 || modelUsage !== undefined;
 
 	return (
 		<>
 			{domChat.session !== undefined ? (
-				<SessionActiveProviderProbe
-					focusedPaneTitle={domChat.focusedPaneTitle}
-					onProvider={setSessionProviderId}
+				<SessionActiveModelProbe
+					focusedConversation={domChat.focusedConversation}
+					onModel={setSessionModel}
 					session={domChat.session}
 				/>
 			) : null}
 			{mounts.map((mount) => (
 				<Fragment key={mount.id}>
 					<FootGaugeSlot footer={mount.footer}>
-						{hasConnectedAccounts ? (
+						{hasReadout ? (
 							<PermanentFootSubscriptionGauge
 								accounts={orderedAccounts}
 								collapsed={mount.collapsed}
 								featured={featured}
 								loading={state.loading}
+								modelUsage={modelUsage}
 								now={state.now}
 								onOpenPane={openPane}
 								onRefresh={state.refresh}
@@ -757,12 +770,13 @@ function SubscriptionsBottomDockController({
 							/>
 						) : null}
 					</FootGaugeSlot>
-					{hasConnectedAccounts && railShown && !mount.collapsed
+					{hasReadout && railShown && !mount.collapsed
 						? createPortal(
 								<div className="subscriptions-root subscriptions-rail-pane" data-subscriptions-rail="">
 									<SubscriptionsPanelContent
 										activeAccountId={activeAccountId}
 										compactRail
+										modelUsage={modelUsage}
 										onOpenPane={openPane}
 										state={state}
 									/>
@@ -949,12 +963,14 @@ function PermanentFootSubscriptionGauge({
 	collapsed,
 	railShown,
 	loading,
+	modelUsage,
 	now,
 	onToggleRail,
 	onOpenPane,
 	onRefresh,
 }: {
 	readonly featured: SubscriptionAccount | undefined;
+	readonly modelUsage?: ReturnType<typeof useModelUsage>;
 	readonly accounts: readonly SubscriptionAccount[];
 	readonly collapsed: boolean;
 	readonly railShown: boolean;
@@ -966,6 +982,7 @@ function PermanentFootSubscriptionGauge({
 }) {
 	const { t } = useMessages(messages);
 	const popup = usePopup();
+	const usageLabel = useModelUsageLabel(modelUsage);
 	const meta = featured && PROVIDER_META[featured.provider];
 	const windows = featured?.usage?.windows ?? [];
 	const at = new Date(now);
@@ -977,7 +994,7 @@ function PermanentFootSubscriptionGauge({
 
 	if (!featured) {
 		ringStyle = {};
-		summaryLine = t("unmeteredActive");
+		summaryLine = usageLabel ?? t("unmeteredActive");
 	} else if (selected !== undefined) {
 		const view = buildWindowView(selected, now);
 		ringStyle = view.style;
@@ -1028,6 +1045,10 @@ function PermanentFootSubscriptionGauge({
 					<span className="subscriptions-compact-ring" style={ringStyle}>
 						<ProviderMark kind={featured.thingKind ?? meta[2]} name={featured.accountName} size="10px" />
 					</span>
+				) : modelUsage?.kind === "ready" && modelUsage.stretch.points.length > 0 ? (
+					<span className="subscriptions-foot-sparkline" data-subscriptions-foot-sparkline="">
+						<TokenSparkline miniature stretch={modelUsage.stretch} />
+					</span>
 				) : (
 					<SubscriptionsIcon size={18} />
 				)}
@@ -1040,7 +1061,11 @@ function PermanentFootSubscriptionGauge({
 				>
 					<Popover.Popup data-subscriptions-popover="" initialFocus={false}>
 						<div className="subscriptions-root subscriptions-pop-body">
-							{!featured ? <span>{t("unmeteredActive")}</span> : null}
+							{modelUsage ? (
+								<ModelUsageChart usage={modelUsage} />
+							) : !featured ? (
+								<span>{t("unmeteredActive")}</span>
+							) : null}
 							{accounts.slice(0, 3).map((acc, idx) => (
 								<AccountPopoverSection
 									account={acc}
@@ -1092,17 +1117,21 @@ function PermanentFootSubscriptionGauge({
 	);
 }
 
-function useSessionConversationProvider(session: SessionId, conversation: ConversationKey): ProviderId | undefined {
+function useSessionConversationModel(session: SessionId, conversation: ConversationKey) {
 	const choiceHold = useHeld(ConversationChoice, { session, conversation }, CHOICE_MODEL);
-	return choiceHold.kind === "ready" ? (choiceHold.held.data.model?.provider ?? undefined) : undefined;
+	return choiceHold.kind === "ready" ? choiceHold.held.data.model : undefined;
 }
 
 export function SubscriptionsSidePane({ session, conversation }: SidePartProps<undefined>) {
 	const { t } = useMessages(messages);
 	const me = useMe();
 	const isOwner = me?.kind === "person" && me.owner;
-	const activeProviderId = useSessionConversationProvider(session, conversation);
+	const choice = useSessionConversationModel(session, conversation);
 	const state = useSubscriptionsData(isOwner);
+	const activeAccount = state.accounts.find((a) => a.providerId === choice?.provider);
+	const modelUsage = useModelUsage(
+		isOwner && state.checked && choice && !activeAccount ? { session, conversation, choice } : undefined,
+	);
 
 	if (!isOwner) {
 		return (
@@ -1112,14 +1141,13 @@ export function SubscriptionsSidePane({ session, conversation }: SidePartProps<u
 		);
 	}
 
-	const activeAccount = state.accounts.find((a) => a.providerId === activeProviderId);
-
 	return (
 		<div className="subscriptions-root subscriptions-pane" data-subscriptions-pane="">
 			<div className="subscriptions-pane-inner">
 				<SubscriptionsPanelContent
 					activeAccountId={activeAccount?.providerId}
 					compactRail={false}
+					modelUsage={modelUsage}
 					sendTarget={{ session, conversation }}
 					state={state}
 				/>
@@ -1132,12 +1160,14 @@ function SubscriptionsPanelContent({
 	state,
 	activeAccountId,
 	compactRail,
+	modelUsage,
 	onOpenPane,
 	sendTarget,
 }: {
 	readonly state: SubscriptionPollState;
 	readonly activeAccountId: ProviderId | undefined;
 	readonly compactRail: boolean;
+	readonly modelUsage?: ReturnType<typeof useModelUsage>;
 	readonly onOpenPane?: (() => void) | undefined;
 	readonly sendTarget?: SendTarget;
 }) {
@@ -1223,6 +1253,7 @@ function SubscriptionsPanelContent({
 				<LoadingStatus className="subscriptions-empty" label={t("checkingAccounts")} />
 			) : null}
 			<div aria-busy={state.loading} className="subscriptions-stack" data-subscriptions-stack="">
+				{modelUsage ? <ModelUsageChart usage={modelUsage} /> : null}
 				{ordered.map((account) => (
 					<SubscriptionAccountCard
 						account={account}
@@ -1233,7 +1264,7 @@ function SubscriptionsPanelContent({
 						now={state.now}
 					/>
 				))}
-				{ordered.length === 0 && !state.loading ? (
+				{ordered.length === 0 && !state.loading && !modelUsage ? (
 					<p className="subscriptions-empty">{state.error ? t("couldNotCheck") : t("noAccounts")}</p>
 				) : null}
 			</div>

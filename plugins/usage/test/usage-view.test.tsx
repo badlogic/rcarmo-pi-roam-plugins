@@ -475,6 +475,67 @@ it("reuses completed reports for a recent scope and window but refreshes on requ
 	assert.deepEqual(errors, []);
 });
 
+it("shares the same report across two panes and keeps the remaining reader live", { timeout: 20_000 }, async (t) => {
+	const first = Promise.withResolvers<UsageReport>();
+	const second = Promise.withResolvers<UsageReport>();
+	const calls: { query: Query; signal: AbortSignal | undefined }[] = [];
+	const content = (includeFirst: boolean) => (
+		<>
+			{includeFirst ? (
+				<div data-fixture-pane="one">
+					<UsageSidePane conversation={ROOT_CONVERSATION} />
+				</div>
+			) : null}
+			<div data-fixture-pane="two">
+				<UsageSidePane conversation={ROOT_CONVERSATION} />
+			</div>
+		</>
+	);
+	const page = await mountUsage(
+		t,
+		configured,
+		(query, call) => {
+			calls.push({ query, signal: call.abortSignal });
+			return calls.length === 1 ? first.promise : second.promise;
+		},
+		content(true),
+	);
+	const paneElement = (name: string) => document.querySelector<HTMLElement>(`[data-fixture-pane="${name}"]`);
+	const pane = async (name: string) =>
+		within(
+			await waitFor(() => {
+				const element = paneElement(name);
+				assert.ok(element);
+				return element;
+			}),
+		);
+	try {
+		await waitFor(() => assert.equal(calls.length, 1));
+		await (await pane("one")).findByText("Loading usage ledger…");
+		await (await pane("two")).findByText("Loading usage ledger…");
+		page.render(content(false));
+		await waitFor(() => assert.ok(!paneElement("one")));
+		assert.equal(calls[0]?.signal?.aborted, false);
+		first.resolve(sampleFor(configured, calls[0]!.query));
+		await (await pane("two")).findByRole("heading", { name: "Token usage" });
+		page.render(content(true));
+		await (await pane("one")).findByRole("heading", { name: "Token usage" });
+		assert.equal(calls.length, 1, "remount uses the completed report");
+		page.setStatus({ ...configured, revision: configured.revision + 1 });
+		await waitFor(() => assert.equal(calls.length, 2));
+		await waitFor(() => {
+			assert.equal(paneElement("one")?.querySelector("[data-usage-report]")?.getAttribute("aria-busy"), "true");
+			assert.equal(paneElement("two")?.querySelector("[data-usage-report]")?.getAttribute("aria-busy"), "true");
+		});
+		assert.equal(calls.length, 2, "both instances share the new revision");
+		page.render(null);
+		await waitFor(() => assert.equal(calls[1]?.signal?.aborted, true));
+	} finally {
+		first.resolve(sampleFor(configured, { scope: "instance", windowDays: 7 }));
+		second.resolve(sampleFor(configured, { scope: "instance", windowDays: 7 }));
+	}
+});
+
 it("shows a loading status until the first Usage report settles, including after failure", async (t) => {
 	const query = Promise.withResolvers<UsageReport>();
 	const mounted = await mountUsage(

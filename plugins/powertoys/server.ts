@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
 	allow,
+	BACKGROUND_CONTEXT,
 	type Context,
 	type Ctx,
 	constant,
@@ -25,11 +26,19 @@ import {
 	type Watchable,
 	Workspace,
 	type WorkspaceId,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { Machines } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import { ModelProvider, type ProviderId, type ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { admitOwner, callerOfPrincipal, ServerRuntime, Things, thingAs } from "@earendil-works/pi-roam/v1/server";
+import {
+	admitOwner,
+	callerOfPrincipal,
+	ServerRuntime,
+	serveSelections,
+	Things,
+	thingAs,
+} from "@earendil-works/pi-roam/v1/server";
 import {
 	checkMachine,
 	MachineConnections,
@@ -37,7 +46,10 @@ import {
 	reachMachine,
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
+import { PaneReadCache } from "../../shared/pane-read-cache/cache.ts";
+import { ActiveAgentSessions } from "./active-agents.ts";
 import {
+	ActiveAgentsPreference,
 	ComposerResizePreference,
 	FocusTitlePreference,
 	HideInvitePreference,
@@ -53,6 +65,7 @@ import {
 	PowertoysTerminalUpload,
 	quoteTerminalUploadPaths,
 	SystemMetersPreference,
+	type SystemMetricsSnapshot,
 	TerminalDropPastePreference,
 	TimingPanePreference,
 	VoiceDictationPreference,
@@ -101,9 +114,11 @@ async function listCallerWorkspaces(callCtx: Ctx<PiRoamPrincipal>): Promise<read
 }
 
 export default defineFacet((host, self) => {
+	serveSelections(host, [ActiveAgentSessions]);
 	self.contribute(Preferences, [
 		TimingPanePreference,
 		SystemMetersPreference,
+		ActiveAgentsPreference,
 		ComposerResizePreference,
 		VoiceDictationPreference,
 		HideInvitePreference,
@@ -217,6 +232,9 @@ export default defineFacet((host, self) => {
 	);
 
 	let sampler: SystemMetricsSampler | undefined;
+	// Host metrics do not vary by caller. Only admitted readers reach this facet-local sample.
+	const samples = new PaneReadCache<SystemMetricsSnapshot>(1);
+	const sampleScope = {};
 
 	host.serve(
 		PowertoysSystemMetrics,
@@ -224,16 +242,25 @@ export default defineFacet((host, self) => {
 			const runtime = objSelf.registry(ServerRuntime);
 
 			return {
-				read: async (_args, ctx) => {
-					sampler ??= new SystemMetricsSampler({
-						storagePath: () => runtime.value.dataDir,
-					});
-					const runner = await runtime.value.runner(ctx).catch(() => undefined);
-					return sampler.read(
-						runtime.value.machine.hostname,
-						runner ? { states: runner.state(), pids: runner.pids() } : undefined,
-					);
-				},
+				read: (_args, ctx) =>
+					samples.consume(
+						sampleScope,
+						"host",
+						async (signal) => {
+							sampler ??= new SystemMetricsSampler({ storagePath: () => runtime.value.dataDir });
+							const server = runtime.value;
+							const runner = await server
+								.runner(withAbortSignal(signal, BACKGROUND_CONTEXT))
+								.catch(() => undefined);
+							signal.throwIfAborted();
+							return sampler.read(
+								server.machine.hostname,
+								runner ? { states: runner.state(), pids: runner.pids() } : undefined,
+							);
+						},
+						{ expiresAt: (at, sample) => at + Math.min(1_000, sample.sampleIntervalMs / 2) },
+						ctx.abortSignal,
+					),
 			};
 		},
 		{

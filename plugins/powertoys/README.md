@@ -38,12 +38,18 @@ Owners can see **System** at the bottom of the sidebar, below **Subscriptions** 
 
 [![System graphs below Subscriptions, with CPU, memory, storage, server process and GPU readings open.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/powertoys-meters.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/powertoys-meters.png)
 
-Select the meters for more detail. The readings depend on the host and runtime:
+Select the meters for more detail. The desktop rail and drawer show the same server sample. When you collapse the meters, the compact CPU, RAM and disk summary keeps updating. The readings depend on the host and runtime:
 
 - Check load averages, disk reads and writes, operations per second and memory used by buffers and dirty pages. Linux pressure stall information (PSI) shows how often tasks wait for CPU, memory or I/O over 10 seconds, one minute and five minutes.
 - Compare the resident memory (RSS) of the Pi server and session workers. Inspect open file descriptors, cgroup limits, event loop delays, Node.js or Bun memory counters and GPU activity by engine.
 
 To hide the graphs, turn off **Show system resource meters in sidebar**. Owners can also use the command menu to show or hide **System** and **Subscriptions** independently. Agents can read a sample with `rcarmo__powertoys__system_metrics` in Code Mode.
+
+## Find working chats
+
+Turn on **Show active agents in the sidebar footer** in **Your preferences → PowerToys**. The setting is off by default. When Pi reports foreground work in chats you can read, the footer shows its working mark and a count. Select the count to open a list of working agents. A session name opens its main chat. When Pi’s Subagents plugin is enabled, a subagent name opens its own chat tab.
+
+The indicator updates as work starts or stops and disappears when no readable chats are working. It requires access to the Pi-wide session list. A sign-in with access only to an individual session can still open that session, but won’t see the indicator.
 
 ## Find slow steps in a session
 

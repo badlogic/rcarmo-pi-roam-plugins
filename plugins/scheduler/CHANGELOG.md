@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.11] - 2026-12-28
+
+- Scheduler panes share task and run reads for the same scope and revision.
+
 ## [0.2.10] - 2026-12-26
 
 - Run up to four scheduled tasks at once so a long script does not block other tasks or registered jobs. Keep script claims leased for the duration of a run.

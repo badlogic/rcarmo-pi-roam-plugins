@@ -2,7 +2,13 @@
 // `SchedulerSettingsPanel` (`Your preferences -> Scheduler`) for `rcarmo.scheduler`.
 
 import { Button, Field, IconButton, Input, SegmentedControl, TextArea } from "@earendil-works/elanor-react";
-import { BACKGROUND_CONTEXT, type Context, PI_WORKSPACE, type SessionId } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT,
+	type Context,
+	PI_WORKSPACE,
+	type SessionId,
+	withAbortSignal,
+} from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import {
@@ -30,6 +36,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
+import { PaneReadCache } from "../../shared/pane-read-cache/cache.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import {
 	DEFAULT_SCHEDULER_SYSTEM_PROMPT,
@@ -50,6 +57,9 @@ import styles from "./scheduler.module.css";
 
 const PANE_HOLD_READ = ["revision"] as const;
 const SETTINGS_HOLD_READ = ["revision"] as const;
+type SchedulerReader = Held<typeof SchedulerService, typeof PANE_HOLD_READ>["plain"];
+const taskReads = new PaneReadCache<Awaited<ReturnType<SchedulerReader["list"]>>>(8);
+const defaultReads = new PaneReadCache<Awaited<ReturnType<SchedulerReader["settings"]>>>(4);
 type ScopeFilter = "session" | "all";
 type SendSelection = { readonly kind: "task" | "run"; readonly id: string };
 
@@ -169,6 +179,7 @@ export function SchedulerConnectedView({
 	const [runs, setRuns] = useState<readonly ScheduledTaskRun[]>([]);
 	const [selection, setSelection] = useState<SendSelection | null>(null);
 	const loadId = useRef(0);
+	const loadAbort = useRef<AbortController | null>(null);
 	const [defaults, setDefaults] = useState<SchedulerSettings | null>(null);
 	const [loadingOrActing, setBusy] = useState(false);
 	const [removing, setRemoving] = useState(false);
@@ -219,44 +230,70 @@ export function SchedulerConnectedView({
 		(next ?? tasksHeading.current)?.focus();
 	}, []);
 
-	const load = useCallback(async () => {
-		const id = ++loadId.current;
-		setBusy(true);
-		setError(undefined);
-		try {
-			const [res, nextSettings] = await Promise.all([
-				client.list(scope === "session" ? { session } : {}, BACKGROUND_CONTEXT),
-				client.settings({}, BACKGROUND_CONTEXT).catch(() => null),
-			]);
-			if (id !== loadId.current) return;
-			const nextTasks = res.tasks.filter((task) => !removedIds.current.has(task.id));
-			const nextIds = new Set(nextTasks.map((task) => task.id));
-			moveFocusFromMissingRow((id) => !nextIds.has(id));
-			setTasks(nextTasks);
-			setRuns(res.runs);
-			setSelection((before) => {
-				if (!before) return null;
-				const stillVisible =
-					before.kind === "task"
-						? nextIds.has(before.id)
-						: res.runs.slice(0, 12).some((run) => run.runId === before.id);
-				return stillVisible ? before : null;
-			});
-			if (nextSettings) setDefaults(nextSettings);
-		} catch (err) {
-			if (id === loadId.current) setError(err instanceof Error ? err.message : String(err));
-		} finally {
-			if (id === loadId.current) setBusy(false);
-		}
-	}, [client, moveFocusFromMissingRow, scope, session]);
+	const load = useCallback(
+		async (force = false) => {
+			loadAbort.current?.abort();
+			const request = new AbortController();
+			loadAbort.current = request;
+			const id = ++loadId.current;
+			setBusy(true);
+			setError(undefined);
+			try {
+				const options = { expiresAt: (at: number) => at + 10_000, force };
+				const targetSession = scope === "session" ? session : undefined;
+				const [res, nextSettings] = await Promise.all([
+					taskReads.consume(
+						client,
+						JSON.stringify([targetSession, revision]),
+						(signal) =>
+							client.list(
+								targetSession === undefined ? {} : { session: targetSession },
+								withAbortSignal(signal, BACKGROUND_CONTEXT),
+							),
+						options,
+						request.signal,
+					),
+					defaultReads
+						.consume(
+							client,
+							String(revision),
+							(signal) => client.settings({}, withAbortSignal(signal, BACKGROUND_CONTEXT)),
+							options,
+							request.signal,
+						)
+						.catch(() => null),
+				]);
+				if (id !== loadId.current) return;
+				const nextTasks = res.tasks.filter((task) => !removedIds.current.has(task.id));
+				const nextIds = new Set(nextTasks.map((task) => task.id));
+				moveFocusFromMissingRow((id) => !nextIds.has(id));
+				setTasks(nextTasks);
+				setRuns(res.runs);
+				setSelection((before) => {
+					if (!before) return null;
+					const stillVisible =
+						before.kind === "task"
+							? nextIds.has(before.id)
+							: res.runs.slice(0, 12).some((run) => run.runId === before.id);
+					return stillVisible ? before : null;
+				});
+				if (nextSettings) setDefaults(nextSettings);
+			} catch (err) {
+				if (id === loadId.current) setError(err instanceof Error ? err.message : String(err));
+			} finally {
+				if (id === loadId.current) setBusy(false);
+			}
+		},
+		[client, moveFocusFromMissingRow, revision, scope, session],
+	);
 
 	useEffect(() => {
-		void revision;
 		void load();
 		return () => {
 			loadId.current++;
+			loadAbort.current?.abort();
 		};
-	}, [load, revision]);
+	}, [load]);
 
 	const openCreateForm = () => {
 		setEditingId(null);
@@ -352,7 +389,7 @@ export function SchedulerConnectedView({
 				);
 			}
 			closeForm();
-			await load();
+			await load(true);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -365,7 +402,7 @@ export function SchedulerConnectedView({
 		setError(undefined);
 		try {
 			await fn();
-			await load();
+			await load(true);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -470,7 +507,7 @@ export function SchedulerConnectedView({
 						density="compact"
 						disabled={busy}
 						hierarchy="tertiary"
-						onClick={() => void load()}
+						onClick={() => void load(true)}
 						title={t("refreshButton")}
 					>
 						<RefreshIcon />

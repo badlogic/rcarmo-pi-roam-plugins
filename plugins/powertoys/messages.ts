@@ -36,6 +36,12 @@ export const messages = powertoysPlugin.messages({
 		systemMetersLabel: "Show system resource meters in sidebar",
 		systemMetersDescription:
 			"Display live CPU, host memory, disk space, I/O pressure, process RSS, and GPU sparklines under Subscriptions in the sidebar.",
+		activeAgentsLabel: "Show active agents in the sidebar footer",
+		activeAgentsDescription:
+			"Show the number of agents working in chats you can read. Select the count to open a chat.",
+		activeAgentsTitle: "Active agents",
+		activeAgentsCount: (count: number) => (count === 1 ? "1 active agent" : `${count} active agents`),
+		activeAgentInSession: (agent: string, session: string) => `${agent} in ${session}`,
 		metersTitle: "System",
 		metersDetailsTitle: "System metrics",
 		metersRefresh: "Refresh system meters",

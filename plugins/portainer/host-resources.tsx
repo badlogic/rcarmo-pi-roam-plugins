@@ -1,9 +1,10 @@
 import { Button, SegmentedControl } from "@earendil-works/elanor-react";
-import { withAbortSignal } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { type Access, ErrorLine, RowNote, useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { MetricCell, MetricGrid } from "../../shared/metric-grid/metric-grid.tsx";
+import { PaneReadCache, pendingOnly } from "../../shared/pane-read-cache/cache.ts";
 import { formatBinaryBytes, formatRamBytes } from "../../shared/resource-dashboard/byte-readings.ts";
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
 import { ResourceCard, ResourceSection } from "../../shared/resource-dashboard/resource-section.tsx";
@@ -375,6 +376,8 @@ function ContainerCard({
 	);
 }
 
+const statsReads = new PaneReadCache<ReturnType<typeof readContainerStats>>(0);
+
 function ContainerStats({
 	access,
 	hostId,
@@ -396,19 +399,27 @@ function ContainerStats({
 		void attempt;
 		const abort = new AbortController();
 		setError(undefined);
-		void overlap(async (ctx) => {
-			// The ID comes from this host's inventory. The one-shot response is bounded and read-only.
-			const response = await access.request(
-				{
-					method: "GET",
-					path: `/api/endpoints/${hostId}/docker/containers/${encodeURIComponent(containerId)}/stats`,
-					query: { stream: false },
-					timeout_ms: 5000,
+		void overlap((ctx) =>
+			statsReads.consume(
+				access,
+				JSON.stringify([hostId, containerId]),
+				async (signal) => {
+					// The ID comes from this host's inventory. The one-shot response is bounded and read-only.
+					const response = await access.request(
+						{
+							method: "GET",
+							path: `/api/endpoints/${hostId}/docker/containers/${encodeURIComponent(containerId)}/stats`,
+							query: { stream: false },
+							timeout_ms: 5000,
+						},
+						withAbortSignal(signal, BACKGROUND_CONTEXT),
+					);
+					return readContainerStats(response.mode === "single" ? response.response.body : null);
 				},
-				withAbortSignal(abort.signal, ctx),
-			);
-			return readContainerStats(response.mode === "single" ? response.response.body : null);
-		}).then((result) => {
+				pendingOnly,
+				withAbortSignal(abort.signal, ctx).abortSignal,
+			),
+		).then((result) => {
 			if (abort.signal.aborted) return;
 			if (result.kind === "done") setStats(result.value);
 			else setError(result.error);
