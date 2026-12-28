@@ -1,6 +1,6 @@
 import type { CancelReason, Phase, Problem, RecognitionBackend, RecognitionEvent } from "./recognition.ts";
 
-export type DictationState = Phase | Problem | "ready" | "stopped" | "draftChanged";
+export type DictationState = Phase | Problem | "ready" | "finishing" | "stopped" | "draftChanged";
 
 // Bounds permission prompts and engines that neither report silence nor end. Never restart an engine automatically.
 export const NO_PROGRESS_MS = 30_000;
@@ -10,6 +10,7 @@ type Run<Draft> = {
 	readonly abort: AbortController;
 	draft: Draft;
 	inserting: boolean;
+	inserted: boolean;
 	phase: Phase;
 	readonly seen: Set<number>;
 	readonly finals: string[];
@@ -60,6 +61,7 @@ export class Dictation<Draft> {
 			abort: new AbortController(),
 			draft,
 			inserting: false,
+			inserted: false,
 			phase: "starting",
 			seen: new Set(),
 			finals: [],
@@ -89,16 +91,16 @@ export class Dictation<Draft> {
 	stop(): void {
 		const run = this.#run;
 		if (!run || !this.#current(run)) return;
-		if (!run.finish || run.finishing || run.ended || run.phase === "processing") {
+		if (!run.finish || run.finishing || run.phase === "starting") {
 			this.cancel("user");
 			return;
 		}
 		run.finishing = true;
 		run.phase = "processing";
-		this.#renew(run);
-		this.#binding.show("processing");
+		if (!run.ended) this.#renew(run);
+		this.#binding.show("finishing");
 		try {
-			run.finish();
+			if (!run.ended) run.finish();
 		} catch {
 			if (this.#run === run) this.cancel("failure", "failed");
 		}
@@ -164,6 +166,7 @@ export class Dictation<Draft> {
 			}
 			case "ended":
 				run.ended = true;
+				clearTimeout(run.deadline);
 				break;
 		}
 		// Send/Queue can clear the host draft in this event turn before the controlled editor shows it.
@@ -184,6 +187,7 @@ export class Dictation<Draft> {
 					return;
 				}
 				run.draft = draft;
+				run.inserted = true;
 			} catch {
 				if (this.#run === run) this.cancel("failure", "failed");
 				return;
@@ -191,6 +195,6 @@ export class Dictation<Draft> {
 				run.inserting = false;
 			}
 		}
-		if (run.ended && this.#current(run)) this.cancel("ended");
+		if (run.ended && this.#current(run)) this.cancel("ended", run.inserted ? "stopped" : "silence");
 	}
 }

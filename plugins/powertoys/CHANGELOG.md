@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.30] - 2026-12-28
+
+- Let the browser return its last final words when you stop dictating. Press again while it finishes to discard pending words. Show when the browser ends without returning any words.
+
 ## [0.7.29] - 2026-12-28
 
 - Keep the agent model catalog available in delegated subagents. Lists and model changes use the initiating people’s current selections.

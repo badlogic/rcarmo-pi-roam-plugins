@@ -117,10 +117,10 @@ it("finishes capture once for a batch backend and guards pending processing agai
 	first.report({ kind: "listening" });
 	a.run.stop();
 	assert.equal(finishCount, 1);
-	assert.equal(a.states.at(-1), "processing");
+	assert.equal(a.states.at(-1), "finishing");
 	assert.equal(first.signal.aborted, false);
-	first.report({ kind: "listening" }); // A queued capture notification must not leave the processing state.
-	assert.equal(a.states.at(-1), "processing");
+	first.report({ kind: "listening" }); // A queued capture notification must not leave the finishing state.
+	assert.equal(a.states.at(-1), "finishing");
 	first.report({ kind: "final", id: 2, text: "batch result" });
 	first.report({ kind: "ended" });
 	context.mock.timers.tick(1);
@@ -128,6 +128,7 @@ it("finishes capture once for a batch backend and guards pending processing agai
 	assert.equal(first.signal.reason, "ended");
 
 	const second = a.start();
+	second.report({ kind: "processing" });
 	a.run.stop();
 	second.report({ kind: "final", id: 1, text: "old batch draft" });
 	a.edit(["new draft"]);
@@ -137,6 +138,7 @@ it("finishes capture once for a batch backend and guards pending processing agai
 	assert.deepEqual(a.inserts, ["batch result"]);
 
 	const third = a.start();
+	third.report({ kind: "listening" });
 	a.run.stop();
 	third.report({ kind: "final", id: 1, text: "queued while processing" });
 	a.run.stop();
@@ -144,4 +146,45 @@ it("finishes capture once for a batch backend and guards pending processing agai
 	assert.equal(third.signal.reason, "user");
 	context.mock.timers.tick(1);
 	assert.deepEqual(a.inserts, ["batch result"]);
+});
+
+it("aborts a pending start or a finish without progress, and does not restart", (context) => {
+	context.mock.timers.enable({ apis: ["setTimeout"] });
+	let finishCount = 0;
+	const a = composer(() => {
+		finishCount++;
+	});
+	const pending = a.start();
+	a.run.stop();
+	assert.equal(pending.signal.reason, "user");
+	assert.equal(finishCount, 0);
+
+	const listening = a.start();
+	listening.report({ kind: "listening" });
+	context.mock.timers.tick(NO_PROGRESS_MS - 1);
+	a.run.stop();
+	assert.equal(finishCount, 1);
+	assert.equal(a.states.at(-1), "finishing");
+	context.mock.timers.tick(NO_PROGRESS_MS - 1);
+	assert.equal(listening.signal.aborted, false, "finish gets a new bounded wait");
+	context.mock.timers.tick(1);
+	assert.equal(listening.signal.reason, "timeout");
+	assert.equal(a.states.at(-1), "timeout");
+	listening.report({ kind: "final", id: 1, text: "late after timeout" });
+	listening.report({ kind: "ended" });
+	context.mock.timers.tick(NO_PROGRESS_MS);
+	assert.deepEqual(a.inserts, []);
+	assert.equal(a.run.active, false);
+});
+
+it("reports a clean browser end at the deadline ahead of the deferred flush", (context) => {
+	context.mock.timers.enable({ apis: ["setTimeout"] });
+	const a = composer();
+	let run: RecognitionRequest | undefined;
+	setTimeout(() => run?.report({ kind: "ended" }), NO_PROGRESS_MS);
+	run = a.start();
+	context.mock.timers.tick(NO_PROGRESS_MS + 1);
+	assert.equal(run.signal.reason, "ended");
+	assert.equal(a.states.at(-1), "silence");
+	assert.deepEqual(a.inserts, []);
 });
