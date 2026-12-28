@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { diffRange, selectPluginsForChangedFiles } from "./scripts/route-plugin-checks.ts";
+import { diffRange, planPluginChecks, selectPluginsForChangedFiles } from "./scripts/route-plugin-checks.ts";
 
 describe("route-plugin-checks", () => {
 	const slugs = ["alpha", "beta", "gamma"];
@@ -47,6 +47,47 @@ describe("route-plugin-checks", () => {
 			expect(selectPluginsForChangedFiles([...site, file], slugs)).toEqual(slugs);
 		}
 		expect(selectPluginsForChangedFiles([], slugs)).toEqual(slugs);
+	});
+
+	test("builds one test shard per selected plugin for small PRs", () => {
+		expect(planPluginChecks("pull_request", ["plugins/beta/server.ts", "catalog.json"], slugs)).toEqual({
+			plugins: "beta",
+			siteOnly: false,
+			matrix: { include: [{ shard: 1, plugins: "beta" }] },
+		});
+		expect(
+			planPluginChecks("pull_request", ["plugins/gamma/web.tsx", "plugins/alpha/web.tsx"], slugs).matrix.include,
+		).toEqual([
+			{ shard: 1, plugins: "alpha" },
+			{ shard: 2, plugins: "gamma" },
+		]);
+	});
+
+	test("splits the full test set into at most four nonempty, disjoint shards", () => {
+		const all = Array.from({ length: 23 }, (_, i) => `plugin${i.toString().padStart(2, "0")}`);
+		for (const [event, files] of [
+			["push", ["plugins/plugin00/web.tsx"]],
+			["pull_request", ["shared/component.ts"]],
+			["pull_request", []], // If the diff is unavailable, test everything.
+			["workflow_dispatch", []],
+		] as const) {
+			const plan = planPluginChecks(event, files, all);
+			expect(plan.siteOnly).toBe(false);
+			expect(plan.plugins).toBe(all.join(","));
+			const groups = plan.matrix.include.map(({ plugins }) => plugins.split(","));
+			expect(groups.map((group) => group.length)).toEqual([6, 6, 6, 5]);
+			expect(groups.flat()).toEqual(all);
+		}
+	});
+
+	test("does not start any plugin test shard for site-only PRs or pushes", () => {
+		for (const event of ["pull_request", "push"]) {
+			expect(planPluginChecks(event, ["plugins/beta/README.md"], slugs)).toEqual({
+				plugins: "",
+				siteOnly: true,
+				matrix: { include: [] },
+			});
+		}
 	});
 
 	test("uses a merge base for PRs and the full before/after range for pushes", () => {

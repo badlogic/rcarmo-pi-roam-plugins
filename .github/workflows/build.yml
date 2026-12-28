@@ -6,6 +6,8 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Cancel superseded PR runs. Main pushes and manual publication share a group
+# without cancelling the active run; GitHub can replace a pending run in that group.
 concurrency:
   group: plugins-${{ github.event.pull_request.number || 'publication' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -14,27 +16,55 @@ permissions:
   contents: read
 
 jobs:
-  validation:
-    uses: ./.github/workflows/validate-metadata.yml
+  routes:
+    runs-on: ubuntu-latest
+    outputs:
+      plugins: ${{ steps.route.outputs.plugins }}
+      site_only: ${{ steps.route.outputs.site_only }}
+      test_matrix: ${{ steps.route.outputs.test_matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # Resolve both sides and the merge base of the event diff.
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: BUN_VERSION
+      - name: Route checks from pull request or push diff
+        id: route
+        run: bun scripts/route-plugin-checks.ts
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
   build:
-    needs: validation
+    needs: routes
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0 # The catalogue homepage sorts by the last commit in each plugin directory.
           persist-credentials: false
-      - name: Resolve Bun version
-        id: bun-version
-        run: echo "version=$(tr -d '[:space:]' < BUN_VERSION)" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ steps.bun-version.outputs.version }}
-      - name: Install dependencies
+          bun-version-file: BUN_VERSION
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: NODE_VERSION
+      - name: Install workspace devDependencies
         run: bun install --frozen-lockfile --ignore-scripts
-      - name: Build static catalog site & catalog.json
-        run: bun run build:site
+      - name: Validate catalog, manifests, TypeScript, and Biome
+        if: needs.routes.outputs.site_only != 'true'
+        run: bun run check
+        env:
+          SELECTED_PLUGINS: ${{ needs.routes.outputs.plugins }}
+      - name: Validate catalogue metadata for the site
+        if: needs.routes.outputs.site_only == 'true'
+        run: bun run check:catalog
+      - name: Build the catalogue and run repository and site tests
+        run: bun run test:repo
+      # site-layout.test.ts rebuilds docs/ from scratch. Publish the exact output it checked.
       - name: Upload the publication build
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -43,11 +73,41 @@ jobs:
           path: docs/
           if-no-files-found: error
           include-hidden-files: true # Keep docs/.nojekyll.
+          overwrite: true # Allow rerunning the build within the same workflow run.
           retention-days: 3
 
+  plugin-tests:
+    name: Plugin tests (shard ${{ matrix.shard }})
+    needs: routes
+    if: needs.routes.outputs.site_only != 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.routes.outputs.test_matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: BUN_VERSION
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: NODE_VERSION
+      - name: Install workspace devDependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run plugin test suites
+        run: bun run test:plugins
+        env:
+          SELECTED_PLUGINS: ${{ matrix.plugins }}
+
   deploy:
-    needs: build
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [routes, build, plugin-tests]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.plugin-tests.result == 'success' ||
+        (needs.plugin-tests.result == 'skipped' && needs.routes.outputs.site_only == 'true')) &&
+      github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: write # Publish to the existing gh-pages branch.

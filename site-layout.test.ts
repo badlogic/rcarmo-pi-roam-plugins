@@ -29,6 +29,10 @@ describe("static catalog site layout & copy hygiene", () => {
 		expect(proc.exitCode).toBe(0);
 	}, 30_000);
 
+	test("includes the GitHub Pages marker in the validated output", () => {
+		expect(existsSync(join(DOCS, ".nojekyll"))).toBe(true);
+	});
+
 	test("publishes a PNG social card for every catalogue page", () => {
 		const ogDir = join(DOCS, "assets", "og");
 		const base = "https://rcarmo.github.io/pi-roam-plugins/";

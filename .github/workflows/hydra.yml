@@ -12,6 +12,12 @@ on:
         type: boolean
         default: false
 
+# Only superseded PR runs compete. Main pushes and manual runs keep separate
+# groups, and the release job still serializes publication by tag.
+concurrency:
+  group: hydra-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions: {}
 
 jobs:

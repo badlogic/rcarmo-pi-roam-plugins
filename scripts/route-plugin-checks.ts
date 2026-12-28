@@ -36,6 +36,23 @@ export function selectPluginsForChangedFiles(changedFiles: readonly string[], al
 	return touched.size > 0 ? [...touched].sort() : [...allSlugs];
 }
 
+export function planPluginChecks(event: string, changedFiles: readonly string[], allSlugs: readonly string[]) {
+	const selected = selectPluginsForChangedFiles(changedFiles, allSlugs);
+	const siteOnly = changedFiles.length > 0 && selected.length === 0 && changedFiles.every(siteFile);
+	// Keep the full integration suite on main whenever a runtime file changes.
+	const plugins = event === "push" && !siteOnly ? allSlugs : selected;
+
+	// Cap startup overhead on broad changes without running empty jobs on small PRs.
+	const count = Math.min(4, plugins.length);
+	const include = Array.from({ length: count }, (_, i) => ({
+		shard: i + 1,
+		plugins: plugins
+			.slice(Math.ceil((i * plugins.length) / count), Math.ceil(((i + 1) * plugins.length) / count))
+			.join(","),
+	}));
+	return { plugins: plugins.join(","), siteOnly, matrix: { include } };
+}
+
 export function diffRange(event: string, base: string, head: string): string | undefined {
 	const valid = (sha: string) => /^[0-9a-f]{40}$/.test(sha) && !/^0+$/.test(sha);
 	if (!valid(base) || !valid(head)) return;
@@ -58,10 +75,9 @@ if (import.meta.main) {
 		const diff = Bun.spawnSync(["git", "diff", "--no-renames", "--name-only", "-z", range, "--"], { cwd: root });
 		if (diff.exitCode === 0) files = diff.stdout.toString().split("\0").filter(Boolean);
 	}
-	const selected = selectPluginsForChangedFiles(files, slugs);
-	const siteOnly = files.length > 0 && selected.length === 0 && files.every(siteFile);
-	// Keep the full integration suite on main whenever a runtime file changes.
-	const csv = (EVENT_NAME === "push" && !siteOnly ? slugs : selected).join(",");
-	if (GITHUB_OUTPUT) await Bun.write(GITHUB_OUTPUT, `plugins=${csv}\nsite_only=${siteOnly}\n`);
-	console.log(siteOnly ? "Site only: repository tests and static build" : `Plugin checks: ${csv}`);
+	const { plugins, siteOnly, matrix } = planPluginChecks(EVENT_NAME, files, slugs);
+	if (GITHUB_OUTPUT) {
+		await Bun.write(GITHUB_OUTPUT, `plugins=${plugins}\nsite_only=${siteOnly}\ntest_matrix=${JSON.stringify(matrix)}\n`);
+	}
+	console.log(siteOnly ? "Site only: repository tests and static build" : `Plugin checks: ${plugins}`);
 }
