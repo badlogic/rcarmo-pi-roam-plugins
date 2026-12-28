@@ -61,6 +61,7 @@ import {
 	HideInvitePreference,
 	HorizontalTerminalTabsPreference,
 	HydraLocationIconPreference,
+	IPadScribblePreference,
 	LinkPreviewsPreference,
 	LocalImagesPreference,
 	PaneControlsPreference,
@@ -81,6 +82,7 @@ import { mountPaneControlsController } from "./pane-controls.ts";
 import { powertoysPlugin } from "./plugin.ts";
 import { PowertoysComposerFooter } from "./remote-location.tsx";
 import { mountComposerResizeController } from "./resize.ts";
+import { isIPadWebKit, mountScribbleWorkaround } from "./scribble.ts";
 import { PowertoysSessionHere } from "./session-here.tsx";
 import {
 	mountTerminalDropPasteController,
@@ -348,11 +350,22 @@ export function PowertoysHold({ onTimingMenuChange }: { readonly onTimingMenuCha
 		<>
 			{termDropEnabled && signedIn ? <TerminalUploadController /> : null}
 			{focusTitleEnabled ? <FocusTitleFollower /> : null}
+			{me?.kind === "person" ? <ScribbleController key={me.person} /> : null}
 			{signedIn ? <LinkPreviews owner={isOwner} /> : null}
 			{signedIn ? <ActiveAgentsController /> : null}
 			{isOwner && systemMetersEnabled ? <SystemMetersDockController /> : null}
 		</>
 	);
+}
+
+function ScribbleController() {
+	const preference = useHeld(MyPreferences, { key: IPadScribblePreference.name }, CURRENT);
+	const enabled =
+		preference.kind === "ready" && readPreferenceValue(IPadScribblePreference, preference.held.data.current);
+	useLayoutEffect(() => {
+		if (enabled && isIPadWebKit(navigator)) return mountScribbleWorkaround(document);
+	}, [enabled]);
+	return null;
 }
 
 const MACHINE_ROWS = ["machines"] as const;
@@ -539,6 +552,7 @@ function PowertoysPreferenceSection() {
 	const activeAgentsAction = useAction();
 	const [resizeEnabled, setResizeEnabled] = usePreference(ComposerResizePreference);
 	const [dictationEnabled, setDictationEnabled] = usePreference(VoiceDictationPreference);
+	const [scribbleEnabled, setScribbleEnabled] = usePreference(IPadScribblePreference);
 	const [hideInviteEnabled, setHideInviteEnabled] = usePreference(HideInvitePreference);
 	const [focusTitleEnabled, setFocusTitleEnabled] = usePreference(FocusTitlePreference);
 	const [paneControlsEnabled, setPaneControlsEnabled] = usePreference(PaneControlsPreference);
@@ -552,6 +566,7 @@ function PowertoysPreferenceSection() {
 	const systemMetersAction = useAction();
 	const resizeAction = useAction();
 	const dictationAction = useAction();
+	const scribbleAction = useAction();
 	const hideInviteAction = useAction();
 	const focusTitleAction = useAction();
 	const paneControlsAction = useAction();
@@ -566,6 +581,7 @@ function PowertoysPreferenceSection() {
 		activeAgentsAction.error ??
 		resizeAction.error ??
 		dictationAction.error ??
+		scribbleAction.error ??
 		hideInviteAction.error ??
 		focusTitleAction.error ??
 		paneControlsAction.error ??
@@ -636,6 +652,13 @@ function PowertoysPreferenceSection() {
 					disabled={dictationAction.pending}
 					label={voice("setting")}
 					onChange={(next) => void dictationAction.run((ctx) => setDictationEnabled(next, ctx))}
+				/>
+				<CheckRow
+					checked={scribbleEnabled}
+					description={t("scribbleDescription")}
+					disabled={scribbleAction.pending}
+					label={t("scribbleLabel")}
+					onChange={(next) => void scribbleAction.run((ctx) => setScribbleEnabled(next, ctx))}
 				/>
 				<CheckRow
 					checked={hideInviteEnabled}

@@ -56,6 +56,9 @@ export const messages = powertoysPlugin.messages({
 		composerResizeLabel: "Enable resizable compose box",
 		composerResizeDescription:
 			"Show a top thumb dragger on compose boxes to resize their height (double-click to reset).",
+		scribbleLabel: "Use the iPad Scribble workaround",
+		scribbleDescription:
+			"Allow Apple Pencil handwriting in plain drafts on iPad. This does not turn on the microphone or work in drafts with mention or attachment chips.",
 		hideInviteLabel: 'Hide "Invite people" from the compose box',
 		hideInviteDescription:
 			"Hide the solo session-invite chip above the compose box while keeping active collaborator indicators visible.",

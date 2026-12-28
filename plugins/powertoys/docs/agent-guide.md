@@ -31,3 +31,5 @@ Only the person can turn on **Show active agents in the sidebar footer** in **Yo
 ## Composer dictation
 
 Only a person can turn on **Enable voice dictation** in **Your preferences → PowerToys** and press **Dictate** in their composer. It is off by default. There is no agent tool or Pi-hosted recognition service. The browser may send audio to its speech service; only final text enters the draft, and the person still has to send it. When the person stops listening, the browser can still return final words. Pressing again while **Finishing dictation** is shown, editing or sending the draft, or hiding the composer discards pending words. The recognition adapter is internal to the web facet.
+
+Only a person can turn on **Use the iPad Scribble workaround** in **Your preferences → PowerToys**. It is off by default and separate from voice dictation. It leaves native handwriting edits in the focused plain-text composer draft. It does not collect draft text or send messages.

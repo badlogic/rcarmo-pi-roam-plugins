@@ -382,6 +382,13 @@ export const VoiceDictationPreference = powertoysPlugin.preference<boolean>("voi
 	default: false,
 });
 
+/** Opts this person into the native iPad Scribble workaround for plain composer drafts. */
+export const IPadScribblePreference = powertoysPlugin.preference<boolean>("ipad-scribble", {
+	version: 1,
+	schema: bool(),
+	default: false,
+});
+
 /** Hides the solo "Invite people to this session" chip above the compose box while keeping active collaborator chips visible. */
 export const HideInvitePreference = powertoysPlugin.preference<boolean>("hide-invite", {
 	version: 1,

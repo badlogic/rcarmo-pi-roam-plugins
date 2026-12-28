@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.31] - 2026-12-28
+
+- Add an optional iPad Scribble workaround for plain composer drafts. It leaves the PowerToys microphone setting unchanged.
+
 ## [0.7.30] - 2026-12-28
 
 - Let the browser return its last final words when you stop dictating. Press again while it finishes to discard pending words. Show when the browser ends without returning any words.
