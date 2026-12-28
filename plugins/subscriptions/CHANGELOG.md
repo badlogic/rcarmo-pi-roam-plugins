@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.17] - 2026-12-28
+
+- Show a session token sparkline when the selected model has no matching subscription account. Quota readings and account disclosures are unchanged.
+
 ## [0.1.16] - 2026-12-28
 
 - Move the active account first without reopening or collapsing cards. The sidebar and session pane share manual expand and collapse choices while the browser page is open.

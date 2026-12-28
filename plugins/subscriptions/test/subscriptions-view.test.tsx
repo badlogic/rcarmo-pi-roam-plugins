@@ -15,7 +15,8 @@ import { waitFor, within } from "@testing-library/dom";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { type FixturePageOptions, fixturePage, standInValue } from "../../../shared/test/component.ts";
 import { RailPanelPreference, type SubscriptionAccount, Subscriptions } from "../contract.ts";
-import subscriptionsWeb, { SubscriptionsSidePane, selectFeaturedAccount } from "../web.tsx";
+import { type ModelUsageStretch, SubscriptionsModelUsage } from "../model-usage.ts";
+import subscriptionsWeb, { readFocusedSubagent, SubscriptionsSidePane, selectFeaturedAccount } from "../web.tsx";
 
 const pi = ids.workspace("pi");
 const ownerPerson = ids.person("owner");
@@ -78,6 +79,10 @@ async function startPage(
 	sessionFixture?: {
 		session: ReturnType<typeof ids.session>;
 		model: ReturnType<typeof standInValue<ModelChoice | null>>;
+		usage?: {
+			revision: ReturnType<typeof standInValue<number>>;
+			stretch: (model: string) => Promise<ModelUsageStretch>;
+		};
 	},
 	colorScheme?: FixturePageOptions["colorScheme"],
 ) {
@@ -113,6 +118,17 @@ async function startPage(
 									model: sessionFixture.model.watch(self),
 									name: constant<string | null>(null),
 									archived: constant<boolean>(false),
+								}),
+								{ admit: () => constant(allow({})) },
+							);
+						}
+						const usage = sessionFixture?.usage;
+						if (usage) {
+							host.serve(
+								SubscriptionsModelUsage,
+								(_params, _principal, _admitted, self) => ({
+									revision: usage.revision.watch(self),
+									stretch: ({ model }) => usage.stretch(model),
 								}),
 								{ admit: () => constant(allow({})) },
 							);
@@ -723,3 +739,114 @@ it("previews just the pane conversation's active provider quota without account 
 	});
 	assert.deepEqual(activePage.errors, []);
 });
+
+it("selects a visible subagent by conversation key in both layout forms", () => {
+	const session = document.createElement("div");
+	session.innerHTML = `<div data-pane-layout data-form="split">
+		<section data-pane-group><div data-pane-body><div data-subagents-pane="2">Scout</div></div></section>
+		<section data-pane-group data-focused><div data-pane-body><div data-subagents-pane="3">Scout</div></div></section>
+	</div>`;
+	assert.equal(readFocusedSubagent(session), ids.conversation("3"));
+	const layout = session.querySelector<HTMLElement>("[data-pane-layout]")!;
+	layout.dataset.form = "chips";
+	layout.firstElementChild?.remove();
+	layout.querySelector("[data-focused]")?.removeAttribute("data-focused");
+	assert.equal(readFocusedSubagent(session), ids.conversation("3"));
+	layout.querySelector("[data-subagents-pane]")?.setAttribute("data-subagents-pane", "unknown");
+	assert.equal(readFocusedSubagent(session), undefined);
+});
+
+it(
+	"shows the unmatched model’s own sparkline and ignores a late result after switching models",
+	{ timeout: 25_000 },
+	async (t) => {
+		const session = ids.session("unmetered-token-fixture");
+		const unmetered = ids.thing("unmetered", ModelProvider);
+		const choice = { provider: unmetered, model: "Small model" as ModelId, thinking: "off" } as const;
+		const model = standInValue<ModelChoice | null>(choice);
+		const revision = standInValue<number>(0);
+		const slow = Promise.withResolvers<ModelUsageStretch>();
+		const requests: string[] = [];
+		let total = 90;
+		const stretch = (tokens: number) => ({
+			points: [
+				{ at: 1798448820000, tokens: 0 },
+				{ at: 1798448850000, tokens },
+			],
+			partial: false,
+		});
+		const activePage = await startPage(
+			t,
+			[COPILOT_ACCOUNT],
+			"/",
+			PHONE,
+			{
+				session,
+				model,
+				usage: {
+					revision,
+					stretch: async (name) => {
+						requests.push(name);
+						return name === choice.model ? slow.promise : stretch(total);
+					},
+				},
+			},
+			"dark",
+		);
+		const routeShape = { parse: () => ({ value: undefined, inner: [] }), format: () => [] };
+		function QuotaPane() {
+			const route = useHostedRoute(routeShape, [], () => {});
+			return (
+				<div style={{ inlineSize: "min(22rem, 95vw)", blockSize: "95vh" }}>
+					<div data-fixture-subscriptions-first="">
+						<SubscriptionsSidePane conversation={ROOT_CONVERSATION} route={route} session={session} />
+					</div>
+					<div data-fixture-subscriptions-second="">
+						<SubscriptionsSidePane conversation={ROOT_CONVERSATION} route={route} session={session} />
+					</div>
+				</div>
+			);
+		}
+		activePage.render(<QuotaPane />);
+		const { first, second } = await waitFor(() => {
+			const first = document.querySelector<HTMLElement>("[data-fixture-subscriptions-first]");
+			const second = document.querySelector<HTMLElement>("[data-fixture-subscriptions-second]");
+			assert.ok(first && second);
+			return { first, second };
+		});
+		const screen = within(first);
+		const secondScreen = within(second);
+		const graph = () => first.querySelector<HTMLElement>("[data-subscriptions-model-usage]");
+		try {
+			await screen.findByText("Checking session token usage…");
+			await waitFor(() => assert.deepEqual(requests, ["Small model"]));
+			model.set({ ...choice, model: "Large model" as ModelId });
+			await screen.findByText("90 tokens in this run");
+			await secondScreen.findByText("90 tokens in this run");
+			slow.resolve(stretch(42));
+			await slow.promise;
+			await activePage.loaded();
+			assert.ok(!screen.queryByText("42 tokens in this run"));
+			assert.ok(!screen.queryByText("Small model"));
+			assert.ok(graph()?.querySelector("svg path"));
+			assert.equal(screen.getByRole<HTMLButtonElement>("button", { name: "Send to Agent" }).disabled, true);
+
+			const drawing = graph();
+			await activePage.behavior.setViewport(DESKTOP, "light");
+			assert.equal(graph() === drawing, true);
+			assert.ok(screen.getByText("90 tokens in this run"));
+			total = 120;
+			revision.set(1);
+			await screen.findByText("120 tokens in this run");
+			await secondScreen.findByText("120 tokens in this run");
+			assert.deepEqual(requests, ["Small model", "Large model", "Large model"]);
+			model.set({ ...choice, provider: copilotId });
+			await waitFor(() => assert.equal(Boolean(graph()), false));
+			assert.ok(document.querySelector(`[data-subscription-account="${copilotId}"]`));
+			assert.equal(requests.length, 3, "a metered model does not read history");
+			assert.deepEqual(activePage.errors, []);
+		} finally {
+			slow.resolve(stretch(42));
+		}
+	},
+);
