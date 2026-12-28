@@ -12,7 +12,13 @@ Compare `durationMs`, `status`, `modelCalls`, `toolCalls` and `subagentRuns`. A 
 
 Call `rcarmo__powertoys__system_metrics({})` for a live sample. Compare CPU, memory pressure, I/O and event loop delay over the affected period when possible. A later sample cannot establish what caused a past delay. The host can differ from the project’s machine.
 
-The System sidebar is for owners. Personal preview options, model filters, horizontal terminal tabs and the Hydra composer icon have no agent controls. Only a person can turn on **Use the Hydra icon in the compose box** in **Your preferences → PowerToys**; it is off by default and changes only the glyph in the existing location button. Filtering a model picker does not change model permissions.
+The System sidebar is for owners. Personal preview options, model filters, horizontal terminal tabs and the Hydra composer icon have no agent controls. Only a person can turn on **Use the Hydra icon in the compose box** in **Your preferences → PowerToys**; it is off by default and changes only the glyph in the existing location button.
+
+## Choose a model for a subagent
+
+`pi__providers__model_provider__models` lists the offered choices for the current tool turn. `pi__subagents__tools__spawn` and `pi__subagents__tools__update` check explicit and inherited choices against every verified participant’s enabled, nonempty model selection. An update without a `model` leaves it alone. A top-level `pi__subagents__tools__send` to an existing subagent checks its current pair before queuing the send. A delegated child without verified participants cannot use discovery or change its own model with `pi__sessions__session__configure`. Have the main agent list choices or update the child on a verified turn. Do not retry with a guessed person, change preferences on their behalf or use another path to get around a refusal.
+
+Only people edit the selection in PowerToys preferences. The filter leaves model permissions, direct configuration RPC and later requests by existing subagents unchanged.
 
 ## Active agents in the sidebar
 

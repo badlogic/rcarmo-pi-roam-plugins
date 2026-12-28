@@ -30,7 +30,11 @@ The cache survives restarts. Successful entries expire after 30 days and failed 
 
 Under **Active model allowlist**, search **Available models**. Double-click a model to move it to **Allowed models**. To move all the search results, choose **Select visible** and use the arrow. You can save up to 512 models.
 
-With **Filter model picker with active model allowlist** on, the picker, **Change model…** and the session defaults model menu show only matching models. Existing sessions and subagents keep their selected models. If the workspace offers models but none match your list, choose **Show all workspace models** to see them until the menu closes. Clear the list or turn the filter off to see all workspace models every time. The allowlist is a personal display preference; it does not change model access.
+With **Filter model pickers and subagent tool choices** on, the picker, **Change model…** and the session defaults model menu show only matching models. **Show all workspace models** reveals the other models until the menu closes. Turn the filter off or clear **Allowed models** to remove your filter.
+
+The standard agent model-list tool and subagent spawn and update tools also use your selection on a verified turn. Before the main agent sends to an existing subagent, PowerToys checks the subagent’s current model, including when restoring an archived one. On a shared turn, a model must match every participant’s enabled, nonempty selection. Spawn and model reset copy the session default at the time of the call. PowerToys passes that same choice after checking it so later default changes do not replace it. It refuses excluded choices without switching models. Start a fresh message if PowerToys cannot verify the turn.
+
+A delegated subagent cannot list choices or change its own model if Pi cannot verify the initiating people. The main agent can update it on a verified turn. This filter does not change model permissions. A send checks the current choice before queuing work; it does not recheck at model dispatch. Direct configuration RPC and compaction stay outside the filter. Verified autonomous turns keep the session’s usual model rules.
 
 ## Monitor the Pi server
 
