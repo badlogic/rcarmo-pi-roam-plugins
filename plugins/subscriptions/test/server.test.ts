@@ -231,52 +231,264 @@ it("normalises payloads across all eleven Pi Roam subscription and credit usage 
 	assert.equal(moonshotCn.balance?.available, 88);
 });
 
-it("reads only Mistral's beta API allowance, with no Vibe usage or credit balance", async () => {
-	const api = { usage_percentage: "42.5", initial_budget: "300", reset_at: "2026-08-01T00:00:00Z", currency: "EUR" };
-	const usage = await fetchMistralSubscriptionUsage("fixture-key", async (url, init) => {
-		assert.equal(url, "https://api.mistral.ai/v1/billing/budget");
-		assert.equal(init.redirect, "error");
-		const headers = new Headers(init.headers);
-		assert.equal(headers.get("Authorization"), "Bearer fixture-key");
-		assert.equal(headers.has("DashboardContextAuth"), false);
-		return jsonResponse({ api_budget: api, vibe_budget: { usage_percentage: "100" } });
-	});
-	assert.deepEqual(usage.windows, [
-		{
-			limitName: "API month",
-			meteredFeature: null,
-			kind: "primary",
-			usedPercent: 42.5,
-			durationSeconds: 31 * 86400,
-			resetsAt: "2026-08-01T00:00:00.000Z",
-			periodBasis: "calendar-month-estimate",
+const BILLING_AT = Date.parse("2026-12-28T12:00:00Z");
+const CODEX_BILLING = {
+	plan_type: "business",
+	rate_limit: { allowed: true, primary_window: { used_percent: 36, limit_window_seconds: 18_000 } },
+	credits: { balance: "100.50", unlimited: false },
+	rate_limit_reset_credits: { available_count: 2 },
+	spend_control: {},
+};
+
+it("uses only matching-account Codex billing reads and returns exact monthly usage and actionable expiries", async () => {
+	const urls: string[] = [];
+	const usage = await fetchCodexSubscriptionUsage(
+		"fixture-token",
+		async (url, init) => {
+			urls.push(url);
+			const headers = new Headers(init.headers);
+			assert.equal(headers.get("ChatGPT-Account-Id"), "account-123");
+			assert.equal(headers.get("Authorization"), "Bearer fixture-token");
+			assert.equal(headers.has("Cookie"), false);
+			assert.equal(init.method ?? "GET", "GET");
+			assert.equal(init.redirect, "error");
+			assert.equal(init.signal instanceof AbortSignal, true);
+			if (url.endsWith("/wham/usage")) return jsonResponse(CODEX_BILLING);
+			if (url.endsWith("/rate-limit-reset-credits"))
+				return jsonResponse({
+					account_id: "account-123",
+					available_count: 2,
+					credits: [
+						{ id: "private-id", status: "available", expires_at: "2027-01-03T02:00:00Z" },
+						{ id: "private-id-2", status: "available", expires_at: "2027-01-02T03:00:00Z" },
+						{ status: "available", expires_at: "2026-12-27T00:00:00Z" },
+						{ status: "redeemed", expires_at: "2026-12-30T00:00:00Z" },
+						{ status: "available", expires_at: "2026-12-29" },
+						{ status: "unrecognised", expires_at: "2026-12-29T00:00:00Z" },
+					],
+				});
+			return jsonResponse({
+				balance_unit: "credit",
+				current_month_usage: "123.456",
+				effective_monthly_limit: { limit: 500 },
+			});
 		},
+		"account-123",
+		{ billingDetails: true, now: () => BILLING_AT },
+	);
+	assert.deepEqual(urls.sort(), [
+		"https://chatgpt.com/backend-api/accounts/account-123/spend-controls/current-user/monthly-usage",
+		"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
+		"https://chatgpt.com/backend-api/wham/usage",
 	]);
-	assert.equal(usage.allowed, null);
+	assert.deepEqual(usage.resets, { available: 2, expiries: ["2027-01-02T03:00:00.000Z", "2027-01-03T02:00:00.000Z"] });
+	assert.deepEqual(usage.monthlyCredits, { used: 123.456, limit: 500 });
+	assert.deepEqual(usage.credits, { balance: "100.50", unlimited: false });
+	assert.equal(usage.windows[0]?.usedPercent, 36);
+	assert.doesNotMatch(JSON.stringify(usage), /fixture-token|private-id|account-123/);
+});
+
+it("accepts confirmed uncapped usage without a gauge and preserves normal readings on optional refusal", async () => {
+	for (const monthly of [
+		{ payload: { current_month_usage: 300, effective_monthly_limit: null }, expected: { used: 300, limit: null } },
+		{
+			payload: {
+				balance_unit: "Credit",
+				current_month_usage: 300,
+				effective_monthly_limit: { limit: 500, enforcement_mode: "OFF" },
+			},
+			expected: { used: 300, limit: null },
+		},
+		{
+			payload: {
+				current_month_usage: 300,
+				effective_monthly_limit: { limit: "unknown", enforcement_mode: "other" },
+			},
+			expected: undefined,
+		},
+		{
+			payload: {
+				account_id: "account-123",
+				accountId: "conflicting",
+				current_month_usage: 300,
+				effective_monthly_limit: null,
+			},
+			expected: undefined,
+		},
+		{ payload: { current_month_usage: 300 }, expected: undefined },
+		{
+			payload: { account_id: "other", current_month_usage: 300, effective_monthly_limit: null },
+			expected: undefined,
+		},
+		{
+			payload: { balance_unit: "USD", current_month_usage: 300, effective_monthly_limit: null },
+			expected: undefined,
+		},
+	] as const) {
+		const record = await fetchCodexSubscriptionUsage(
+			"fixture",
+			async (url) => {
+				if (url.endsWith("/wham/usage")) return jsonResponse(CODEX_BILLING);
+				if (url.endsWith("/rate-limit-reset-credits")) return jsonResponse({}, 403);
+				return jsonResponse(monthly.payload);
+			},
+			"account-123",
+			{ billingDetails: true },
+		);
+		assert.equal(record.windows.length, 1, "the quota remains and no window is invented");
+		assert.deepEqual(record.monthlyCredits, monthly.expected);
+		assert.deepEqual(record.resets, { available: 2 });
+	}
+});
+
+it("does not enrich worker quota reads or contradict a known positive Codex cap", async () => {
+	const calls: string[] = [];
+	const inline = { ...CODEX_BILLING, individual_limit: { limit: 400, remaining_percent: 20 } };
+	const fetcher = async (url: string) => {
+		calls.push(url);
+		return url.endsWith("/wham/usage")
+			? jsonResponse(inline)
+			: url.endsWith("/rate-limit-reset-credits")
+				? jsonResponse({ account_id: "different", available_count: 99 })
+				: jsonResponse({ current_month_usage: 300, effective_monthly_limit: null });
+	};
+	const worker = await fetchCodexSubscriptionUsage("fixture", fetcher, "account-123");
+	assert.deepEqual(worker.resets, { available: 2 });
+	assert.equal(worker.monthlyCredits, undefined);
+	assert.equal(worker.windows[1]?.usedPercent, 80);
+	assert.equal(calls.length, 1);
+	const owner = await fetchCodexSubscriptionUsage("fixture", fetcher, "account-123", { billingDetails: true });
+	assert.equal(owner.monthlyCredits, undefined);
+	assert.deepEqual(owner.resets, { available: 2 });
+	assert.equal(owner.windows[1]?.usedPercent, 80);
+	assert.equal(calls.length, 4);
+});
+
+it("uses inline Codex details without supplementary reads and skips unsafe account paths", async () => {
+	const expires = "2027-01-04T00:00:00.000Z";
+	let calls = 0;
+	const record = await fetchCodexSubscriptionUsage(
+		"fixture",
+		async () => {
+			calls++;
+			return jsonResponse({
+				...CODEX_BILLING,
+				individual_limit: { limit: 1000, used: 9.125 },
+				rate_limit_reset_credits: { available_count: 1, credits: [{ status: "available", expires_at: expires }] },
+			});
+		},
+		"account-123",
+		{ billingDetails: true, now: () => BILLING_AT },
+	);
+	assert.equal(calls, 1);
+	assert.deepEqual(record.monthlyCredits, { used: 9.125, limit: 1000 });
+	assert.deepEqual(record.resets, { available: 1, expiries: [expires] });
+	await fetchCodexSubscriptionUsage(
+		"fixture",
+		async () => {
+			calls++;
+			return jsonResponse(CODEX_BILLING);
+		},
+		"../unverified",
+		{ billingDetails: true },
+	);
+	assert.equal(calls, 2);
+});
+
+it("discards all optional Codex readings if the credential changes before publication", async () => {
+	let account = "account-123";
+	const started = Promise.withResolvers<void>();
+	const pending = Promise.withResolvers<Response>();
+	const service = createSubscriptionService({
+		billingDetails: true,
+		listAccounts: async () => [
+			{
+				providerId: "fixture" as ProviderId,
+				provider: "openai-codex",
+				accountName: "Fixture",
+				accountId: account,
+				token: "token",
+			},
+		],
+		fetcher: async (url) => {
+			if (url.endsWith("/wham/usage")) return jsonResponse(CODEX_BILLING);
+			if (url.endsWith("/rate-limit-reset-credits")) return jsonResponse({ available_count: 2 });
+			started.resolve();
+			return pending.promise;
+		},
+	});
+	const read = service();
+	await started.promise;
+	account = "account-other";
+	pending.resolve(jsonResponse({ current_month_usage: 214, effective_monthly_limit: { limit: 400 } }));
+	assert.deepEqual(await read, []);
+});
+
+it("reads Mistral API and Vibe allowances independently on the same key-authenticated route", async () => {
+	const api = { usage_percentage: "42.5", initial_budget: "300", reset_at: "2026-08-01T00:00:00Z", currency: "EUR" };
+	const vibe = { ...api, usage_percentage: "100", initial_budget: "50" };
+	const usage = await fetchMistralSubscriptionUsage(
+		"fixture-key",
+		async (url, init) => {
+			assert.equal(url, "https://api.mistral.ai/v1/billing/budget");
+			assert.equal(init.redirect, "error");
+			const headers = new Headers(init.headers);
+			assert.equal(headers.get("Authorization"), "Bearer fixture-key");
+			assert.equal(headers.has("Cookie"), false);
+			return jsonResponse({ api_budget: api, vibe_budget: vibe });
+		},
+		{ billingDetails: true },
+	);
+	assert.deepEqual(
+		usage.windows.map((w) => [w.limitName, w.usedPercent, w.durationSeconds, w.resetsAt]),
+		[
+			["API month", 42.5, 31 * 86400, "2026-08-01T00:00:00.000Z"],
+			["Vibe month", 100, 31 * 86400, "2026-08-01T00:00:00.000Z"],
+		],
+	);
 	assert.equal(usage.limitReached, false);
 	assert.equal(usage.balance, undefined);
 	const euro = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
 	assert.deepEqual(
 		usage.details?.map(({ value }) => value),
-		[euro.format(300), euro.format(127.5)],
+		[300, 127.5, 50, 50].map((v) => euro.format(v)),
+	);
+	const worker = await fetchMistralSubscriptionUsage("fixture-key", async () =>
+		jsonResponse({ api_budget: api, vibe_budget: vibe }),
+	);
+	assert.deepEqual(
+		worker.windows.map((w) => w.limitName),
+		["API month"],
+	);
+	for (const usage_percentage of ["", false, "101", "NaN", null]) {
+		const apiBad = { ...api, usage_percentage };
+		const retained = await fetchMistralSubscriptionUsage(
+			"fixture-key",
+			async () => jsonResponse({ api_budget: apiBad, vibe_budget: vibe }),
+			{ billingDetails: true },
+		);
+		assert.deepEqual(
+			retained.windows.map((w) => w.limitName),
+			["Vibe month"],
+		);
+		await assert.rejects(
+			fetchMistralSubscriptionUsage("fixture-key", async () => jsonResponse({ api_budget: apiBad })),
+			/unrecognized/,
+		);
+	}
+	const withInvalidVibe = await fetchMistralSubscriptionUsage(
+		"fixture-key",
+		async () => jsonResponse({ api_budget: api, vibe_budget: { ...vibe, reset_at: "not a date" } }),
+		{ billingDetails: true },
+	);
+	assert.deepEqual(
+		withInvalidVibe.windows.map((w) => w.limitName),
+		["API month"],
 	);
 	const missingCurrency = await fetchMistralSubscriptionUsage("fixture-key", async () =>
 		jsonResponse({ api_budget: { ...api, currency: null } }),
 	);
 	assert.equal(missingCurrency.details, undefined);
-	assert.equal(missingCurrency.windows[0]?.usedPercent, 42.5);
-	for (const usage_percentage of ["", false, "101", "NaN", null]) {
-		await assert.rejects(
-			fetchMistralSubscriptionUsage("fixture-key", async () =>
-				jsonResponse({ api_budget: { ...api, usage_percentage } }),
-			),
-			/unrecognized/,
-		);
-	}
-	await assert.rejects(
-		fetchMistralSubscriptionUsage("fixture-key", async () => jsonResponse({ vibe_budget: api })),
-		/unrecognized/,
-	);
 	await assert.rejects(
 		fetchMistralSubscriptionUsage("fixture-key", async () => jsonResponse({}, 403)),
 		SubscriptionAccessError,

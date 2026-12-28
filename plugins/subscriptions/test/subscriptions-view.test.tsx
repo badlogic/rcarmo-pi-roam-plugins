@@ -14,7 +14,7 @@ import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { waitFor, within } from "@testing-library/dom";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { type FixturePageOptions, fixturePage, standInValue } from "../../../shared/test/component.ts";
-import { RailPanelPreference, type SubscriptionAccount, Subscriptions } from "../contract.ts";
+import { MISTRAL_VIBE_FEATURE, RailPanelPreference, type SubscriptionAccount, Subscriptions } from "../contract.ts";
 import { type ModelUsageStretch, SubscriptionsModelUsage } from "../model-usage.ts";
 import subscriptionsWeb, { readFocusedSubagent, SubscriptionsSidePane, selectFeaturedAccount } from "../web.tsx";
 
@@ -193,6 +193,93 @@ async function startPage(
 		},
 	};
 }
+
+it("separates Codex monthly amounts, banked expiries and a zero-use Vibe allowance", { timeout: 20_000 }, async (t) => {
+	const date = new Date(Date.now() + 3_600_000).toISOString();
+	const codex = {
+		...COPILOT_ACCOUNT,
+		providerId: ids.thing("codex-credits", ModelProvider),
+		accountName: "Fictional Codex",
+		provider: "openai-codex",
+		thingKind: "pi.providers.openai-codex" as KindName,
+		usage: {
+			...COPILOT_ACCOUNT.usage!,
+			credits: { balance: "100.50", unlimited: false },
+			resets: { available: 2, expiries: [date, new Date(Date.now() + 48 * 3_600_000).toISOString()] },
+			monthlyCredits: { used: 123.456, limit: 500 },
+		},
+	} satisfies SubscriptionAccount;
+	const mistral = {
+		...COPILOT_ACCOUNT,
+		providerId: ids.thing("mistral-vibe", ModelProvider),
+		accountName: "Fictional Mistral",
+		provider: "mistral",
+		thingKind: "pi.providers.mistral" as KindName,
+		usage: {
+			...COPILOT_ACCOUNT.usage!,
+			windows: [
+				{ ...COPILOT_ACCOUNT.usage!.windows[0]!, limitName: "API month" },
+				{
+					...COPILOT_ACCOUNT.usage!.windows[0]!,
+					limitName: "Vibe month",
+					usedPercent: 0,
+					meteredFeature: MISTRAL_VIBE_FEATURE,
+				},
+			],
+		},
+	} satisfies SubscriptionAccount;
+	const page = await startPage(t, [codex, mistral], "/", DESKTOP, undefined, "light");
+	const summary = await waitFor(() => {
+		const element = document.querySelector<HTMLElement>(
+			'[data-subscriptions-rail] [data-subscription-provider="mistral"] > summary',
+		);
+		assert.ok(element);
+		return element;
+	});
+	if (!(summary.parentElement as HTMLDetailsElement).open) await page.user.click(summary);
+	const rail = within(summary.closest<HTMLElement>("[data-subscriptions-rail]")!);
+	assert.ok(rail.getByText(/^Vibe month ·/));
+	assert.ok(rail.getByText("123.456 of 500"));
+	assert.ok(rail.getByText("100.50"));
+	assert.ok(rail.getByText("Next reset credit expiry"));
+	assert.ok(rail.getByText("Reset credit expiry 2"));
+	const button = document.querySelector<HTMLElement>("[data-subscriptions-foot-gauge]");
+	assert.ok(button);
+	await page.user.click(button);
+	const popup = await waitFor(() => {
+		const element = document.querySelector<HTMLElement>("[data-subscriptions-popover]");
+		assert.ok(element);
+		return element;
+	});
+	const compareQuotaMeters = () => {
+		const inPane = document.querySelector<HTMLElement>(
+			'[data-subscriptions-rail] [data-subscription-provider="openai-codex"] [role="meter"]',
+		);
+		const inPopup = popup.querySelector<HTMLElement>(
+			`[data-subscriptions-pop-account="${codex.providerId}"] [role="meter"]`,
+		);
+		assert.ok(inPane && inPopup);
+		assert.equal(inPane.getAttribute("aria-valuenow"), inPopup.getAttribute("aria-valuenow"));
+		const background = (meter: HTMLElement) =>
+			getComputedStyle(meter.querySelector<HTMLElement>(".subscription-bar")!).backgroundImage;
+		assert.match(background(inPane), /linear-gradient/);
+		assert.equal(background(inPane), background(inPopup));
+		const reference = (meter: HTMLElement) => meter.querySelector<HTMLElement>("[data-subscription-meter-reference]");
+		assert.ok(reference(inPane) && reference(inPopup));
+		assert.equal(
+			getComputedStyle(reference(inPane)!).borderInlineStartColor,
+			getComputedStyle(reference(inPopup)!).borderInlineStartColor,
+		);
+	};
+	assert.ok(within(popup).getByText("123.456 of 500"));
+	assert.ok(within(popup).getByText("Next reset credit expiry"));
+	compareQuotaMeters();
+	await page.behavior.setViewport(DESKTOP, "dark");
+	compareQuotaMeters();
+	assert.ok(document.querySelector("[data-subscriptions-popover]") === popup);
+	assert.ok(within(popup).getByText("123.456 of 500"));
+	assert.deepEqual(page.errors, []);
+});
 
 it("hides the sidebar dock, footer gauge, and pacing legend when no supported provider is connected", async (t) => {
 	const activePage = await startPage(t, [], "/?modal=pi.chrome.me/subscriptions");
@@ -716,7 +803,20 @@ it("previews just the pane conversation's active provider quota without account 
 		thinking: "off",
 	});
 	const fakeAccount = { ...COPILOT_ACCOUNT, accountName: "Private subscription account" };
-	const activePage = await startPage(t, [fakeAccount, RADIUS_ACCOUNT], "/", undefined, { session, model });
+	const vibeId = ids.thing("vibe-send-fixture", ModelProvider);
+	const vibe = {
+		...fakeAccount,
+		providerId: vibeId,
+		provider: "mistral",
+		accountName: "Mistral Vibe fixture",
+		usage: {
+			...fakeAccount.usage!,
+			windows: [
+				{ ...fakeAccount.usage!.windows[0]!, limitName: "Vibe month", meteredFeature: MISTRAL_VIBE_FEATURE },
+			],
+		},
+	} satisfies SubscriptionAccount;
+	const activePage = await startPage(t, [fakeAccount, RADIUS_ACCOUNT, vibe], "/", undefined, { session, model });
 	const routeShape = { parse: () => ({ value: undefined, inner: [] }), format: () => [] };
 	function QuotaPane() {
 		const route = useHostedRoute(routeShape, [], () => {});
@@ -737,6 +837,11 @@ it("previews just the pane conversation's active provider quota without account 
 		assert.ok(!screen.queryByRole("dialog", { name: "Send to Agent" }));
 		assert.equal(send().disabled, true, "balance-only accounts do not send a quota summary");
 	});
+	model.set({ provider: vibeId, model: "fixture" as ModelId, thinking: "off" });
+	await waitFor(() =>
+		assert.ok(document.querySelector(`[data-subscription-account="${vibeId}"][data-subscription-active]`)),
+	);
+	assert.equal(send().disabled, true, "Vibe billing remains UI-only");
 	assert.deepEqual(activePage.errors, []);
 });
 
@@ -757,7 +862,7 @@ it("selects a visible subagent by conversation key in both layout forms", () => 
 });
 
 it(
-	"shows the unmatched model’s own sparkline and ignores a late result after switching models",
+	"shows the unmatched model’s own bars and ignores a late result after switching models",
 	{ timeout: 25_000 },
 	async (t) => {
 		const session = ids.session("unmetered-token-fixture");
@@ -768,11 +873,17 @@ it(
 		const slow = Promise.withResolvers<ModelUsageStretch>();
 		const requests: string[] = [];
 		let total = 90;
-		const stretch = (tokens: number) => ({
-			points: [
-				{ at: 1798448820000, tokens: 0 },
-				{ at: 1798448850000, tokens },
-			],
+		const stretch = (tokens: number): ModelUsageStretch => ({
+			histogram: {
+				start: 1798448820000,
+				end: 1798448850000,
+				bars: [
+					{ total: 20, cacheRead: 12 },
+					{ total: 0, cacheRead: 0 },
+					{ total: tokens - 20, cacheRead: 30 },
+				],
+				total: tokens,
+			},
 			partial: false,
 		});
 		const activePage = await startPage(
@@ -828,7 +939,18 @@ it(
 			await activePage.loaded();
 			assert.ok(!screen.queryByText("42 tokens in this run"));
 			assert.ok(!screen.queryByText("Small model"));
-			assert.ok(graph()?.querySelector("svg path"));
+			const bars = graph()?.querySelectorAll("[data-token-bin]");
+			assert.equal(bars?.length, 2, "the empty time interval stays blank");
+			assert.ok(
+				Number(bars?.[0]?.querySelector("rect")?.getAttribute("x")) <
+					Number(bars?.[1]?.querySelector("rect")?.getAttribute("x")),
+			);
+			assert.match(bars?.[1]?.textContent ?? "", /70 tokens · 30 cache reads · 40 other/);
+			assert.equal(bars?.[1]?.querySelectorAll("rect").length, 2);
+			const axis = graph()?.querySelector<HTMLElement>(".subscriptions-model-times time");
+			const totalLabel = graph()?.querySelector<HTMLElement>("small");
+			assert.ok(axis && totalLabel);
+			assert.ok(parseFloat(getComputedStyle(axis).fontSize) < parseFloat(getComputedStyle(totalLabel).fontSize));
 			assert.equal(screen.getByRole<HTMLButtonElement>("button", { name: "Send to Agent" }).disabled, true);
 
 			const drawing = graph();

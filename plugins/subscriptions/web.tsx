@@ -4,7 +4,7 @@
 
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import "./subscriptions.css";
-import { IconButton, Stack } from "@earendil-works/elanor-react";
+import { IconButton, Meter, Stack } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
 	defineFacet,
@@ -67,12 +67,14 @@ import { useRailSlots } from "../../shared/rail-slot/rail-slot.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import {
 	estimatedTimeToHitLimitSeconds,
+	MISTRAL_VIBE_FEATURE,
 	RailPanelPreference,
 	type ReportedAllowance,
 	type SubscriptionAccount,
 	type SubscriptionProvider,
 	Subscriptions,
 	SubscriptionsPaneClose,
+	type SubscriptionUsage,
 	type UsageWindow,
 	usageWindowTiming,
 } from "./contract.ts";
@@ -82,7 +84,7 @@ import { messages } from "./messages.ts";
 import {
 	type ActiveModel,
 	ModelUsageChart,
-	TokenSparkline,
+	TokenBars,
 	useModelUsage,
 	useModelUsageLabel,
 } from "./model-usage-view.tsx";
@@ -113,6 +115,7 @@ const PROVIDER_META: Readonly<Record<SubscriptionProvider, readonly [string, str
 };
 
 const numberFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const creditFmt = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 17 });
 const compactFmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -818,6 +821,7 @@ function AccountPopoverSection({
 	const [, subtitle, fallbackKind] = PROVIDER_META[account.provider];
 	const markKind = account.thingKind ?? fallbackKind;
 	const { usage } = account;
+	const billing = useCodexBillingFacts(usage, now, true);
 	const windows = usage?.windows ?? [];
 	const at = new Date(now);
 	const selected = selectSummaryWindow(windows, at);
@@ -853,8 +857,7 @@ function AccountPopoverSection({
 
 	if (selected !== undefined) {
 		const view = buildWindowView(selected, now);
-		const sharedPct = Math.min(view.used, view.reference);
-		const gapPct = Math.max(0, Math.max(view.used, view.reference) - sharedPct);
+
 		const ahead = view.used > view.reference;
 		const matchingQuota = usage?.allowances?.find((q) => q.quotaId === selected.meteredFeature);
 		const usedQty =
@@ -879,10 +882,7 @@ function AccountPopoverSection({
 						{headline}
 					</span>
 				</header>
-				<span aria-hidden="true" className="subscriptions-pop-bar">
-					{sharedPct > 0 ? <span data-part="used" style={{ flexGrow: sharedPct / 100 }} /> : null}
-					{gapPct > 0 ? <span data-part={ahead ? "ahead" : "behind"} style={{ flexGrow: gapPct / 100 }} /> : null}
-				</span>
+				<QuotaMeter view={view} />
 				<dl className="subscriptions-pop-rows">
 					<div>
 						<dt>{t("allowanceLabel")}</dt>
@@ -909,6 +909,7 @@ function AccountPopoverSection({
 						<dt>{t("forecastLabel")}</dt>
 						<dd>{view.forecast}</dd>
 					</div>
+					<CodexFactRows facts={billing} />
 				</dl>
 			</section>
 		);
@@ -927,11 +928,7 @@ function AccountPopoverSection({
 				</span>
 			</header>
 			{account.provider === "openai" && !account.error ? <ChatGPTUsageLink /> : null}
-			{balance !== undefined ? (
-				<span aria-hidden="true" className="subscriptions-pop-bar">
-					<span data-part={balance.available > 0 ? "behind" : "ahead"} style={{ flexGrow: 1 }} />
-				</span>
-			) : null}
+
 			<dl className="subscriptions-pop-rows">
 				{staleReading}
 				{balance !== undefined ? (
@@ -946,6 +943,7 @@ function AccountPopoverSection({
 						<dd>{fmtMoney(balance.currency, balance.monthSpend)}</dd>
 					</div>
 				) : null}
+				<CodexFactRows facts={billing} />
 				{account.error !== null ? (
 					<div>
 						<dt>{t("unavailable")}</dt>
@@ -1045,9 +1043,9 @@ function PermanentFootSubscriptionGauge({
 					<span className="subscriptions-compact-ring" style={ringStyle}>
 						<ProviderMark kind={featured.thingKind ?? meta[2]} name={featured.accountName} size="10px" />
 					</span>
-				) : modelUsage?.kind === "ready" && modelUsage.stretch.points.length > 0 ? (
-					<span className="subscriptions-foot-sparkline" data-subscriptions-foot-sparkline="">
-						<TokenSparkline miniature stretch={modelUsage.stretch} />
+				) : modelUsage?.kind === "ready" && modelUsage.stretch.histogram ? (
+					<span className="subscriptions-foot-bars" data-subscriptions-foot-bars="">
+						<TokenBars miniature histogram={modelUsage.stretch.histogram} />
 					</span>
 				) : (
 					<SubscriptionsIcon size={18} />
@@ -1194,7 +1192,9 @@ function SubscriptionsPanelContent({
 	const snapshot = () => {
 		const account = ordered.find((entry) => entry.providerId === activeAccountId);
 		if (!account?.usage || account.stale || account.error || state.loading || state.error) return null;
-		const windows = shownWindows(account.usage.windows).slice(0, 3);
+		const windows = shownWindows(
+			account.usage.windows.filter((window) => window.meteredFeature !== MISTRAL_VIBE_FEATURE),
+		).slice(0, 3);
 		if (windows.length === 0) return null;
 		return [
 			t("sendProvider", PROVIDER_META[account.provider][0]),
@@ -1281,6 +1281,39 @@ function SubscriptionsPanelContent({
 
 type FactPair = readonly [string, string];
 
+function useCodexBillingFacts(usage: SubscriptionUsage | null | undefined, now: number, compact = false): FactPair[] {
+	const { t } = useMessages(messages);
+	const facts: FactPair[] = [];
+	if (usage?.resets) {
+		facts.push([t("availableResets"), numberFmt.format(usage.resets.available)]);
+		const future = (usage.resets.expiries ?? []).filter((date) => Date.parse(date) > now);
+		for (const [i, date] of (compact ? future.slice(0, 1) : future).entries()) {
+			facts.push([i === 0 ? t("nextResetCreditExpiry") : t("resetCreditExpiry", i + 1), fmtTimestamp(date)]);
+		}
+	}
+	if (usage?.monthlyCredits) {
+		const { used, limit } = usage.monthlyCredits;
+		const amount = creditFmt.format(used);
+		facts.push([
+			t("monthlyCreditsUsed"),
+			limit === null
+				? t("monthlyCreditsUncapped", amount)
+				: t("monthlyCreditsCapped", amount, creditFmt.format(limit)),
+		]);
+	}
+	return facts;
+}
+
+// Popover rows keep the native figure layout. The account card uses its own facts grid.
+function CodexFactRows({ facts }: { readonly facts: readonly FactPair[] }) {
+	return facts.map(([key, value]) => (
+		<div data-subscriptions-billing-detail="" key={key}>
+			<dt>{key}</dt>
+			<dd>{value}</dd>
+		</div>
+	));
+}
+
 function quotaFacts(quota: ReportedAllowance, compact = false): FactPair[] {
 	const entries: FactPair[] = [];
 	if (quota.unlimited) {
@@ -1337,6 +1370,16 @@ function RingGauge({ view }: { readonly view: ReturnType<typeof buildWindowView>
 	);
 }
 
+/** Native meter anatomy; the extra reference marks elapsed time, not another measure of usage. */
+function QuotaMeter({ view }: { readonly view: ReturnType<typeof buildWindowView> }) {
+	return (
+		<Meter.Root aria-label={view.tooltip} value={view.used} className="subscription-meter" style={view.style}>
+			<Meter.Track className="subscription-bar" />
+			{view.elapsed !== null ? <span data-subscription-meter-reference="" aria-hidden="true" /> : null}
+		</Meter.Root>
+	);
+}
+
 function WindowDetailView({
 	window: w,
 	now,
@@ -1362,9 +1405,7 @@ function WindowDetailView({
 				<b>{detail.label}</b>
 				<span>{fmtPercent(w.usedPercent)} used</span>
 			</div>
-			<div aria-label={detail.tooltip} className="subscription-bar" role="img" style={detail.style}>
-				{detail.elapsed !== null ? <i aria-hidden="true" /> : null}
-			</div>
+			<QuotaMeter view={detail} />
 			<div className="subscription-parts">
 				<span>{detail.elapsedText}</span>
 				<span title={w.resetsAt ? fmtTimestamp(w.resetsAt) : undefined}>{detail.resetText}</span>
@@ -1379,7 +1420,9 @@ function WindowDetailView({
 }
 
 function shownWindows(windows: readonly UsageWindow[]): UsageWindow[] {
-	const shown = windows.filter((w) => w.usedPercent > 0 || !w.meteredFeature || w.limitReached);
+	const shown = windows.filter(
+		(w) => w.usedPercent > 0 || !w.meteredFeature || w.limitReached || w.meteredFeature === MISTRAL_VIBE_FEATURE,
+	);
 	if (shown.length === 0 && windows[0]) shown.push(windows[0]);
 	return shown;
 }
@@ -1409,11 +1452,12 @@ function SubscriptionAccountCard({
 	const unused = windows.filter((w) => !shown.includes(w));
 	const other = usage?.allowances?.filter((entry) => !windows.some((w) => w.meteredFeature === entry.quotaId)) ?? [];
 
+	const billing = useCodexBillingFacts(usage, now);
 	const info: FactPair[] = usage?.details?.map(({ label, value }) => [label, value] as const) ?? [];
 	const balance = usage?.balance;
 	if (usage?.credits?.unlimited) info.push(["Credit balance", "Unlimited"]);
 	else if (usage?.credits?.balance != null) info.push(["Credit balance", usage.credits.balance]);
-	if (usage?.resets) info.push(["Available resets", numberFmt.format(usage.resets.available)]);
+	info.push(...billing);
 	if (balance) info.push(["Available credit", fmtMoney(balance.currency, balance.available)]);
 	if (balance && balance.monthSpend !== null)
 		info.push(["Spent this month", fmtMoney(balance.currency, balance.monthSpend)]);

@@ -336,6 +336,7 @@ export default defineFacet((host, self) => {
 			const runtime = objSelf.registry(ServerRuntime);
 
 			const service = createSubscriptionService({
+				billingDetails: true,
 				redact: redactedAnswer,
 				listAccounts: async () => [],
 			});

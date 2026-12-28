@@ -19,7 +19,13 @@ import {
 	unknown,
 } from "@earendil-works/pi-roam/v1";
 import { radiusGateway } from "@earendil-works/pi-roam/v1/server";
-import type { ReportedAllowance, SubscriptionUsage, UsageWindow } from "./contract.ts";
+import {
+	MAX_RESET_CREDIT_EXPIRIES,
+	MISTRAL_VIBE_FEATURE,
+	type ReportedAllowance,
+	type SubscriptionUsage,
+	type UsageWindow,
+} from "./contract.ts";
 import {
 	monthlyDurationSeconds,
 	parseSubscriptionUsageDate,
@@ -338,44 +344,23 @@ const codexWindowSchema = obj({
 
 const codexAmountSchema = union([num(), str({ pattern: "^\\s*-?\\d+(?:\\.\\d+)?\\s*$" }), nul()]);
 
-const codexIndividualLimitSchema = union([
-	obj({
-		limit: opt(codexAmountSchema),
-		used: opt(codexAmountSchema),
-		remaining_percent: opt(codexAmountSchema),
-		remainingPercent: opt(codexAmountSchema),
-		resets_at: opt(codexAmountSchema),
-		reset_at: opt(codexAmountSchema),
-		resetsAt: opt(codexAmountSchema),
-	}),
-	nul(),
-]);
-
 const codexLimitsSchema = obj({
 	allowed: opt(bool()),
 	limit_reached: opt(bool()),
-	individual_limit: opt(codexIndividualLimitSchema),
-	individualLimit: opt(codexIndividualLimitSchema),
+	individual_limit: opt(unknown()),
+	individualLimit: opt(unknown()),
 	primary_window: opt(union([codexWindowSchema, nul()])),
 	secondary_window: opt(union([codexWindowSchema, nul()])),
 });
 
-const codexSpendControlSchema = union([
-	obj({
-		individual_limit: opt(codexIndividualLimitSchema),
-		individualLimit: opt(codexIndividualLimitSchema),
-	}),
-	nul(),
-]);
-
 const codexPayloadSchema = obj({
 	plan_type: opt(union([str(), nul()])),
 	credits: opt(union([obj({ unlimited: opt(bool()), balance: opt(codexAmountSchema) }), nul()])),
-	individual_limit: opt(codexIndividualLimitSchema),
-	individualLimit: opt(codexIndividualLimitSchema),
-	spend_control: opt(codexSpendControlSchema),
-	spendControl: opt(codexSpendControlSchema),
-	rate_limit_reset_credits: opt(union([obj({ available_count: int({ min: 0 }) }), nul()])),
+	individual_limit: opt(unknown()),
+	individualLimit: opt(unknown()),
+	spend_control: opt(unknown()),
+	spendControl: opt(unknown()),
+	rate_limit_reset_credits: opt(unknown()),
 	chatpass: opt(unknown()),
 	rate_limit: opt(union([codexLimitsSchema, nul()])),
 	code_review_rate_limit: opt(unknown()),
@@ -442,41 +427,127 @@ function collectCodexWindows(
 	});
 }
 
-function codexCreditLimitWindow(limit: Static<typeof codexIndividualLimitSchema> | undefined): UsageWindow[] {
-	const cap = codexAmount(limit?.limit);
-	if (!limit || cap === undefined || cap <= 0) return [];
-	const used = codexAmount(limit.used);
-	const remaining = codexAmount(limit.remaining_percent ?? limit.remainingPercent);
-	const usedPercent = remaining !== undefined ? 100 - remaining : used !== undefined ? (used / cap) * 100 : undefined;
-	if (usedPercent === undefined) return [];
-	if (!Number.isFinite(usedPercent) || (used !== undefined && used < 0)) {
-		throw new SubscriptionUsageError("OpenAI returned an unrecognized usage response.");
+const CODEX_ORIGIN = "https://chatgpt.com/backend-api";
+const OPTIONAL_BILLING_TIMEOUT = 2_500;
+type MonthlyCredits = NonNullable<SubscriptionUsage["monthlyCredits"]>;
+type ResetCredits = NonNullable<SubscriptionUsage["resets"]>;
+
+function billingObject(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function positiveOrZero(value: unknown): number | undefined {
+	if (value === undefined || value === null || checkValue(codexAmountSchema, value) !== undefined) return undefined;
+	const number = Number(value);
+	return Number.isFinite(number) && number >= 0 && number <= Number.MAX_SAFE_INTEGER ? number : undefined;
+}
+
+function readInlineMonthly(raw: unknown): { window?: UsageWindow; credits?: MonthlyCredits } {
+	const source = billingObject(raw);
+	if (!source) return {};
+	const limit = positiveOrZero(source.limit);
+	if (!limit) return {};
+	const used = positiveOrZero(source.used);
+	const remaining = positiveOrZero(source.remaining_percent ?? source.remainingPercent);
+	const usedPercent =
+		remaining !== undefined && remaining <= 100
+			? 100 - remaining
+			: used !== undefined
+				? (used / limit) * 100
+				: undefined;
+	const seconds = positiveOrZero(source.resets_at ?? source.reset_at ?? source.resetsAt);
+	const reset = seconds && seconds <= 8_640_000_000_000 ? new Date(Math.floor(seconds) * 1_000) : null;
+	return {
+		...(used !== undefined ? { credits: { used, limit } } : {}),
+		...(usedPercent !== undefined && Number.isFinite(usedPercent)
+			? {
+					window: {
+						limitName: "Monthly credits",
+						meteredFeature: "credits",
+						kind: "primary",
+						usedPercent,
+						durationSeconds: monthlyDurationSeconds(reset),
+						resetsAt: reset?.toISOString() ?? null,
+						periodBasis: "calendar-month-estimate",
+					},
+				}
+			: {}),
+	};
+}
+
+function readMonthlyCredits(body: Record<string, unknown> | undefined): MonthlyCredits | undefined {
+	if (!body) return undefined;
+	const unit = body.balance_unit;
+	if (unit != null && (typeof unit !== "string" || unit.toLowerCase() !== "credit")) return undefined;
+	const used = positiveOrZero(body.current_month_usage);
+	if (used === undefined) return undefined;
+	if (body.effective_monthly_limit === null) return { used, limit: null };
+	const effective = billingObject(body.effective_monthly_limit);
+	if (!effective) return undefined;
+	const mode = effective.enforcement_mode;
+	// Missing or unrecognised data cannot turn a limited balance into an unlimited one.
+	if (mode != null && typeof mode !== "string") return undefined;
+	if (mode && ["none", "off", "disabled", "no_limit"].includes(mode.toLowerCase())) return { used, limit: null };
+	const limit = positiveOrZero(effective.limit);
+	return limit && limit > 0 ? { used, limit } : effective.limit === null ? { used, limit: null } : undefined;
+}
+
+function readResetCredits(raw: unknown, now: number, withDates: boolean): ResetCredits | undefined {
+	const summary = billingObject(raw);
+	const count = summary?.available_count;
+	if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return undefined;
+	if (!withDates || !count || !Array.isArray(summary?.credits)) return { available: count };
+	const expiries = summary.credits
+		.flatMap((item) => {
+			const credit = billingObject(item);
+			if (
+				credit?.status !== "available" ||
+				typeof credit.expires_at !== "string" ||
+				!credit.expires_at.includes("T")
+			)
+				return [];
+			try {
+				const date = parseSubscriptionUsageDate(credit.expires_at, "Invalid credit expiry");
+				return date && date.getTime() > now ? [date.toISOString()] : [];
+			} catch {
+				return [];
+			}
+		})
+		.sort()
+		.slice(0, Math.min(MAX_RESET_CREDIT_EXPIRIES, count));
+	return { available: count, ...(expiries.length > 0 ? { expiries } : {}) };
+}
+
+async function readOptionalCodexBilling(
+	path: string,
+	headers: Headers,
+	account: string,
+	fetcher: Fetcher,
+): Promise<Record<string, unknown> | undefined> {
+	try {
+		const reply = await fetcher(`${CODEX_ORIGIN}${path}`, {
+			headers,
+			redirect: "error",
+			signal: AbortSignal.timeout(OPTIONAL_BILLING_TIMEOUT),
+		});
+		if (!reply.ok) {
+			await reply.body?.cancel();
+			return undefined;
+		}
+		const data = billingObject(await reply.json());
+		if ([data?.account_id, data?.accountId].some((claim) => claim !== undefined && claim !== account))
+			return undefined;
+		return data;
+	} catch {
+		return undefined;
 	}
-	const resetSeconds = codexAmount(limit.resets_at ?? limit.reset_at ?? limit.resetsAt);
-	if (
-		resetSeconds !== undefined &&
-		(!Number.isFinite(resetSeconds) || resetSeconds < 0 || resetSeconds > 8_640_000_000_000)
-	) {
-		throw new SubscriptionUsageError("OpenAI returned an unrecognized usage response.");
-	}
-	const reset = resetSeconds === undefined || resetSeconds <= 0 ? null : new Date(Math.floor(resetSeconds) * 1000);
-	return [
-		{
-			periodBasis: "calendar-month-estimate",
-			limitName: "Monthly credits",
-			meteredFeature: "credits",
-			kind: "primary",
-			usedPercent: Math.max(0, usedPercent),
-			durationSeconds: monthlyDurationSeconds(reset),
-			resetsAt: reset?.toISOString() ?? null,
-		},
-	];
 }
 
 export async function fetchCodexSubscriptionUsage(
 	accessToken: string,
 	fetcher: Fetcher = fetch,
 	storedAccountId?: string,
+	options?: { billingDetails?: boolean; now?: () => number },
 ): Promise<SubscriptionUsage> {
 	let claim: string | undefined;
 	try {
@@ -491,7 +562,7 @@ export async function fetchCodexSubscriptionUsage(
 	const headers = new Headers({ Authorization: `Bearer ${accessToken}`, Accept: "application/json" });
 	if (accountId) headers.set("ChatGPT-Account-Id", accountId);
 	const payload = await fetchSubscriptionUsageJson(
-		"https://chatgpt.com/backend-api/wham/usage",
+		`${CODEX_ORIGIN}/wham/usage`,
 		{ headers },
 		codexPayloadSchema,
 		subscriptionUsageMessages("OpenAI", "OpenAI Codex"),
@@ -552,25 +623,22 @@ export async function fetchCodexSubscriptionUsage(
 				.map((w) => normalizeCodexWindow(w, "Chatpass", "chatpass", "primary"))
 		: [];
 
-	const spendControl = payload.spend_control ?? payload.spendControl;
-	const windows = collectCodexWindows(limits, "Codex", null)
-		.concat(review)
-		.concat(additional)
-		.concat(chatpass)
-		.concat(
-			codexCreditLimitWindow(
-				payload.individual_limit ??
-					payload.individualLimit ??
-					limits?.individual_limit ??
-					limits?.individualLimit ??
-					spendControl?.individual_limit ??
-					spendControl?.individualLimit,
-			),
-		);
+	const spendControl = billingObject(payload.spend_control ?? payload.spendControl);
+	const individual =
+		payload.individual_limit ??
+		payload.individualLimit ??
+		limits?.individual_limit ??
+		limits?.individualLimit ??
+		spendControl?.individual_limit ??
+		spendControl?.individualLimit;
+	const monthly = readInlineMonthly(individual);
+	const windows = [...collectCodexWindows(limits, "Codex", null), ...review, ...additional, ...chatpass];
+	if (monthly.window) windows.push(monthly.window);
 
+	const at = options?.now?.() ?? Date.now();
 	const usage: SubscriptionUsage = {
 		plan: payload.plan_type ?? null,
-		checkedAt: new Date().toISOString(),
+		checkedAt: new Date(at).toISOString(),
 		allowed: limits?.allowed ?? null,
 		limitReached: limits?.limit_reached ?? null,
 		windows,
@@ -579,14 +647,45 @@ export async function fetchCodexSubscriptionUsage(
 		codexAmount(payload.credits.balance);
 		usage.credits = {
 			unlimited: payload.credits.unlimited ?? false,
-			balance:
-				payload.credits.balance === null || payload.credits.balance === undefined
-					? null
-					: String(payload.credits.balance).trim(),
+			balance: payload.credits.balance == null ? null : String(payload.credits.balance).trim(),
 		};
 	}
-	if (payload.rate_limit_reset_credits) {
-		usage.resets = { available: payload.rate_limit_reset_credits.available_count };
+	const resets = readResetCredits(payload.rate_limit_reset_credits, at, options?.billingDetails === true);
+	if (resets) usage.resets = resets;
+	if (options?.billingDetails) {
+		if (monthly.credits) usage.monthlyCredits = monthly.credits;
+		// Only select an explicit account already verified by the quota request. Do not fetch a different profile.
+		if (accountId && /^[a-zA-Z0-9_-]{1,128}$/.test(accountId)) {
+			const accountPath = `/accounts/${accountId}`;
+			const readMonthly =
+				!monthly.credits && (spendControl !== undefined || billingObject(individual) !== undefined);
+			const readInventory =
+				resets && (resets.expiries?.length ?? 0) < Math.min(resets.available, MAX_RESET_CREDIT_EXPIRIES);
+			const [spend, inventory] = await Promise.all([
+				readMonthly
+					? readOptionalCodexBilling(
+							`${accountPath}/spend-controls/current-user/monthly-usage`,
+							headers,
+							accountId,
+							fetcher,
+						)
+					: undefined,
+				readInventory
+					? readOptionalCodexBilling(
+							"/wham/rate-limit-reset-credits",
+							new Headers([...headers, ["OpenAI-Beta", "codex-1"]]),
+							accountId,
+							fetcher,
+						)
+					: undefined,
+			]);
+			const exact = readMonthlyCredits(spend);
+			// Do not contradict the positive cap returned by the regular quota read.
+			const inlineCap = positiveOrZero(billingObject(individual)?.limit);
+			if (exact && (!inlineCap || exact.limit === inlineCap)) usage.monthlyCredits = exact;
+			const refreshed = readResetCredits(inventory, options.now?.() ?? Date.now(), true);
+			if (refreshed) usage.resets = refreshed;
+		}
 	}
 	return usage;
 }
@@ -1248,22 +1347,57 @@ export async function fetchMoonshotUsage(
 }
 
 // ---------------------------------------------------------------------------
-// 10. Mistral API allowance (beta; separate from Vibe and prepaid credits)
+// 10. Mistral API and Vibe allowances (beta; not prepaid credits)
 // ---------------------------------------------------------------------------
 
 const mistralDecimal = union([num({ min: 0 }), str({ pattern: "^\\d+(?:\\.\\d+)?$" })]);
 const mistralBudgetSchema = obj({
-	api_budget: obj({
-		usage_percentage: mistralDecimal,
-		reset_at: union([str(), nul()]),
-		initial_budget: opt(union([mistralDecimal, nul()])),
-		currency: opt(union([str({ pattern: "^[A-Z]{3}$" }), nul()])),
-	}),
+	usage_percentage: mistralDecimal,
+	reset_at: opt(union([str(), nul()])),
+	initial_budget: opt(unknown()),
+	currency: opt(unknown()),
 });
+const mistralBudgetsSchema = obj({ api_budget: opt(unknown()), vibe_budget: opt(unknown()) });
+
+function mistralAllowance(raw: unknown, feature: "api" | "vibe", invalid: string) {
+	if (checkValue(mistralBudgetSchema, raw) !== undefined) return undefined;
+	const budget = raw as Static<typeof mistralBudgetSchema>;
+	const usedPercent = Number(budget.usage_percentage);
+	if (!Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) return undefined;
+	let reset: Date | null;
+	try {
+		reset = parseSubscriptionUsageDate(budget.reset_at, invalid);
+	} catch {
+		return undefined;
+	}
+	const window: UsageWindow = {
+		limitName: feature === "api" ? "API month" : "Vibe month",
+		meteredFeature: feature === "api" ? null : MISTRAL_VIBE_FEATURE,
+		kind: feature === "api" ? "primary" : "secondary",
+		usedPercent,
+		durationSeconds: monthlyDurationSeconds(reset),
+		resetsAt: reset?.toISOString() ?? null,
+		...(reset !== null ? { periodBasis: "calendar-month-estimate" } : {}),
+	};
+	const cap = positiveOrZero(budget.initial_budget);
+	const currency =
+		typeof budget.currency === "string" && /^[A-Z]{3}$/.test(budget.currency) ? budget.currency : undefined;
+	const details = [];
+	if (cap && currency) {
+		const money = new Intl.NumberFormat(undefined, { style: "currency", currency });
+		const label = feature === "api" ? "API" : "Vibe";
+		details.push(
+			{ label: `${label} allowance`, value: money.format(cap) },
+			{ label: `Estimated ${label} allowance used`, value: money.format(cap * (usedPercent / 100)) },
+		);
+	}
+	return { window, details };
+}
 
 export async function fetchMistralSubscriptionUsage(
 	apiKey: string,
 	fetcher: Fetcher = fetch,
+	options?: { billingDetails?: boolean },
 ): Promise<SubscriptionUsage> {
 	const msgs = subscriptionUsageMessages("Mistral");
 	const response = await requestSubscriptionUsage(
@@ -1280,37 +1414,24 @@ export async function fetchMistralSubscriptionUsage(
 		);
 	}
 	if (!response.ok) throw new SubscriptionUsageError(msgs.unavailable(response.status), usageRetryAfter(response));
-	const { api_budget: budget } = await readSubscriptionUsageJson(response, mistralBudgetSchema, msgs);
-	const usedPercent = Number(budget.usage_percentage);
-	if (!Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) {
-		throw new SubscriptionUsageError(msgs.unrecognized);
-	}
-	const reset = parseSubscriptionUsageDate(budget.reset_at, msgs.unrecognized);
-	const cap = Number(budget.initial_budget ?? 0);
-	const details = [];
-	if (Number.isFinite(cap) && cap > 0 && budget.currency) {
-		const money = new Intl.NumberFormat(undefined, { style: "currency", currency: budget.currency });
-		details.push(
-			{ label: "API allowance", value: money.format(cap) },
-			{ label: "Estimated API allowance used", value: money.format(cap * (usedPercent / 100)) },
-		);
-	}
+	const { api_budget: rawApi, vibe_budget: rawVibe } = await readSubscriptionUsageJson(
+		response,
+		mistralBudgetsSchema,
+		msgs,
+	);
+	const allowances = [
+		mistralAllowance(rawApi, "api", msgs.unrecognized),
+		options?.billingDetails ? mistralAllowance(rawVibe, "vibe", msgs.unrecognized) : undefined,
+	];
+	const windows = allowances.flatMap((allowance) => (allowance ? [allowance.window] : []));
+	if (windows.length === 0) throw new SubscriptionUsageError(msgs.unrecognized);
+	const details = allowances.flatMap((allowance) => allowance?.details ?? []);
 	return {
 		plan: null,
 		checkedAt: new Date().toISOString(),
 		allowed: null,
-		limitReached: usedPercent >= 100,
-		windows: [
-			{
-				limitName: "API month",
-				meteredFeature: null,
-				kind: "primary",
-				usedPercent,
-				durationSeconds: monthlyDurationSeconds(reset),
-				resetsAt: reset?.toISOString() ?? null,
-				...(reset !== null ? { periodBasis: "calendar-month-estimate" as const } : {}),
-			},
-		],
+		limitReached: windows.every((window) => window.usedPercent >= 100),
+		windows,
 		...(details.length > 0 ? { details } : {}),
 	};
 }

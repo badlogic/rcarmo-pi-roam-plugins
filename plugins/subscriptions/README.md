@@ -6,7 +6,7 @@ The Coding sidebar and **Subscriptions** session pane show Pi owners the allowan
 
 ## Check whether an allowance will last
 
-Choose **+ → Subscriptions** in a session or run **Open subscriptions pane** from `Cmd+K` / `Ctrl+K`. Compare the percentage of the allowance used with the percentage of time elapsed in each window. The coloured gap shows how far ahead of or behind a steady pace you are.
+Choose **+ → Subscriptions** in a session or run **Open subscriptions pane** from `Cmd+K` / `Ctrl+K`. Compare the percentage of the allowance used with the percentage of time elapsed in each window. The coloured gap shows how far ahead of or behind a steady pace you are. The thin line marks elapsed time in both the pane and the footer popover.
 
 In this example, Kiteforge AI is **ahead of pace** in its five-hour window (64% used, about 40% elapsed) and **behind pace** for the week (27% used, 50% elapsed). Both screenshots use fictional providers, original logos and sample data.
 
@@ -16,17 +16,19 @@ In the session pane, **Send to Agent** previews the active provider’s quota pe
 
 ## Check the active account in the sidebar
 
-Open the ring beside **Inbox** to see how much of the current allowance remains. The ring stays visible when you collapse the sidebar or hide its account list. Its popover names the allowance shown. It normally shows the primary window, switching if another window has reached its limit or is forecast to run out sooner. After a scheduled reset, the last reading remains until the provider confirms the new one.
+Open the ring beside **Inbox** to see how much of the current allowance remains. A thin reference line marks elapsed time in both the pane and the popover. The ring stays visible when you collapse the sidebar or hide its account list. Its popover names the allowance shown. It normally shows the primary window, switching if another window has reached its limit or is forecast to run out sooner. After a scheduled reset, the last reading remains until the provider confirms the new one.
 
 [![Dark-mode sidebar with the footer gauge expanded beside Inbox. The popover shows 36% of Kiteforge AI’s current allowance left and $48.60 in Mint Lantern credit.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/subscriptions-footer.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/subscriptions-footer.png)
 
-The sidebar puts the active account first. It follows the selected model in the conversation, focused subagent tab or New Session composer. Switching providers does not expand or collapse account cards. The sidebar and session pane remember your manual choices for each account until you reload the page. If the active provider has no account, use the session token sparkline in the same slot. Open it to see the run and any other accounts.
+The sidebar puts the active account first. It follows the selected model in the conversation, focused subagent tab or New Session composer. Switching providers does not expand or collapse account cards. The sidebar and session pane remember your manual choices for each account until you reload the page. If the active provider has no account, use the session token chart in the same slot. Open it to see the run and any other accounts.
 
 Choose **Show in sidebar** or **Hide in sidebar** in the footer, or change **Show subscriptions in the sidebar** in **Your preferences → Subscriptions**. The list sits above the optional PowerToys host meters (`order: 20`). The list and footer stay hidden when there is neither an account nor an active model reading.
 
 ## Read session token use without a quota account
 
-The sparkline shows cumulative tokens against request time in the active conversation. It starts at the latest consecutive stretch of replies from the exact selected provider account and model. A committed reply from a different provider or model ends that stretch. Moving the picker without sending a request does not change the recorded history.
+Each bar shows tokens from replies completed in that interval. Empty intervals leave gaps. The lower segment shows reported cache reads. **Other tokens** includes uncached input, cache writes and output.
+
+The chart counts the latest consecutive stretch of committed replies from the selected provider account and model in this conversation. A successful reply from another provider or model ends the stretch. Copied chat history and failed or aborted replies do not count. Changing the picker without sending a request does not change the recorded history.
 
 The chart updates after a reply is committed. A partial reading means the pane reached its history limit. Older replies may be unavailable if their records identify only a provider family, rather than the account that served the request. The chart does not estimate allowances or costs. It is available to owners with Read access to the conversation and stays out of **Send to Agent** and agent tools.
 
@@ -35,10 +37,16 @@ The chart updates after a reply is committed. A partial reading means the pane r
 Pi Roam finds configured model providers (`ModelProvider` things) in Global and other workspaces. It uses their `ProviderMark` icons to identify accounts.
 
 - GitHub Copilot and OpenCode Go report subscription limits. Anthropic and xAI require a subscription OAuth sign-in.
-- Mistral reports the monthly API allowance, separate from Vibe and prepaid credits. Its billing endpoint is in beta and may refuse your API key. Subscriptions skips accounts that require a model-specific key.
+- Mistral shows the monthly API allowance and the separate Vibe allowance when the billing endpoint reports them. These are allowances, not prepaid credits. The endpoint is in beta and may refuse your API key. Subscriptions skips accounts that require a model-specific key.
 - Radius, OpenRouter, DeepSeek, Moonshot AI and Moonshot AI CN report balances. Radius checks billing at this Pi’s configured gateway, including a configured custom HTTPS origin. If you change the gateway, sign in again before checking usage.
 - For **OpenAI** with **Sign in with ChatGPT**, select [ChatGPT usage](https://chatgpt.com/settings/usage). This opens the account signed in to ChatGPT in your browser, which may differ from the one in Pi Roam. This sign-in does not grant access to the Codex usage endpoint.
 - **OpenAI Codex** shows its own usage windows in Pi Roam. Subscriptions skips OpenAI and OpenAI Codex accounts that use API keys, including keys that override stored sign-ins.
+
+### Check Codex credits
+
+Expand an OpenAI Codex account to see its prepaid balance, monthly credits used and available reset credits. The monthly amount lists the reported cap or **No cap** only when OpenAI confirms it. Dated reset credits show up to eight upcoming expiries; those without a usable date still count towards the reported total. The footer popover shows the next recorded expiry.
+
+The server uses the same account-scoped OAuth sign-in for optional billing reads. A refused, slow or malformed detail read leaves the ordinary quota available. Subscriptions does not import cookies or redeem credits.
 
 ## Refresh readings and check access
 

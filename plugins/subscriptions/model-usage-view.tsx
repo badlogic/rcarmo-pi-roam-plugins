@@ -4,16 +4,15 @@ import { useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { PaneReadCache } from "../../shared/pane-read-cache/cache.ts";
-import { sparklinePath } from "../../shared/sparkline/path.ts";
-import { Sparkline } from "../../shared/sparkline/sparkline.tsx";
 import { messages } from "./messages.ts";
-import { type ModelUsageStretch, SubscriptionsModelUsage } from "./model-usage.ts";
+import { type ModelUsageHistogram, type ModelUsageStretch, SubscriptionsModelUsage } from "./model-usage.ts";
 
 export type ActiveModel = { session: SessionId; conversation: ConversationKey; choice: ModelChoice };
 const READ = ["revision"] as const;
 const queries = new PaneReadCache<ModelUsageStretch | null>(8);
 const numbers = new Intl.NumberFormat();
 const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const timeWithSeconds = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 const dateTime = new Intl.DateTimeFormat(undefined, {
 	month: "short",
 	day: "numeric",
@@ -82,25 +81,62 @@ export function useModelUsage(target?: ActiveModel): ModelUsage | undefined {
 	return value.stretch ? { kind: "ready", model, stretch: value.stretch } : { kind: "unavailable", model };
 }
 
-export function TokenSparkline({ stretch, miniature = false }: { stretch: ModelUsageStretch; miniature?: boolean }) {
+function timeFormatter({ start, end }: ModelUsageHistogram): Intl.DateTimeFormat {
+	if (new Date(start).toDateString() !== new Date(end).toDateString()) return dateTime;
+	return end - start < 120_000 ? timeWithSeconds : time;
+}
+
+export function TokenBars({ histogram, miniature = false }: { histogram: ModelUsageHistogram; miniature?: boolean }) {
+	const { t } = useMessages(messages);
 	const width = miniature ? 22 : 120;
-	const height = miniature ? 13 : 26;
-	const { points } = stretch;
+	const height = miniature ? 13 : 34;
+	const { bars, start, end } = histogram;
+	const scale = (height - 1) / Math.max(...bars.map(({ total }) => total), 1);
+	const step = width / bars.length;
+	const bar = Math.min(step * 0.8, miniature ? 10 : 24);
+	const fmt = timeFormatter(histogram);
+	const binMs = (end - start) / bars.length;
 	return (
-		<Sparkline
-			width={width}
-			height={height}
-			tone="neutral"
-			strokePath={sparklinePath(
-				points.map((p) => p.tokens),
-				width,
-				height,
-				{
-					min: 0,
-					...(points.length > 1 ? { times: points.map((p) => p.at) } : {}),
-				},
-			)}
-		/>
+		<svg
+			aria-hidden={miniature || undefined}
+			aria-label={miniature ? undefined : t("modelUsageBars")}
+			role={miniature ? undefined : "img"}
+			className="subscriptions-token-bars"
+			viewBox={`0 0 ${width} ${height}`}
+			preserveAspectRatio="none"
+			focusable="false"
+		>
+			{miniature ? null : <path className="subscriptions-token-baseline" d={`M0 ${height - 0.5} H${width}`} />}
+			{bars.map(({ total, cacheRead }, index) => {
+				if (total === 0) return null;
+				const x = step * index + (step - bar) / 2;
+				const cached = cacheRead * scale;
+				const other = (total - cacheRead) * scale;
+				const from = fmt.format(start + index * binMs);
+				const until = fmt.format(start + (index + 1) * binMs);
+				return (
+					<g key={x} data-token-bin="">
+						{miniature ? null : (
+							<title>
+								{t(
+									"modelUsageBarValue",
+									numbers.format(total),
+									numbers.format(cacheRead),
+									numbers.format(total - cacheRead),
+									from === until ? from : `${from}–${until}`,
+								)}
+							</title>
+						)}
+						{cached > 0 ? (
+							<rect data-part="cached" x={x} y={height - 1 - cached} width={bar} height={cached} />
+						) : null}
+						{other > 0 ? (
+							<rect data-part="other" x={x} y={height - 1 - cached - other} width={bar} height={other} />
+						) : null}
+					</g>
+				);
+			})}
+		</svg>
 	);
 }
 
@@ -110,8 +146,8 @@ export function useModelUsageLabel(usage: ModelUsage | undefined): string | unde
 	if (usage.kind === "loading") return t("modelUsageLoading");
 	if (usage.kind === "unavailable") return t("modelUsageUnavailable");
 	if (usage.kind === "ready") {
-		const last = usage.stretch.points.at(-1);
-		return last ? t("modelUsageTotal", numbers.format(last.tokens), usage.model) : t("modelUsageEmpty");
+		const histogram = usage.stretch.histogram;
+		return histogram ? t("modelUsageTotal", numbers.format(histogram.total), usage.model) : t("modelUsageEmpty");
 	}
 	return undefined;
 }
@@ -119,30 +155,32 @@ export function useModelUsageLabel(usage: ModelUsage | undefined): string | unde
 export function ModelUsageChart({ usage }: { usage: ModelUsage }) {
 	const { t } = useMessages(messages);
 	const label = useModelUsageLabel(usage);
-	const points = usage.kind === "ready" ? usage.stretch.points : [];
-	const first = points[0];
-	const last = points.at(-1);
-	const fmt =
-		first && last && new Date(first.at).toDateString() === new Date(last.at).toDateString() ? time : dateTime;
+	const histogram = usage.kind === "ready" ? usage.stretch.histogram : null;
+	const fmt = histogram ? timeFormatter(histogram) : time;
+
 	return (
 		<figure className="subscriptions-model-usage" data-subscriptions-model-usage={usage.kind}>
 			<figcaption>
 				<b>{t("modelUsageTitle")}</b>
 				<span title={usage.model}>{usage.model}</span>
 			</figcaption>
-			{usage.kind === "ready" && first && last ? (
+			{usage.kind === "ready" && histogram ? (
 				<>
-					<TokenSparkline stretch={usage.stretch} />
+					<TokenBars histogram={histogram} />
 					<div className="subscriptions-model-times">
-						<time dateTime={new Date(first.at).toISOString()}>{fmt.format(first.at)}</time>
-						{last.at !== first.at ? (
-							<time dateTime={new Date(last.at).toISOString()}>{fmt.format(last.at)}</time>
+						<time dateTime={new Date(histogram.start).toISOString()}>{fmt.format(histogram.start)}</time>
+						{fmt.format(histogram.end) !== fmt.format(histogram.start) ? (
+							<time dateTime={new Date(histogram.end).toISOString()}>{fmt.format(histogram.end)}</time>
 						) : null}
 					</div>
-					<small>
-						{t("modelUsageRecorded", numbers.format(last.tokens))}
+					<small className="subscriptions-model-total">
+						{t("modelUsageRecorded", numbers.format(histogram.total))}
 						{usage.stretch.partial ? ` · ${t("modelUsagePartial")}` : ""}
 					</small>
+					<div aria-hidden="true" className="subscriptions-model-legend">
+						<span data-part="cached">{t("modelUsageCacheReads")}</span>
+						<span data-part="other">{t("modelUsageOtherTokens")}</span>
+					</div>
 				</>
 			) : usage.kind === "loading" ? (
 				<LoadingStatus label={label} />

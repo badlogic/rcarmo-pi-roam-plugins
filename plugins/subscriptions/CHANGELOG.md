@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.18] - 2026-12-28
+
+- Show Codex reset-credit expiries and the reported monthly credits used separately from prepaid balance.
+- Show Mistral Vibe alongside the API allowance when the key-authenticated billing endpoint reports it.
+- Show tokens from unmatched models as time-bucketed bars stacked by cache reads and other tokens, with a smaller time axis.
+- Use the same Elanor quota meter, palette and elapsed marker in the pane and footer popover.
+
 ## [0.1.17] - 2026-12-28
 
 - Show a session token sparkline when the selected model has no matching subscription account. Quota readings and account disclosures are unchanged.
