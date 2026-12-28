@@ -213,6 +213,16 @@
         "@earendil-works/pi-roam": "^1.10.0",
       },
     },
+    "plugins/restic": {
+      "name": "@rcarmo/pi-roam-plugin-restic",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@earendil-works/pi-roam": "^1.11.0",
+      },
+      "peerDependencies": {
+        "@earendil-works/pi-roam": "^1.10.0",
+      },
+    },
     "plugins/sample": {
       "name": "@rcarmo/pi-roam-plugin-sample",
       "version": "0.1.7",
@@ -314,7 +324,7 @@
     },
     "plugins/webterm": {
       "name": "@rcarmo/pi-roam-plugin-webterm",
-      "version": "0.1.11",
+      "version": "0.1.12",
       "dependencies": {
         "bidi-js": "^1.0.3",
         "ghostty-web": "github:rcarmo/ghostty-web#4e13ee951fa2415d2c95a934e55384818950156b",
@@ -630,6 +640,8 @@
     "@rcarmo/pi-roam-plugin-powertoys": ["@rcarmo/pi-roam-plugin-powertoys@workspace:plugins/powertoys"],
 
     "@rcarmo/pi-roam-plugin-proxmox": ["@rcarmo/pi-roam-plugin-proxmox@workspace:plugins/proxmox"],
+
+    "@rcarmo/pi-roam-plugin-restic": ["@rcarmo/pi-roam-plugin-restic@workspace:plugins/restic"],
 
     "@rcarmo/pi-roam-plugin-sample": ["@rcarmo/pi-roam-plugin-sample@workspace:plugins/sample"],
 
