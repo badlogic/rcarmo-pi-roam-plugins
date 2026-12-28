@@ -13,6 +13,7 @@ import {
 	type SelectionRow,
 } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
+import { Machine, type MachineAccess, Machines } from "@earendil-works/pi-roam/v1/environments";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { AgentKind, type ConversationInfo, ROOT_MAIN, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
@@ -20,6 +21,7 @@ import { navigate, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { waitFor, within } from "@testing-library/dom";
 import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
+import { ActiveAgentContext, type ContextSample } from "../active-agent-context.ts";
 import { ActiveAgentSessions } from "../active-agents.ts";
 import {
 	ActiveAgentsPreference,
@@ -28,6 +30,7 @@ import {
 	TerminalDropPastePreference,
 } from "../contract.ts";
 import powertoysWeb from "../web.tsx";
+import { gpt, openai, sonnet } from "./model-fixtures.ts";
 
 const pi = ids.workspace("pi");
 const open = ids.session("open");
@@ -74,10 +77,33 @@ it(
 			ConversationInfo,
 			"name" | "conversation"
 		>;
-		const main = { ...base, name: "main", conversation: ROOT_MAIN };
-		const sub = { ...base, name: "Scout", conversation: scout, forked: false };
+		const machine = ids.thing("build-host", Machine);
+		const model = { provider: openai, model: gpt.model, thinking: "off" } as const;
+		const at = ids.epochMs(90_000);
+		const access = standInValue<MachineAccess>("read");
+		let sample: ContextSample | null = { model, at, tokens: 12_000, capacity: 80_000 };
+		const updateSample = new Set<(next: ContextSample | null) => void>();
+		const setSample = (next: ContextSample | null) => {
+			sample = next;
+			for (const announce of updateSample) announce(next);
+		};
+		const main = {
+			...base,
+			name: "main",
+			conversation: ROOT_MAIN,
+			location: { machine, folder: ids.folder("/work/main") },
+		};
+		const sub = {
+			...base,
+			name: "Scout",
+			conversation: scout,
+			forked: false,
+			model,
+			lastActivityAt: at,
+			location: { machine: ids.thing("hidden-host", Machine), folder: ids.folder("/hidden/scout") },
+		};
 		const agents = standInValue<ConversationInfo[]>([main, sub]);
-		const subagents = standInValue([sub]);
+		const subagents = standInValue<Array<Omit<typeof sub, "model"> & { model: ConversationInfo["model"] }>>([sub]);
 		const rows = standInValue<SelectionRow[]>([]);
 		const emptyList = constant({ rows: [], moreAfter: false });
 		const noWrites = async (): Promise<never> => {
@@ -85,6 +111,8 @@ it(
 		};
 		let selections = 0;
 		let pages = 0;
+		let activeReads = 0;
+		let readsStarted = 0;
 		const page = await fixturePage(
 			{
 				as: { person: ids.person("owner"), name: "Alex", owner: true },
@@ -151,6 +179,54 @@ it(
 								admit: () => constant(allow({})),
 							});
 							host.serve(
+								Machines,
+								({ workspace }, _principal, _admitted, self) => ({
+									machines:
+										workspace !== open
+											? emptyList
+											: self.derive([access.watch(self)], ([access]) => ({
+													rows: [
+														{
+															machine,
+															name: "Build host",
+															sortName: "build host",
+															access,
+															agentsWork: true,
+															status: "ready" as const,
+														},
+													],
+													moreAfter: false,
+												})),
+								}),
+								{ admit: () => constant(allow({})) },
+							);
+							host.serve(
+								ActiveAgentContext,
+								({ session, conversation }, _principal, _admitted, self) => ({
+									sample: self.follow<ContextSample | null>(async (observer) => {
+										assert.equal(session, open);
+										assert.equal(conversation, scout);
+										activeReads++;
+										readsStarted++;
+										const announce = (next: ContextSample | null) => {
+											void observer.advance(
+												{ kind: "value", value: next, ops: [["r", next]], retired: false },
+												context,
+											);
+										};
+										updateSample.add(announce);
+										return {
+											value: sample,
+											detach: () => {
+												activeReads--;
+												updateSample.delete(announce);
+											},
+										};
+									}),
+								}),
+								{ admit: () => constant(allow({})) },
+							);
+							host.serve(
 								SelectionList,
 								(params, _principal, _admitted, self) => {
 									if (params.selection !== ActiveAgentSessions.name)
@@ -196,11 +272,16 @@ it(
 					return element;
 				}),
 			);
+		const foot = document.querySelector<HTMLElement>("[data-coding-sidebar] [data-coding-rail-foot]")!;
+		const originalControls = [...foot.children];
 		rows.set([listed(open, "Visible chat", 2), listed(refused, "Unreadable chat", 1)]);
 		const desktop = await (await rail("[data-coding-sidebar] [data-coding-rail-foot]")).findByRole("button", {
 			name: "2 active agents",
 		});
-		assert.ok(desktop.closest("[data-coding-sidebar] [data-coding-rail-foot]"));
+		assert.ok(desktop.closest(slot) === foot.firstElementChild);
+		assert.equal(foot.children.length, originalControls.length + 1);
+		assert.ok(originalControls.every((control, index) => foot.children[index + 1] === control));
+		assert.equal(readsStarted, 0);
 		assert.ok(desktop.querySelector("[data-working]"));
 		assert.ok(document.querySelector("[data-coding-rail-collapse]"));
 		assert.ok(document.querySelector(dock) === null);
@@ -214,12 +295,27 @@ it(
 		);
 		assert.ok(within(dialog).getByRole("link", { name: "Visible chat" }) === links[0]);
 		assert.ok(within(dialog).getByRole("link", { name: "Scout in Visible chat" }) === links[1]);
+		assert.ok(links[0]?.closest("[data-powertoys-subagents]") === null);
+		assert.ok(links[1]?.closest("[data-powertoys-subagents]"));
+		await waitFor(() => assert.equal(activeReads, 1));
+		const meter = await within(dialog).findByRole("meter", { name: "Last confirmed context" });
+		assert.equal(meter.getAttribute("aria-valuenow"), "12000");
+		assert.equal(meter.getAttribute("aria-valuemax"), "80000");
+		await within(dialog).findByText("/work/main on Build host");
+		assert.ok(within(dialog).queryByText(/hidden\/scout/) === null);
+		assert.ok(within(dialog).getByText("No confirmed context"));
+		assert.equal(activeReads, 1);
+		assert.equal(readsStarted, 1);
+		access.set("none");
+		await waitFor(() => assert.ok(within(dialog).queryByText(/work\/main/) === null));
+		access.set("read");
 		links[1]!.focus();
 		await page.behavior.setViewport({ width: 1200, height: 800, phone: false }, "dark");
 		assert.ok(document.activeElement === links[1]);
 		assert.ok(document.querySelector(popup) === dialog);
 		await page.user.keyboard("{Escape}");
 		await waitFor(() => assert.ok(document.activeElement === desktop));
+		await waitFor(() => assert.equal(activeReads, 0));
 
 		await page.behavior.setViewport({ width: 390, height: 844, phone: true }, "light");
 		const drawerOpen = await waitFor(() => {
@@ -230,7 +326,9 @@ it(
 		await page.user.click(drawerOpen);
 		const phoneRail = await rail("[data-coding-drawer] [data-coding-rail-foot]");
 		const phone = await phoneRail.findByRole("button", { name: "2 active agents" });
-		assert.ok(phone.closest("[data-coding-drawer] [data-coding-rail-foot]"));
+		assert.ok(
+			phone.closest(slot) === phone.closest("[data-coding-drawer] [data-coding-rail-foot]")?.firstElementChild,
+		);
 		await page.user.click(phone);
 		const phoneDialog = await page.screen.findByRole("dialog", { name: "Active agents" });
 		assert.ok(phoneDialog.closest("[data-coding-drawer]"));
@@ -239,13 +337,33 @@ it(
 		await page.behavior.setViewport({ width: 390, height: 844, phone: true }, "dark");
 		assert.ok(phoneDialog.contains(document.activeElement));
 
-		subagents.set([]);
-		await waitFor(() => assert.equal(within(phoneDialog).getAllByRole("link").length, 1));
+		await within(phoneDialog).findByRole("meter", { name: "Last confirmed context" });
+		assert.equal(readsStarted, 2);
+		subagents.set([{ ...sub, model: { ...model, model: sonnet.model } }]);
+		await waitFor(() => assert.ok(within(phoneDialog).queryByRole("meter") === null));
+		subagents.set([sub]);
+		await page.loaded();
+		assert.equal(within(phoneDialog).queryAllByText("No confirmed context").length, 2);
+		const newAt = ids.epochMs(at + 1);
+		setSample({ model, at: newAt, tokens: 20_000, capacity: 80_000 });
+		// The worker reporter can already have seen a later tool result or user entry.
+		subagents.set([{ ...sub, lastActivityAt: ids.epochMs(newAt + 1) }]);
+		await waitFor(() =>
+			assert.equal(within(phoneDialog).queryByRole("meter")?.getAttribute("aria-valuenow"), "20000"),
+		);
+		agents.set([{ ...main, run: { kind: "idle" } }, sub]);
 		await phoneRail.findByRole("button", { name: "1 active agent" });
+		assert.ok(within(phoneDialog).queryByRole("link", { name: "Visible chat" }) === null);
+		assert.equal(phoneDialog.querySelector("[data-powertoys-agent-parent]")?.textContent, "Visible chat");
+		assert.equal(
+			within(phoneDialog).getByRole("link", { name: "Scout in Visible chat" }).getAttribute("href"),
+			`/at/w/${open}/-/~side/pi.subagents.pane/${scout}?app=pi.coding.app`,
+		);
 		page.behavior.setTicks(thing, []);
 		await waitFor(() => assert.ok(document.querySelector(trigger) === null));
 		assert.ok(document.querySelector(popup) === null);
 		assert.ok(document.querySelector(slot) === null);
+		await waitFor(() => assert.equal(activeReads, 0));
 		page.behavior.setTicks(thing, ["read"]);
 		await phoneRail.findByRole("button", { name: "1 active agent" });
 		rows.set([]);

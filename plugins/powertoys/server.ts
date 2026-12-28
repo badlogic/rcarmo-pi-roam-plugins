@@ -47,6 +47,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { PaneReadCache } from "../../shared/pane-read-cache/cache.ts";
+import { serveAgentContext } from "./active-agent-context.server.ts";
 import { ActiveAgentSessions } from "./active-agents.ts";
 import {
 	ActiveAgentsPreference,
@@ -115,6 +116,7 @@ async function listCallerWorkspaces(callCtx: Ctx<PiRoamPrincipal>): Promise<read
 
 export default defineFacet((host, self) => {
 	serveSelections(host, [ActiveAgentSessions]);
+	serveAgentContext(host);
 	self.contribute(Preferences, [
 		TimingPanePreference,
 		SystemMetersPreference,

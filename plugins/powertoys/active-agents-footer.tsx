@@ -7,15 +7,18 @@ import {
 	useAction,
 	useLinks,
 	useMessages,
+	usePopup,
 	useRegistry,
 	useSelection,
 } from "@earendil-works/pi-roam/v1/web";
+import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { SubagentPane } from "@earendil-works/pi-roam/v1/web/subagents";
 import { SessionParts, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRailFooterSlots } from "../../shared/rail-slot/footer-slot.ts";
+import { sameModel } from "./active-agent-context.ts";
 import styles from "./active-agents.module.css";
 import {
 	type ActiveAgent,
@@ -25,6 +28,7 @@ import {
 	activeSessions,
 	sameActiveAgents,
 } from "./active-agents.ts";
+import { ActiveAgentDetails } from "./active-agents-details.tsx";
 import { ActiveAgentsPreference } from "./contract.ts";
 import { messages } from "./messages.ts";
 
@@ -33,7 +37,8 @@ const NO_ROWS = [] as const;
 const CHAT_READ = ["main", "conversations", "subagents"] as const;
 
 type Report = (session: SessionId, agents: readonly ActiveAgent[]) => void;
-type LinkableAgent = ActiveAgent & { readonly piece: readonly string[] };
+type ReportedAgent = ActiveAgent & { readonly contextAfter: number };
+type LinkableAgent = ReportedAgent & { readonly piece: readonly string[] };
 
 /** One opt-in activity feed per signed-in page, independent of how many footer targets the host has mounted. */
 export function ActiveAgentsController() {
@@ -55,13 +60,26 @@ function ActiveAgentsFeed() {
 		void run(more);
 	}, [more, pending, rows.length, run]);
 
-	const [reported, setReported] = useState<ReadonlyMap<SessionId, readonly ActiveAgent[]>>(() => new Map());
+	const [reported, setReported] = useState<ReadonlyMap<SessionId, readonly ReportedAgent[]>>(() => new Map());
 	const report = useCallback<Report>((session, agents) => {
 		setReported((old) => {
-			if (sameActiveAgents(old.get(session) ?? NO_ROWS, agents)) return old;
+			const previous = old.get(session) ?? NO_ROWS;
+			if (sameActiveAgents(previous, agents)) return old;
 			const next = new Map(old);
 			if (agents.length === 0) next.delete(session);
-			else next.set(session, agents);
+			else
+				next.set(
+					session,
+					agents.map((row) => {
+						const last = previous.find(({ conversation }) => conversation === row.conversation);
+						// Withhold an earlier model's sample after a switch, even if the agent switches back before its next reply.
+						const contextAfter =
+							last && !sameModel(last.model, row.model)
+								? Math.max(last.contextAfter, last.lastActivityAt)
+								: (last?.contextAfter ?? 0);
+						return { ...row, contextAfter };
+					}),
+				);
 			return next;
 		});
 	}, []);
@@ -122,9 +140,9 @@ function ActiveAgentsPopover({
 	readonly drawer: HTMLElement | null;
 }) {
 	const { t } = useMessages(messages);
-	const { href } = useLinks();
+	const popup = usePopup();
 	return (
-		<Popover.Root>
+		<Popover.Root popup={popup}>
 			<Popover.Trigger
 				aria-label={t("activeAgentsCount", agents.length)}
 				render={
@@ -141,35 +159,73 @@ function ActiveAgentsPopover({
 			</Popover.Trigger>
 			{/* Keep the phone's interactive popup inside the Drawer focus boundary. */}
 			<Popover.Portal container={drawer ?? undefined}>
-				<Popover.Positioner align="end" side={collapsed ? "inline-end" : "top"} sideOffset={6}>
+				<Popover.Positioner
+					align={collapsed ? "end" : "start"}
+					side={collapsed ? "inline-end" : "top"}
+					sideOffset={6}
+				>
 					<Popover.Popup className={styles.popup} data-powertoys-active-agents-popover="">
 						<Popover.Title className={styles.title}>{t("activeAgentsTitle")}</Popover.Title>
-						<ul className={styles.list}>
-							{agents.map((row) => (
-								<li key={`${row.session}:${row.conversation}`}>
-									<a
-										aria-label={
-											row.conversation === row.main
-												? undefined
-												: t("activeAgentInSession", row.agentName, row.name)
-										}
-										className={styles.link}
-										href={href(
-											{ kind: "workspace", workspace: row.session },
-											{ kind: "app", app: CodingApp, piece: row.piece },
-										)}
-									>
-										{row.agentName}
-										{row.conversation === row.main ? null : (
-											<span className={styles.sessionName}>{row.name}</span>
-										)}
-									</a>
-								</li>
-							))}
-						</ul>
+						{popup.open ? <ActiveAgentGroups agents={agents} /> : null}
 					</Popover.Popup>
 				</Popover.Positioner>
 			</Popover.Portal>
 		</Popover.Root>
+	);
+}
+
+function ActiveAgentGroups({ agents }: { readonly agents: readonly LinkableAgent[] }) {
+	const groups = Map.groupBy(agents, (row) => row.session);
+	return (
+		<ul className={styles.list}>
+			{[...groups].map(([session, rows]) => (
+				<ActiveAgentGroup key={session} session={session} rows={rows} />
+			))}
+		</ul>
+	);
+}
+
+function ActiveAgentGroup({ session, rows }: { readonly session: SessionId; readonly rows: readonly LinkableAgent[] }) {
+	const { t } = useMessages(messages);
+	const { href } = useLinks();
+	const hold = useMachines(session);
+	const machines = hold.kind === "ready" ? hold.rows : NO_ROWS;
+	const main = rows.find((row) => row.conversation === row.main);
+	const subagents = rows.filter((row) => row.conversation !== row.main);
+	function agent(row: LinkableAgent) {
+		return (
+			<>
+				<a
+					aria-label={row === main ? undefined : t("activeAgentInSession", row.agentName, row.name)}
+					className={styles.link}
+					href={href(
+						{ kind: "workspace", workspace: row.session },
+						{ kind: "app", app: CodingApp, piece: row.piece },
+					)}
+				>
+					{row.agentName}
+				</a>
+				<ActiveAgentDetails row={row} machines={machines} />
+			</>
+		);
+	}
+	return (
+		<li className={styles.group}>
+			{main ? (
+				agent(main)
+			) : (
+				<div className={styles.sessionName} data-powertoys-agent-parent="">
+					{rows[0]?.name}
+				</div>
+			)}
+			{/* Conversation rows can identify registered subagents, but carry no readable parent-agent chain. */}
+			{subagents.length > 0 ? (
+				<ul className={styles.subagents} data-powertoys-subagents="">
+					{subagents.map((row) => (
+						<li key={row.conversation}>{agent(row)}</li>
+					))}
+				</ul>
+			) : null}
+		</li>
 	);
 }

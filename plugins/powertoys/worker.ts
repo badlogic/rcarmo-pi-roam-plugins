@@ -58,6 +58,8 @@ import {
 	SessionSettings,
 	Shows,
 } from "@earendil-works/pi-roam/v1/worker/harness";
+import { ReportAgentContext } from "./active-agent-context.ts";
+import { AgentContextRequests } from "./active-agent-context.worker.ts";
 import { PowertoysSystemMetrics, SystemMetricsSnapshotSchema } from "./contract.ts";
 import {
 	type RecordedCompactionObservation,
@@ -849,6 +851,7 @@ function entryStartsTurn(entry: EntryRecord): boolean {
 
 export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost<PiRoamPrincipal>) => {
 	const collector = new TimingCollector();
+	const contexts = new AgentContextRequests();
 
 	// 1. Install Durable hooks on `GenerationTask`, `ToolTask`, and `CompactionTask`, expose Code Mode tools, + LiveDoc observer.
 	contribute(host, powertoysPlugin.id("timing-recorder"), (self) => {
@@ -990,15 +993,24 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			hooks: [
 				hook(GenerationTask, {
 					beforeRequest(request, api) {
+						contexts.forget(api.conversationId);
 						collector.recordPayload(api.conversationId, request.messages, Date.now());
 						return undefined;
 					},
 					beforeProviderRequest(request, api) {
+						contexts.request(api.conversationId, api.taskId, request.model);
 						collector.recordPayload(api.conversationId, request.payload, Date.now());
 						return undefined;
 					},
 					afterResponse(message, api) {
 						collector.recordResponse(api.conversationId, message, Date.now(), harness.value);
+						const sample = contexts.response(api.conversationId, api.taskId, message);
+						if (
+							sample === undefined ||
+							api.models.getModel(sample.model.provider, sample.model.model)?.contextWindow !== sample.capacity
+						)
+							return;
+						contexts.awaitCommit(api.conversationId, sample);
 					},
 				}),
 				hook(ToolTask, {
@@ -1052,9 +1064,28 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			const attach = (open: OpenHarness | undefined) => {
 				commitObs?.detach();
 				commitObs = undefined;
+				contexts.clear();
 				if (!open || open.closing) return;
 				commitObs = open.durable.observeCommits({
-					advance: ({ changes }) => {
+					advance: ({ changes, seq }) => {
+						const updates = contexts.committed(changes);
+						if (updates !== undefined) {
+							// Leave the Durable observer before sending; a reader never calls back into this worker.
+							queueMicrotask(() => {
+								if (ctx.abortSignal?.aborted) return;
+								void runtime.value.host
+									.root(async (call) => {
+										const ref = await call.get(ReportAgentContext, { session });
+										for (const [conversation, sample] of updates) {
+											await ref.publish(
+												{ conversation: conversationKey(conversation), revision: seq, sample },
+												call,
+											);
+										}
+									}, ctx)
+									.catch(() => {});
+							});
+						}
 						const liveConvs = new Set<ConversationId>();
 						let structural = false;
 						let streamOnly = false;
