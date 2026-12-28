@@ -17,15 +17,21 @@ import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { subscriptionsPlugin } from "./plugin.ts";
 
-export const MODEL_USAGE_POINTS = 48;
+export const MODEL_USAGE_BARS = 32;
 const params = { session: SessionId, conversation: ConversationKey };
 const selection = obj({ provider: ProviderId, model: str({ min: 1, max: 512 }) });
-const point = obj({ at: int({ min: 0 }), tokens: int({ min: 0 }) });
-const stretch = obj({ points: arr(point, { max: MODEL_USAGE_POINTS }), partial: bool() });
+const histogram = obj({
+	start: int({ min: 0 }),
+	end: int({ min: 0 }),
+	bars: arr(obj({ total: int({ min: 0 }), cacheRead: int({ min: 0 }) }), { min: 1, max: MODEL_USAGE_BARS }),
+	total: int({ min: 0 }),
+});
+const stretch = obj({ histogram: union([histogram, nul()]), partial: bool() });
+export type ModelUsageHistogram = Static<typeof histogram>;
 export type ModelUsageStretch = Static<typeof stretch>;
 
 const contract = {
-	version: 1,
+	version: 2,
 	params,
 	admission: obj({}),
 	state: { revision: whileFollowed(int({ min: 0 })) },

@@ -87,13 +87,17 @@ export const UsageWindowSchema = obj({
 
 export type UsageWindow = Static<typeof UsageWindowSchema>;
 
+export const MAX_RESET_CREDIT_EXPIRIES = 8;
+export const MISTRAL_VIBE_FEATURE = "mistral-vibe";
+
 export const SubscriptionUsageSchema = obj({
 	plan: union([str(), nul()]),
 	checkedAt: str(),
 	allowed: union([bool(), nul()]),
 	limitReached: union([bool(), nul()]),
 	credits: opt(obj({ unlimited: bool(), balance: union([str(), nul()]) })),
-	resets: opt(obj({ available: int({ min: 0 }) })),
+	resets: opt(obj({ available: int({ min: 0 }), expiries: opt(arr(str(), { max: MAX_RESET_CREDIT_EXPIRIES })) })),
+	monthlyCredits: opt(obj({ used: num({ min: 0 }), limit: union([num({ min: 0 }), nul()]) })),
 	balance: opt(obj({ currency: str(), available: num(), monthSpend: union([num(), nul()]) })),
 	details: opt(arr(obj({ label: str(), value: str() }))),
 	allowances: opt(arr(ReportedAllowanceSchema)),

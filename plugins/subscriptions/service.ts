@@ -43,6 +43,8 @@ export interface SubscriptionServiceOptions {
 	readonly listAccounts: () => Promise<readonly ResolvedSubscriptionAccount[]>;
 	readonly fetcher?: Fetcher | undefined;
 	readonly now?: (() => number) | undefined;
+	/** Extra billing reads and fields belong to the owner UI service only. */
+	readonly billingDetails?: boolean;
 	readonly redact?: ((text: string, secret: string) => string) | undefined;
 }
 
@@ -77,12 +79,17 @@ function credentialDigest(cred: ResolvedSubscriptionCredential): string {
 		.digest("hex");
 }
 
-async function queryProvider(cred: ResolvedSubscriptionCredential, fetchUsage: Fetcher): Promise<SubscriptionUsage> {
+async function queryProvider(
+	cred: ResolvedSubscriptionCredential,
+	fetchUsage: Fetcher,
+	billingDetails: boolean,
+	now: () => number,
+): Promise<SubscriptionUsage> {
 	switch (cred.provider) {
 		case "anthropic":
 			return fetchAnthropicSubscriptionUsage(cred.token, fetchUsage);
 		case "openai-codex":
-			return fetchCodexSubscriptionUsage(cred.token, fetchUsage, cred.accountId);
+			return fetchCodexSubscriptionUsage(cred.token, fetchUsage, cred.accountId, { billingDetails, now });
 		case "github-copilot":
 			return fetchGitHubCopilotSubscriptionUsage(cred.token, fetchUsage, cred.enterpriseUrl);
 		case "opencode-go":
@@ -96,7 +103,7 @@ async function queryProvider(cred: ResolvedSubscriptionCredential, fetchUsage: F
 		case "deepseek":
 			return fetchDeepSeekUsage(cred.token, fetchUsage);
 		case "mistral":
-			return fetchMistralSubscriptionUsage(cred.token, fetchUsage);
+			return fetchMistralSubscriptionUsage(cred.token, fetchUsage, { billingDetails });
 		case "moonshotai":
 			return fetchMoonshotUsage(cred.token, fetchUsage, "global");
 		case "moonshotai-cn":
@@ -146,7 +153,7 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 		let account: SubscriptionAccount;
 		let retryMs = 0;
 		try {
-			const usage = await queryProvider(cred, fetchUsage);
+			const usage = await queryProvider(cred, fetchUsage, options.billingDetails === true, now);
 			account = {
 				...accountIdentity(cred),
 				usage,
@@ -174,11 +181,14 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 
 		const cooldown = Math.max(cred.provider === "anthropic" ? 60_000 : 15_000, retryMs);
 		const at = now();
-		const upcoming =
-			account.usage?.windows.flatMap((w) => {
-				const reset = Date.parse(w.resetsAt ?? "");
-				return reset > at ? [reset - at] : [];
-			}) ?? [];
+		const resetDates = [
+			...(account.usage?.windows.map((w) => w.resetsAt) ?? []),
+			...(account.usage?.resets?.expiries ?? []),
+		];
+		const upcoming = resetDates.flatMap((date) => {
+			const reset = Date.parse(date ?? "");
+			return reset > at ? [reset - at] : [];
+		});
 		const autoTtl = upcoming.length > 0 ? Math.min(300_000, ...upcoming) : 300_000;
 		cache.set(cred.providerId, {
 			key,

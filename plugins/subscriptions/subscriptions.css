@@ -2,11 +2,15 @@
  * frameless panes, full-bleed hairline dividers only, neutral ghost hover fills, exact `--rail-*` keylines,
  * and a rich Context/Cache-style `Popover` (`figures.module.css` parity) on the permanent footer gauge. */
 
-.subscriptions-root {
+.subscriptions-root,
+.subscriptions-foot-btn {
 	--sub-ahead: var(--semantic-color-text-warning);
 	--sub-behind: var(--semantic-color-text-positive);
 	--sub-shared: var(--semantic-color-background-fill-selected);
 	--sub-track: var(--semantic-color-border-secondary);
+}
+
+.subscriptions-root {
 	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
 	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
 
@@ -124,9 +128,9 @@
 }
 
 .subscriptions-pop-section {
-	--part-used: var(--semantic-color-background-fill-primary);
-	--part-ahead: var(--semantic-color-background-fill-data-viz-400);
-	--part-behind: var(--semantic-color-icon-positive);
+	--part-used: var(--sub-shared);
+	--part-ahead: var(--sub-ahead);
+	--part-behind: var(--sub-behind);
 
 	display: flex;
 	flex-direction: column;
@@ -198,21 +202,6 @@
 	font-variant-numeric: tabular-nums;
 	color: var(--semantic-color-text-primary);
 	white-space: nowrap;
-}
-
-.subscriptions-pop-bar {
-	display: flex;
-	gap: var(--semantic-dimension-space-gap-xx-small);
-	block-size: var(--semantic-dimension-size-xxx-small);
-	overflow: hidden;
-	border-radius: var(--semantic-dimension-radius-full);
-	background: var(--semantic-color-background-fill-secondary);
-}
-
-.subscriptions-pop-bar > span {
-	flex-basis: 0;
-	min-inline-size: var(--semantic-dimension-space-gap-xx-small);
-	background: var(--part);
 }
 
 .subscriptions-pop-rows {
@@ -545,11 +534,16 @@
 	color: var(--semantic-color-text-secondary);
 }
 
-.subscription-bar {
+.subscription-meter {
 	position: relative;
-	block-size: 4px;
-	margin-block: 5px;
-	border-radius: 999px;
+	inline-size: 100%;
+	margin-block: var(--semantic-dimension-space-gap-x-small);
+}
+
+.subscription-meter .subscription-bar {
+	block-size: var(--semantic-dimension-size-xxx-small);
+	inline-size: 100%;
+	border-radius: var(--semantic-dimension-radius-full);
 	background: linear-gradient(
 		to right,
 		var(--sub-shared) 0% var(--sub-shared-end),
@@ -558,11 +552,26 @@
 	);
 }
 
-.subscription-bar i {
+.subscription-meter > [data-subscription-meter-reference] {
 	position: absolute;
 	inset-block: -2px;
-	inset-inline-start: var(--sub-elapsed);
-	border-inline-start: 1.5px solid var(--semantic-color-text-primary);
+	inset-inline-start: clamp(0px, var(--sub-elapsed), calc(100% - 1px));
+	border-inline-start: 1px solid var(--semantic-color-text-primary);
+	pointer-events: none;
+}
+
+@media (forced-colors: active) {
+	.subscription-meter .subscription-bar {
+		forced-color-adjust: none;
+		--sub-shared: Highlight;
+		--sub-gap: GrayText;
+		--sub-track: Canvas;
+		outline: 1px solid CanvasText;
+	}
+
+	.subscription-meter > [data-subscription-meter-reference] {
+		border-color: CanvasText;
+	}
 }
 
 .subscription-parts,
@@ -616,14 +625,40 @@
 	text-overflow: ellipsis;
 }
 
-.subscriptions-foot-sparkline {
-	--sparkline-height: 13px;
+.subscriptions-foot-bars,
+.subscriptions-model-usage {
+	--token-bar-cached: var(--semantic-color-text-primary);
+	--token-bar-other: var(--semantic-color-icon-secondary);
+}
+
+.subscriptions-foot-bars {
+	--subscriptions-bars-height: 13px;
 	display: block;
 	inline-size: 19px;
 }
 
+.subscriptions-token-bars {
+	display: block;
+	inline-size: 100%;
+	block-size: var(--subscriptions-bars-height, 34px);
+}
+
+.subscriptions-token-bars rect[data-part="cached"] {
+	fill: var(--token-bar-cached);
+}
+
+.subscriptions-token-bars rect[data-part="other"] {
+	fill: var(--token-bar-other);
+}
+
+.subscriptions-token-baseline {
+	fill: none;
+	stroke: var(--semantic-color-border-secondary);
+	stroke-width: 1px;
+	vector-effect: non-scaling-stroke;
+}
+
 .subscriptions-model-usage {
-	--sparkline-height: 26px;
 	display: flex;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-x-small, 6px);
@@ -652,4 +687,30 @@
 .subscriptions-model-times {
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
+}
+
+.subscriptions-model-times {
+	font-size: 0.5625rem;
+	line-height: 1.15;
+}
+
+.subscriptions-model-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 var(--semantic-dimension-space-gap-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.subscriptions-model-legend span::before {
+	content: "";
+	display: inline-block;
+	inline-size: 0.5em;
+	block-size: 0.5em;
+	margin-inline-end: 0.35em;
+	background: var(--token-bar-other);
+}
+
+.subscriptions-model-legend span[data-part="cached"]::before {
+	background: var(--token-bar-cached);
 }

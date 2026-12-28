@@ -16,20 +16,38 @@ import {
 	testModelProvider,
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
-import type { Conversation, Cursor, EntryRecord } from "@earendil-works/pi-roam/v1/worker";
+import { AssistantEntry, type Conversation, type Cursor, type EntryRecord } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
-import { MODEL_USAGE_POINTS, SubscriptionsModelUsage, SubscriptionsModelUsageWorker } from "../model-usage.ts";
+import { MODEL_USAGE_BARS, SubscriptionsModelUsage, SubscriptionsModelUsageWorker } from "../model-usage.ts";
 import { collectModelStretch } from "../model-usage.worker.ts";
 
 const main = conversationId(ROOT_CONVERSATION);
 const other = conversationId(ids.conversation("2"));
 const current = { provider: "example/provider", model: "fast" };
 const second = { provider: "another/provider", model: "fast" };
-const entry = (timestamp: number, tokens: number, selection = current, conversationId = main) =>
+const entry = (
+	timestamp: number,
+	tokens: number,
+	selection = current,
+	conversationId = main,
+	options?: { kind?: string; cacheRead?: number; stopReason?: string },
+) =>
 	({
+		kind: options?.kind ?? AssistantEntry.kind,
 		conversationId,
-		model: [{ role: "assistant", timestamp, durationMs: 2, ...selection, usage: { totalTokens: tokens } }],
+		model: [
+			{
+				role: "assistant",
+				timestamp,
+				durationMs: 2,
+				stopReason: options?.stopReason ?? "stop",
+				...selection,
+				usage: { totalTokens: tokens, cacheRead: options?.cacheRead ?? 0 },
+			},
+		],
 	}) as unknown as EntryRecord;
+
+const bins = (counts: readonly number[]) => counts.map((total) => ({ total, cacheRead: 0 }));
 
 function history(items: EntryRecord[]) {
 	let calls = 0;
@@ -49,34 +67,61 @@ function history(items: EntryRecord[]) {
 	return { source, calls: () => calls };
 }
 
-it("uses just the latest uninterrupted requests from the exact selected model and provider", async () => {
-	const fixture = history([entry(410, 20), entry(350, 10), entry(200, 300, second), entry(100, 800)]);
+it("bins the latest exact model run at real times and leaves gaps between completed replies", async () => {
+	const fixture = history([entry(5100, 20), entry(1100, 10), entry(710, 300, second), entry(100, 800)]);
 	assert.deepEqual(await collectModelStretch(fixture.source, current, ctx), {
-		points: [
-			{ at: 350, tokens: 0 },
-			{ at: 352, tokens: 10 },
-			{ at: 412, tokens: 30 },
-		],
+		histogram: { start: 1100, end: 5102, bars: bins([10, 0, 0, 0, 20]), total: 30 },
 		partial: false,
 	});
-	assert.deepEqual(await collectModelStretch(fixture.source, second, ctx), { points: [], partial: false });
+	assert.deepEqual(await collectModelStretch(fixture.source, second, ctx), { histogram: null, partial: false });
 	assert.deepEqual(
 		await collectModelStretch(history([entry(100, 0), entry(10, 99, current, other)]).source, current, ctx),
-		{
-			points: [],
-			partial: false,
-		},
+		{ histogram: null, partial: false },
 	);
 });
 
-it("caps history pages and plotted points without losing the total of the sampled stretch", async () => {
-	const fixture = history(Array.from({ length: 330 }, (_, i) => entry(10_000 - i * 10, 5)));
+it("combines simultaneous replies in one bin and keeps its non-cumulative count", async () => {
+	const { source } = history([entry(100, 10), entry(100, 30)]);
+	assert.deepEqual(await collectModelStretch(source, current, ctx), {
+		histogram: { start: 100, end: 102, bars: bins([40]), total: 40 },
+		partial: false,
+	});
+});
+
+it("excludes copied context and aborted replies and stops at another model on the same account", async () => {
+	const sameAccountOtherModel = { ...current, model: "other" };
+	const { source } = history([
+		entry(7000, 45, current, main, { cacheRead: 30 }),
+		entry(6500, 512, current, main, { kind: "pi.system" }),
+		entry(6000, 233, current, main, { stopReason: "aborted" }),
+		entry(5000, 133, sameAccountOtherModel, main, { stopReason: "error" }),
+		entry(4000, 20, current, main, { cacheRead: 6 }),
+		entry(3000, 500, sameAccountOtherModel),
+		entry(2000, 1000, current),
+	]);
+	const result = await collectModelStretch(source, current, ctx);
+	assert.deepEqual(result.histogram, {
+		start: 4000,
+		end: 7002,
+		bars: [{ total: 20, cacheRead: 6 }, ...bins([0, 0]), { total: 45, cacheRead: 30 }],
+		total: 65,
+	});
+	assert.deepEqual(await collectModelStretch(source, sameAccountOtherModel, ctx), { histogram: null, partial: false });
+});
+
+it("caps history pages and time bins without losing tokens from the sampled stretch", async () => {
+	const fixture = history(Array.from({ length: 330 }, (_, i) => entry(1_000_000 - i * 1000, 5)));
 	const result = await collectModelStretch(fixture.source, current, ctx);
 	assert.equal(fixture.calls(), 4);
 	assert.equal(result.partial, true);
-	assert.equal(result.points.length, MODEL_USAGE_POINTS);
-	assert.deepEqual(result.points[0], { at: 7450, tokens: 0 });
-	assert.deepEqual(result.points.at(-1), { at: 10002, tokens: 1280 });
+	assert.equal(result.histogram?.bars.length, MODEL_USAGE_BARS);
+	assert.equal(result.histogram?.start, 745000);
+	assert.equal(result.histogram?.end, 1000002);
+	assert.equal(result.histogram?.total, 1280);
+	assert.equal(
+		result.histogram?.bars.reduce((sum, n) => sum + n.total, 0),
+		1280,
+	);
 });
 
 it("reads committed model usage through the owner-only server bridge", async (test) => {
@@ -124,7 +169,7 @@ it("reads committed model usage through the owner-only server bridge", async (te
 		);
 		await ownerClient.root(async (call) => {
 			const usage = await call.get(SubscriptionsModelUsage, scope);
-			assert.deepEqual(await usage.stretch(selection, call), { points: [], partial: false });
+			assert.deepEqual(await usage.stretch(selection, call), { histogram: null, partial: false });
 			const watch = await usage.revision.watch(call);
 			try {
 				await until(usage.revision, (value) => value > 0, call);
@@ -138,7 +183,7 @@ it("reads committed model usage through the owner-only server bridge", async (te
 				await until(usage.revision, (value) => value > revision, call);
 				for (let retry = 0; retry < 80; retry++) {
 					const result = await usage.stretch(selection, call);
-					if ((result?.points.at(-1)?.tokens ?? 0) > 0) {
+					if ((result?.histogram?.total ?? 0) > 0) {
 						assert.equal(result?.partial, false);
 						return;
 					}
