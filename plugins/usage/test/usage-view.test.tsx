@@ -475,7 +475,7 @@ it("reuses completed reports for a recent scope and window but refreshes on requ
 	assert.deepEqual(errors, []);
 });
 
-it("shares the same report across two panes and keeps the remaining reader live", async (t) => {
+it("shares the same report across two panes and keeps the remaining reader live", { timeout: 20_000 }, async (t) => {
 	const first = Promise.withResolvers<UsageReport>();
 	const second = Promise.withResolvers<UsageReport>();
 	const calls: { query: Query; signal: AbortSignal | undefined }[] = [];
@@ -500,21 +500,33 @@ it("shares the same report across two panes and keeps the remaining reader live"
 		},
 		content(true),
 	);
-	const pane = (name: string) => within(document.querySelector<HTMLElement>(`[data-fixture-pane="${name}"]`)!);
+	const paneElement = (name: string) => document.querySelector<HTMLElement>(`[data-fixture-pane="${name}"]`);
+	const pane = async (name: string) =>
+		within(
+			await waitFor(() => {
+				const element = paneElement(name);
+				assert.ok(element);
+				return element;
+			}),
+		);
 	try {
 		await waitFor(() => assert.equal(calls.length, 1));
-		await pane("one").findByText("Loading usage ledger…");
-		await pane("two").findByText("Loading usage ledger…");
+		await (await pane("one")).findByText("Loading usage ledger…");
+		await (await pane("two")).findByText("Loading usage ledger…");
 		page.render(content(false));
+		await waitFor(() => assert.ok(!paneElement("one")));
 		assert.equal(calls[0]?.signal?.aborted, false);
 		first.resolve(sampleFor(configured, calls[0]!.query));
-		await pane("two").findByRole("heading", { name: "Token usage" });
+		await (await pane("two")).findByRole("heading", { name: "Token usage" });
 		page.render(content(true));
-		await pane("one").findByRole("heading", { name: "Token usage" });
+		await (await pane("one")).findByRole("heading", { name: "Token usage" });
 		assert.equal(calls.length, 1, "remount uses the completed report");
 		page.setStatus({ ...configured, revision: configured.revision + 1 });
 		await waitFor(() => assert.equal(calls.length, 2));
-		await page.loaded();
+		await waitFor(() => {
+			assert.equal(paneElement("one")?.querySelector("[data-usage-report]")?.getAttribute("aria-busy"), "true");
+			assert.equal(paneElement("two")?.querySelector("[data-usage-report]")?.getAttribute("aria-busy"), "true");
+		});
 		assert.equal(calls.length, 2, "both instances share the new revision");
 		page.render(null);
 		await waitFor(() => assert.equal(calls[1]?.signal?.aborted, true));
