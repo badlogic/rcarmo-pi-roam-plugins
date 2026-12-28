@@ -6,6 +6,7 @@ import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { type PaneRead, PaneReadCache } from "../../shared/pane-read-cache/cache.ts";
 import { messages } from "./messages.ts";
 import { type ModelUsageStretch, SubscriptionsModelUsage } from "./model-usage.ts";
+import { modelTokenTotal } from "./model-usage-number.ts";
 import { TokenHistory } from "./token-bars.tsx";
 
 export type ActiveModel = { session: SessionId; conversation: ConversationKey; choice: ModelChoice };
@@ -130,7 +131,9 @@ export function useModelUsageLabel(usage: ModelUsage | undefined): string | unde
 	if (usage.kind === "unavailable") return t("modelUsageUnavailable");
 	if (usage.kind === "ready") {
 		const histogram = usage.stretch.histogram;
-		return histogram ? t("modelUsageTotal", numbers.format(histogram.total), usage.model) : t("modelUsageEmpty");
+		if (!histogram) return t(usage.stretch.partial ? "modelUsageEmptyPartial" : "modelUsageEmpty");
+		const tokens = t("modelUsageBinTotal", numbers.format(histogram.total), histogram.total === 1);
+		return t(usage.stretch.partial ? "modelUsageTotalAtLeast" : "modelUsageTotal", tokens, usage.model);
 	}
 	return undefined;
 }
@@ -150,8 +153,10 @@ export function ModelUsageChart({ usage }: { usage: ModelUsage }) {
 				<>
 					<TokenHistory key={usage.model} histogram={histogram} />
 					<small className="subscriptions-model-total">
-						{t("modelUsageRecorded", numbers.format(histogram.total))}
-						{usage.stretch.partial ? ` · ${t("modelUsagePartial")}` : ""}
+						{t(
+							usage.stretch.partial ? "modelUsageRecordedAtLeast" : "modelUsageRecorded",
+							t("modelUsageBinTotal", modelTokenTotal(histogram.total), histogram.total === 1),
+						)}
 					</small>
 					<div className="subscriptions-model-legend">
 						<span data-part="cached">{t("modelUsageCacheReads")}</span>
@@ -161,10 +166,7 @@ export function ModelUsageChart({ usage }: { usage: ModelUsage }) {
 			) : usage.kind === "loading" ? (
 				<LoadingStatus label={label} />
 			) : (
-				<small>
-					{label}
-					{usage.kind === "ready" && usage.stretch.partial ? ` · ${t("modelUsagePartial")}` : ""}
-				</small>
+				<small>{label}</small>
 			)}
 		</figure>
 	);

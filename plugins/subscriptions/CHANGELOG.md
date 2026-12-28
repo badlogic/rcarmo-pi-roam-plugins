@@ -2,7 +2,7 @@
 
 ## [0.1.19] - 2026-12-28
 
-- Show only replies completed in the last 12 hours on the session token chart.
+- Show compact totals for replies completed in the last 12 hours on the session token chart.
 - Inspect any session token interval by hovering, tapping or using the arrow keys. The bars follow your Pi theme, and the time axis adds labels as space allows.
 
 ## [0.1.18] - 2026-12-28

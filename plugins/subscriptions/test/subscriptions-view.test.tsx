@@ -1002,10 +1002,10 @@ it(
 				stretch: async () => {
 					calls++;
 					if (calls === 3) return { histogram: null, partial: true, refreshAfterMs: null };
-					const tokens = calls === 1 ? 17 : 19;
+					const tokens = calls === 1 ? 17 : 1999;
 					return {
 						histogram: { start: cutoff, end: now, bars: [{ total: tokens, cacheRead: 9 }], total: tokens },
-						partial: false,
+						partial: calls === 2,
 						refreshAfterMs: 1200,
 					};
 				},
@@ -1031,11 +1031,12 @@ it(
 		await new Promise((resolve) => setTimeout(resolve, 1450));
 		assert.equal(calls, 1, "a hidden pane must not refresh when its deadline passes");
 		chart.style.removeProperty("display");
-		await screen.findByText("19 tokens in the last 12 hours");
+		await screen.findByText("At least 1.9K tokens in the last 12 hours");
+		assert.match(screen.getByRole("slider").getAttribute("aria-valuetext") ?? "", /^1,999 tokens/);
 		assert.equal(calls, 2);
-		await screen.findByText(/No tokens from this run in the last 12 hours/);
+		await screen.findByText("No observed tokens in the last 12 hours.");
 		assert.equal(calls, 3, "a visible pane expires without a new reply or manual refresh");
-		assert.ok(screen.getByText(/Earlier history not included/));
+		assert.equal(Boolean(screen.queryByText(/Earlier history not included|At least/)), false);
 		assert.equal(Boolean(screen.queryByRole("slider")), false);
 		assert.deepEqual(activePage.errors, []);
 	},

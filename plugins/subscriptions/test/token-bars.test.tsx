@@ -123,6 +123,7 @@ it(
 		const { screen, user } = page;
 		const slider = await screen.findByRole<HTMLInputElement>("slider", { name: /Tokens per time interval/ });
 		await waitFor(() => assertAxis(slider));
+		await screen.findByText("1.2M tokens in the last 12 hours");
 		const wideCount = ticks().length;
 		const chartBox = rect(slider).toJSON();
 		const first = "130,000 tokens";
@@ -289,7 +290,7 @@ it(
 		assert.equal(ticks().length, 1);
 		assert.match(sole.getAttribute("aria-valuetext") ?? "", /130,000 tokens/);
 		page.render(<Chart data={null} />);
-		await screen.findByText(/No tokens from this run/);
+		await screen.findByText(/No tokens found/);
 		assert.equal(Boolean(screen.queryByRole("slider")), false);
 		assert.deepEqual(page.errors, []);
 	},
