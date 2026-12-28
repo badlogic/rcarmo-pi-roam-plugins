@@ -46,6 +46,7 @@ import { preferenceSection, usePreference } from "@earendil-works/pi-roam/v1/web
 import { ModelChoices, ModelCommands, ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { markOf } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
+	ComposerFooterView,
 	type SessionPart,
 	SessionParts,
 	type SideCommandsProps,
@@ -59,6 +60,7 @@ import {
 	FocusTitlePreference,
 	HideInvitePreference,
 	HorizontalTerminalTabsPreference,
+	HydraLocationIconPreference,
 	LinkPreviewsPreference,
 	LocalImagesPreference,
 	PaneControlsPreference,
@@ -77,6 +79,7 @@ import { PowertoysModelCommands } from "./model-commands.tsx";
 import { ModelAllowlistSection, PowertoysModelChoices, PowertoysModelPicker } from "./model-picker.tsx";
 import { mountPaneControlsController } from "./pane-controls.ts";
 import { powertoysPlugin } from "./plugin.ts";
+import { PowertoysComposerFooter } from "./remote-location.tsx";
 import { mountComposerResizeController } from "./resize.ts";
 import { PowertoysSessionHere } from "./session-here.tsx";
 import {
@@ -182,6 +185,7 @@ export default defineFacet((host, self) => {
 		componentOf(ModelPicker, PowertoysModelPicker, { replaces: true }),
 		componentOf(ModelChoices, PowertoysModelChoices, { replaces: true }),
 		componentOf(ModelCommands, PowertoysModelCommands, { replaces: true }),
+		componentOf(ComposerFooterView, PowertoysComposerFooter, { replaces: true }),
 	]);
 	pageHold(self, PowertoysPageHold);
 	contributeDictation(host, self);
@@ -539,6 +543,7 @@ function PowertoysPreferenceSection() {
 	const [focusTitleEnabled, setFocusTitleEnabled] = usePreference(FocusTitlePreference);
 	const [paneControlsEnabled, setPaneControlsEnabled] = usePreference(PaneControlsPreference);
 	const [termDropEnabled, setTermDropEnabled] = usePreference(TerminalDropPastePreference);
+	const [hydraLocationIconEnabled, setHydraLocationIconEnabled] = usePreference(HydraLocationIconPreference);
 
 	const [horizontalTabs, setHorizontalTabs] = usePreference(HorizontalTerminalTabsPreference);
 	const horizontalTabsAction = useAction();
@@ -551,6 +556,7 @@ function PowertoysPreferenceSection() {
 	const focusTitleAction = useAction();
 	const paneControlsAction = useAction();
 	const termDropAction = useAction();
+	const hydraLocationIconAction = useAction();
 
 	const activeError =
 		linkPreviewsAction.error ??
@@ -564,6 +570,7 @@ function PowertoysPreferenceSection() {
 		focusTitleAction.error ??
 		paneControlsAction.error ??
 		termDropAction.error ??
+		hydraLocationIconAction.error ??
 		horizontalTabsAction.error;
 	return (
 		<Stack
@@ -661,6 +668,14 @@ function PowertoysPreferenceSection() {
 					disabled={termDropAction.pending}
 					label={t("terminalDropPasteLabel")}
 					onChange={(next) => void termDropAction.run((ctx) => setTermDropEnabled(next, ctx))}
+				/>
+				<CheckRow
+					checked={hydraLocationIconEnabled}
+					data={{ "data-powertoys-hydra-icon-checkbox": "" }}
+					description={t("hydraLocationIconDescription")}
+					disabled={hydraLocationIconAction.pending}
+					label={t("hydraLocationIconLabel")}
+					onChange={(next) => void hydraLocationIconAction.run((ctx) => setHydraLocationIconEnabled(next, ctx))}
 				/>
 				<CheckRow
 					checked={horizontalTabs}

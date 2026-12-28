@@ -1,9 +1,18 @@
 # Changelog
 
-## [0.7.25] - 2026-12-28
+## [0.7.27] - 2026-12-28
 
 - Move the active-agent count directly after the Pi logo. Group working subagents under their session in the list.
 - Put the working location behind an icon for the machine type, and the compact context meter on the right of the chat link. Clear the meter after a model change, reset or compaction.
+
+## [0.7.26] - 2026-12-28
+
+- Add **Use the Hydra icon in the compose box** in **Your preferences → PowerToys**. Off by default. It changes only the glyph in the location button for the conversation’s Hydra machine.
+
+## [0.7.25] - 2026-12-28
+
+- Use theme-aware accent colours for the Timing pane and command icon.
+
 
 ## [0.7.24] - 2026-12-28
 

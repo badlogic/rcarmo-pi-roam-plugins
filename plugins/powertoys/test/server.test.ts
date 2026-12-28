@@ -6,13 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
-import {
-	collectedByKey,
-	BACKGROUND_CONTEXT as context,
-	defineFacet,
-	until,
-	withAbortSignal,
-} from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, until, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
@@ -27,7 +21,6 @@ import {
 	type TestServer,
 	testHarness,
 	testModelProvider,
-	testPlugin,
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
@@ -48,6 +41,7 @@ import {
 	formatTimingZoom,
 	formatToolArgsPreview,
 	HideInvitePreference,
+	HydraLocationIconPreference,
 	horizontalSawtoothBandPath,
 	LinkPreviewsPreference,
 	LocalImagesPreference,
@@ -66,12 +60,6 @@ import {
 import { SessionTiming, type TimingPage } from "../own.ts";
 import { previewCacheKey } from "../preview-cache.ts";
 import { stagePowertoys } from "./stage.ts";
-
-const preferencesStub = defineFacet((host) => {
-	host.serve(Preferences, {
-		compose: (entries, { report }) => collectedByKey(entries, ({ name }) => name, report),
-	});
-});
 
 it("keeps structural argument counts without command, path, query, code or field names", () => {
 	for (const field of ["command", "path", "query", "code", "url", "customField"]) {
@@ -635,33 +623,34 @@ it("unions overlapping wait bands, auto-fits SVG horizontally at zoom=1, and rou
 	);
 });
 
-async function assertDictationPreferences(server: TestServer) {
+async function assertPersonalPreferences(server: TestServer) {
 	const admin = await server.client(await owner(server, context), context);
 	const viewer = await server.client(await person(server, { name: "Another person" }, context), context);
 	try {
-		const key = VoiceDictationPreference.name;
-		const read = (client: typeof viewer) =>
-			client.root(async (call) => {
+		for (const { name: key } of [VoiceDictationPreference, HydraLocationIconPreference]) {
+			const read = (client: typeof viewer) =>
+				client.root(async (call) => {
+					const pref = await call.get(MyPreferences, { key });
+					const read = await pref.current.watch(call);
+					try {
+						return read.value;
+					} finally {
+						await read.stop();
+						pref.release();
+					}
+				}, context);
+			assert.deepEqual(await read(viewer), { version: 1, value: false });
+			await viewer.root(async (call) => {
 				const pref = await call.get(MyPreferences, { key });
-				const read = await pref.current.watch(call);
 				try {
-					return read.value;
+					await pref.set({ version: 1, value: true }, call);
 				} finally {
-					await read.stop();
 					pref.release();
 				}
 			}, context);
-		assert.deepEqual(await read(viewer), { version: 1, value: false });
-		await viewer.root(async (call) => {
-			const pref = await call.get(MyPreferences, { key });
-			try {
-				await pref.set({ version: 1, value: true }, call);
-			} finally {
-				pref.release();
-			}
-		}, context);
-		assert.deepEqual(await read(viewer), { version: 1, value: true });
-		assert.deepEqual(await read(admin), { version: 1, value: false });
+			assert.deepEqual(await read(viewer), { version: 1, value: true });
+			assert.deepEqual(await read(admin), { version: 1, value: false });
+		}
 	} finally {
 		await viewer.close(context);
 		await admin.close(context);
@@ -672,19 +661,15 @@ it("builds production facets, registers personal preferences, and captures live 
 	const isolated = await mkdtemp(join(tmpdir(), "powertoys-isolated-"));
 
 	test.after(() => rm(isolated, { recursive: true, force: true }));
-	const pluginDir = await stagePowertoys(isolated);
-
-	const tested = await testPlugin(
-		pluginDir,
-		{ kind: "server", stubs: [{ name: "pi.preferences", facet: preferencesStub }] },
-		context,
-	);
+	await stagePowertoys(isolated);
+	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 	try {
-		const declared = (await tested.host.registry(Preferences, context)).value;
+		const declared = (await server.host.registry(Preferences, context)).value;
 		assert.equal(declared.get(LinkPreviewsPreference.name)?.value.default, false);
 		assert.equal(declared.get(LocalImagesPreference.name)?.value.default, false);
 		assert.equal(declared.get(TimingPanePreference.name)?.value.default, true);
 		assert.equal(declared.get(ComposerResizePreference.name)?.value.default, true);
+		assert.equal(declared.get(HydraLocationIconPreference.name)?.value.default, false);
 		assert.equal(declared.get(HideInvitePreference.name)?.value.default, true);
 		assert.equal(declared.get(FocusTitlePreference.name)?.value.default, true);
 		const allowlist = declared.get(ModelAllowlistPreference.name)?.value;
@@ -693,19 +678,13 @@ it("builds production facets, registers personal preferences, and captures live 
 		assert.deepEqual(allowlist?.schema, ModelAllowlistPreference.schema);
 		assert.equal(readPreferenceValue(TimingPanePreference, { version: 1, value: false }), false);
 		assert.equal(readPreferenceValue(ComposerResizePreference, { version: 1, value: false }), false);
-	} finally {
-		await tested.close(context);
-	}
-
-	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
-	try {
 		// Use the production staged dependencies, not checkout-side host packages, for the dictation web bundle.
 		const built = await server.apply(context);
 		const web = built.steps.find((step) => step.name === "web")?.hosts[0];
 		assert.ok(web?.kind === "reloaded");
 		assert.deepEqual(web.report.failed, []);
-		await assertDictationPreferences(server);
-		const harness = await testHarness(server, { plugins: [pluginDir, TEST_PLACES] }, context);
+		await assertPersonalPreferences(server);
+		const harness = await testHarness(server, { plugins: [isolated, TEST_PLACES] }, context);
 		try {
 			let expectedContext: { at: number; capacity: number } | undefined;
 			harness.respond([
