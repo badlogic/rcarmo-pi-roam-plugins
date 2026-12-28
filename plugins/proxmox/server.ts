@@ -56,6 +56,7 @@ import {
 	type ProxmoxClusterOverview,
 	type ProxmoxClusterSummary,
 	type ProxmoxConnectionTestResult,
+	ProxmoxDashboardPreference,
 	ProxmoxDefaultTimeframePreference,
 	ProxmoxDraft,
 	type ProxmoxHealthStatus,
@@ -225,7 +226,7 @@ function normalizeUserError(err: unknown): never {
 }
 
 export default defineFacet((host, self) => {
-	self.contribute(Preferences, [ProxmoxPanePreference, ProxmoxDefaultTimeframePreference]);
+	self.contribute(Preferences, [ProxmoxPanePreference, ProxmoxDefaultTimeframePreference, ProxmoxDashboardPreference]);
 
 	const staging = new ProxmoxSecretStaging();
 	const machineReviews = createMachineLinkReviews();

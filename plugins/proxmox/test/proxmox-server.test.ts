@@ -25,6 +25,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { checkLayoutAdmission } from "../../../shared/resource-dashboard/test/layout-server.ts";
 import { checkCardPreview } from "../../../shared/resource-dashboard/test/reference-browser.ts";
 import { heldResponseFixture } from "../../../shared/saved-connection/test/hold-response.ts";
 import {
@@ -45,6 +46,7 @@ import {
 	maskProxmoxTokenHint,
 	normalizeProxmoxApiPath,
 	normalizeProxmoxBaseUrl,
+	ProxmoxDashboardPreference,
 	ProxmoxDraft,
 	ProxmoxPaneClose,
 	parseProxmoxTokenInput,
@@ -735,6 +737,14 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 			{ principal: adminPerson },
 		);
 
+		await checkLayoutAdmission(server, ProxmoxDashboardPreference, viewerPerson, adminPerson, {
+			thing: clusterId,
+			environment: null,
+			section: "nodes",
+			collapsed: true,
+			pins: ["pve1"],
+		});
+
 		// Viewer holds `Use` only: can read redacted `summary` and call `overview`, CANNOT read `config` or mutate credentials
 		await server.host.root(
 			async (ctx) => {
@@ -1176,6 +1186,17 @@ it(
 			});
 			await browser.call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 			await show("CPU · 42%");
+			const pin = 'button[aria-label="Pin pve1"]';
+			const unpin = 'button[aria-label="Unpin pve1"]';
+			const collapseStorage = 'button[aria-label="Collapse Storage"]';
+			const expandStorage = 'button[aria-label="Expand Storage"]';
+			await browser.wait(`${query(pin)}?.getAttribute('aria-disabled') !== 'true' && Boolean(${query(pin)})`);
+			await browser.click(pin);
+			await browser.wait(`Boolean(${query(unpin)}) && ${query(unpin)}.getAttribute('aria-disabled') !== 'true'`);
+			await browser.click(collapseStorage);
+			await browser.wait(`Boolean(${query(expandStorage)})`);
+			await browser.reload();
+			await browser.wait(`Boolean(${query(unpin)}) && Boolean(${query(expandStorage)})`);
 			await checkCardPreview(page, pi, "rcarmo.proxmox.pane", '[data-proxmox-node="pve1"]', "Node: pve1");
 			assert.deepEqual(browser.errors, []);
 		} finally {

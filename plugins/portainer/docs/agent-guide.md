@@ -24,6 +24,8 @@ To refresh images for an existing stack, `stack.pull_and_update` uses the origin
 
 People with Edit can test a saved LAN connection in Settings. Draft tests only dial public addresses. After a credential or guardrail change, inspect the service before retrying: it may already have acted on a dispatched request.
 
+People with **Use** can pin hosts and containers and save collapsed sections per endpoint and Docker environment from the dashboard. These are personal preferences. Agent tools and Send to Agent previews never include them.
+
 A person can share resource cards from the standalone dashboard or session pane using **Send to Agent**. The standalone dashboard asks for a session and conversation; the session pane uses its own conversation. The person reviews the reference before sending.
 
 ## Native container access

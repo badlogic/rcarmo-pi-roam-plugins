@@ -8,6 +8,7 @@ import { formatBinaryBytes, formatByteRate, formatRamBytes } from "../../shared/
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
 import { ResourceCard, ResourceSection } from "../../shared/resource-dashboard/resource-section.tsx";
 import type { ResourceReference } from "../../shared/resource-dashboard/resource-send.tsx";
+import type { DashboardLayout } from "../../shared/resource-dashboard/view-layout.web.ts";
 import { SparklineInspector } from "../../shared/sparkline/inspector.tsx";
 import { type MeterTone, Sparkline } from "../../shared/sparkline/sparkline.tsx";
 import {
@@ -284,8 +285,11 @@ function ResourceName({ action, name, status }: { action?: ReactNode; name: stri
 	);
 }
 
+const guestKey = (guest: ProxmoxGuestSummary) => `${guest.type}-${guest.vmid}`;
+
 export function Resources({
 	reference,
+	layout,
 	overview,
 	access,
 	refresh,
@@ -293,6 +297,7 @@ export function Resources({
 	machineLink,
 }: {
 	reference: ResourceReference;
+	layout: DashboardLayout<"nodes" | "guests" | "storage">;
 	overview: ProxmoxClusterOverview | null;
 	access: ClusterUse;
 	refresh: number;
@@ -357,6 +362,11 @@ export function Resources({
 			<ErrorLine text={tfAction.error} />
 			<ResourceSection
 				title={t("nodesHeading")}
+				layout={layout.section("nodes")}
+				pinning={{
+					id: (node) => node.node,
+					label: (node, pinned) => t(pinned ? "unpinResource" : "pinResource", node.node),
+				}}
 				labels={sectionLabels(t("nodesHeading"))}
 				searchData={{ "data-proxmox-node-search": "" }}
 				listData={{ "data-proxmox-nodes": "" }}
@@ -368,9 +378,18 @@ export function Resources({
 				searchText={(n) => `${n.node} ${n.status}`}
 				empty={t(nodes.length ? "noNodes" : "emptyNodes")}
 				controls={() => windowPicker}
-				render={(n) => (
+				render={(n, pin) => (
 					<ResourceCard key={n.node} data-proxmox-node={n.node}>
-						<ResourceName action={reference(t("sendNode", n.node))} name={n.node} status={n.status} />
+						<ResourceName
+							action={
+								<>
+									{pin}
+									{reference(t("sendNode", n.node))}
+								</>
+							}
+							name={n.node}
+							status={n.status}
+						/>
 						<div className={styles.itemMeta}>
 							{n.maxCpu ? <span>{t("cores", String(n.maxCpu))}</span> : null}
 							{n.uptimeSeconds ? <span>{t("uptime", formatUptime(n.uptimeSeconds))}</span> : null}
@@ -390,6 +409,11 @@ export function Resources({
 			/>
 			<ResourceSection
 				title={t("guestsHeading")}
+				layout={layout.section("guests")}
+				pinning={{
+					id: guestKey,
+					label: (guest, pinned) => t(pinned ? "unpinResource" : "pinResource", `${guest.name} #${guest.vmid}`),
+				}}
 				labels={sectionLabels(t("guestsHeading"))}
 				searchData={{ "data-proxmox-guest-search": "" }}
 				listData={{ "data-proxmox-guests": "" }}
@@ -421,13 +445,18 @@ export function Resources({
 						))}
 					</SegmentedControl.Root>
 				)}
-				render={(g) => {
-					const key = `${g.type}-${g.vmid}`;
+				render={(g, pin) => {
+					const key = guestKey(g);
 					const open = expanded === key;
 					return (
 						<ResourceCard key={key} data-proxmox-guest={g.vmid}>
 							<ResourceName
-								action={reference(t("sendGuest", g.type === "qemu" ? "QEMU" : "LXC", g.vmid, g.name, g.node))}
+								action={
+									<>
+										{pin}
+										{reference(t("sendGuest", g.type === "qemu" ? "QEMU" : "LXC", g.vmid, g.name, g.node))}
+									</>
+								}
 								name={g.name}
 								status={g.status}
 							/>
@@ -477,6 +506,7 @@ export function Resources({
 			/>
 			<ResourceSection
 				title={t("storagesHeading")}
+				layout={layout.section("storage")}
 				labels={sectionLabels(t("storagesHeading"))}
 				searchData={{ "data-proxmox-storage-search": "" }}
 				listData={{ "data-proxmox-storages": "" }}

@@ -43,6 +43,7 @@ import { refreshInterval } from "../../shared/resource-dashboard/refresh.ts";
 import { useDashboardRefresh } from "../../shared/resource-dashboard/refresh.web.ts";
 import resourceStyles from "../../shared/resource-dashboard/resource-dashboard.module.css";
 import { useDashboardSend } from "../../shared/resource-dashboard/resource-send.tsx";
+import { useDashboardLayout } from "../../shared/resource-dashboard/view-layout.web.ts";
 import type { SendTarget } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import {
@@ -56,6 +57,7 @@ import {
 	type ProxmoxClusterOverview,
 	type ProxmoxClusterSummary,
 	type ProxmoxConnectionTestResult,
+	ProxmoxDashboardPreference,
 	ProxmoxDefaultTimeframePreference,
 	ProxmoxDraft,
 	ProxmoxRefreshMinutesPreference,
@@ -735,6 +737,12 @@ export function ProxmoxClusterDashboard({
 	const me = useMe();
 	const machineLinkEdit = me?.kind === "person" ? held.can.edit : undefined;
 
+	const layout = useDashboardLayout(
+		ProxmoxDashboardPreference,
+		thing,
+		Boolean(useAccess && summary.tokenConfigured),
+		t("viewLayoutUnavailable"),
+	);
 	const [refreshMinutes] = usePreference(ProxmoxRefreshMinutesPreference);
 	const [autoRefresh] = usePreference(ProxmoxAutoRefreshPreference);
 	const [timeframe] = usePreference(ProxmoxDefaultTimeframePreference);
@@ -890,6 +898,7 @@ export function ProxmoxClusterDashboard({
 			</header>
 
 			<ErrorLine text={error} />
+			<ErrorLine text={layout.error} />
 
 			{!summary.tokenConfigured ? (
 				<div className={styles.emptyBox} data-proxmox-unconfigured="">
@@ -926,6 +935,7 @@ export function ProxmoxClusterDashboard({
 					) : useAccess ? (
 						<Resources
 							reference={reference}
+							layout={layout}
 							overview={overview}
 							busy={busy}
 							access={useAccess}

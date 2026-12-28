@@ -54,6 +54,7 @@ import {
 	normalizePortainerBaseUrl,
 	PORTAINER_WORKFLOW_CAPABILITIES,
 	type PortainerConnectionTestResult,
+	PortainerDashboardPreference,
 	PortainerDefaultFilterPreference,
 	PortainerDraft,
 	type PortainerEndpointConfig,
@@ -208,7 +209,11 @@ function normalizeUserError(err: unknown): never {
 }
 
 export default defineFacet((host, self) => {
-	self.contribute(Preferences, [PortainerPanePreference, PortainerDefaultFilterPreference]);
+	self.contribute(Preferences, [
+		PortainerPanePreference,
+		PortainerDefaultFilterPreference,
+		PortainerDashboardPreference,
+	]);
 
 	const staging = new PortainerSecretStaging();
 	const overviewCache = new Map<

@@ -34,6 +34,7 @@ import {
 	EMPTY_PORTAINER_HEALTH_STATUS,
 	EndpointKind,
 	EndpointView,
+	PortainerDashboardPreference,
 	PortainerDefaultFilterPreference,
 	PortainerDraft,
 	type PortainerEndpointConfig,
@@ -223,7 +224,7 @@ function Page() {
 function StandalonePortainerPane() {
 	const route = useHostedRoute(portainerPaneRoute, EMPTY_PIECE, NOOP);
 	return (
-		<div style={{ display: "flex", flexDirection: "column", width: "460px", height: "640px" }}>
+		<div style={{ display: "flex", flexDirection: "column", width: "min(100%, 460px)", height: "640px" }}>
 			<PortainerSidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />
 		</div>
 	);
@@ -469,12 +470,12 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	await user.type(stacks, "missing");
 	assert.ok(screen.getByText("No matching stacks."));
 	await user.click(screen.getByRole("button", { name: "Collapse Compose stacks" }));
-	const expand = screen.getByRole("button", { name: "Expand Compose stacks" });
+	const expand = await screen.findByRole("button", { name: "Expand Compose stacks" });
 	await user.mouse.move({ x: 0, y: 0 });
 	await user.hover(expand);
 	assert.equal((await screen.findByRole("tooltip")).textContent, "Expand Compose stacks");
 	await user.click(expand);
-	assert.equal(screen.getByRole<HTMLInputElement>("searchbox", { name: "Filter stacks…" }).value, "missing");
+	assert.equal((await screen.findByRole<HTMLInputElement>("searchbox", { name: "Filter stacks…" })).value, "missing");
 	await user.click(screen.getByRole("button", { name: "Clear stack search" }));
 	await user.type(disk, "volumes");
 	assert.equal(document.querySelectorAll("[data-portainer-disk-category]").length, 1);
@@ -1268,5 +1269,193 @@ it("reviews a container only after explicit transport confirmation, with live so
 	await waitFor(() => assert.equal(picker.textContent, "Editable Portainer"));
 	assert.equal(stateKind(), "missing", "the completed review was discarded on loss of Edit");
 	assert.equal(confirmed().getAttribute("aria-checked"), "false");
+	assert.deepEqual(page.errors, []);
+});
+
+it("stores personal Portainer pins and disclosures per endpoint and Docker environment", async (t) => {
+	const summary = { ...SAMPLE_SUMMARY, readOnly: true, baseUrlHost: "redacted.example" };
+	const environments = Array.from({ length: 8 }, (_, i) => ({
+		...makeOverview().environments[0]!,
+		id: i + 1,
+		name: `docker-${i + 1}`,
+	}));
+	const shortId = "a123456789ab";
+	const containers = Array.from({ length: 14 }, (_, i) => ({
+		...makeOverview().containers[0]!,
+		id: `${shortId}${i.toString(16).padStart(52, "0")}`,
+		shortId,
+		name: `service-${i + 1}`,
+		state: i === 12 ? "exited" : "running",
+	}));
+	const unexpected = async () => {
+		throw invalid("args", "Unexpected dashboard action");
+	};
+	const page = await fixturePage(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				things: [
+					{ thing: endpointB, kind: EndpointKind.name, name: "Peer endpoint", ticks: ["use"] },
+					{ thing: endpointA, kind: EndpointKind.name, name: "Primary endpoint", ticks: ["use"] },
+				],
+				children: [{ workspace: testSession, kind: ids.kind("pi.sessions.session"), name: "Ops session" }],
+			},
+			serve: [
+				standIn(EndpointKind, () => ({
+					summary: () => constant(summary),
+					config: () => constant(SAMPLE_CONFIG),
+					workflow: unexpected,
+					request: unexpected,
+					setConnection: unexpected,
+					setSafety: unexpected,
+					testConnection: unexpected,
+					setApiKey: unexpected,
+					clearApiKey: unexpected,
+
+					overview: async ({ environmentId = 1 }) => ({
+						...makeOverview(environmentId),
+						summary,
+						environments,
+						containers,
+					}),
+				})),
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.portainer", facet: portainerWeb }],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	const { screen, user } = page;
+	const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+	const press = async (name: string) => user.click(await screen.findByRole("button", { name }));
+	const choose = async (selector: string, name: string) => {
+		const combo = within(document.querySelector<HTMLElement>(selector)!).getByRole("combobox");
+		if (combo.textContent !== name) {
+			await user.click(combo);
+			await user.click(await screen.findByRole("option", { name }));
+		}
+	};
+	const endpoint = (name: string) => choose("[data-portainer-endpoint-switcher]", name);
+	const env = (id: number) => choose("[data-portainer-env-picker]", `docker-${id} (#${id})`);
+	const order = (kind: "env" | "container") =>
+		[...document.querySelectorAll(`[data-portainer-${kind}]`)].map((card) =>
+			card.getAttribute(`data-portainer-${kind}`),
+		);
+	const ready = (name: string) => waitFor(() => assert.notEqual(button(name).getAttribute("aria-disabled"), "true"));
+	const saved = () => page.readPreference(PortainerDashboardPreference);
+	const isActive = (name: string) => waitFor(() => assert.equal(document.activeElement === button(name), true));
+	page.render(<StandalonePortainerPane />);
+	await screen.findByText("Read-only");
+	await endpoint("Primary endpoint");
+	await ready("Collapse Docker hosts");
+	await press("Next page: Docker hosts");
+	assert.deepEqual(order("env"), ["7", "8"]);
+	button("Pin docker-7 #7").focus();
+	await user.keyboard("{Enter}");
+	await isActive("Unpin docker-7 #7");
+	assert.deepEqual(order("env"), ["7", "1", "2", "3", "4", "5"]);
+	assert.equal(button("View host docker-1").getAttribute("aria-pressed"), "true");
+	assert.equal(button("View host docker-7").getAttribute("aria-pressed"), "false");
+	await user.type(screen.getByRole("searchbox", { name: "Filter hosts…" }), "docker-4");
+	assert.deepEqual(order("env"), ["4"]);
+
+	await press("Next page: Containers");
+	button(`Pin service-13 #${shortId}`).focus();
+	await user.keyboard("{Enter}");
+	await isActive(`Unpin service-13 #${shortId}`);
+	assert.deepEqual(order("container").slice(0, 3), ["service-13", "service-1", "service-2"]);
+	await press(`Pin service-2 #${shortId}`);
+	await ready(`Unpin service-2 #${shortId}`);
+	assert.deepEqual(order("container").slice(0, 3), ["service-2", "service-13", "service-1"]);
+	assert.ok(button(`Pin service-1 #${shortId}`));
+	const filter = (choice: string) =>
+		user.click(document.querySelector<HTMLElement>(`[data-portainer-filter="${choice}"]`)!);
+	await filter("running");
+	await waitFor(() => assert.equal(button(`Unpin service-2 #${shortId}`).isConnected, true));
+	assert.deepEqual(order("container").slice(0, 2), ["service-2", "service-1"]);
+	assert.equal(order("container").includes("service-13"), false);
+	await filter("all");
+	await ready(`Unpin service-13 #${shortId}`);
+	button(`Unpin service-13 #${shortId}`).focus();
+	await user.keyboard("{Enter}");
+	await isActive("Collapse Containers");
+	assert.equal(order("container").includes("service-13"), false);
+
+	await ready("Collapse Compose stacks");
+	const delayed = page.calls.hold(MyPreferences, "set");
+	try {
+		await press("Collapse Compose stacks");
+		await delayed.made;
+		await waitFor(() => assert.equal(button("Collapse Disk usage").getAttribute("aria-disabled"), "true"));
+		page.render(null);
+		await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Collapse Disk usage" }), null));
+		page.render(<StandalonePortainerPane />);
+		await screen.findByText("Read-only");
+		await endpoint("Primary endpoint");
+		assert.equal(
+			(await screen.findByRole("button", { name: "Collapse Disk usage" })).getAttribute("aria-disabled"),
+			"true",
+		);
+		button("Collapse Disk usage").click();
+	} finally {
+		delayed.release();
+	}
+	await ready("Expand Compose stacks");
+	page.calls.refuse(MyPreferences, "set", invalid("args", "Personal save refused"));
+	const beforeRefusal = await saved();
+	await press("Collapse Disk usage");
+	await screen.findByText("Personal save refused");
+	assert.deepEqual(await saved(), beforeRefusal);
+	assert.equal(button("Collapse Disk usage").getAttribute("aria-expanded"), "true");
+	for (const section of ["Docker hosts", "Containers", "Disk usage"]) {
+		await ready(`Collapse ${section}`);
+		await press(`Collapse ${section}`);
+		await ready(`Expand ${section}`);
+	}
+	await env(2);
+	await ready("Collapse Containers");
+	assert.ok(button("Collapse Compose stacks"));
+	assert.ok(button("Collapse Disk usage"));
+	assert.equal(order("container")[0], "service-1");
+	assert.ok(button(`Pin service-2 #${shortId}`));
+	assert.ok(button("Expand Docker hosts"));
+	await env(1);
+	await ready("Expand Containers");
+	assert.ok(button("Expand Compose stacks"));
+	assert.ok(button("Expand Disk usage"));
+	await endpoint("Peer endpoint");
+	await ready("Pin docker-1 #1");
+	assert.ok(button("Collapse Containers"));
+	assert.equal(order("container")[0], "service-1");
+	await endpoint("Primary endpoint");
+	await ready("Expand Containers");
+	assert.deepEqual(await saved(), {
+		version: 1,
+		value: [
+			{ thing: endpointA, environment: 1, section: "disk", collapsed: true, pins: [] },
+			{ thing: endpointA, environment: 1, section: "containers", collapsed: true, pins: [containers[1]!.id] },
+			{ thing: endpointA, environment: null, section: "hosts", collapsed: true, pins: ["7"] },
+			{ thing: endpointA, environment: 1, section: "stacks", collapsed: true, pins: [] },
+		],
+	});
+	await press("Expand Docker hosts");
+	await ready("Unpin docker-7 #7");
+	const pin = button("Unpin docker-7 #7");
+	pin.focus();
+	for (const viewport of [PHONE, DESKTOP]) {
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(viewport, scheme);
+			assert.equal(document.activeElement === pin, true);
+			const pane = document.querySelector<HTMLElement>("[data-portainer-dashboard]")!;
+			assert.ok(pane.scrollWidth <= pane.clientWidth + 1);
+		}
+	}
+	assert.deepEqual(
+		page.log.calls.filter(({ contract, method }) => contract === EndpointKind.contract.name && method !== "overview"),
+		[],
+	);
 	assert.deepEqual(page.errors, []);
 });

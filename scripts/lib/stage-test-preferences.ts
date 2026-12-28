@@ -41,6 +41,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 	plan: ["PlanPanePreference"],
 	portainer: [
 		"PortainerPanePreference",
+		"PortainerDashboardPreference",
 		"PortainerDefaultFilterPreference",
 		"PortainerAutoRefreshPreference",
 		"PortainerRefreshMinutesPreference",
@@ -62,6 +63,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 	],
 	proxmox: [
 		"ProxmoxPanePreference",
+		"ProxmoxDashboardPreference",
 		"ProxmoxDefaultTimeframePreference",
 		"ProxmoxAutoRefreshPreference",
 		"ProxmoxRefreshMinutesPreference",

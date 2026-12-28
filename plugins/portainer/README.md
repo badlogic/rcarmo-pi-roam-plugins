@@ -20,6 +20,10 @@ Filter **Docker hosts**, **Compose stacks**, **Containers** and **Disk usage** i
 
 Open **Details** on a running container to see its **Docker stats snapshot**. CPU usage of 100% represents one core, so a container can exceed 100%. RAM uses decimal MB, GB or TB. Network and disk I/O use binary byte units (KiB, MiB, GiB and larger) and show totals since the container started, not rates. Disk usage uses the same binary units. Choose **Refresh sample** for another reading. This view has no history.
 
+Use the pin button on a Docker host or container card to move it to the top of its matching list. Use **Unpin** to return it to its original order. Pins obey search and container filters and do not select a host. Pi Roam saves your pins and collapsed sections for each endpoint, with separate **Compose stacks**, **Containers** and **Disk usage** choices per Docker environment. Closing the pane or reloading keeps these choices, including on read-only dashboards. Search text, page number and open container details are not saved.
+
+Pi Roam keeps the most recent 24 pins per list and 64 changed sections across your endpoints and environments. These choices do not affect other people.
+
 ## Share a resource with the agent
 
 On a resource dashboard or in the session pane, choose **Send to Agent** on a Docker host, stack, container or disk usage card. The preview identifies the Portainer endpoint by its Pi Roam Thing ID and includes the Docker host number. It also shows the host name, stack name and ID, container name and short ID, or disk category, depending on the card. You can reference another host without switching to it.

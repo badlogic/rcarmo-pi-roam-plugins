@@ -25,6 +25,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { checkLayoutAdmission } from "../../../shared/resource-dashboard/test/layout-server.ts";
 import { checkCardPreview } from "../../../shared/resource-dashboard/test/reference-browser.ts";
 import { heldResponseFixture } from "../../../shared/saved-connection/test/hold-response.ts";
 import {
@@ -47,6 +48,7 @@ import {
 	maskPortainerKeyHint,
 	normalizePortainerApiPath,
 	normalizePortainerBaseUrl,
+	PortainerDashboardPreference,
 	PortainerDraft,
 	PortainerPaneClose,
 	parsePortainerApiKeyInput,
@@ -786,6 +788,14 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 			{ principal: adminPerson },
 		);
 
+		await checkLayoutAdmission(server, PortainerDashboardPreference, viewerPerson, adminPerson, {
+			thing: endpointId,
+			environment: null,
+			section: "hosts",
+			collapsed: true,
+			pins: ["2"],
+		});
+
 		// Viewer holds `Use` (`summary`, `overview`, read `workflow`), NOT `Edit` (`config`, `setConnection`, `setApiKey`)
 		await server.host.root(
 			async (ctx) => {
@@ -1292,6 +1302,18 @@ it(
 			assert.ok(!(await browser.evaluate(`Boolean(document.querySelector('${card}'))`)));
 			assert.equal(countStats(), 2);
 			await browser.click('[data-portainer-env="1"] button[aria-label^="View host"]');
+			const pin = `${card} button[aria-label^="Pin gitea-web #"]`;
+			const unpin = `${card} button[aria-label^="Unpin gitea-web #"]`;
+			const collapseDisk = 'button[aria-label="Collapse Disk usage"]';
+			const expandDisk = 'button[aria-label="Expand Disk usage"]';
+			const query = (sel: string) => `document.querySelector(${JSON.stringify(sel)})`;
+			await browser.wait(`${query(pin)}?.getAttribute('aria-disabled') !== 'true' && Boolean(${query(pin)})`);
+			await browser.click(pin);
+			await browser.wait(`Boolean(${query(unpin)}) && ${query(unpin)}.getAttribute('aria-disabled') !== 'true'`);
+			await browser.click(collapseDisk);
+			await browser.wait(`Boolean(${query(expandDisk)})`);
+			await browser.reload();
+			await browser.wait(`Boolean(${query(unpin)}) && Boolean(${query(expandDisk)})`);
 			await checkCardPreview(
 				page,
 				pi,

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.1] - 2026-12-28
+
+- Keep Docker hosts and each environment’s resource sections collapsed or expanded, and pin hosts and containers above other matching cards.
+
 ## [0.3.0] - 2026-12-27
 
 - Enrol a dedicated Linux container as a Pi Roam Machine for Files and agent execution. Requires verified Portainer HTTPS and a direct, mutually authenticated Docker connection over HTTP/1.1 only. The dashboard and existing endpoint permissions are unchanged.

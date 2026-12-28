@@ -43,6 +43,7 @@ import { refreshInterval } from "../../shared/resource-dashboard/refresh.ts";
 import { useDashboardRefresh } from "../../shared/resource-dashboard/refresh.web.ts";
 import resourceStyles from "../../shared/resource-dashboard/resource-dashboard.module.css";
 import { useDashboardSend } from "../../shared/resource-dashboard/resource-send.tsx";
+import { useDashboardLayout } from "../../shared/resource-dashboard/view-layout.web.ts";
 import type { SendTarget } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import {
@@ -52,6 +53,7 @@ import {
 	messages,
 	PortainerAutoRefreshPreference,
 	type PortainerConnectionTestResult,
+	PortainerDashboardPreference,
 	PortainerDraft,
 	type PortainerEndpointInput,
 	type PortainerEndpointSummary,
@@ -653,6 +655,12 @@ export function PortainerEndpointDashboard({
 	const { summary } = held.data;
 	const access = held.can.use;
 	const canEdit = held.can.edit !== undefined;
+	const layout = useDashboardLayout(
+		PortainerDashboardPreference,
+		thing,
+		Boolean(access && summary.keyConfigured),
+		t("viewLayoutUnavailable"),
+	);
 	const [refreshMinutes] = usePreference(PortainerRefreshMinutesPreference);
 	const [autoRefresh] = usePreference(PortainerAutoRefreshPreference);
 	const [scale] = usePreference(PortainerRefreshScalePreference);
@@ -815,6 +823,7 @@ export function PortainerEndpointDashboard({
 				</div>
 			</header>
 			<ErrorLine text={error} />
+			<ErrorLine text={layout.error} />
 			{!summary.keyConfigured ? (
 				<div className={styles.emptyBox} data-portainer-unconfigured="">
 					<p className={styles.emptyText}>{t("statusUnconfigured")}</p>
@@ -846,6 +855,7 @@ export function PortainerEndpointDashboard({
 					) : (
 						<HostCards
 							reference={reference}
+							layout={layout.section("hosts")}
 							environments={environments}
 							selected={selected}
 							loading={loading}
@@ -880,6 +890,7 @@ export function PortainerEndpointDashboard({
 								{hostOverview ? (
 									<HostResources
 										reference={reference}
+										layout={layout}
 										key={host.id}
 										overview={hostOverview}
 										host={host}

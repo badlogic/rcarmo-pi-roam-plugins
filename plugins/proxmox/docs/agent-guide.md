@@ -18,6 +18,8 @@ Confirm the precise target, downtime and recovery plan before changes such as a 
 
 People with Edit can test a saved LAN connection in Settings. Draft tests only dial public addresses. After a credential or guardrail change, inspect the service before retrying: it may already have acted on a dispatched request.
 
+People with **Use** can pin nodes and guests and save collapsed sections per cluster from the dashboard. These are personal preferences. Agent tools and Send to Agent previews never include them.
+
 A person can share resource cards from the standalone dashboard or session pane using **Send to Agent**. The standalone dashboard asks for a session and conversation; the session pane uses its own conversation. The person reviews the reference before sending.
 
 ## Set up an SSH Machine for a guest
