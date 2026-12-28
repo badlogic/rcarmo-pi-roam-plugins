@@ -425,6 +425,20 @@
       "darkAssetPath": "assets/icons/dark/keepass.svg"
     },
     {
+      "slug": "turnstile",
+      "title": "Turnstile",
+      "pluginName": "rcarmo.turnstile",
+      "issueNumber": null,
+      "tier": "tier4",
+      "tierLabel": "INFRA",
+      "roamManifestIcon": "lock",
+      "subtitle": "Passkeys and authenticator codes",
+      "summary": "Passkey and authenticator-code sign-in for existing Pi accounts.",
+      "assetPath": "assets/icons/turnstile.svg",
+      "lightAssetPath": "assets/icons/light/turnstile.svg",
+      "darkAssetPath": "assets/icons/dark/turnstile.svg"
+    },
+    {
       "slug": "browser",
       "title": "Browser",
       "pluginName": "rcarmo.browser",

@@ -423,6 +423,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("keepass"),
 	},
 	{
+		slug: "turnstile",
+		title: "Turnstile",
+		pluginName: "rcarmo.turnstile",
+		issueNumber: null,
+		tier: "tier4",
+		tierLabel: "INFRA",
+		roamManifestIcon: "lock",
+		subtitle: "Passkeys and authenticator codes",
+		summary: "Passkey and authenticator-code sign-in for existing Pi accounts.",
+		...itemPaths("turnstile"),
+	},
+	{
 		slug: "browser",
 		title: "Browser",
 		pluginName: "rcarmo.browser",
@@ -503,6 +515,8 @@ interface CellSpec {
 
 interface IconGeometrySpec {
 	componentName?: string;
+	/** Render the cropped geometry in a native monochrome 24×24 viewBox at UI sizes. */
+	nativeMonochrome?: boolean;
 	wire: readonly string[];
 	groups: readonly CellSpec[];
 	polygons?: readonly (readonly [string, CellColor])[];
@@ -1134,6 +1148,14 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 			},
 		],
 	},
+	turnstile: {
+		nativeMonochrome: true,
+		wire: [
+			`<path d="M22 28V22a6 6 0 0 1 6-6h8a6 6 0 0 1 6 6v6"/>`,
+			`<rect x="14" y="28" width="36" height="20" rx="4"/>`,
+		],
+		groups: [{ originX: 23.5, originY: 35.5, cellSize: 5, cells: [[0, 0, "green"], [0, 2, "cyan"]] }],
+	},
 	browser: {
 		wire: [
 			`<rect x="13" y="15" width="38" height="34" rx="4"/>`,
@@ -1259,11 +1281,23 @@ function resolveColorMap(scheme: IconColorScheme): {
 /** Compact CSS custom property block used only inside standalone adaptive `.svg` files. */
 export const ADAPTIVE_SVG_STYLE = `<style>:root{color-scheme:light dark;--pmw-bg:${LIGHT_ICON_THEME.tileBg};--pmw-frame:${LIGHT_ICON_THEME.tileStroke};--pmw-wire:${LIGHT_ICON_THEME.wireStroke};--pmw-coral:${LIGHT_ICON_THEME.cells.coral};--pmw-blue:${LIGHT_ICON_THEME.cells.blue};--pmw-yellow:${LIGHT_ICON_THEME.cells.yellow};--pmw-cyan:${LIGHT_ICON_THEME.cells.cyan};--pmw-green:${LIGHT_ICON_THEME.cells.green};--pmw-violet:${LIGHT_ICON_THEME.cells.violet};--pmw-claw:${LIGHT_ICON_THEME.cells.claw}}@media(prefers-color-scheme:dark){:root{--pmw-bg:${DARK_ICON_THEME.tileBg};--pmw-frame:${DARK_ICON_THEME.tileStroke};--pmw-wire:${DARK_ICON_THEME.wireStroke};--pmw-coral:${DARK_ICON_THEME.cells.coral};--pmw-blue:${DARK_ICON_THEME.cells.blue};--pmw-yellow:${DARK_ICON_THEME.cells.yellow};--pmw-cyan:${DARK_ICON_THEME.cells.cyan};--pmw-green:${DARK_ICON_THEME.cells.green};--pmw-violet:${DARK_ICON_THEME.cells.violet};--pmw-claw:${DARK_ICON_THEME.cells.claw}}}</style>`;
 
-function renderCellsXml(
+function renderCells(
 	spec: IconGeometrySpec,
 	cellColorFn: (c: CellColor) => string,
 	indent = "  ",
+	nativeJsx = false,
 ): string {
+	const element = (tag: string, attrs: string[], color: CellColor) => {
+		const fill = cellColorFn(color);
+		return nativeJsx
+			? [
+					`${indent}<${tag}`,
+					...attrs.map((attr) => `${indent}\t${attr}`),
+					`${indent}\tfill={compact ? "currentColor" : "${fill}"}`,
+					`${indent}/>`,
+				].join("\n")
+			: `${indent}<${tag} ${attrs.join(" ")} fill="${fill}"/>`;
+	};
 	const elements: string[] = [];
 	for (const g of spec.groups) {
 		const pitch = g.cellSize + 1;
@@ -1271,11 +1305,11 @@ function renderCellsXml(
 			const x = fmtNum(g.originX + col * pitch);
 			const y = fmtNum(g.originY + row * pitch);
 			const s = fmtNum(g.cellSize);
-			elements.push(`${indent}<rect x="${x}" y="${y}" width="${s}" height="${s}" rx="0.8" fill="${cellColorFn(color)}"/>`);
+			elements.push(element("rect", [`x="${x}"`, `y="${y}"`, `width="${s}"`, `height="${s}"`, 'rx="0.8"'], color));
 		}
 	}
 	for (const [points, color] of spec.polygons ?? []) {
-		elements.push(`${indent}<polygon points="${points}" fill="${cellColorFn(color)}"/>`);
+		elements.push(element("polygon", [`points="${points}"`], color));
 	}
 	return elements.join("\n");
 }
@@ -1296,7 +1330,7 @@ export function renderMosaicIconInner(slug: string, scheme: IconColorScheme = "a
 		`  <g stroke="${colors.wireStroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">`,
 		...spec.wire.map((w) => `    ${w}`),
 		`  </g>`,
-		renderCellsXml(spec, colors.cell, "  "),
+		renderCells(spec, colors.cell, "  "),
 	].join("\n");
 }
 
@@ -1312,7 +1346,7 @@ export function renderMosaicGlyphInner(slug: string, scheme: IconColorScheme = "
 		`  <g stroke="${colors.wireStroke}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none">`,
 		...spec.wire.map((w) => `    ${w}`),
 		`  </g>`,
-		renderCellsXml(spec, colors.cell, "  "),
+		renderCells(spec, colors.cell, "  "),
 	].join("\n");
 }
 
@@ -1346,12 +1380,36 @@ export function renderPluginIconTsx(
 ): string {
 	const spec = ICON_SPECS[slug] ?? ICON_SPECS[DEFAULT_ICON_SLUG];
 	if (!spec) throw new Error(`Unknown icon slug: ${slug}`);
+	const native = spec.nativeMonochrome;
+	const fallback = (light: string, dark: string) => (native ? `light-dark(${light}, ${dark})` : light);
 	const wireLines = spec.wire.map((w) => svgElementToJsx(w, "\t\t\t\t")).join("\n");
-	const cellLines = renderCellsXml(
+	const cellLines = renderCells(
 		spec,
-		(c) => `var(--pmw-${c}, ${LIGHT_ICON_THEME.cells[c]})`,
+		(c) => `var(--pmw-${c}, ${fallback(LIGHT_ICON_THEME.cells[c], DARK_ICON_THEME.cells[c])})`,
 		"\t\t\t",
+		native,
 	);
+	const tileBg = fallback(LIGHT_ICON_THEME.tileBg, DARK_ICON_THEME.tileBg);
+	const tileFrame = fallback(LIGHT_ICON_THEME.tileStroke, DARK_ICON_THEME.tileStroke);
+	const tileWire = fallback(LIGHT_ICON_THEME.wireStroke, DARK_ICON_THEME.wireStroke);
+	const glyph = `			<g
+				stroke={
+					compact
+						? "${native ? "currentColor" : "var(--pmw-wire, currentColor)"}"
+						: "var(--pmw-wire, var(--semantic-color-text-primary, ${tileWire}))"
+				}
+				strokeWidth={compact ? "${native ? "3.5" : "2.2"}" : "1.8"}
+				strokeLinecap="round"
+				strokeLinejoin="round"
+				fill="none"
+			>
+${wireLines.replaceAll("/>", " />")}
+			</g>
+${native ? cellLines : cellLines.replaceAll("/>", " />")}`;
+	// Move the same 8..56 crop to 0..24 without duplicating the tile geometry.
+	const foreground = native
+		? `\t\t\t<g transform={compact ? "translate(-4 -4) scale(0.5)" : undefined}>\n${glyph.replace(/^/gm, "\t")}\n\t\t\t</g>`
+		: glyph;
 	return `// Generated theme-adaptive Pi Mosaic & Wire icon component for \`${slug}\` (see DESIGN.md).
 import type { SVGProps } from "react";
 
@@ -1368,7 +1426,7 @@ export function ${componentName}({ size = 20, ...props }: ${componentName}Props)
 		<svg
 			{...props}
 			xmlns="http://www.w3.org/2000/svg"
-			viewBox={compact ? "8 8 48 48" : "0 0 64 64"}
+			viewBox={compact ? "${native ? "0 0 24 24" : "8 8 48 48"}" : "0 0 64 64"}
 			width={rawSize}
 			height={props.height ?? size}
 			fill="none"
@@ -1385,32 +1443,19 @@ export function ${componentName}({ size = 20, ...props }: ${componentName}Props)
 						width="60"
 						height="60"
 						rx="14"
-						fill="var(--pmw-bg, var(--semantic-color-background-surface, ${LIGHT_ICON_THEME.tileBg}))"
-						stroke="var(--pmw-frame, var(--semantic-color-border-secondary, ${LIGHT_ICON_THEME.tileStroke}))"
+						fill="var(--pmw-bg, var(--semantic-color-background-surface, ${tileBg}))"
+						stroke="var(--pmw-frame, var(--semantic-color-border-secondary, ${tileFrame}))"
 						strokeWidth="1.5"
 					/>
 					<path
 						d="M10 13V10H13M54 13V10H51M10 51V54H13M54 51V54H51"
-						stroke="var(--pmw-frame, var(--semantic-color-border-secondary, ${LIGHT_ICON_THEME.tileStroke}))"
+						stroke="var(--pmw-frame, var(--semantic-color-border-secondary, ${tileFrame}))"
 						strokeWidth="1.2"
 						strokeLinecap="round"
 					/>
 				</>
 			)}
-			<g
-				stroke={
-					compact
-						? "var(--pmw-wire, currentColor)"
-						: "var(--pmw-wire, var(--semantic-color-text-primary, ${LIGHT_ICON_THEME.wireStroke}))"
-				}
-				strokeWidth={compact ? "2.2" : "1.8"}
-				strokeLinecap="round"
-				strokeLinejoin="round"
-				fill="none"
-			>
-${wireLines.replaceAll("/>", " />")}
-			</g>
-${cellLines.replaceAll("/>", " />")}
+${foreground}
 		</svg>
 	);
 }

@@ -12,7 +12,9 @@ import {
 
 describe("Pi Mosaic & Wire dual-theme icon specification", () => {
 	test("every generated adaptive, light, and dark icon passes structural and palette rules", () => {
-		expect(ICON_ITEMS.length).toBe(33);
+		const slugs = ICON_ITEMS.map((item) => item.slug);
+		expect(slugs).toContain("brand");
+		expect(new Set(slugs).size).toBe(slugs.length);
 		for (const item of ICON_ITEMS) {
 			const adaptive = renderMosaicIcon(item.slug, "adaptive");
 			const light = renderMosaicIcon(item.slug, "light");
@@ -76,6 +78,29 @@ describe("Pi Mosaic & Wire dual-theme icon specification", () => {
 		] as const) {
 			const svg = renderMosaicIcon(slug, scheme);
 			expect(svg).not.toBe(renderMosaicIcon("_default", scheme));
+			expect(readFileSync(resolve(import.meta.dir, path ?? ""), "utf8")).toBe(svg);
+		}
+	});
+
+	test("Turnstile ships a two-pip lock tile and a monochrome native glyph", () => {
+		const item = ICON_ITEMS.find((entry) => entry.slug === "turnstile");
+		expect(item).toMatchObject({ pluginName: "rcarmo.turnstile", tierLabel: "INFRA", roamManifestIcon: "lock" });
+		const tsx = renderPluginIconTsx("turnstile");
+		expect(tsx).toContain("export function TurnstileIcon(");
+		expect(tsx).toContain('viewBox={compact ? "0 0 24 24" : "0 0 64 64"}');
+		expect(tsx).toMatch(/stroke=\{\s*compact\s*\? "currentColor"\s*:/);
+		expect(tsx.match(/fill=\{compact \? "currentColor" :/g)).toHaveLength(2);
+		expect(readFileSync(resolve(import.meta.dir, "plugins/turnstile/icon.tsx"), "utf8")).toBe(tsx);
+
+		for (const [scheme, path] of [
+			["adaptive", item?.assetPath],
+			["light", item?.lightAssetPath],
+			["dark", item?.darkAssetPath],
+		] as const) {
+			const svg = renderMosaicIcon("turnstile", scheme);
+			expect(svg).not.toBe(renderMosaicIcon("keepass", scheme));
+			expect(svg).toContain('<rect x="14" y="28" width="36" height="20" rx="4"/>');
+			expect(svg.match(/rx="0\.8"/g)).toHaveLength(2);
 			expect(readFileSync(resolve(import.meta.dir, path ?? ""), "utf8")).toBe(svg);
 		}
 	});
