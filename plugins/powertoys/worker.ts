@@ -42,6 +42,7 @@ import {
 	type LiveState,
 	type Message,
 	type NestedToolCalls,
+	type ToolRegistration,
 	type ToolResultMessage,
 	ToolTask,
 	type Usage,
@@ -74,6 +75,7 @@ import {
 	type TimingToolModelUsage,
 } from "./own.ts";
 import { powertoysPlugin } from "./plugin.ts";
+import { subagentModelOriginWraps, witnessSubagentAnswer } from "./subagent-model-origin.worker.ts";
 import { subagentModelSelectionHook } from "./subagent-model-selection.worker.ts";
 import {
 	attachSubagentTurns,
@@ -984,7 +986,12 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			},
 		});
 
-		const extension = defineExtension({
+		const { catalogWrap, admissionHook } = checkSubagentModels(
+			session,
+			() => harness.value,
+			() => settings.value,
+		);
+		const extension = defineExtension<ToolRegistration>({
 			name: powertoysPlugin.id("timing-hooks"),
 			namespace: {
 				name: "rcarmo__powertoys",
@@ -992,16 +999,14 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					"PowerToys diagnostics: read live host CPU/RAM/storage/I/O/RSS/GPU metrics, inspect session turn timing waterfalls, and open or close the Timing pane.",
 			},
 			tools: [systemMetricsTool, timingReadTool, timingOpenTool, timingCloseTool],
+			wraps: [catalogWrap, ...subagentModelOriginWraps],
 			hooks: [
-				checkSubagentModels(
-					session,
-					() => harness.value,
-					() => settings.value,
-				),
+				admissionHook,
 				hook(GenerationTask, {
-					beforeRequest(request, api) {
+					async beforeRequest(request, api, ctx) {
 						contexts.forget(api.conversationId);
 						collector.recordPayload(api.conversationId, request.messages, Date.now());
+						await witnessSubagentAnswer(harness.value, api, ctx);
 						return undefined;
 					},
 					beforeProviderRequest(request, api) {

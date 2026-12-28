@@ -14,12 +14,13 @@ import {
 	ThingsList,
 	until,
 	uuidv7,
+	withAbortSignal,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import type { ConversationKey, InputAuthor, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
-import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
+import { callerKey, makeWorkspace, SessionAccess, Things } from "@earendil-works/pi-roam/v1/server";
 import { AgentConversation, AgentKind, SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	callAnswer,
@@ -42,15 +43,48 @@ import { stagePowertoys } from "./stage.ts";
 
 const MODELS = "pi__providers__model_provider__models";
 const WAIT = "fixture__model_selection__wait";
-const choice = (provider: ProviderId): ModelChoice => ({ provider, model: ids.model("faux-1"), thinking: "off" });
 const code = (code: string) => callAnswer("codemode", { code });
-const spawn = (name: string, model?: ModelChoice | null) =>
-	`tools.pi__subagents__tools__spawn(${JSON.stringify({ name, model, task: "Inspect the fixture", wait: true })})`;
+const catalogProbe = code(`return {nested: await tools.${MODELS}({query:'fixture'})};`);
+const directCatalog = callAnswer(MODELS, { query: "fixture" });
+
+type Catalog = { provider: string; models: { model: string }[] }[];
+function assertCatalog(rows: Catalog, models: ModelChoice[]) {
+	assert.deepEqual(
+		rows.flatMap(({ provider, models }) => models.map(({ model }) => `${provider}/${model}`)).sort(),
+		models.map(({ provider, model }) => `${provider}/${model}`).sort(),
+	);
+}
+
+function assertChildCatalog(view: ConversationView, models: ModelChoice[]) {
+	assert.equal(Object.hasOwn(view.docs, "rcarmo.powertoys.subagent-model-scope"), false);
+	const output = content(view, "toolResult");
+	const nested = output.flatMap((text) => text.split("\n")).find((line) => line.startsWith('{"nested":'));
+	assert.ok(nested, output.join("\n"));
+	assertCatalog(JSON.parse(nested).nested, models);
+	const direct = output.find((text) => text.startsWith("["));
+	assert.ok(direct, output.join("\n"));
+	assertCatalog(JSON.parse(direct), models);
+}
+const choice = (provider: ProviderId): ModelChoice => ({ provider, model: ids.model("faux-1"), thinking: "off" });
+const spawn = (name: string, model?: ModelChoice | null, wait = true) =>
+	`tools.pi__subagents__tools__spawn(${JSON.stringify({ name, model, task: "Inspect the fixture", wait })})`;
 const update = (name: string, model?: ModelChoice | null) =>
 	`tools.pi__subagents__tools__update(${JSON.stringify({ name, model })})`;
-const send = (to: string) =>
-	`tools.pi__subagents__tools__send(${JSON.stringify({ to, message: "Continue fixture inspection", wait: true })})`;
-const configure = (model: ModelChoice | null) => `tools.pi__sessions__session__configure(${JSON.stringify({ model })})`;
+const send = (to: string, wait = true) =>
+	`tools.pi__subagents__tools__send(${JSON.stringify({ to, message: "Continue fixture inspection", wait })})`;
+type Client = Host<PiRoamPrincipal>;
+async function save(client: Client, enabled: boolean, models: readonly ModelChoice[]) {
+	await client.root(async (ctx) => {
+		const ref = await ctx.get(MyPreferences, { key: ModelAllowlistPreference.name });
+		const value = { enabled, models: models.map(({ provider, model }) => ({ provider, model })) };
+		await ref.set({ version: 1, value }, ctx);
+		await until(
+			ref.current,
+			(next) => next.version === 1 && JSON.stringify(next.value) === JSON.stringify(value),
+			within("saved selection", ctx),
+		);
+	}, context);
+}
 const capture = `const capture = async (call) => { try { return await call(); } catch (error) { return String(error); } };`;
 function content(view: ConversationView | null, role: "assistant" | "toolResult") {
 	return (view?.entries ?? [])
@@ -116,7 +150,19 @@ it(
 				const allowed = choice(
 					await testModelProvider(
 						t,
-						{ workspace: pi, by: alice, name: "Fixture common", script: ["Common provider ran."] },
+						{
+							workspace: pi,
+							by: alice,
+							name: "Fixture common",
+							script: [
+								catalogProbe,
+								directCatalog,
+								"Common provider ran.",
+								catalogProbe,
+								directCatalog,
+								"Common provider resumed.",
+							],
+						},
 						context,
 					),
 				);
@@ -128,8 +174,10 @@ it(
 							by: alice,
 							name: "Fixture Alice only",
 							script: [
+								catalogProbe,
+								directCatalog,
 								code(
-									`${capture} return { list: await capture(()=>tools.${MODELS}({})), explicit: await capture(()=>${configure(allowed)}), reset: await capture(()=>${configure(null)}) };`,
+									`${capture} const current = await tools.pi__sessions__session__config({}); return { explicit: await capture(()=>tools.pi__sessions__session__configure({model:current.model})), inherited: await capture(()=>tools.pi__sessions__session__configure({model:null})) };`,
 								),
 								"Delegated probe done.",
 							],
@@ -148,10 +196,31 @@ it(
 				const hidden = choice(
 					await testModelProvider(
 						t,
-						{ workspace: pi, by: alice, name: "Fixture hidden", script: ["Hidden provider ran."] },
+						{
+							workspace: pi,
+							by: alice,
+							name: "Fixture hidden",
+							script: [catalogProbe, directCatalog, "Hidden provider ran."],
+						},
 						context,
 					),
 				);
+				const overlap = choice(
+					await testModelProvider(
+						t,
+						{
+							workspace: pi,
+							by: alice,
+							name: "Fixture overlapping work",
+							script: [callAnswer(WAIT, {}), catalogProbe, directCatalog, "Overlap child answered."],
+						},
+						context,
+					),
+				);
+				const reportProbe = (name: string) =>
+					code(
+						`${capture} return {nested: await capture(()=>tools.${MODELS}({query:'fixture'})), followUp: await capture(()=>${send(name)})};`,
+					);
 				const primary = choice(
 					await testModelProvider(
 						t,
@@ -195,9 +264,32 @@ it(
 								code(`return ${spawn("autonomous", hidden)};`),
 								"Autonomous completed.",
 								code(
-									`${capture} return { resume: await capture(()=>${send("common")}), refuse: await capture(()=>${send("off")}), child: await capture(()=>${spawn("delegated", aliceOnly)}), main: await capture(async()=>{ const current=await tools.pi__sessions__session__config({}); return tools.pi__sessions__session__configure({model:current.model}); }) };`,
+									`${capture} return { resume: await capture(()=>${send("common")}), refuse: await capture(()=>${send("off")}) };`,
+								),
+								"Send completed.",
+								code(
+									`${capture} return { child: await capture(()=>${spawn("delegated", aliceOnly)}), main: await capture(async()=>{ const current=await tools.pi__sessions__session__config({}); return tools.pi__sessions__session__configure({model:current.model}); }) };`,
 								),
 								"Send and configure completed.",
+								code(`return ${spawn("overlap-alice", overlap, false)};`),
+								"Alice launch completed.",
+								code(`return ${spawn("overlap-bob", overlap, false)};`),
+								"Bob launch completed.",
+								reportProbe("overlap-bob"),
+								"Bob report handled.",
+								catalogProbe,
+								"Alice report handled.",
+								reportProbe("overlap-bob"),
+								"Unverified report handled.",
+								code(`return ${spawn("revoked", overlap, false)};`),
+								"Revoked launch completed.",
+								reportProbe("revoked"),
+								"Revoked report handled.",
+								code(
+									`const child=(await tools.pi__subagents__tools__list({})).agents.find(x=>x.name==="overlap-alice"); await tools.fixture__model_selection__legacy_send({to:child.conversation,name:child.name}); await tools.${WAIT}({name:"legacy"});`,
+								),
+								reportProbe("overlap-alice"),
+								"Untracked report handled.",
 							],
 						},
 						context,
@@ -224,19 +316,7 @@ it(
 				);
 				const bob = await person(t, { name: "Second fixture person", in: [session] }, context);
 				const bobClient = await t.client(bob, context);
-				type Client = Host<PiRoamPrincipal>;
-				async function save(client: Client, enabled: boolean, models: readonly ModelChoice[]) {
-					await client.root(async (ctx) => {
-						const ref = await ctx.get(MyPreferences, { key: ModelAllowlistPreference.name });
-						const value = { enabled, models: models.map(({ provider, model }) => ({ provider, model })) };
-						await ref.set({ version: 1, value }, ctx);
-						await until(
-							ref.current,
-							(next) => next.version === 1 && JSON.stringify(next.value) === JSON.stringify(value),
-							within("saved selection", ctx),
-						);
-					}, context);
-				}
+
 				await save(aliceClient, true, [allowed, aliceOnly, unoffered]);
 				await save(bobClient, true, [allowed, bobOnly, unoffered]);
 				const { agentParams, main } = await aliceClient.root(async (ctx) => {
@@ -286,10 +366,12 @@ it(
 					}, context);
 				}
 				await submit(aliceClient, "Enter barrier");
-				const gate = (release: boolean) =>
+				const gate = (release: boolean, options?: { min?: number; latest?: boolean }) =>
 					t.host.root(async (ctx) => {
 						const remote = await ctx.get(Gate, { session });
-						return release ? remote.unblock({}, ctx) : remote.waiting({}, ctx);
+						return release
+							? remote.unblock({ latest: options?.latest }, ctx)
+							: remote.waiting({ min: options?.min }, ctx);
 					}, context);
 				const barrierDeadline = AbortSignal.timeout(10_000);
 				while ((await gate(false)) !== true) await delay(15, undefined, { signal: barrierDeadline });
@@ -342,9 +424,7 @@ it(
 				await submit(bobClient, "Empty selection");
 				assert.match(await submitted("Off completed.", "Empty completed."), /Hidden provider ran/);
 
-				async function systemSend(
-					author: typeof alice | { kind: "plugin"; plugin: typeof fixture.name; name: string },
-				) {
+				async function systemSend(author: InputAuthor) {
 					await t.host.root(async (ctx) => {
 						const control = await ctx.get(SessionControl, { session });
 						await control.send(
@@ -373,10 +453,16 @@ it(
 						await agent.archiveAgent({ conversation: child.conversation, archived: true }, ctx);
 					}
 				}, context);
-				await submit(aliceClient, "Resume both archived agents and probe a delegated child");
-				const sendResult = await submitted("Autonomous completed.", "Send and configure completed.");
-				assert.match(sendResult, /Common provider ran/);
-				assert.match(sendResult, /outside the active model selection/);
+				await save(bobClient, true, [allowed, bobOnly]);
+				await submit(
+					bobClient,
+					"Resume both archived agents using Bob's selection, not the original shared selection",
+				);
+				const resumed = await submitted("Autonomous completed.", "Send completed.");
+				assert.match(resumed, /Common provider resumed/);
+				assert.match(resumed, /outside the active model selection/);
+				await submit(aliceClient, "Probe a delegated child");
+				const sendResult = await submitted("Send completed.", "Send and configure completed.");
 				assert.match(sendResult, /Delegated probe done/);
 				assert.match(sendResult, /Settings written/); // The main agent can still choose its own pair.
 				await setDefault(hidden);
@@ -405,23 +491,41 @@ it(
 						archived.rows.map((row) => row.name),
 						["off"],
 					);
+					async function childView(name: string, marker: string) {
+						const { conversation } = [...children.rows, ...archived.rows].find((row) => row.name === name)!;
+						const feed = withTicks(await ctx.get(AgentConversation, { session, conversation }), "read")!;
+						return (await until(
+							feed.view,
+							(view) => content(view as ConversationView | null, "assistant").includes(marker),
+							within(`${name}: ${marker}`, ctx),
+						)) as ConversationView;
+					}
 					const child = children.rows.find((row) => row.name === "delegated")!;
 					assert.deepEqual(child.model, aliceOnly);
-					const childFeed = withTicks(
-						await ctx.get(AgentConversation, { session, conversation: child.conversation }),
-						"read",
-					)!;
-					const childView = await until(
-						childFeed.view,
-						(view) => content(view as ConversationView | null, "assistant").includes("Delegated probe done."),
-						within("delegate's model tool outcomes", ctx),
-					);
-					const childResult = content(childView as ConversationView | null, "toolResult").join("\n");
-					assert.match(childResult, /could not verify the model selection for this list/);
-					assert.equal(childResult.match(/Ask the main agent to update your model/g)?.length, 2, childResult);
-					assert.doesNotMatch(childResult, new RegExp(`${allowed.provider}|${hidden.provider}|${alice.person}`));
+					const delegated = await childView("delegated", "Delegated probe done.");
+					assertChildCatalog(delegated, [allowed, aliceOnly]);
+					const configured = content(delegated, "toolResult").join("\n");
+					assert.match(configured, /Settings written/);
+					assert.match(configured, /outside the active model selection/);
 					const common = children.rows.find((row) => row.name === "common")!;
 					assert.deepEqual(common.model, allowed);
+					const commonView = await childView("common", "Common provider resumed.");
+					const firstChildAnswer = commonView.entries.findIndex((entry) =>
+						content({ ...commonView, entries: [entry] }, "assistant").includes("Common provider ran."),
+					);
+					assert.ok(firstChildAnswer > 0);
+					assertChildCatalog({ ...commonView, entries: commonView.entries.slice(0, firstChildAnswer) }, [allowed]);
+					assertChildCatalog({ ...commonView, entries: commonView.entries.slice(firstChildAnswer + 1) }, [
+						allowed,
+						bobOnly,
+					]);
+					for (const name of ["off", "empty", "autonomous"]) {
+						const models = [allowed, aliceOnly, bobOnly, hidden, primary, overlap];
+						assertChildCatalog(
+							await childView(name, "Hidden provider ran."),
+							models.flatMap((model) => [model, { ...model, model: ids.model("faux-thinking") }]),
+						);
+					}
 					// Native configure stays outside the tool guard. Null copies the stored default,
 					// and a later default change does not change the child’s stored choice.
 					await agent.setModel({ conversation: common.conversation, model: null }, ctx);
@@ -463,11 +567,369 @@ it(
 					),
 				);
 
+				await save(aliceClient, true, [overlap, aliceOnly]);
+				await save(bobClient, true, [overlap, bobOnly]);
+				await submit(aliceClient, "Start Alice's background child and leave it at the barrier");
+				assert.match(await submitted("Send and configure completed.", "Alice launch completed."), /overlap-alice/);
+				const overlapDeadline = AbortSignal.timeout(10_000);
+				while ((await gate(false)) !== true) await delay(15, undefined, { signal: overlapDeadline });
+				await submit(bobClient, "Start Bob's background child while Alice's is still running");
+				assert.match(await submitted("Alice launch completed.", "Bob launch completed."), /overlap-bob/);
+				while ((await gate(false, { min: 2 })) !== true) await delay(15, undefined, { signal: overlapDeadline });
+				await save(aliceClient, true, [overlap, allowed]); // The child's in-flight receipt holds people, not a preference snapshot.
+				await gate(true, { latest: true });
+				const bobReport = await submitted("Bob launch completed.", "Bob report handled.");
+				await gate(true);
+				const aliceReport = await submitted("Bob report handled.", "Alice report handled.");
+				await aliceClient.root(async (ctx) => {
+					const agent = withTicks(await ctx.get(AgentKind.contract, agentParams), "configure")!;
+					for (const [name, expected] of [
+						["overlap-alice", allowed],
+						["overlap-bob", bobOnly],
+					] as const) {
+						const roster = await until(
+							agent.subagents,
+							(value) => value.rows.some((row) => row.name === name),
+							within(name, ctx),
+						);
+						const row = roster.rows.find((row) => row.name === name)!;
+						const feed = withTicks(
+							await ctx.get(AgentConversation, { session, conversation: row.conversation }),
+							"read",
+						)!;
+						const view = await until(
+							feed.view,
+							(value) =>
+								content(value as ConversationView | null, "assistant").includes("Overlap child answered."),
+							within(name, ctx),
+						);
+						assertChildCatalog(view as ConversationView, [overlap, expected]);
+					}
+				}, context);
+				for (const [report, expected] of [
+					[bobReport, bobOnly],
+					[aliceReport, allowed],
+				] as const) {
+					const line = report.split("\n").find((line) => line.startsWith('{"nested":'));
+					assert.ok(line, report);
+					const outcome = JSON.parse(line);
+					assert.ok(Array.isArray(outcome.nested), report);
+					assertCatalog(outcome.nested, [overlap, expected]);
+					if (report === bobReport) assert.deepEqual(outcome.followUp, { text: "Overlap child answered." });
+				}
+
+				const bobChild = await aliceClient.root(async (ctx) => {
+					const agent = withTicks(await ctx.get(AgentKind.contract, agentParams), "configure")!;
+					const roster = await until(
+						agent.subagents,
+						(value) => value.rows.some((row) => row.name === "overlap-bob"),
+						within("Bob's child", ctx),
+					);
+					return roster.rows.find((row) => row.name === "overlap-bob")!.conversation;
+				}, context);
+				// Even a server-supplied report author with the exact real sender cannot reuse a previous causal receipt.
+				await systemSend({ kind: "subagent", conversation: bobChild, name: "overlap-bob", outcome: "answered" });
+				const fake = await submitted("Alice report handled.", "Unverified report handled.");
+				assert.equal(fake.match(/could not verify/g)?.length, 2, fake);
+				assert.doesNotMatch(
+					fake,
+					new RegExp(`${hidden.provider}|${bobOnly.provider}|${alice.person}|${bob.person}`),
+				);
+
+				await submit(bobClient, "Start a child before revoking my session access");
+				assert.match(await submitted("Unverified report handled.", "Revoked launch completed."), /revoked/);
+				const revokeDeadline = AbortSignal.timeout(10_000);
+				while ((await gate(false)) !== true) await delay(15, undefined, { signal: revokeDeadline });
+				const store = await thingsStore(t.host, context);
+				await store.unsetRole({ workspace: session, party: { kind: "person", person: bob.person } }, context);
+				await t.host.root(async (ctx) => {
+					const access = await ctx.get(SessionAccess, { session, callerKey: callerKey(bob) });
+					await until(
+						access.answer,
+						(answer) => answer === null || !answer.ticks.includes("send"),
+						within("Bob's Send revoked", ctx),
+					);
+				}, context);
+				await gate(true);
+				const revoked = await submitted("Revoked launch completed.", "Revoked report handled.");
+				assert.equal(revoked.match(/could not verify/g)?.length, 2, revoked);
+				assert.doesNotMatch(revoked, new RegExp(`${hidden.provider}|${bobOnly.provider}|${bob.person}`));
+
+				await submit(aliceClient, "Run the native reporter without a PowerToys delivery receipt");
+				const legacyDeadline = AbortSignal.timeout(10_000);
+				while (
+					!(await t.host.root(async (ctx) => {
+						const remote = await ctx.get(Gate, { session });
+						return (
+							(await remote.queued({ conversation: main }, ctx)).includes("subagent") &&
+							(await remote.waiting({ name: "legacy" }, ctx))
+						);
+					}, context))
+				)
+					await delay(15, undefined, { signal: legacyDeadline });
+				await gate(true);
+				const legacy = await submitted("Revoked report handled.", "Untracked report handled.");
+				assert.equal(legacy.match(/could not verify/g)?.length, 2, legacy);
+				assert.doesNotMatch(legacy, new RegExp(`${hidden.provider}|${alice.person}|${bob.person}`));
+
 				const offers = await t.host.root(async (ctx) => {
 					const ref = await ctx.get(SessionModels, { workspace: session, agents: "own" });
 					return ref.list!({}, ctx);
 				}, context);
 				assert.ok(offers.some((row) => row.provider === hidden.provider));
+			} finally {
+				await t.close(context);
+			}
+		} finally {
+			await rm(root, { force: true, recursive: true });
+		}
+	},
+);
+
+it(
+	"retains shared and direct reply scope across idle reuse, a main switch and a worker restart",
+	{ timeout: 115_000 },
+	async () => {
+		const root = await mkdtemp(join(tmpdir(), "powertoys-model-replies-"));
+		try {
+			await stagePowertoys(root);
+			let t = await testServer(
+				{
+					plugins: [
+						root,
+						TEST_MODEL_PROVIDER,
+						fileURLToPath(new URL("./fixtures/subagent-model-selection/", import.meta.url)),
+					],
+					idleMs: 30_000,
+				},
+				context,
+			);
+			try {
+				const alice = await owner(t, context);
+				let aliceClient = await t.client(alice, context);
+				const store = await thingsStore(t.host, context);
+				const pi = store.pi;
+				const add = async (name: string, script: string[]) =>
+					choice(
+						await testModelProvider(t, { workspace: pi, by: alice, name: `Fixture ${name}`, script }, context),
+					);
+				const common = await add("common", ["Only to offer a common model."]);
+				const aliceOnly = await add("only Alice", ["Alice model"]);
+				const bobOnly = await add("only Bob", ["Bob model"]);
+				const both = await add("Alice and Bob", ["A model excluded by Charlie"]);
+				const work = await add("child model", [
+					callAnswer(WAIT, { name: "child" }),
+					catalogProbe,
+					directCatalog,
+					"First child answered.",
+					catalogProbe,
+					directCatalog,
+					code(`return ${send("main", false)};`),
+					"Reused child answered.",
+				]);
+				const primary = await add("old main", [
+					code(`return ${spawn("reused", work, false)};`),
+					"Old main launched.",
+					code(`return ${send("reused", false)};`),
+					"Sent while Alice's child was busy.",
+					code(
+						`await tools.${WAIT}({name:"old-main"}); for (let i=0;i<19;i++) await ${send("reused")}; await tools.${WAIT}({name:"restart-hold"});`,
+					),
+					catalogProbe,
+					directCatalog,
+					"Old main handled the automatic report.",
+				]);
+				const boundaryModel = await add("new child after a final boundary", [
+					"First final boundary.",
+					catalogProbe,
+					directCatalog,
+					"Second final boundary.",
+				]);
+				const branchModel = await add("new main", [
+					callAnswer(WAIT, { name: "new-main" }),
+					catalogProbe,
+					directCatalog,
+					"New main handled the direct reply.",
+					code(`return ${spawn("boundary", boundaryModel, false)};`),
+					"Boundary child launched.",
+					code(`return ${send("boundary", false)};`),
+					"Boundary second delivery sent.",
+				]);
+				const workspace = await store.makeWorkspace(
+					{
+						workspace: pi,
+						name: "Durable selection test",
+						kind: SessionWorkspace.name,
+						input: { model: primary },
+						by: { kind: "person", person: alice.person },
+					},
+					context,
+				);
+				const session = sessionOf(workspace);
+				const bob = await person(t, { name: "Bob", in: [session] }, context);
+				const bobClient = await t.client(bob, context);
+				const charlie = await person(t, { name: "Charlie", in: [session] }, context);
+				const charlieClient = await t.client(charlie, context);
+				await save(aliceClient, true, [work, common, both, aliceOnly]);
+				await save(bobClient, true, [work, common, both, bobOnly]);
+				await save(charlieClient, true, [work, common, aliceOnly, bobOnly]);
+				const { agentParams, main } = await aliceClient.root(async (ctx) => {
+					const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
+					const [row] = (await until(things.list, (value) => value.rows.length === 1, within("agent thing", ctx)))
+						.rows;
+					const agentParams = { workspace: session, thing: idOf(AgentKind, row!)! };
+					const agent = withTicks(await ctx.get(AgentKind.contract, agentParams), "configure")!;
+					const main = (await until(agent.main, (value) => value !== null, within("main", ctx)))!;
+					await agent.setModel({ conversation: main, model: primary }, ctx);
+					return { agentParams, main };
+				}, context);
+				async function submit(
+					client: Client,
+					conversation: ConversationKey,
+					text: string,
+					whenBusy: "steer" | "followUp" = "followUp",
+				) {
+					await client.root(async (ctx) => {
+						const feed = withTicks(await ctx.get(AgentConversation, { session, conversation }), "send")!;
+						await feed.submit({ parts: [text], whenBusy, requestId: uuidv7() }, ctx);
+					}, context);
+				}
+				function view(conversation: ConversationKey, final: string) {
+					return aliceClient.root(async (ctx) => {
+						const feed = withTicks(await ctx.get(AgentConversation, { session, conversation }), "read")!;
+						const watch = await feed.view.watch(ctx);
+						try {
+							return (await until(
+								feed.view,
+								(value) => content(value as ConversationView | null, "assistant").includes(final),
+								within(final, withAbortSignal(AbortSignal.timeout(12_000), ctx)),
+							)) as ConversationView;
+						} catch (error) {
+							const found = watch.value as ConversationView | null;
+							throw new Error(
+								`Waiting for ${final}. Live: ${JSON.stringify(found?.docs?.["pi.live"])}. Assistant: ${content(found, "assistant").join("\n")}. Tools: ${content(found, "toolResult").join("\n")}`,
+								{ cause: error },
+							);
+						} finally {
+							await watch.stop();
+						}
+					}, context);
+				}
+
+				const gate = (name: string, release = false) =>
+					t.host.root(async (ctx) => {
+						const ctrl = await ctx.get(Gate, { session });
+						return release ? ctrl.unblock({ name }, ctx) : ctrl.waiting({ name }, ctx);
+					}, context);
+				async function waitFor(check: () => Promise<boolean | null>, phase: string) {
+					const deadline = AbortSignal.timeout(10_000);
+					try {
+						while (!(await check())) await delay(20, undefined, { signal: deadline });
+					} catch (error) {
+						throw new Error(`Waiting for ${phase}`, { cause: error });
+					}
+				}
+				const queued = (conversation: ConversationKey) =>
+					t.host.root(async (ctx) => (await ctx.get(Gate, { session })).queued({ conversation }, ctx), context);
+				await submit(aliceClient, main, "Launch for Alice");
+				await view(main, "Old main launched.");
+				await waitFor(() => gate("child"), "first child started");
+				const branch = await t.host.root(
+					async (ctx) => (await ctx.get(Gate, { session })).branch({}, ctx),
+					context,
+				);
+				const child = await aliceClient.root(async (ctx) => {
+					const agent = withTicks(await ctx.get(AgentKind.contract, agentParams), "configure")!;
+					const roster = await until(
+						agent.subagents,
+						(value) => value.rows.some((row) => row.name === "reused"),
+						within("child roster", ctx),
+					);
+					return roster.rows.find((row) => row.name === "reused")!.conversation;
+				}, context);
+				await submit(bobClient, main, "Bob's send joins Alice's running child");
+				await view(main, "Sent while Alice's child was busy.");
+				await submit(bobClient, main, "Hold the old main, then delegate on Bob's separate turn");
+				await waitFor(() => gate("old-main"), "old main barrier");
+				await submit(charlieClient, child, "Direct authenticated third participant", "steer");
+				await waitFor(async () => {
+					const found = await queued(child);
+					return found.includes("conversation") && found.includes("person");
+				}, "Bob's carrier and Charlie's direct input to be queued");
+				t = await t.restart(context);
+				aliceClient = await t.client(alice, context);
+				await waitFor(() => gate("child"), "child resumed after delivery, before it answered");
+				await waitFor(() => gate("old-main"), "old main replayed while child work resumed");
+				assert.deepEqual((await queued(child)).sort(), ["conversation", "person"]);
+				await gate("child", true);
+				assertChildCatalog(await view(child, "First child answered."), [work, common]);
+				await waitFor(async () => {
+					return (await queued(main)).includes("subagent");
+				}, "the original automatic report to be queued while main is busy");
+				await aliceClient.root(async (ctx) => {
+					const agent = withTicks(await ctx.get(AgentKind.contract, agentParams), "configure")!;
+					await agent.setMain({ conversation: branch }, ctx);
+					await agent.setModel({ conversation: branch, model: branchModel }, ctx);
+					await agent.setModel({ model: primary }, ctx);
+					await until(agent.main, (value) => value === branch, within("main switched", ctx));
+				}, context);
+				await submit(aliceClient, branch, "Wait for Bob's child to send a direct reply to the new main");
+				await waitFor(() => gate("new-main"), "new main barrier");
+				await gate("old-main", true);
+				await waitFor(
+					() => gate("restart-hold"),
+					"Bob's independent send queued before the old main's tool round ended",
+				);
+				const reused = await view(child, "Reused child answered.");
+				const first = reused.entries.findIndex((entry) =>
+					content({ ...reused, entries: [entry] }, "assistant").includes("First child answered."),
+				);
+				assert.ok(first >= 0);
+				assertChildCatalog({ ...reused, entries: reused.entries.slice(first + 1) }, [work, common, both, bobOnly]);
+				const size = await t.host.root(
+					async (ctx) => (await ctx.get(Gate, { session })).scopeSize({ conversation: child }, ctx),
+					context,
+				);
+				assert.ok(
+					size >= 2 && size < 16,
+					`resolved periods should be pruned while the delayed reply keeps its period (${size})`,
+				);
+				assert.deepEqual(await queued(main), ["subagent"]);
+				assert.deepEqual(await queued(branch), ["conversation"]);
+				t = await t.restart(context);
+				aliceClient = await t.client(alice, context);
+				await waitFor(() => gate("restart-hold"), "old main tool replayed before admitting the report");
+				await waitFor(() => gate("new-main"), "new main barrier replayed before admitting the direct reply");
+				assert.deepEqual(await queued(main), ["subagent"]);
+				assert.deepEqual(await queued(branch), ["conversation"]);
+				await gate("restart-hold", true);
+				await gate("new-main", true);
+				assertChildCatalog(await view(main, "Old main handled the automatic report."), [work, common]);
+				assertChildCatalog(await view(branch, "New main handled the direct reply."), [work, common, both]);
+				const laterBob = await t.client(bob, context);
+				await save(aliceClient, true, [boundaryModel, both, aliceOnly]);
+				await save(laterBob, true, [boundaryModel, both, bobOnly]);
+				await submit(aliceClient, branch, "Start a child and stop at its final answer, not a tool round");
+				await view(branch, "Boundary child launched.");
+				await waitFor(() => gate("final-boundary"), "first child before its final boundary");
+				const boundaryChild = await aliceClient.root(async (ctx) => {
+					const agent = withTicks(await ctx.get(AgentKind.contract, agentParams), "configure")!;
+					const roster = await until(
+						agent.subagents,
+						(value) => value.rows.some((row) => row.name === "boundary"),
+						within("boundary child roster", ctx),
+					);
+					return roster.rows.find((row) => row.name === "boundary")!.conversation;
+				}, context);
+				await submit(laterBob, branch, "Send while the child's final boundary is still pending");
+				await view(branch, "Boundary second delivery sent.");
+				await waitFor(
+					async () => (await queued(boundaryChild)).includes("conversation"),
+					"next native input, while the first answer is pending",
+				);
+				await gate("final-boundary", true);
+				// Bob starts a separate run, but arrived before Alice's work ended, so the two selections still intersect.
+				assertChildCatalog(await view(boundaryChild, "Second final boundary."), [boundaryModel, both]);
 			} finally {
 				await t.close(context);
 			}
