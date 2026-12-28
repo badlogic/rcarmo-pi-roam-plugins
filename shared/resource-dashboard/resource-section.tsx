@@ -65,16 +65,47 @@ export function ResourceSection<T>({
 	const collapsed = layout?.collapsed ?? localCollapsed;
 	const disclosure = useRef<HTMLButtonElement>(null);
 	const pinButtons = useRef(new Map<string, HTMLButtonElement>());
-	const [focus, setFocus] = useState<{ key: string; trigger: HTMLElement }>();
+	const interaction = useRef(0);
+	const [focus, setFocus] = useState<{ key: string; trigger: HTMLElement; turn: number }>();
+	const canPin = !!(layout && pinning);
+	useLayoutEffect(() => {
+		const doc = disclosure.current?.ownerDocument;
+		if (!canPin || !doc) return;
+		const changed = () => {
+			interaction.current += 1;
+		};
+		const moved = (event: FocusEvent) => {
+			// Removing a card can leave focus on the document. A later gesture or actual focus move wins.
+			if (event.target !== doc.body && event.target !== doc.documentElement) changed();
+		};
+		const tabbed = (event: KeyboardEvent) => {
+			if (event.key === "Tab") changed();
+		};
+		doc.addEventListener("focusin", moved, true);
+		doc.addEventListener("pointerdown", changed, true);
+		doc.addEventListener("keydown", tabbed, true);
+		return () => {
+			changed();
+			doc.removeEventListener("focusin", moved, true);
+			doc.removeEventListener("pointerdown", changed, true);
+			doc.removeEventListener("keydown", tabbed, true);
+		};
+	}, [canPin]);
 	useLayoutEffect(() => {
 		if (!focus) return;
 		const doc = focus.trigger.ownerDocument;
-		if (doc.activeElement === focus.trigger || doc.activeElement === doc.body) {
-			// React can move or unmount the active button during paging. Don't pull focus from another control.
+		if (
+			focus.turn === interaction.current &&
+			(doc.activeElement === focus.trigger || doc.activeElement === doc.body)
+		) {
 			(pinButtons.current.get(focus.key) ?? disclosure.current)?.focus();
 		}
 		setFocus(undefined);
 	}, [focus]);
+	const changePage = (next: number) => {
+		interaction.current += 1;
+		setPage(next);
+	};
 
 	const terms = query.trim().toLowerCase().split(/\s+/);
 	const pins = new Set(layout?.pins);
@@ -106,9 +137,10 @@ export function ResourceSection<T>({
 				onClick={async (event) => {
 					const trigger = event.currentTarget;
 					const restore = trigger.ownerDocument.activeElement === trigger;
-					if (!(await layout.togglePin(key))) return;
+					const turn = interaction.current;
+					if (!(await layout.togglePin(key)) || turn !== interaction.current) return;
 					setPage(0);
-					if (restore) setFocus({ key, trigger });
+					if (restore) setFocus({ key, trigger, turn });
 				}}
 			>
 				{pinned ? <KeepOffIcon /> : <KeepIcon />}
@@ -143,7 +175,7 @@ export function ResourceSection<T>({
 				</h3>
 				{!collapsed && !unavailable ? (
 					<>
-						{controls?.(() => setPage(0))}
+						{controls?.(() => changePage(0))}
 						<div className={styles.searchSlot}>
 							<SearchField
 								autoFocus={false}
@@ -151,7 +183,7 @@ export function ResourceSection<T>({
 								{...(searchData ? { data: searchData } : {})}
 								onChange={(value) => {
 									setQuery(value);
-									setPage(0);
+									changePage(0);
 								}}
 								placeholder={placeholder}
 								value={query}
@@ -163,7 +195,7 @@ export function ResourceSection<T>({
 			<div className={styles.sectionBody} id={id} hidden={collapsed}>
 				{collapsed ? null : pages > 1 && !loading && !unavailable ? (
 					<div className={styles.pager}>
-						<DashboardAction label={labels.previous} disabled={!current} onClick={() => setPage(current - 1)}>
+						<DashboardAction label={labels.previous} disabled={!current} onClick={() => changePage(current - 1)}>
 							<ChevronLeftIcon />
 						</DashboardAction>
 						<span>
@@ -172,7 +204,7 @@ export function ResourceSection<T>({
 						<DashboardAction
 							label={labels.next}
 							disabled={current === pages - 1}
-							onClick={() => setPage(current + 1)}
+							onClick={() => changePage(current + 1)}
 						>
 							<ChevronRightIcon />
 						</DashboardAction>

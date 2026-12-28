@@ -1367,14 +1367,29 @@ it("stores personal Portainer pins and disclosures per endpoint and Docker envir
 	await user.keyboard("{Enter}");
 	await isActive(`Unpin service-13 #${shortId}`);
 	assert.deepEqual(order("container").slice(0, 3), ["service-13", "service-1", "service-2"]);
-	await press(`Pin service-2 #${shortId}`);
-	await ready(`Unpin service-2 #${shortId}`);
-	assert.deepEqual(order("container").slice(0, 3), ["service-2", "service-13", "service-1"]);
-	assert.ok(button(`Pin service-1 #${shortId}`));
 	const filter = (choice: string) =>
 		user.click(document.querySelector<HTMLElement>(`[data-portainer-filter="${choice}"]`)!);
-	await filter("running");
-	await waitFor(() => assert.equal(button(`Unpin service-2 #${shortId}`).isConnected, true));
+	const latePin = page.calls.holdAnswer(MyPreferences, "set");
+	const hostSearch = screen.getByRole<HTMLInputElement>("searchbox", { name: "Filter hosts…" });
+	try {
+		button(`Pin service-2 #${shortId}`).focus();
+		await user.keyboard("{Enter}");
+		await latePin.answered;
+		await filter("running");
+		await waitFor(() => assert.equal(order("container").includes("service-13"), false));
+		await press("Next page: Containers");
+		assert.deepEqual(order("container"), ["service-14"]);
+		hostSearch.focus();
+	} finally {
+		latePin.release();
+	}
+	await ready(`Pin service-14 #${shortId}`);
+	assert.deepEqual(order("container"), ["service-14"], "the newer filter and page survive the pin reply");
+	assert.equal(document.activeElement === hostSearch, true);
+	assert.equal(hostSearch.value, "docker-4");
+	await press("Previous page: Containers");
+	await ready(`Unpin service-2 #${shortId}`);
+	assert.ok(button(`Pin service-1 #${shortId}`));
 	assert.deepEqual(order("container").slice(0, 2), ["service-2", "service-1"]);
 	assert.equal(order("container").includes("service-13"), false);
 	await filter("all");
@@ -1391,7 +1406,7 @@ it("stores personal Portainer pins and disclosures per endpoint and Docker envir
 		await delayed.made;
 		await waitFor(() => assert.equal(button("Collapse Disk usage").getAttribute("aria-disabled"), "true"));
 		page.render(null);
-		await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Collapse Disk usage" }), null));
+		await waitFor(() => assert.equal(screen.queryAllByRole("button", { name: "Collapse Disk usage" }).length, 0));
 		page.render(<StandalonePortainerPane />);
 		await screen.findByText("Read-only");
 		await endpoint("Primary endpoint");
@@ -1453,6 +1468,30 @@ it("stores personal Portainer pins and disclosures per endpoint and Docker envir
 			assert.ok(pane.scrollWidth <= pane.clientWidth + 1);
 		}
 	}
+	const writeCount = () =>
+		page.log.calls.filter(
+			({ contract, method, params }) =>
+				contract === MyPreferences.name && method === "set" && params.key === PortainerDashboardPreference.name,
+		).length;
+	const writes = writeCount();
+	const beforeRevoke = await saved();
+	page.behavior.setTicks(endpointB, []);
+	page.behavior.setTicks(endpointA, []);
+	await waitFor(() => assert.equal(document.querySelectorAll("[data-portainer-dashboard]").length, 0));
+	assert.equal(
+		screen.queryAllByRole("button", {
+			name: /^(Pin|Unpin|Collapse|Expand) (docker|Docker hosts|Containers|Compose stacks|Disk usage)/,
+		}).length,
+		0,
+	);
+	pin.click();
+	assert.equal(writeCount(), writes);
+	assert.deepEqual(await saved(), beforeRevoke);
+	page.behavior.setTicks(endpointA, ["use"]);
+	await ready("Unpin docker-7 #7");
+	assert.equal(order("env")[0], "7");
+	assert.ok(button("Expand Containers"));
+	assert.equal(writeCount(), writes);
 	assert.deepEqual(
 		page.log.calls.filter(({ contract, method }) => contract === EndpointKind.contract.name && method !== "overview"),
 		[],

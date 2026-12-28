@@ -22,7 +22,7 @@ Open **Details** on a running container to see its **Docker stats snapshot**. CP
 
 Use the pin button on a Docker host or container card to move it to the top of its matching list. Use **Unpin** to return it to its original order. Pins obey search and container filters and do not select a host. Pi Roam saves your pins and collapsed sections for each endpoint, with separate **Compose stacks**, **Containers** and **Disk usage** choices per Docker environment. Closing the pane or reloading keeps these choices, including on read-only dashboards. Search text, page number and open container details are not saved.
 
-Pi Roam keeps the most recent 24 pins per list and 64 changed sections across your endpoints and environments. These choices do not affect other people.
+Pi Roam keeps the most recent 24 pins per list and 64 changed sections across your endpoints and environments. These choices do not affect other people. If you edit the layout from two browser tabs, the last saved Portainer layout wins.
 
 ## Share a resource with the agent
 

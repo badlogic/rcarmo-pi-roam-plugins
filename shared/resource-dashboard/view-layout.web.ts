@@ -74,15 +74,15 @@ export function useDashboardLayout<Section extends string>(
 	const pending = useSyncExternalStore(gate.subscribe, gate.pending);
 	const action = useAction(held);
 	const ready = privateView && held?.data.current.version === preference.version;
+	const local = !privateView || (hold.kind !== "loading" && !ready);
 	const value = ready ? readPreferenceValue(preference, held.data.current) : preference.default;
 	const error = privateView
-		? (action.error ??
-			(hold.kind === "failed" ? hold.error : hold.kind !== "loading" && !ready ? unavailable : undefined))
+		? (action.error ?? (hold.kind === "failed" ? hold.error : local ? unavailable : undefined))
 		: undefined;
 	return {
 		error,
 		section(section, environment = undefined) {
-			if (!privateView) return undefined;
+			if (local) return undefined;
 			const row = findSection(value, { thing, section, environment: environment ?? null });
 			const save = (next: DashboardSection<Section>) =>
 				ready

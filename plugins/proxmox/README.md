@@ -23,7 +23,7 @@ Choose **+ → Proxmox** in a session and select a cluster. Each section has its
 
 Use the pin button on a node, QEMU VM or LXC card to move it to the top of its matching list. Use **Unpin** to return it to its original order. Pi Roam saves your pins and which of **Nodes**, **Guests** and **Storage** are collapsed for each cluster, including on read-only dashboards. Closing the pane or reloading keeps these choices. Search text, page number and open guest details are not saved.
 
-Pi Roam keeps the most recent 24 pins per list and 64 changed sections across your clusters. These choices do not affect other people.
+Pi Roam keeps the most recent 24 pins per list and 64 changed sections across your clusters. These choices do not affect other people. If you edit the layout from two browser tabs, the last saved Proxmox layout wins.
 
 ## Use an SSH Machine with a guest
 

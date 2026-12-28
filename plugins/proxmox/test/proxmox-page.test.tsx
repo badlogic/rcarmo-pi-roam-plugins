@@ -1501,12 +1501,25 @@ it("stores personal Proxmox disclosures and typed pins across source changes and
 	const order = () =>
 		[...document.querySelectorAll<HTMLElement>("[data-proxmox-node]")].map((n) => n.dataset.proxmoxNode);
 	const ready = (name: string) => waitFor(() => assert.notEqual(button(name).getAttribute("aria-disabled"), "true"));
+	const activate = async (name: string) => {
+		await ready(name);
+		button(name).focus();
+		await user.keyboard("{Enter}");
+	};
 	const saved = () => page.readPreference(ProxmoxDashboardPreference);
 	const isActive = (name: string) => waitFor(() => assert.equal(document.activeElement === button(name), true));
+	page.calls.refuseHolds(MyPreferences, "Preferences unavailable");
+	page.render(<StandaloneProxmoxPane key="without-preferences" />);
+	await screen.findByText(/preferences (?:are )?unavailable/i);
+	await activate("Collapse Nodes");
+	assert.equal(button("Expand Nodes").getAttribute("aria-expanded"), "false");
+	assert.equal(screen.queryAllByRole("button", { name: /^(Pin|Unpin) / }).length, 0);
+	assert.deepEqual(await saved(), { version: 1, value: [] });
+	page.calls.refuseHolds(MyPreferences, null);
 	page.render(<StandaloneProxmoxPane />);
 	await screen.findByText("Read-only");
 	await select("Primary cluster");
-	assert.equal(screen.queryByRole("button", { name: "Open cluster settings" }), null);
+	assert.equal(screen.queryAllByRole("button", { name: "Open Proxmox settings" }).length, 0);
 	await ready("Collapse Nodes");
 	await press("Next page: Nodes");
 	assert.deepEqual(order(), ["node-7", "node-8"]);
@@ -1526,8 +1539,36 @@ it("stores personal Proxmox disclosures and typed pins across source changes and
 		delayed.release();
 	}
 	await ready("Unpin node-7");
+	await isActive("Unpin node-7");
 	assert.deepEqual(order(), ["node-7", "node-1", "node-2", "node-3", "node-4", "node-5"]);
-	await press("Pin node-3");
+	const idlePin = page.calls.holdAnswer(MyPreferences, "set");
+	try {
+		await activate("Pin node-2");
+		await idlePin.answered;
+		await waitFor(() => assert.equal(order()[0], "node-2"));
+		await user.click(screen.getByRole("heading", { name: /^Nodes/ }));
+		assert.equal(document.activeElement === document.body, true);
+	} finally {
+		idlePin.release();
+	}
+	await ready("Unpin node-2");
+	assert.equal(document.activeElement === document.body, true, "clicking non-focusable space gives up focus");
+	await activate("Unpin node-2");
+	await ready("Pin node-2");
+	const latePin = page.calls.holdAnswer(MyPreferences, "set");
+	try {
+		await activate("Pin node-3");
+		await latePin.answered;
+		await press("Next page: Nodes");
+		await waitFor(() => assert.deepEqual(order(), ["node-6", "node-8"]));
+		button("Pin node-8").focus();
+	} finally {
+		latePin.release();
+	}
+	await ready("Pin node-8");
+	await isActive("Pin node-8");
+	assert.deepEqual(order(), ["node-6", "node-8"], "the newer page survives the pin reply");
+	await press("Previous page: Nodes");
 	await ready("Unpin node-3");
 	assert.deepEqual(order(), ["node-3", "node-7", "node-1", "node-2", "node-4", "node-5"]);
 	button("Unpin node-7").focus();
@@ -1546,7 +1587,7 @@ it("stores personal Proxmox disclosures and typed pins across source changes and
 	await press("Pin dns-cache #117");
 	await ready("Unpin dns-cache #117");
 	await user.click(document.querySelector<HTMLElement>('[data-proxmox-guest-filter="qemu"]')!);
-	assert.equal(screen.queryByRole("button", { name: "Unpin dns-cache #117" }), null);
+	assert.equal(screen.queryAllByRole("button", { name: "Unpin dns-cache #117" }).length, 0);
 	assert.ok(button("Pin k3s-worker #117"));
 	assert.ok(button("Unpin guest-12 #312"));
 
@@ -1579,7 +1620,7 @@ it("stores personal Proxmox disclosures and typed pins across source changes and
 	await select("Primary cluster");
 	await ready("Expand Nodes");
 	page.render(null);
-	await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Expand Nodes" }), null));
+	await waitFor(() => assert.equal(screen.queryAllByRole("button", { name: "Expand Nodes" }).length, 0));
 	page.render(<StandaloneProxmoxPane />);
 	await screen.findByText("Read-only");
 	await select("Primary cluster");
@@ -1594,9 +1635,32 @@ it("stores personal Proxmox disclosures and typed pins across source changes and
 			{ thing: cluster, environment: null, section: "nodes", collapsed: true, pins: ["node-3"] },
 		],
 	});
-	await press("Expand Nodes");
+	await activate("Expand Nodes");
 	await ready("Unpin node-3");
 	assert.equal(screen.getByRole<HTMLInputElement>("searchbox", { name: /Filter nodes/ }).value, "");
+	const writeCount = () =>
+		page.log.calls.filter(
+			({ contract, method, params }) =>
+				contract === MyPreferences.name && method === "set" && params.key === ProxmoxDashboardPreference.name,
+		).length;
+	const writes = writeCount();
+	const beforeRevoke = await saved();
+	const detachedPin = button("Unpin node-3");
+	page.behavior.setTicks(secondCluster, []);
+	page.behavior.setTicks(cluster, []);
+	await waitFor(() => assert.equal(document.querySelectorAll("[data-proxmox-dashboard]").length, 0));
+	assert.equal(
+		screen.queryAllByRole("button", { name: /^(Pin|Unpin|Collapse|Expand) (node|Nodes|Guests|Storage)/ }).length,
+		0,
+	);
+	detachedPin.click();
+	assert.equal(writeCount(), writes);
+	assert.deepEqual(await saved(), beforeRevoke);
+	page.behavior.setTicks(cluster, ["use"]);
+	await ready("Unpin node-3");
+	assert.equal(order()[0], "node-3");
+	assert.ok(button("Expand Guests"));
+	assert.equal(writeCount(), writes);
 	assert.deepEqual(
 		page.log.calls.filter(({ contract, method }) => contract === ClusterKind.contract.name && method !== "overview"),
 		[],
