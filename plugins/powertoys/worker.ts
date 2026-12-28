@@ -74,6 +74,7 @@ import {
 	type TimingToolModelUsage,
 } from "./own.ts";
 import { powertoysPlugin } from "./plugin.ts";
+import { subagentModelSelectionHook } from "./subagent-model-selection.worker.ts";
 import {
 	attachSubagentTurns,
 	buildTimingTurns,
@@ -852,6 +853,7 @@ function entryStartsTurn(entry: EntryRecord): boolean {
 export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost<PiRoamPrincipal>) => {
 	const collector = new TimingCollector();
 	const contexts = new AgentContextRequests();
+	const checkSubagentModels = subagentModelSelectionHook(host);
 
 	// 1. Install Durable hooks on `GenerationTask`, `ToolTask`, and `CompactionTask`, expose Code Mode tools, + LiveDoc observer.
 	contribute(host, powertoysPlugin.id("timing-recorder"), (self) => {
@@ -991,6 +993,11 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			},
 			tools: [systemMetricsTool, timingReadTool, timingOpenTool, timingCloseTool],
 			hooks: [
+				checkSubagentModels(
+					session,
+					() => harness.value,
+					() => settings.value,
+				),
 				hook(GenerationTask, {
 					beforeRequest(request, api) {
 						contexts.forget(api.conversationId);

@@ -75,6 +75,7 @@ import {
 import { powertoysPlugin } from "./plugin.ts";
 import { SqlitePreviewCache } from "./preview-cache.ts";
 import { previewService } from "./preview-service.ts";
+import { serveSubagentModelSelection } from "./subagent-model-selection.server.ts";
 import { SystemMetricsSampler } from "./system-metrics.ts";
 import { checkUploadSession, saveTerminalUploads } from "./terminal-upload.server.ts";
 import { soleTerminalUploadMachine } from "./terminal-upload.ts";
@@ -118,6 +119,7 @@ async function listCallerWorkspaces(callCtx: Ctx<PiRoamPrincipal>): Promise<read
 export default defineFacet((host, self) => {
 	serveSelections(host, [ActiveAgentSessions]);
 	serveAgentContext(host);
+	serveSubagentModelSelection(host);
 	self.contribute(Preferences, [
 		TimingPanePreference,
 		SystemMetersPreference,

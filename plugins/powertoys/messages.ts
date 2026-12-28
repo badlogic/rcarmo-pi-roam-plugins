@@ -78,9 +78,9 @@ export const messages = powertoysPlugin.messages({
 		terminalUploadTargetChanged:
 			"Terminal target changed. No paths were inserted. Check Files or try again in the intended terminal.",
 		modelAllowlistHeading: "Active model allowlist",
-		modelAllowlistLabel: "Filter model picker with active model allowlist",
+		modelAllowlistLabel: "Filter model pickers and subagent tool choices",
 		modelAllowlistDescription:
-			"Show only your selected models in session composers, New Session pickers, and Change model… commands. Leave Allowed models empty or uncheck this option to show every offered model.",
+			"Show only your selected models in pickers and in standard agent model lists and subagent model tool calls. On a shared turn, each participating person’s active selection applies. Leave Allowed models empty or turn this off to remove your filter.",
 		modelAllowlistAvailableTitle: "Available models",
 		modelAllowlistAllowedTitle: "Allowed models",
 		modelAllowlistAllShownBadge: "All shown",

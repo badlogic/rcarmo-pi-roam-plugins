@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.28] - 2026-12-28
+
+- Apply verified participants’ model selections to standard agent model lists and subagent model actions, including checks before sending to an existing subagent.
+
 ## [0.7.27] - 2026-12-28
 
 - Move the active-agent count directly after the Pi logo. Group working subagents under their session in the list.
