@@ -84,11 +84,12 @@ import { messages } from "./messages.ts";
 import {
 	type ActiveModel,
 	ModelUsageChart,
-	TokenBars,
 	useModelUsage,
 	useModelUsageLabel,
+	useModelUsageVisible,
 } from "./model-usage-view.tsx";
 import { subscriptionsPlugin } from "./plugin.ts";
+import { TokenBars } from "./token-bars.tsx";
 import { isExhaustedWindow, selectSummaryWindow } from "./window-math.ts";
 
 const CURRENT = ["current"] as const;
@@ -743,7 +744,12 @@ function SubscriptionsBottomDockController({
 		() => orderAccountsByActive(state.accounts, activeAccountId),
 		[state.accounts, activeAccountId],
 	);
-	const modelUsage = useModelUsage(state.checked && !featured && mounts.length > 0 ? activeModel : undefined);
+	const footers = useMemo(() => mounts.map(({ footer }) => footer), [mounts]);
+	const railVisible = useModelUsageVisible(footers);
+	const modelUsage = useModelUsage(
+		state.checked && !featured && mounts.length > 0 ? activeModel : undefined,
+		railVisible,
+	);
 	const hasReadout = orderedAccounts.length > 0 || modelUsage !== undefined;
 
 	return (
@@ -1127,8 +1133,12 @@ export function SubscriptionsSidePane({ session, conversation }: SidePartProps<u
 	const choice = useSessionConversationModel(session, conversation);
 	const state = useSubscriptionsData(isOwner);
 	const activeAccount = state.accounts.find((a) => a.providerId === choice?.provider);
+	const [pane, setPane] = useState<HTMLDivElement | null>(null);
+	const elements = useMemo(() => (pane ? [pane] : []), [pane]);
+	const paneVisible = useModelUsageVisible(elements);
 	const modelUsage = useModelUsage(
 		isOwner && state.checked && choice && !activeAccount ? { session, conversation, choice } : undefined,
+		paneVisible,
 	);
 
 	if (!isOwner) {
@@ -1140,7 +1150,7 @@ export function SubscriptionsSidePane({ session, conversation }: SidePartProps<u
 	}
 
 	return (
-		<div className="subscriptions-root subscriptions-pane" data-subscriptions-pane="">
+		<div className="subscriptions-root subscriptions-pane" data-subscriptions-pane="" ref={setPane}>
 			<div className="subscriptions-pane-inner">
 				<SubscriptionsPanelContent
 					activeAccountId={activeAccount?.providerId}

@@ -625,10 +625,15 @@
 	text-overflow: ellipsis;
 }
 
+/* Use the transcript's cache-read hue. Mix toward text to keep the bar legible on a custom surface. */
 .subscriptions-foot-bars,
 .subscriptions-model-usage {
-	--token-bar-cached: var(--semantic-color-text-primary);
-	--token-bar-other: var(--semantic-color-icon-secondary);
+	--token-bar-cached: color-mix(
+		in oklch,
+		var(--semantic-color-background-fill-data-viz-100, AccentColor) 65%,
+		var(--semantic-color-text-primary, CanvasText)
+	);
+	--token-bar-other: var(--semantic-color-text-secondary, CanvasText);
 }
 
 .subscriptions-foot-bars {
@@ -641,21 +646,34 @@
 	display: block;
 	inline-size: 100%;
 	block-size: var(--subscriptions-bars-height, 34px);
+	pointer-events: none;
 }
 
-.subscriptions-token-bars rect[data-part="cached"] {
-	fill: var(--token-bar-cached);
+@media (forced-colors: none) {
+	.subscriptions-token-bars rect[data-part="cached"] {
+		fill: var(--token-bar-cached);
+	}
 }
 
 .subscriptions-token-bars rect[data-part="other"] {
 	fill: var(--token-bar-other);
 }
 
-.subscriptions-token-baseline {
+.subscriptions-token-baseline,
+.subscriptions-token-divider {
 	fill: none;
-	stroke: var(--semantic-color-border-secondary);
+	stroke: var(--semantic-color-border-secondary, CanvasText);
 	stroke-width: 1px;
 	vector-effect: non-scaling-stroke;
+}
+
+.subscriptions-token-divider {
+	stroke: var(--semantic-color-background-surface, Canvas);
+	stroke-width: 0.75px;
+}
+
+.subscriptions-foot-bars .subscriptions-token-divider {
+	display: none;
 }
 
 .subscriptions-model-usage {
@@ -669,8 +687,7 @@
 	font-variant-numeric: tabular-nums;
 }
 
-.subscriptions-model-usage figcaption,
-.subscriptions-model-times {
+.subscriptions-model-usage figcaption {
 	display: flex;
 	justify-content: space-between;
 	gap: var(--semantic-dimension-space-gap-x-small, 6px);
@@ -685,32 +702,181 @@
 
 .subscriptions-model-usage small,
 .subscriptions-model-times {
-	color: var(--semantic-color-text-secondary);
+	color: var(--semantic-color-text-secondary, CanvasText);
 	font: var(--semantic-typography-ui-secondary);
 }
 
+.subscriptions-token-history {
+	direction: ltr;
+}
+
+.subscriptions-token-plot,
 .subscriptions-model-times {
-	font-size: 0.5625rem;
+	position: relative;
+	min-inline-size: 0;
+}
+
+.subscriptions-token-plot:has(.subscriptions-token-inspector:focus-visible) {
+	outline: 2px solid var(--semantic-color-focus-ring, Highlight);
+	outline-offset: 2px;
+	border-radius: var(--semantic-dimension-radius-small, 4px);
+}
+
+.subscriptions-token-inspector {
+	position: absolute;
+	inset: 0;
+	margin: 0;
+	inline-size: 100%;
+	block-size: 100%;
+	opacity: 0;
+	cursor: crosshair;
+	touch-action: pan-y;
+}
+
+.subscriptions-token-marker {
+	position: absolute;
+	inset-block: 0;
+	box-sizing: border-box;
+	pointer-events: none;
+}
+
+.subscriptions-token-marker[data-inspecting] {
+	border-block-end: 2px solid var(--semantic-color-text-primary, CanvasText);
+}
+
+.subscriptions-model-times {
+	font-size: 0.6875rem;
+	font-variant-numeric: tabular-nums;
 	line-height: 1.15;
+	block-size: calc(1lh + 6px);
+	white-space: nowrap;
+}
+
+.subscriptions-model-time-measure {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	visibility: hidden;
+	pointer-events: none;
+}
+
+.subscriptions-model-time-measure > div {
+	display: flex;
+	inline-size: max-content;
+}
+
+.subscriptions-model-tick {
+	position: absolute;
+	padding-block-start: 5px;
+}
+
+.subscriptions-model-tick::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	left: 0;
+	block-size: 3px;
+	border-left: 1px solid var(--semantic-color-border-secondary, CanvasText);
+}
+
+.subscriptions-model-tick[data-edge="end"]::before {
+	left: -1px;
+}
+
+.subscriptions-model-tick time {
+	display: block;
+	transform: translateX(-50%);
+}
+
+.subscriptions-model-tick[data-edge="start"] time {
+	transform: none;
+}
+
+.subscriptions-model-tick[data-edge="end"] time {
+	transform: translateX(-100%);
+}
+
+.subscriptions-token-tooltip {
+	display: grid;
+	gap: 2px;
+	max-inline-size: min(21rem, calc(100vw - 24px));
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+.subscriptions-token-tooltip dl {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) max-content;
+	column-gap: var(--semantic-dimension-space-gap-medium, 12px);
+	margin: 0;
+}
+
+.subscriptions-token-tooltip dd {
+	margin: 0;
+	text-align: end;
 }
 
 .subscriptions-model-legend {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0 var(--semantic-dimension-space-gap-small);
-	color: var(--semantic-color-text-secondary);
+	color: var(--semantic-color-text-secondary, CanvasText);
 	font: var(--semantic-typography-ui-secondary);
 }
 
 .subscriptions-model-legend span::before {
 	content: "";
 	display: inline-block;
-	inline-size: 0.5em;
-	block-size: 0.5em;
+	inline-size: 0.6em;
+	block-size: 0.6em;
 	margin-inline-end: 0.35em;
 	background: var(--token-bar-other);
 }
 
 .subscriptions-model-legend span[data-part="cached"]::before {
 	background: var(--token-bar-cached);
+}
+
+@media (forced-colors: active) {
+	.subscriptions-token-bars,
+	.subscriptions-token-marker,
+	.subscriptions-model-legend span::before {
+		forced-color-adjust: none;
+	}
+
+	.subscriptions-token-pattern-base {
+		fill: Canvas;
+	}
+
+	.subscriptions-token-pattern-line {
+		stroke: CanvasText;
+	}
+
+	.subscriptions-token-bars rect[data-part="other"] {
+		fill: CanvasText;
+	}
+
+	.subscriptions-token-divider {
+		stroke: Canvas;
+	}
+
+	.subscriptions-token-baseline {
+		stroke: CanvasText;
+	}
+
+	.subscriptions-token-marker[data-inspecting] {
+		border-block-end-color: Highlight;
+	}
+
+	.subscriptions-token-plot:has(.subscriptions-token-inspector:focus-visible) {
+		outline-color: Highlight;
+	}
+
+	.subscriptions-model-legend span::before {
+		background: CanvasText;
+	}
+
+	.subscriptions-model-legend span[data-part="cached"]::before {
+		background: repeating-linear-gradient(CanvasText 0px 1px, Canvas 1px 3px);
+	}
 }
