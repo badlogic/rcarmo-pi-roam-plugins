@@ -8,6 +8,7 @@ import {
 	deny,
 	forbidden,
 	invalid,
+	isChordError,
 	isFullPath,
 	type PiRoamPrincipal,
 	type Reference,
@@ -39,6 +40,19 @@ async function valueOnce<T>(member: Watchable<T>, ctx: Context): Promise<T> {
 	} finally {
 		await watched.stop();
 	}
+}
+
+/**
+ * True only when `reachablePath` converted an in-folder `not_found` file error (`pi.files.notFound`).
+ * Never inspect unverified paths directly after `reachablePath` denies access (`forbidden`), so
+ * missing and existing paths outside authorized folders produce identical denials.
+ */
+function isReachablePathNotFound(err: unknown): boolean {
+	if (!isChordError(err) || err.code !== "invalid") return false;
+	const details = err.details as
+		| { readonly message?: { readonly namespace?: string; readonly key?: string } }
+		| undefined;
+	return details?.message?.namespace === "pi.files" && details?.message?.key === "notFound";
 }
 
 async function resolveWorkspaceRootFolder(
@@ -156,8 +170,7 @@ export default defineFacet((host) => {
 					try {
 						resolvedPath = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx);
 					} catch (err) {
-						const info = await machineHost.env.fileInfo(candidatePath, callCtx);
-						if (!info.ok && info.error.code === "not_found") {
+						if (isReachablePathNotFound(err)) {
 							return { machine, resolvedPath: candidatePath, kind: "missing" as const };
 						}
 						throw err;
@@ -239,8 +252,7 @@ export default defineFacet((host) => {
 					try {
 						resolvedPath = await reachablePath(machineHost, reach, workspace, path, callCtx);
 					} catch (err) {
-						const info = await machineHost.env.fileInfo(path, callCtx);
-						if (!info.ok && info.error.code === "not_found") {
+						if (isReachablePathNotFound(err)) {
 							return {
 								ok: false as const,
 								conflict: true as const,
@@ -273,7 +285,19 @@ export default defineFacet((host) => {
 						expectedRevision,
 						maxBytes: MINDMAP_MAX_BYTES,
 						ctx: callCtx,
-						write: async () => {
+						write: async (current) => {
+							// Never overwrite malformed, unsupported, or lossy YAML currently on disk,
+							// even when a caller supplies its matching revision token.
+							const currentText = decodeStrictUtf8(current.bytes, MINDMAP_MAX_BYTES);
+							const currentParsed = parseMindmapYaml(currentText);
+							if (!currentParsed.ok) {
+								const why = currentParsed.diagnostics[0]?.message ?? "Unsupported mind map YAML.";
+								throw invalid(
+									"args",
+									`Refusing to overwrite malformed or unsupported mind map YAML on disk: ${why}`,
+								);
+							}
+
 							// Note: pi-env writeFile is not an OS-level atomic compare-and-swap against external writers.
 							const written = await machineHost.env.writeFile(resolvedPath, encoded, callCtx);
 							if (!written.ok) {
@@ -317,10 +341,13 @@ export default defineFacet((host) => {
 					}
 
 					let remoteContent: string | undefined;
+					let remoteValid = false;
 					try {
 						remoteContent = decodeStrictUtf8(guarded.current.bytes, MINDMAP_MAX_BYTES);
+						remoteValid = parseMindmapYaml(remoteContent).ok;
 					} catch {
 						remoteContent = undefined;
+						remoteValid = false;
 					}
 					return {
 						ok: false as const,
@@ -330,6 +357,7 @@ export default defineFacet((host) => {
 						...(remoteContent !== undefined ? { remoteContent } : {}),
 						remoteMtimeMs: guarded.current.mtimeMs,
 						remoteRevision: guarded.current.revision,
+						remoteValid,
 					};
 				},
 			};

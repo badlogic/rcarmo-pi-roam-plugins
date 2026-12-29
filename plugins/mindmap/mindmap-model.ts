@@ -524,8 +524,47 @@ export function switchMindmapLayout(
 	};
 }
 
-export function cloneSubtreeWithFreshIds(source: MindmapNode, existingIds: Set<string>): MindmapNode {
+export interface MindmapClipboardPayload {
+	readonly root: MindmapNode;
+	readonly subtreeIds: ReadonlySet<string>;
+	readonly links: readonly MindmapLink[];
+	readonly preserveExternalOnce: boolean;
+}
+
+export function captureSubtreeClipboard(
+	doc: MindmapDocument,
+	nodeId: string,
+	preserveExternalOnce = false,
+): MindmapClipboardPayload | null {
+	const target = findNode(doc.root, nodeId);
+	if (!target) return null;
+	const subtreeIds = collectNodeIds(target);
+	const links = doc.links
+		.filter((link) => {
+			const fromInside = subtreeIds.has(link.from);
+			const toInside = subtreeIds.has(link.to);
+			if (fromInside && toInside) return true;
+			return preserveExternalOnce && (fromInside || toInside);
+		})
+		.map((link) => ({
+			from: link.from,
+			to: link.to,
+			...(link.label !== undefined ? { label: link.label } : {}),
+		}));
+	return {
+		root: cloneMindmapNode(target),
+		subtreeIds,
+		links,
+		preserveExternalOnce,
+	};
+}
+
+export function cloneSubtreeWithFreshIds(
+	source: MindmapNode,
+	existingIds: Set<string>,
+): { readonly cloned: MindmapNode; readonly idMap: ReadonlyMap<string, string> } {
 	let seq = existingIds.size + 1;
+	const idMap = new Map<string, string>();
 	function nextId(): string {
 		while (existingIds.has(`node-${seq}`)) {
 			seq += 1;
@@ -536,25 +575,42 @@ export function cloneSubtreeWithFreshIds(source: MindmapNode, existingIds: Set<s
 	}
 	function cloneRec(n: MindmapNode): MindmapNode {
 		const id = nextId();
+		idMap.set(n.id, id);
 		return {
 			id,
 			text: n.text,
 			children: n.children.map(cloneRec),
+			...(n.collapsed ? { collapsed: true } : {}),
 			...(n.image ? { image: n.image } : {}),
 		};
 	}
-	return cloneRec(source);
+	return { cloned: cloneRec(source), idMap };
 }
 
 export function pasteSubtree(
 	doc: MindmapDocument,
 	parentId: string,
-	clipboardSource: MindmapNode,
-): { readonly document: MindmapDocument; readonly pastedId: string; readonly label: string } | null {
+	clipboard: MindmapNode | MindmapClipboardPayload,
+): {
+	readonly document: MindmapDocument;
+	readonly pastedId: string;
+	readonly label: string;
+	readonly nextClipboard?: MindmapClipboardPayload;
+} | null {
 	const parent = findNode(doc.root, parentId);
 	if (!parent) return null;
+	const payload: MindmapClipboardPayload =
+		"subtreeIds" in clipboard
+			? clipboard
+			: {
+					root: clipboard,
+					subtreeIds: collectNodeIds(clipboard),
+					links: [],
+					preserveExternalOnce: false,
+				};
+
 	const ids = collectNodeIds(doc.root);
-	const fresh = cloneSubtreeWithFreshIds(clipboardSource, ids);
+	const { cloned: fresh, idMap } = cloneSubtreeWithFreshIds(payload.root, ids);
 	const side: MindmapSide | undefined =
 		parentId === doc.root.id && doc.layout === "horizontal-tree" ? balancedRootChildSide(doc.root) : undefined;
 	const inserted: MindmapNode = side ? { ...fresh, side } : fresh;
@@ -565,10 +621,37 @@ export function pasteSubtree(
 		return { ...rest, children: [...n.children, inserted] };
 	});
 
+	const allNextIds = collectNodeIds(nextRoot);
+	const nextLinks = [...doc.links];
+	for (const link of payload.links) {
+		const fromInside = payload.subtreeIds.has(link.from);
+		const toInside = payload.subtreeIds.has(link.to);
+		if (!fromInside && !toInside) continue;
+		if ((!fromInside || !toInside) && !payload.preserveExternalOnce) continue;
+
+		const mappedFrom = fromInside ? idMap.get(link.from) : link.from;
+		const mappedTo = toInside ? idMap.get(link.to) : link.to;
+		if (!mappedFrom || !mappedTo || mappedFrom === mappedTo) continue;
+		if (!allNextIds.has(mappedFrom) || !allNextIds.has(mappedTo)) continue;
+		const exists = nextLinks.some(
+			(existing) =>
+				(existing.from === mappedFrom && existing.to === mappedTo) ||
+				(existing.from === mappedTo && existing.to === mappedFrom),
+		);
+		if (!exists) {
+			nextLinks.push({
+				from: mappedFrom,
+				to: mappedTo,
+				...(link.label !== undefined ? { label: link.label } : {}),
+			});
+		}
+	}
+
 	return {
-		document: { ...doc, root: nextRoot },
+		document: { ...doc, root: nextRoot, links: nextLinks },
 		pastedId: inserted.id,
 		label: `Pasted “${describeNodeTitle(inserted)}”`,
+		nextClipboard: payload.preserveExternalOnce ? { ...payload, preserveExternalOnce: false } : payload,
 	};
 }
 

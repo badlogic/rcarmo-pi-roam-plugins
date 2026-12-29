@@ -60,16 +60,21 @@ export const messages = mindmapPlugin.messages({
 		unsaved: "Unsaved draft",
 		saveRefused: "Save refused. Your draft is still in this tab.",
 		conflictBanner: "This file changed on disk. Your draft is retained here until you reload or overwrite.",
+		conflictMalformedBanner:
+			"This file changed on disk and is no longer valid mind map YAML. Overwrite is disabled to protect the file; inspect in Files or reload.",
 		missingBanner: "This file was removed on disk. Your draft is retained in this tab.",
 		busyBanner: "Another save is in progress for this file. Your draft is retained.",
 		reloadDisk: "Reload from disk",
+		reloadTitle: "Reload and discard unsaved edits?",
+		reloadWarning: "Your unsaved changes in this tab will be replaced by the file on disk.",
+		reloadConfirm: "Discard edits and reload",
 		overwriteDisk: "Overwrite file",
 		retrySave: "Retry save",
 		diagnosticsHeading: "Mind map diagnostics",
-		diagnosticsLead: "This file could not be loaded as a valid mind map. Source bytes were not modified.",
+		diagnosticsLead: "This file could not be loaded as an editable mind map. Source bytes were not modified.",
 		diagnosticLineCol: (line: number, column: number) => `Line ${line}, column ${column}`,
 		diagnosticLine: (line: number) => `Line ${line}`,
 		shortcutsHint:
-			"Arrows navigate · Tab child · Enter sibling · Shift+Tab promote · Alt+Up/Down reorder · F2 edit · Delete remove · Space collapse · Ctrl+drag cross-link",
+			"Arrows navigate · Enter/F2 edit · Ctrl+Enter child · Shift+Enter sibling · Alt+Left promote · Alt+Up/Down reorder · Delete remove · Space collapse · Ctrl+drag cross-link",
 	},
 });

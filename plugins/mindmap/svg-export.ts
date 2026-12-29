@@ -178,19 +178,27 @@ export function renderMindmapExportSvg(
 	};
 }
 
+export function computePngExportDimensions(
+	width: number,
+	height: number,
+	preferredScale = 2,
+): { readonly pixelWidth: number; readonly pixelHeight: number; readonly scale: number } {
+	const safeW = Math.max(1, width);
+	const safeH = Math.max(1, height);
+	const scale = Math.min(Math.max(0.01, preferredScale), MAX_EXPORT_PNG_SIDE / safeW, MAX_EXPORT_PNG_SIDE / safeH);
+	return {
+		scale,
+		pixelWidth: Math.min(MAX_EXPORT_PNG_SIDE, Math.max(1, Math.floor(safeW * scale))),
+		pixelHeight: Math.min(MAX_EXPORT_PNG_SIDE, Math.max(1, Math.floor(safeH * scale))),
+	};
+}
+
 /**
  * Rasterize a standalone `MindmapSvgExport` into a PNG `Blob` in the browser.
- * Caps output pixel dimensions to `MAX_EXPORT_PNG_SIDE` (`4096px`).
+ * Strictly caps output pixel dimensions to `MAX_EXPORT_PNG_SIDE` (`4096px`).
  */
 export async function rasterizeMindmapSvgToPng(exported: MindmapSvgExport, preferredScale = 2): Promise<Blob> {
-	const maxAllowedScale = Math.min(
-		preferredScale,
-		MAX_EXPORT_PNG_SIDE / Math.max(1, exported.width),
-		MAX_EXPORT_PNG_SIDE / Math.max(1, exported.height),
-	);
-	const scale = Math.max(0.25, maxAllowedScale);
-	const pixelWidth = Math.max(1, Math.round(exported.width * scale));
-	const pixelHeight = Math.max(1, Math.round(exported.height * scale));
+	const { pixelWidth, pixelHeight } = computePngExportDimensions(exported.width, exported.height, preferredScale);
 
 	const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(exported.svg)}`;
 	const image = new Image();

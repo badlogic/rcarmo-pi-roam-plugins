@@ -72,8 +72,9 @@ const VERTICAL_GAP = 64;
 const SIBLING_GAP = 24;
 const COUSIN_GAP = 36;
 
-export const MIN_ZOOM = 0.15;
+export const MIN_ZOOM = 0.02;
 export const MAX_ZOOM = 3;
+const FIT_MIN_ZOOM = 0.005;
 
 /** Strip Markdown inline formatting so width and SVG fallback text reflect visible characters. */
 export function stripInlineMarkdown(raw: string): string {
@@ -753,19 +754,79 @@ export function computeFitTransform(
 	viewportHeight: number,
 	padding = 40,
 ): MindmapViewportTransform {
-	const safeW = Math.max(160, viewportWidth);
-	const safeH = Math.max(120, viewportHeight);
+	const safeW = Math.max(120, viewportWidth);
+	const safeH = Math.max(100, viewportHeight);
 	const { bounds } = layoutResult;
-	const availW = Math.max(64, safeW - padding * 2);
-	const availH = Math.max(64, safeH - padding * 2);
+	const effectivePadX = Math.min(padding, Math.floor(safeW * 0.15));
+	const effectivePadY = Math.min(padding, Math.floor(safeH * 0.15));
+	const availW = Math.max(48, safeW - effectivePadX * 2);
+	const availH = Math.max(48, safeH - effectivePadY * 2);
 	const rawScale = Math.min(availW / bounds.width, availH / bounds.height, 1.35);
-	const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(rawScale * 1000) / 1000));
+	const flooredScale = Math.floor(rawScale * 10000) / 10000;
+	const zoom = Math.max(FIT_MIN_ZOOM, Math.min(MAX_ZOOM, flooredScale));
 	const centerX = (bounds.minX + bounds.maxX) / 2;
 	const centerY = (bounds.minY + bounds.maxY) / 2;
 	return {
 		panX: Math.round((safeW / 2 - centerX * zoom) * 10) / 10,
 		panY: Math.round((safeH / 2 - centerY * zoom) * 10) / 10,
 		zoom,
+	};
+}
+
+/**
+ * Shift `panX` / `panY` just enough to keep `node` visible inside `[margin, viewport - margin]`
+ * when keyboard focus moves to an off-screen or clipped node (for example on a 390px narrow pane).
+ */
+export function ensureNodeVisibleTransform(
+	current: MindmapViewportTransform,
+	node: Pick<PositionedMindmapNode, "x" | "y" | "width" | "height">,
+	viewportWidth: number,
+	viewportHeight: number,
+	margin = 20,
+): MindmapViewportTransform {
+	if (viewportWidth <= 0 || viewportHeight <= 0) return current;
+	const padX = Math.min(margin, Math.floor(viewportWidth * 0.1));
+	const padY = Math.min(margin, Math.floor(viewportHeight * 0.1));
+
+	const nodeScreenW = node.width * current.zoom;
+	const nodeScreenH = node.height * current.zoom;
+	const left = current.panX + (node.x - node.width / 2) * current.zoom;
+	const right = left + nodeScreenW;
+	const top = current.panY + (node.y - node.height / 2) * current.zoom;
+	const bottom = top + nodeScreenH;
+
+	let nextPanX = current.panX;
+	let nextPanY = current.panY;
+
+	if (nodeScreenW >= viewportWidth - padX * 2) {
+		if (left > padX || right < viewportWidth - padX) {
+			nextPanX = viewportWidth / 2 - node.x * current.zoom;
+		}
+	} else if (left < padX) {
+		nextPanX += padX - left;
+	} else if (right > viewportWidth - padX) {
+		nextPanX -= right - (viewportWidth - padX);
+	}
+
+	if (nodeScreenH >= viewportHeight - padY * 2) {
+		if (top > padY || bottom < viewportHeight - padY) {
+			nextPanY = viewportHeight / 2 - node.y * current.zoom;
+		}
+	} else if (top < padY) {
+		nextPanY += padY - top;
+	} else if (bottom > viewportHeight - padY) {
+		nextPanY -= bottom - (viewportHeight - padY);
+	}
+
+	const roundedX = Math.round(nextPanX * 10) / 10;
+	const roundedY = Math.round(nextPanY * 10) / 10;
+	if (roundedX === current.panX && roundedY === current.panY) {
+		return current;
+	}
+	return {
+		zoom: current.zoom,
+		panX: roundedX,
+		panY: roundedY,
 	};
 }
 

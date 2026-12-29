@@ -15,9 +15,9 @@ Opening the pane does not grant file access. Each viewer’s browser reads the f
 
 When authorised to edit workspace files with standard coding tools (`read`, `edit`, `write`), preserve valid mind map structure:
 
-- Keep unique string `id` values on nodes referenced by `links` (`{ from, to, label? }`), and avoid self-links or references to missing node IDs.
-- Keep `layout` set to `horizontal-tree`, `vertical-tree`, `radial` or `force-directed` when present, and keep `version: 1` on document-envelope files.
-- Malformed YAML, unknown properties, duplicate node IDs or dangling cross-references cause the **Mindmap** pane to show read-only diagnostics and raw YAML source without overwriting the file.
+- Keep explicit, unique string `id` values on every node referenced by `links` (`{ from, to, label? }`), keep `root.id` set to `"root"` in canonical `version: 1` document envelopes, and avoid self-links or references to undeclared or missing node IDs.
+- Keep `layout` set to `horizontal-tree`, `vertical-tree`, `radial` or `force-directed` when present, and avoid YAML comments (`#`), `%YAML` / `%TAG` directives, `&` anchors, `*` aliases or explicit `!` tags in `.mindmap.yaml` / `.mindmap.yml` files intended for visual editing (Markdown `#` headings inside quoted or block-scalar node text remain valid).
+- Malformed YAML, unknown properties, lossy YAML constructs, duplicate node IDs or undeclared cross-references cause the **Mindmap** pane to show read-only diagnostics and raw YAML source without overwriting the file, and the server refuses to overwrite malformed or unsupported disk files.
 
 ## Person-only actions in the UI
 

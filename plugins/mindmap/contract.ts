@@ -32,6 +32,9 @@ export {
 	isMindmapPath,
 	MINDMAP_LAYOUTS,
 	MINDMAP_MAX_BYTES,
+	MINDMAP_MAX_DEPTH,
+	MINDMAP_MAX_LINKS,
+	MINDMAP_MAX_NODES,
 	type MindmapDiagnostic,
 	type MindmapDocument,
 	type MindmapLayout,
@@ -93,6 +96,7 @@ export const MindmapSaveResultSchema = union([
 		remoteContent: opt(str()),
 		remoteMtimeMs: opt(num()),
 		remoteRevision: opt(revisionSchema),
+		remoteValid: opt(bool()),
 	}),
 ]);
 export type MindmapSaveResult = Static<typeof MindmapSaveResultSchema>;

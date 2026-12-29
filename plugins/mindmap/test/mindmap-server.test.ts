@@ -143,6 +143,22 @@ it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict
 				assert.equal(danglingSnap.valid, false);
 				assert.ok(danglingSnap.diagnostics.some((d) => d.message.includes("missing")));
 
+				// Even with valid outgoing YAML and a matching expectedRevision, saveFile must refuse to overwrite
+				// malformed or unsupported/commented YAML currently on disk!
+				await assert.rejects(
+					svc.saveFile(
+						{
+							workspace,
+							machine,
+							path: malformedPath,
+							content: sampleYaml,
+							expectedRevision: brokenSnap.revision,
+						},
+						call,
+					),
+					/Refusing to overwrite malformed or unsupported mind map YAML on disk/,
+				);
+
 				await assert.rejects(
 					svc.saveFile(
 						{
@@ -197,8 +213,49 @@ it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict
 					assert.equal(staleAttempt.reason, "stale");
 					assert.equal(staleAttempt.remoteContent, updatedBom);
 					assert.equal(staleAttempt.remoteRevision, saved.revision);
+					assert.equal(staleAttempt.remoteValid, true);
 				}
 				assert.equal(await readFile(ymlBomPath, "utf8"), updatedBom);
+
+				// External write corrupting a valid file (both syntax error and lossy comment) produces remoteValid: false on stale save and refuses overwrite with remoteRevision
+				for (const externalInvalid of [
+					"title: [broken-syntax\n",
+					"# comment added externally\ntitle: External\n",
+				]) {
+					const corruptiblePath = join(folder, "corrupted-later.mindmap.yaml");
+					await writeFile(corruptiblePath, sampleYaml);
+					const cleanSnap = await svc.readFile({ workspace, machine, path: corruptiblePath }, call);
+					await writeFile(corruptiblePath, externalInvalid);
+					const staleMalformed = await svc.saveFile(
+						{
+							workspace,
+							machine,
+							path: corruptiblePath,
+							content: sampleYaml,
+							expectedRevision: cleanSnap.revision,
+						},
+						call,
+					);
+					assert.equal(staleMalformed.ok, false);
+					if (!staleMalformed.ok) {
+						assert.equal(staleMalformed.reason, "stale");
+						assert.equal(staleMalformed.remoteValid, false);
+						await assert.rejects(
+							svc.saveFile(
+								{
+									workspace,
+									machine,
+									path: corruptiblePath,
+									content: sampleYaml,
+									expectedRevision: staleMalformed.remoteRevision!,
+								},
+								call,
+							),
+							/Refusing to overwrite malformed or unsupported mind map YAML on disk/,
+						);
+					}
+					assert.equal(await readFile(corruptiblePath, "utf8"), externalInvalid);
+				}
 
 				// Missing file on save returns reason: "missing" without recreating the deleted file
 				const tempPath = join(folder, "ephemeral.mindmap.yaml");
@@ -250,6 +307,22 @@ it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict
 					svc.readFile({ workspace, machine, path: escapedLink }, call),
 					/outside this place's folders/,
 				);
+				// Missing and existing paths outside authorized folders must produce identical denials without leaking existence
+				const missingOutside = join(server.home, "nonexistent-secret.mindmap.yaml");
+				let existingErr = "";
+				let missingErr = "";
+				try {
+					await svc.resolveTarget({ workspace, machine, path: outsideMap }, call);
+				} catch (err) {
+					existingErr = err instanceof Error ? err.message : String(err);
+				}
+				try {
+					await svc.resolveTarget({ workspace, machine, path: missingOutside }, call);
+				} catch (err) {
+					missingErr = err instanceof Error ? err.message : String(err);
+				}
+				assert.match(existingErr, /outside this place's folders/);
+				assert.equal(missingErr.replace(missingOutside, "<path>"), existingErr.replace(outsideMap, "<path>"));
 			}, ctx);
 			assert.equal(await readFile(yamlPath, "utf8"), sampleYaml);
 

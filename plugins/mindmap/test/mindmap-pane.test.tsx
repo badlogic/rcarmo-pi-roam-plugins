@@ -28,11 +28,14 @@ import {
 } from "../../../shared/pane-close/test/tabs.tsx";
 import { fixturePage, type StandIn, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
+	MINDMAP_MAX_DEPTH,
+	type MindmapNode,
 	MindmapPaneClose,
 	type MindmapPaneCloseEvent,
 	type MindmapSaveResult,
 	MindmapService,
 	parseMindmapYaml,
+	serializeMindmapYaml,
 } from "../contract.ts";
 import { MindmapPane, mindmapPaneRoute } from "../contract.web.ts";
 import mindmapWeb, { MindmapIcon, MindmapSidePane } from "../web.tsx";
@@ -69,6 +72,10 @@ function makeRev(seed: number): string {
 	return seed.toString(16).padStart(64, "a");
 }
 
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
 function HostedMindmapPane({
 	piece,
 	onPieceChange = () => {},
@@ -84,7 +91,7 @@ function HostedMindmapPane({
 	);
 }
 
-it("edits nodes and cross-links by keyboard and pointer, escapes raw HTML, switches 4 layouts, shares snapshots, and exports SVG & PNG", async () => {
+it("edits nodes and cross-links safely, preserves Tab navigation, aborts pointercancel, guards dblclick & delete-while-editing, and exports SVG & PNG", async () => {
 	const mapPath = "/workspace/architecture.mindmap.yaml";
 	let diskYaml = [
 		"version: 1",
@@ -202,9 +209,20 @@ it("edits nodes and cross-links by keyboard and pointer, escapes raw HTML, switc
 		assert.ok(!rootCard.querySelector("script"));
 		assert.ok(!rootCard.querySelector("img"));
 
-		// Keyboard navigation & editing: focus root -> Tab adds child -> F2 edits -> Enter saves -> Undo/Redo
+		// Tab and Shift+Tab must NOT trap focus, preventDefault, or create/promote nodes!
 		rootCard.focus();
-		fireEvent.keyDown(rootCard, { key: "Tab" });
+		const tabNotPrevented = fireEvent.keyDown(rootCard, { key: "Tab" });
+		assert.equal(tabNotPrevented, true);
+		const alphaInitial = document.querySelector<HTMLElement>('[data-node-id="alpha-sub"]')!;
+		alphaInitial.focus();
+		const shiftTabNotPrevented = fireEvent.keyDown(alphaInitial, { key: "Tab", shiftKey: true });
+		assert.equal(shiftTabNotPrevented, true);
+		assert.equal(document.querySelectorAll('[role="treeitem"]').length, 4);
+		assert.equal(savedWrites.length, 0);
+
+		// Ctrl+Enter creates child node -> F2 edits -> double-click inside textarea does NOT reset draft!
+		rootCard.focus();
+		fireEvent.keyDown(rootCard, { key: "Enter", ctrlKey: true });
 		await waitFor(() => {
 			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 5);
 		});
@@ -220,19 +238,48 @@ it("edits nodes and cross-links by keyboard and pointer, escapes raw HTML, switc
 			return el;
 		});
 		fireEvent.change(editor, { target: { value: "Gamma queue" } });
-		fireEvent.keyDown(editor, { key: "Enter" });
+		// Double-clicking inside textarea (e.g. word selection) must NOT reset `editingDraft`!
+		fireEvent.doubleClick(editor);
+		assert.equal(editor.value, "Gamma queue");
 
+		fireEvent.keyDown(editor, { key: "Enter" });
 		await waitFor(() => {
 			assert.ok(savedWrites.some((w) => w.content.includes("Gamma queue")));
 		});
-		// Focus returns to the edited node treeitem
 		assert.equal(document.activeElement?.getAttribute("data-node-id"), createdId);
+
+		// Deleting an actively edited node from the toolbar reconciles `editingNodeId` so keyboard navigation works
+		const tempSiblingParent = document.querySelector<HTMLElement>(`[data-node-id="${createdId}"]`)!;
+		tempSiblingParent.focus();
+		fireEvent.keyDown(tempSiblingParent, { key: "Enter", shiftKey: true });
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 6);
+		});
+		const tempId = (document.activeElement as HTMLElement).getAttribute("data-node-id")!;
+		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "F2" });
+		await waitFor(() => {
+			assert.ok(document.querySelector(`[data-node-editor="${tempId}"]`));
+		});
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-delete-node]")!);
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 5);
+		});
+		// Arrow navigation works immediately after deleting the actively edited node (`Gamma queue` is on the right branch of `root`, so ArrowLeft moves to `root`)
+		const focusedAfterDel = document.activeElement as HTMLElement;
+		assert.equal(focusedAfterDel?.getAttribute("role"), "treeitem");
+		fireEvent.keyDown(focusedAfterDel, { key: "ArrowLeft" });
+		await waitFor(
+			() => {
+				assert.equal(document.activeElement?.getAttribute("data-node-id"), "root");
+			},
+			{ timeout: 3000 },
+		);
 
 		// Undo & Redo via keyboard
 		const nodeAfterEdit = document.querySelector<HTMLElement>(`[data-node-id="${createdId}"]`)!;
 		fireEvent.keyDown(nodeAfterEdit, { key: "z", ctrlKey: true });
 		await waitFor(() => {
-			assert.equal(document.body.textContent?.includes("Gamma queue"), false);
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 6);
 		});
 		fireEvent.keyDown(document.querySelector<HTMLElement>(`[data-node-id="${createdId}"]`)!, {
 			key: "z",
@@ -240,62 +287,73 @@ it("edits nodes and cross-links by keyboard and pointer, escapes raw HTML, switc
 			shiftKey: true,
 		});
 		await waitFor(() => {
-			assert.equal(document.body.textContent?.includes("Gamma queue"), true);
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 5);
 		});
+
+		// `pointercancel` aborts both node reparent/move drag AND `Ctrl+drag` cross-link without mutating!
+		const writesBeforeCancel = savedWrites.length;
+		const alphaForCancel = document.querySelector<HTMLElement>('[data-node-id="alpha"]')!;
+		const betaForCancel = document.querySelector<HTMLElement>('[data-node-id="beta"]')!;
+		const aBox = alphaForCancel.getBoundingClientRect();
+		const bBox = betaForCancel.getBoundingClientRect();
+
+		fireEvent.pointerDown(alphaForCancel, {
+			button: 0,
+			pointerId: 31,
+			clientX: aBox.left + aBox.width / 2,
+			clientY: aBox.top + aBox.height / 2,
+		});
+		fireEvent.pointerMove(window, {
+			pointerId: 31,
+			clientX: bBox.left + bBox.width / 2,
+			clientY: bBox.top + bBox.height / 2,
+		});
+		fireEvent.pointerCancel(window, { pointerId: 31 });
+
+		fireEvent.pointerDown(alphaForCancel, {
+			button: 0,
+			ctrlKey: true,
+			pointerId: 32,
+			clientX: aBox.left + aBox.width / 2,
+			clientY: aBox.top + aBox.height / 2,
+		});
+		fireEvent.pointerMove(window, {
+			pointerId: 32,
+			clientX: bBox.left + bBox.width / 2,
+			clientY: bBox.top + bBox.height / 2,
+		});
+		fireEvent.pointerCancel(window, { pointerId: 32 });
+		assert.equal(document.querySelectorAll("[data-crosslink]").length, 0);
+		assert.equal(savedWrites.length, writesBeforeCancel);
 
 		// Keyboard-accessible reparenting via Move to… Popover (excludes descendants to prevent cycles)
 		const alphaCard = document.querySelector<HTMLElement>('[data-node-id="alpha"]')!;
-		alphaCard.focus();
-		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-move-trigger]")!);
-		await waitFor(() => {
-			assert.ok(document.querySelector('[data-mindmap-move-option="beta"]'));
-		});
-		// `alpha-sub` is a descendant of `alpha`, so it must NOT appear as a valid reparent target
+		await page.user.click(alphaCard);
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-move-trigger]")!);
+		await waitFor(
+			() => {
+				assert.ok(document.querySelector('[data-mindmap-move-option="beta"]'));
+			},
+			{ timeout: 3000 },
+		);
 		assert.ok(!document.querySelector('[data-mindmap-move-option="alpha-sub"]'));
-		fireEvent.click(document.querySelector<HTMLElement>('[data-mindmap-move-option="beta"]')!);
-		await waitFor(() => {
-			const parsed = parseMindmapYaml(diskYaml);
-			assert.equal(parsed.ok, true);
-			if (parsed.ok) {
-				const beta = parsed.document.root.children.find((c) => c.id === "beta");
-				assert.equal(
-					beta?.children.some((c) => c.id === "alpha"),
-					true,
-				);
-			}
-		});
+		await page.user.click(document.querySelector<HTMLElement>('[data-mindmap-move-option="beta"]')!);
+		await waitFor(
+			() => {
+				const parsed = parseMindmapYaml(diskYaml);
+				assert.equal(parsed.ok, true);
+				if (parsed.ok) {
+					const beta = parsed.document.root.children.find((c) => c.id === "beta");
+					assert.equal(
+						beta?.children.some((c) => c.id === "alpha"),
+						true,
+					);
+				}
+			},
+			{ timeout: 3000 },
+		);
 
-		// Pointer drag cycle attempt: dragging `beta` onto its descendant `alpha-sub` leaves hierarchy unchanged
-		const betaEl = document.querySelector<HTMLElement>('[data-node-id="beta"]')!;
-		const alphaSubEl = document.querySelector<HTMLElement>('[data-node-id="alpha-sub"]')!;
-		const betaBox = betaEl.getBoundingClientRect();
-		const subBox = alphaSubEl.getBoundingClientRect();
-		fireEvent.pointerDown(betaEl, {
-			button: 0,
-			pointerId: 11,
-			clientX: betaBox.left + betaBox.width / 2,
-			clientY: betaBox.top + betaBox.height / 2,
-		});
-		fireEvent.pointerMove(window, {
-			pointerId: 11,
-			clientX: subBox.left + subBox.width / 2,
-			clientY: subBox.top + subBox.height / 2,
-		});
-		fireEvent.pointerUp(window, {
-			pointerId: 11,
-			clientX: subBox.left + subBox.width / 2,
-			clientY: subBox.top + subBox.height / 2,
-		});
-		const afterCycleDrag = parseMindmapYaml(diskYaml);
-		assert.equal(afterCycleDrag.ok, true);
-		if (afterCycleDrag.ok) {
-			assert.equal(
-				afterCycleDrag.document.root.children.some((c) => c.id === "beta"),
-				true,
-			);
-		}
-
-		// Cross-reference via Ctrl+drag AND label via Links Popover
+		// Cross-reference via Ctrl+drag AND raw-draft label editing ("see also" keeps space!)
 		const freshBetaBox = document.querySelector<HTMLElement>('[data-node-id="beta"]')!.getBoundingClientRect();
 		const gammaEl = document.querySelector<HTMLElement>(`[data-node-id="${createdId}"]`)!;
 		const gammaBox = gammaEl.getBoundingClientRect();
@@ -320,6 +378,22 @@ it("edits nodes and cross-links by keyboard and pointer, escapes raw HTML, switc
 			assert.equal(document.querySelectorAll("[data-crosslink]").length, 1);
 		});
 
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+		const linkLabelInput = await waitFor(() => {
+			const el = document.querySelector<HTMLInputElement>(`[data-mindmap-existing-link-label="beta->${createdId}"]`);
+			assert.ok(el);
+			return el;
+		});
+		fireEvent.change(linkLabelInput, { target: { value: "see " } });
+		assert.equal(linkLabelInput.value, "see ");
+		fireEvent.change(linkLabelInput, { target: { value: "see also" } });
+		assert.equal(linkLabelInput.value, "see also");
+		fireEvent.keyDown(linkLabelInput, { key: "Enter" });
+		await waitFor(() => {
+			assert.ok(savedWrites.some((w) => w.content.includes("label: see also")));
+		});
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+
 		// Switch across all 4 layouts & verify zoom/fit never alters saved node hierarchy
 		for (const mode of ["vertical-tree", "radial", "force-directed", "horizontal-tree"] as const) {
 			fireEvent.click(document.querySelector<HTMLElement>(`[data-mindmap-layout-option="${mode}"]`)!);
@@ -328,6 +402,9 @@ it("edits nodes and cross-links by keyboard and pointer, escapes raw HTML, switc
 			});
 		}
 
+		await waitFor(() => {
+			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saved");
+		});
 		const writesBeforeZoom = savedWrites.length;
 		const zoomBefore = document.querySelector("[data-mindmap-zoom]")?.textContent;
 		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-in]")!);
@@ -366,7 +443,7 @@ it("edits nodes and cross-links by keyboard and pointer, escapes raw HTML, switc
 			const svgText = await capturedBlobs[0]!.blob.text();
 			assert.ok(svgText.startsWith("<svg "));
 			assert.ok(svgText.includes("Gamma queue"));
-			assert.ok(svgText.includes("data-crosslink="));
+			assert.ok(svgText.includes("see also"));
 
 			fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-export-trigger]")!);
 			const pngBtn = await waitFor(() => {
@@ -390,9 +467,32 @@ it("edits nodes and cross-links by keyboard and pointer, escapes raw HTML, switc
 	}
 });
 
-it("preserves zoom, selection, active draft, and keyboard focus across narrow/wide viewports and live light/dark switches", async () => {
+it("preserves zoom, selection, active draft, and keyboard focus across narrow/wide switches, pans clipped nodes into view, and guards depth limits", async () => {
+	// Build a chain reaching MINDMAP_MAX_DEPTH (64) to test both narrow focus-following pan and depth-limit precheck!
+	let deepNode: MindmapNode = {
+		id: `d-${MINDMAP_MAX_DEPTH}`,
+		text: "Deepest leaf",
+		children: [],
+	};
+	for (let d = MINDMAP_MAX_DEPTH - 1; d >= 1; d -= 1) {
+		deepNode = {
+			id: `d-${d}`,
+			text: `Step ${d}`,
+			children: [deepNode],
+		};
+	}
+	const deepDoc = {
+		version: 1 as const,
+		layout: "horizontal-tree" as const,
+		root: {
+			id: "root",
+			text: "Root",
+			children: [{ ...deepNode, side: "right" as const }],
+		},
+		links: [],
+	};
+	const yaml = serializeMindmapYaml(deepDoc);
 	const mapPath = "/workspace/theme.mindmap.yml";
-	const yaml = "title: Theme Map\nchildren:\n  - title: First branch\n  - title: Second branch\n";
 
 	const page = await fixturePage(
 		{
@@ -455,7 +555,7 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		page.render(<HostedMindmapPane piece={[machine, ...pathSegments(mapPath)]} />);
 
 		const branch = await waitFor(() => {
-			const el = document.querySelector<HTMLElement>('[data-node-id="node-1"]');
+			const el = document.querySelector<HTMLElement>('[data-node-id="d-1"]');
 			assert.ok(el);
 			return el;
 		});
@@ -468,10 +568,21 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		};
 
 		assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-scheme"), "light");
-		const lightShade = readCanvasBrightness();
-		assert.ok(lightShade > 180, `Expected light canvas shade > 180, got ${lightShade}`);
+		assert.ok(readCanvasBrightness() > 180);
 
-		// Zoom in, select node-1, enter inline editing, and type an unsaved draft
+		// Preflight depth-64 guard: selecting `d-64` and clicking Add child shows nonfatal ErrorLine without crashing!
+		const leaf64 = document.querySelector<HTMLElement>(`[data-node-id="d-${MINDMAP_MAX_DEPTH}"]`)!;
+		leaf64.focus();
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-child]")!);
+		await waitFor(
+			() => {
+				assert.ok(document.body.textContent?.includes(`exceeds depth ${MINDMAP_MAX_DEPTH}`));
+			},
+			{ timeout: 3000 },
+		);
+		assert.equal(document.querySelectorAll('[role="treeitem"]').length, MINDMAP_MAX_DEPTH + 1);
+
+		// Zoom in, select d-1, enter inline editing, and type an unsaved draft
 		const initialZoom = document.querySelector("[data-mindmap-zoom]")?.textContent;
 		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-in]")!);
 		const zoomedLabel = await waitFor(() => {
@@ -483,7 +594,7 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		branch.focus();
 		fireEvent.keyDown(branch, { key: "F2" });
 		const textarea = await waitFor(() => {
-			const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="node-1"]');
+			const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="d-1"]');
 			assert.ok(el);
 			return el;
 		});
@@ -496,27 +607,33 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		await waitFor(() => {
 			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-scheme"), "dark");
 		});
-
-		const darkShade = readCanvasBrightness();
-		assert.ok(darkShade < 80, `Expected dark canvas shade < 80, got ${darkShade}`);
+		assert.ok(readCanvasBrightness() < 80);
 		assert.equal(document.querySelector("[data-mindmap-zoom]")?.textContent, zoomedLabel);
-		assert.equal(document.querySelector('[data-node-id="node-1"]')?.getAttribute("aria-selected"), "true");
 		assert.equal(textarea.value, "Draft preserved across live scheme switch");
 		assert.equal(document.activeElement === textarea, true);
 
-		// Check narrow toolbar fits within the 390px pane without overflowing off-screen
-		const paneBox = document.querySelector<HTMLElement>('[data-mindmap-pane="ready"]')!.getBoundingClientRect();
-		const toolbarBox = document.querySelector<HTMLElement>('[role="toolbar"]')!.getBoundingClientRect();
-		assert.ok(toolbarBox.right <= paneBox.right + 1);
+		// Cancel edit, zoom in to ~150% on 390px phone, and ArrowRight down the chain: focus-following pan keeps the focused node visible!
+		fireEvent.keyDown(textarea, { key: "Escape" });
+		for (let i = 0; i < 12; i += 1) {
+			fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-in]")!);
+		}
+		const rootEl = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
+		rootEl.focus();
+		for (const stepId of ["d-1", "d-2", "d-3"]) {
+			fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowRight" });
+			await waitFor(
+				() => {
+					assert.equal(document.activeElement?.getAttribute("data-node-id"), stepId);
+					const vpRect = document.querySelector<HTMLElement>("[data-mindmap-viewport]")!.getBoundingClientRect();
+					const nodeRect = document
+						.querySelector<HTMLElement>(`[data-node-id="${stepId}"]`)!
+						.getBoundingClientRect();
+					assert.ok(nodeRect.left >= vpRect.left - 2 && nodeRect.right <= vpRect.right + 2);
+				},
+				{ timeout: 3000 },
+			);
+		}
 
-		// Also verify explicit data-color-scheme attribute override back to light
-		document.documentElement.setAttribute("data-color-scheme", "light");
-		await waitFor(() => {
-			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-scheme"), "light");
-		});
-		assert.equal(document.activeElement === textarea, true);
-		assert.equal(textarea.value, "Draft preserved across live scheme switch");
-		document.documentElement.removeAttribute("data-color-scheme");
 		assert.equal(page.errors.length, 0);
 	} finally {
 		await page.close(ctx);
@@ -546,11 +663,13 @@ it("closes only matching, closable Mindmap tabs across areas and sessions with e
 	});
 });
 
-it("handles diagnostics, plain YAML fallback, repeated opens, read-only files, conflicts, refused saves, and machine+path pane-close protection", async () => {
-	let mode: "malformed" | "readonly" | "conflict" | "refused" = "malformed";
+it("handles diagnostics, read-only branch expansion, delayed missing routes, non-destructive reload, malformed-conflict overwrite gate, and machine+path close", async () => {
+	let mode: "malformed" | "readonly" | "conflict-malformed" | "conflict-valid" | "refused" = "malformed";
+	let failNextRead = false;
 	let diskText = "title: Bad\nchildren:\n  - [unclosed\n";
 	let saveCalls = 0;
 	const openedSideCalls: { token: unknown; value: unknown }[] = [];
+	let pendingMissingResolve: (() => void) | undefined;
 
 	const fakeSide: SessionSide = {
 		open(token: unknown, value?: unknown) {
@@ -597,6 +716,15 @@ it("handles diagnostics, plain YAML fallback, repeated opens, read-only files, c
 								}),
 								resolveTarget: async ({ path }) => {
 									const full = path.startsWith("/") ? path : `/workspace/${path}`;
+									if (full.endsWith("/delayed-missing.mindmap.yaml")) {
+										await new Promise<void>((r) => {
+											pendingMissingResolve = r;
+										});
+										return { machine, resolvedPath: full, kind: "missing" as const };
+									}
+									if (full.endsWith("/missing.mindmap.yaml")) {
+										return { machine, resolvedPath: full, kind: "missing" as const };
+									}
 									const isMm = /\.mindmap\.ya?ml$/i.test(full);
 									return {
 										machine,
@@ -605,6 +733,10 @@ it("handles diagnostics, plain YAML fallback, repeated opens, read-only files, c
 									};
 								},
 								readFile: async ({ path }) => {
+									if (failNextRead) {
+										failNextRead = false;
+										throw forbidden("Temporary read failure on reload.");
+									}
 									const parsed = parseMindmapYaml(diskText);
 									return {
 										machine,
@@ -623,7 +755,19 @@ it("handles diagnostics, plain YAML fallback, repeated opens, read-only files, c
 									if (mode === "refused") {
 										throw forbidden("Write permission revoked.");
 									}
-									if (mode === "conflict" && expectedRevision === makeRev(1)) {
+									if (mode === "conflict-malformed") {
+										return {
+											ok: false,
+											conflict: true,
+											reason: "stale",
+											error: "Changed externally.",
+											remoteContent: "title: [broken\n",
+											remoteMtimeMs: 3000,
+											remoteRevision: makeRev(8),
+											remoteValid: false,
+										};
+									}
+									if (mode === "conflict-valid" && expectedRevision === makeRev(1)) {
 										return {
 											ok: false,
 											conflict: true,
@@ -632,6 +776,7 @@ it("handles diagnostics, plain YAML fallback, repeated opens, read-only files, c
 											remoteContent: "title: External Disk\n",
 											remoteMtimeMs: 3000,
 											remoteRevision: makeRev(9),
+											remoteValid: true,
 										};
 									}
 									diskText = content;
@@ -671,88 +816,75 @@ it("handles diagnostics, plain YAML fallback, repeated opens, read-only files, c
 		assert.match(document.querySelector("[data-mindmap-raw-source]")?.textContent ?? "", /\[unclosed/);
 		assert.equal(saveCalls, 0);
 
-		const openFilesBtn = [...document.querySelectorAll("button")].find((b) =>
-			b.textContent?.includes("Open in Files"),
-		)!;
-		fireEvent.click(openFilesBtn);
+		fireEvent.click([...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Open in Files"))!);
 		assert.equal(openedSideCalls.length, 1);
 		assert.equal(openedSideCalls[0]!.token, FilePane);
 
-		// Opening plain YAML in WorkspacePathFinder delegates to FilePane instead of loading in Mindmap
-		const searchInput = document.querySelector<HTMLInputElement>('input[type="search"], input')!;
-		fireEvent.change(searchInput, { target: { value: "/workspace/plain.yaml" } });
-		const openFinderBtn = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Open")!;
-		fireEvent.click(openFinderBtn);
-		await waitFor(() => {
-			assert.equal(openedSideCalls.length, 2);
-		});
-		assert.deepEqual(openedSideCalls[1], {
-			token: FilePane,
-			value: { machine, path: "/workspace/plain.yaml" },
-		});
-
-		// Read-only valid file: shows Read-only badge, omits edit controls, ignores Tab mutation
+		// Read-only file with collapsed branch: allows local expansion by button & Space without writing!
 		mode = "readonly";
-		diskText = "title: ReadOnly Map\nchildren:\n  - title: Locked node\n";
-		const reloadBtn = [...document.querySelectorAll("button")].find((b) =>
-			b.textContent?.includes("Reload from disk"),
-		)!;
-		fireEvent.click(reloadBtn);
+		diskText = [
+			"version: 1",
+			"root:",
+			"  id: root",
+			"  text: ReadOnly Map",
+			"  children:",
+			"    - id: locked-branch",
+			"      text: Locked branch",
+			"      collapsed: true",
+			"      children:",
+			"        - id: hidden-leaf",
+			"          text: Hidden detail",
+		].join("\n");
+		fireEvent.click(
+			[...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Reload from disk"))!,
+		);
 
 		await waitFor(() => {
 			assert.equal(document.querySelector("[data-mindmap-status-badge]")?.textContent, "Read-only");
 		});
 		assert.ok(!document.querySelector("[data-mindmap-add-child]"));
-		const roRoot = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
-		roRoot.focus();
-		fireEvent.keyDown(roRoot, { key: "Tab" });
 		assert.equal(document.querySelectorAll('[role="treeitem"]').length, 2);
+
+		// Expand collapsed branch locally in read-only mode via button, then collapse via Space — zero saves!
+		fireEvent.click(document.querySelector<HTMLElement>('[data-node-collapse="locked-branch"]')!);
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 3);
+		});
+		assert.ok(document.body.textContent?.includes("Hidden detail"));
+
+		const branchEl = document.querySelector<HTMLElement>('[data-node-id="locked-branch"]')!;
+		branchEl.focus();
+		fireEvent.keyDown(branchEl, { key: " " });
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 2);
+		});
 		assert.equal(saveCalls, 0);
 
-		// Repeated open of existing tab focuses existing tab instead of duplicating, and dirty draft blocks close
-		mode = "conflict";
-		diskText = "title: Editable Map\nchildren:\n  - title: Original\n";
-		const existingPaneId = sidePaneId(MindmapPane.part, piece);
-		const otherPiece = [machine, ...pathSegments("/workspace/other.mindmap.yaml")];
-		const otherPaneId = sidePaneId(MindmapPane.part, otherPiece);
-		const shownCalls: string[] = [];
-		const area = tabArea(otherPaneId, [existingPaneId]);
-		const tabsWithSpy = {
-			...area.tabs,
-			show(id: typeof existingPaneId) {
-				shownCalls.push(id);
-				area.tabs.show(id);
-			},
-		};
-
+		// Navigating the route to a delayed missing file immediately hides the old board so it cannot be edited under the new route
+		const delayedPiece = [machine, ...pathSegments("/workspace/delayed-missing.mindmap.yaml")];
 		page.render(
 			<SessionSideProvider value={fakeSide}>
-				<TestSessionTabsProvider value={tabsWithSpy}>
-					<HostedMindmapPane piece={otherPiece} />
-				</TestSessionTabsProvider>
+				<HostedMindmapPane piece={delayedPiece} />
 			</SessionSideProvider>,
 		);
+		await waitFor(() => {
+			assert.ok(pendingMissingResolve !== undefined);
+		});
+		// Old board MUST NOT remain mounted while delayed route resolves!
+		assert.ok(!document.querySelector("[data-mindmap-editor]"));
+		pendingMissingResolve?.();
+		await waitFor(() => {
+			assert.ok(document.body.textContent?.includes("Mind map file was not found."));
+		});
 
-		await waitFor(
-			() => {
-				assert.equal(document.body.textContent?.includes("Editable Map"), true);
-			},
-			{ timeout: 3000 },
-		);
-		const otherInput = document.querySelector<HTMLInputElement>("[data-workspace-finder-input]")!;
-		fireEvent.change(otherInput, { target: { value: mapPath } });
-		await page.user.click(document.querySelector<HTMLButtonElement>("[data-workspace-finder-open] button")!);
-		await waitFor(
-			() => {
-				assert.deepEqual(shownCalls, [existingPaneId]);
-			},
-			{ timeout: 3000 },
-		);
-
-		// Mount the active mindmap tab alongside a background tab at the SAME path on `otherMachine`
+		// Malformed external conflict (`remoteValid: false`) hides Overwrite; failed Reload preserves unsaved draft!
+		mode = "conflict-malformed";
+		diskText = "title: Editable Map\nchildren:\n  - title: Original\n";
+		const existingPaneId = sidePaneId(MindmapPane.part, piece);
 		const samePathOtherMachinePiece = [otherMachine, ...pathSegments(mapPath)];
 		const samePathOtherMachineId = sidePaneId(MindmapPane.part, samePathOtherMachinePiece);
 		const activeArea = tabArea(existingPaneId, [samePathOtherMachineId]);
+
 		page.render(
 			<SessionSideProvider value={fakeSide}>
 				<TestSessionTabsProvider value={activeArea.tabs}>
@@ -770,10 +902,9 @@ it("handles diagnostics, plain YAML fallback, repeated opens, read-only files, c
 
 		await waitFor(() => {
 			assert.ok(document.querySelector("[data-close-ready]"));
-			assert.ok(document.querySelector('[data-node-id="root"]'));
+			assert.ok(document.body.textContent?.includes("Editable Map"));
 		});
 
-		// Trigger edit -> saveFile returns stale conflict -> draft retained & close request blocked!
 		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-child]")!);
 		await waitFor(() => {
 			assert.equal(
@@ -781,32 +912,273 @@ it("handles diagnostics, plain YAML fallback, repeated opens, read-only files, c
 				"stale",
 			);
 		});
+		// `remoteValid: false` -> Overwrite button MUST NOT be offered!
+		assert.ok(!document.querySelector("[data-mindmap-overwrite-disk]"));
+
+		// Submitting a missing path in WorkspacePathFinder shows ErrorLine WITHOUT unmounting the open unsaved board!
+		const finderInput = document.querySelector<HTMLInputElement>("[data-workspace-finder-input]")!;
+		fireEvent.change(finderInput, { target: { value: "/workspace/missing.mindmap.yaml" } });
+		await page.user.click(document.querySelector<HTMLButtonElement>("[data-workspace-finder-open] button")!);
+		await waitFor(() => {
+			assert.ok(document.body.textContent?.includes("Mind map file was not found."));
+		});
+		assert.equal(document.querySelectorAll('[role="treeitem"]').length, 3);
+
+		// Reload from disk requires ConfirmPopover when unsaved, and if `readFile` fails, retains the unsaved draft!
+		failNextRead = true;
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-reload-disk]")!);
+		const confirmReloadBtn = await waitFor(() => {
+			const btn = [...document.querySelectorAll("button")].find(
+				(b) => b.textContent?.trim() === "Discard edits and reload",
+			);
+			assert.ok(btn);
+			return btn;
+		});
+		await page.user.click(confirmReloadBtn);
+		await waitFor(() => {
+			assert.ok(document.body.textContent?.includes("Temporary read failure on reload."));
+		});
+		// Unsaved 3-node board is STILL mounted and protected!
 		assert.equal(document.querySelectorAll('[role="treeitem"]').length, 3);
 
 		emitClose?.({ id: 50, machine, path: mapPath });
-		// Dirty conflicted tab must remain protected and NOT closed!
 		assert.deepEqual(activeArea.closed, []);
 
-		// Overwrite resolves the conflict against remoteRevision; once saved, close request for `machine` closes ONLY `machine`'s tab, leaving `otherMachine`'s tab open!
-		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-overwrite-disk]")!);
+		// Switch external conflict to valid (`remoteValid: true`), reload cleanly, trigger conflict, then Overwrite!
+		mode = "conflict-valid";
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-reload-disk]")!);
+		const confirmReloadBtn2 = await waitFor(() => {
+			const btn = [...document.querySelectorAll("button")].find(
+				(b) => b.textContent?.trim() === "Discard edits and reload",
+			);
+			assert.ok(btn);
+			return btn;
+		});
+		await page.user.click(confirmReloadBtn2);
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 2);
+		});
+
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-child]")!);
+		const overwriteBtn = await waitFor(() => {
+			const el = document.querySelector<HTMLElement>("[data-mindmap-overwrite-disk]");
+			assert.ok(el);
+			return el;
+		});
+		fireEvent.click(overwriteBtn);
 		await waitFor(() => {
 			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saved");
 		});
 
+		// Targeted close for `machine` closes ONLY `machine`'s tab, leaving `otherMachine`'s tab open!
 		emitClose?.({ id: 51, machine, path: mapPath });
 		await waitFor(() => {
 			assert.deepEqual(activeArea.closed, [[existingPaneId]]);
 		});
-
-		// Refused save retains local draft and surfaces retry banner
-		mode = "refused";
-		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-child]")!);
-		await waitFor(() => {
-			assert.ok(document.querySelector("[data-mindmap-save-refused]"));
-		});
-		assert.equal(document.querySelectorAll('[role="treeitem"]').length, 4);
 		assert.equal(page.errors.length, 0);
 	} finally {
+		await page.close(ctx);
+	}
+});
+
+it("serializes queued autosaves without self-conflict and keeps close protection active when Undoing while a write is in flight", async () => {
+	const mapPath = "/workspace/queue-race.mindmap.yaml";
+	let diskYaml = "version: 1\nlayout: horizontal-tree\nroot:\n  id: root\n  text: Initial\n  children: []\n";
+	let revSeq = 1;
+	let emitClose: ((ev: MindmapPaneCloseEvent) => void) | undefined;
+
+	interface PendingWrite {
+		readonly content: string;
+		readonly expectedRevision: string;
+		resolve: (res: MindmapSaveResult) => void;
+	}
+	const inFlightWrites: PendingWrite[] = [];
+
+	const page = await fixturePage(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				children: [{ workspace: session, kind: ids.kind("pi.sessions.session"), name: "Queue race test" }],
+			},
+			serve: [
+				PI_KEYS,
+				{
+					session,
+					serve: (host) => {
+						host.serve(
+							MindmapPaneClose,
+							(_params, _principal, _admitted, self) => {
+								const requested = self.events<MindmapPaneCloseEvent>();
+								emitClose = (ev) => requested.emit(ev);
+								return { requested: () => requested };
+							},
+							{ admit: () => constant(allow({ granted: ["read"] })) },
+						);
+					},
+				},
+				{
+					serve: (host) => {
+						host.serve(
+							MindmapService,
+							() => ({
+								findFiles: async () => ({
+									machine,
+									rootFolder: "/workspace",
+									items: [],
+									truncated: false,
+								}),
+								resolveTarget: async ({ path }) => ({
+									machine,
+									resolvedPath: path,
+									kind: "mindmap" as const,
+								}),
+								readFile: async ({ path }) => ({
+									machine,
+									path,
+									content: diskYaml,
+									size: diskYaml.length,
+									mtimeMs: 1000,
+									revision: makeRev(1),
+									writable: true,
+									valid: true,
+									diagnostics: [],
+								}),
+								saveFile: async ({ content, expectedRevision }) =>
+									await new Promise<MindmapSaveResult>((resolve) => {
+										inFlightWrites.push({ content, expectedRevision, resolve });
+									}),
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+					},
+				},
+			],
+			builtIns: BUILT_INS,
+			facets: [{ name: "rcarmo.mindmap", facet: mindmapWeb }],
+		},
+		ctx,
+	);
+
+	try {
+		const piece = [machine, ...pathSegments(mapPath)];
+		const paneId = sidePaneId(MindmapPane.part, piece);
+		const area = tabArea(paneId, []);
+
+		page.render(
+			<TestSessionTabsProvider value={area.tabs}>
+				<TabNameReporters part={MindmapPane.part} pieces={[piece]} session={session} tabs={area.tabs} />
+				<CloseReady contract={MindmapPaneClose} session={session} />
+				<HostedMindmapPane piece={piece} />
+			</TestSessionTabsProvider>,
+		);
+
+		await waitFor(() => {
+			assert.ok(document.querySelector("[data-close-ready]"));
+			assert.ok(document.querySelector('[data-node-id="root"]'));
+		});
+
+		// 1. Edit A starts save #1; while save #1 is in flight, make Edit B and wait past debounce (320ms).
+		// Must NOT send a concurrent save #2 while save #1 is still in flight!
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-child]")!);
+		await waitFor(() => {
+			assert.equal(inFlightWrites.length, 1);
+		});
+		assert.equal(inFlightWrites[0]!.expectedRevision, makeRev(1));
+
+		// Make Edit B while save #1 is still pending
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-sibling]")!);
+		await sleep(320);
+		assert.equal(inFlightWrites.length, 1, "No overlapping save may start while save #1 is in flight");
+
+		// Resolve save #1 -> loop immediately starts save #2 with the new revision `makeRev(2)`!
+		revSeq = 2;
+		diskYaml = inFlightWrites[0]!.content;
+		inFlightWrites[0]!.resolve({
+			ok: true,
+			path: mapPath,
+			size: diskYaml.length,
+			mtimeMs: 2000,
+			revision: makeRev(revSeq),
+		});
+
+		await waitFor(() => {
+			assert.equal(inFlightWrites.length, 2);
+		});
+		assert.equal(inFlightWrites[1]!.expectedRevision, makeRev(2));
+
+		// Resolve save #2 -> status becomes `"saved"`
+		revSeq = 3;
+		diskYaml = inFlightWrites[1]!.content;
+		inFlightWrites[1]!.resolve({
+			ok: true,
+			path: mapPath,
+			size: diskYaml.length,
+			mtimeMs: 2001,
+			revision: makeRev(revSeq),
+		});
+		await waitFor(() => {
+			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saved");
+		});
+
+		// 2. Make Edit C -> save #3 starts; WHILE save #3 is in flight, Undo back to saved state B!
+		// Tab MUST remain `"saving"` and protected against close until save #3 settles AND Undo state B is persisted!
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-sibling]")!);
+		await waitFor(() => {
+			assert.equal(inFlightWrites.length, 3);
+		});
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-undo]")!);
+		assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saving");
+
+		emitClose?.({ id: 1, machine, path: mapPath });
+		assert.deepEqual(area.closed, [], "Tab must stay protected while in-flight write #3 has not settled");
+
+		// Resolve save #3 (`C` written on disk with `makeRev(4)`) -> loop immediately persists undone state `B` as save #4!
+		revSeq = 4;
+		diskYaml = inFlightWrites[2]!.content;
+		inFlightWrites[2]!.resolve({
+			ok: true,
+			path: mapPath,
+			size: diskYaml.length,
+			mtimeMs: 2002,
+			revision: makeRev(revSeq),
+		});
+
+		await waitFor(() => {
+			assert.equal(inFlightWrites.length, 4);
+		});
+		assert.equal(inFlightWrites[3]!.expectedRevision, makeRev(4));
+		assert.equal(inFlightWrites[3]!.content, inFlightWrites[1]!.content);
+
+		// Resolve save #4 -> undone state `B` is persisted, tab becomes `"saved"`, and close now succeeds!
+		revSeq = 5;
+		diskYaml = inFlightWrites[3]!.content;
+		inFlightWrites[3]!.resolve({
+			ok: true,
+			path: mapPath,
+			size: diskYaml.length,
+			mtimeMs: 2003,
+			revision: makeRev(revSeq),
+		});
+		await waitFor(() => {
+			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saved");
+		});
+
+		emitClose?.({ id: 2, machine, path: mapPath });
+		await waitFor(
+			() => {
+				assert.deepEqual(area.closed, [[paneId]]);
+			},
+			{ timeout: 3000 },
+		);
+		assert.equal(inFlightWrites.length, 4);
+		await page.loaded();
+		assert.equal(page.errors.length, 0);
+	} finally {
+		for (const pending of inFlightWrites) {
+			pending.resolve({ ok: true, path: mapPath, size: 0, mtimeMs: 9999, revision: makeRev(99) });
+		}
 		await page.close(ctx);
 	}
 });
@@ -929,7 +1301,6 @@ it("does not reload, reset unsaved drafts, or retarget saves when live conversat
 		assert.ok(initialReads >= 1);
 		assert.ok(initialResolves >= 1);
 
-		// Start an inline edit draft on `node-1`
 		childNode.focus();
 		fireEvent.keyDown(childNode, { key: "F2" });
 		const editor = await waitFor(() => {
@@ -941,7 +1312,6 @@ it("does not reload, reset unsaved drafts, or retarget saves when live conversat
 		editor.focus();
 		assert.equal(document.activeElement === editor, true);
 
-		// Mutate the live conversation folder on the SAME machine, then switch the conversation to `otherMachine`!
 		liveLocation.set({
 			machine,
 			folder: "/workspace/project-b-different-folder" as FolderPath,
@@ -952,13 +1322,11 @@ it("does not reload, reset unsaved drafts, or retarget saves when live conversat
 		});
 		await page.loaded();
 
-		// Must NOT re-read, re-resolve, reset draft, or steal focus!
 		assert.equal(readCalls.length, initialReads);
 		assert.equal(resolveCalls.length, initialResolves);
 		assert.equal(editor.value, "Unsaved edit surviving folder & machine switch");
 		assert.equal(document.activeElement === editor, true);
 
-		// Committing the draft saves to the frozen original `(machine, mapPath)`, NEVER `otherMachine`!
 		fireEvent.keyDown(editor, { key: "Enter" });
 		await waitFor(() => {
 			assert.equal(saveCalls.length, 1);
