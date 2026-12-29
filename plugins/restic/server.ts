@@ -293,8 +293,11 @@ export default defineFacet((host, self) => {
 			const store = objSelf.get(RepositoryRecord["~owner"].Store, {});
 			const readStored = async (ctx: Context): Promise<StoredRecord> => {
 				const held = (await store.values.get(thing, ctx))?.value as StoredRecord | undefined;
-				if (!held?.repository) throw invalid("args", "restic: repository is not configured");
+				if (!held) throw invalid("args", "restic: repository settings are unavailable");
 				return held;
+			};
+			const requireRepository = (stored: StoredRecord) => {
+				if (!stored.repository) throw invalid("args", "restic: repository is not configured; update Settings");
 			};
 
 			const exclusive = <T>(act: () => Promise<T>) => gate.run(thing, act);
@@ -333,6 +336,7 @@ export default defineFacet((host, self) => {
 				exclusive(async () => {
 					const stored = await readStored(ctx);
 					if (extra.expectedRevision !== undefined) requireRevision(stored, extra.expectedRevision);
+					requireRepository(stored);
 					const previewing = extra.prune?.kind === "preview";
 					// Read live machine permissions before admitting the operation.
 					const machine = stored.machine as ThingId;
@@ -520,10 +524,9 @@ export default defineFacet((host, self) => {
 						let config: Pick<StoredRecord, "repository" | "machine" | "paths" | "retention">;
 						try {
 							config = {
-								repository:
-									input.repository === undefined ? stored.repository : validateRepositoryUri(input.repository),
+								repository: validateRepositoryUri(input.repository ?? stored.repository),
 								machine: input.machine ?? stored.machine,
-								paths: input.paths === undefined ? stored.paths : validateBackupPaths(input.paths),
+								paths: validateBackupPaths(input.paths ?? stored.paths),
 								retention:
 									input.retention === undefined ? stored.retention : validateRetention(input.retention),
 							};
@@ -549,6 +552,7 @@ export default defineFacet((host, self) => {
 						const author = requirePerson();
 						const stored = await readStored(ctx);
 						requireRevision(stored, expectedRevision);
+						requireRepository(stored);
 						await withMachineUse(stored.machine as ThingId, ctx);
 						const secrets = await ctx.get(Secrets, {});
 						const bytes = credentialBytes(staging.take(author, credentialHandle));

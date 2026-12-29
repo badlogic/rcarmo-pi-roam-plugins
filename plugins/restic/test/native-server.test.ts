@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -132,6 +132,7 @@ test(
 				ctx,
 			);
 			assert.equal(restored.ok, true, restored.summary);
+			assert.equal((await stat(target)).mode & 0o777, 0o700, "the restore destination is private");
 			assert.equal(
 				await readFile(join(target, source, "check.txt"), "utf8"),
 				"second fixture version and a different length",

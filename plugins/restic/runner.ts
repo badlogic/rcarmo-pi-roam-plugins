@@ -67,7 +67,6 @@ export interface ResticEnv {
 	): Promise<Result<unknown>>;
 	canonicalPath(path: string, context: Context): Promise<Result<string>>;
 	fileInfo(path: string, context: Context): Promise<Result<{ readonly kind: string }>>;
-	createDir(path: string, options: { readonly recursive: false }, context: Context): Promise<Result<unknown>>;
 }
 
 /** Fixed diagnostics safe to show in the UI and history. */
@@ -421,12 +420,12 @@ export async function runRestic(env: ResticEnv, kind: RunKind, input: RunInput, 
 		if (!written.ok) throw new ResticRunError("restic: could not write the password file");
 
 		if (target) {
-			// Exclusive mkdir, not check-then-use of an existing directory. The SDK cannot
-			// pin the parent or hold the created directory open for the Restic process.
+			// Exclusive mkdir with private mode at creation: SDK createDir has no mode option.
+			// The SDK cannot pin the parent or hold the new directory open for Restic.
 			await canonicalDirectory(env, posix.dirname(target), context);
 			context.abortSignal?.throwIfAborted();
-			const created = await env.createDir(target, { recursive: false }, context);
-			if (!created.ok)
+			const created = await env.exec(["mkdir", "-m", "700", "--", target], { timeout: 10 }, context);
+			if (!created.ok || created.value.exitCode !== 0)
 				throw new ResticRunError("restic: could not create the new restore directory; choose an unused path");
 			await canonicalDirectory(env, target, context);
 		}

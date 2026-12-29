@@ -21,20 +21,28 @@ function fakeEnv(options?: {
 	readonly targetKind?: string;
 	readonly aliases?: Readonly<Record<string, string>>;
 	readonly unresolved?: readonly string[];
-	readonly createFailure?: string;
+	readonly mkdirExitCode?: number;
+	readonly mkdirError?: string;
+	readonly createdTargetAlias?: string;
 	readonly cleanupFailure?: string;
 	readonly chmodFailure?: boolean;
 	readonly abort?: AbortController;
 }) {
 	const calls: { argv: readonly string[]; env?: Record<string, string>; timeout?: number }[] = [];
 	const writes: string[] = [];
-	const created: { path: string; recursive: boolean }[] = [];
+	const created: string[] = [];
 	const removed: { path: string; recursive: boolean; aborted: boolean | undefined }[] = [];
 	const events: string[] = [];
 	const env: ResticEnv = {
 		exec: async (argv, execOptions) => {
 			calls.push({ argv, env: execOptions.env, timeout: execOptions.timeout });
 			events.push(argv.join(" "));
+			if (argv[0] === "mkdir") {
+				if (options?.mkdirError) return fail(options.mkdirError);
+				const exitCode = options?.mkdirExitCode ?? 0;
+				if (exitCode === 0) created.push(argv.at(-1)!);
+				return ok({ exitCode });
+			}
 			if (argv[0] === "restic") {
 				for (const chunk of options?.chunks ?? [options?.stdout ?? ""])
 					execOptions.onOutput?.(chunk, context, { stream: "stdout" });
@@ -59,16 +67,15 @@ function fakeEnv(options?: {
 			removed.push({ path, recursive: args.recursive, aborted: ctx.abortSignal?.aborted });
 			return options?.cleanupFailure ? fail(options.cleanupFailure) : ok(undefined);
 		},
-		canonicalPath: async (path) =>
-			options?.unresolved?.includes(path) ? fail("permission_denied") : ok(options?.aliases?.[path] ?? path),
-		fileInfo: async (path) => {
-			if (path !== target || created.some((entry) => entry.path === path && !options?.createFailure))
-				return ok({ kind: "directory" });
-			return options?.targetKind ? ok({ kind: options.targetKind }) : fail(options?.lookupFailure ?? "not_found");
+		canonicalPath: async (path) => {
+			if (options?.unresolved?.includes(path)) return fail("permission_denied");
+			if (path === target && created.includes(path) && options?.createdTargetAlias)
+				return ok(options.createdTargetAlias);
+			return ok(options?.aliases?.[path] ?? path);
 		},
-		createDir: async (path, args) => {
-			created.push({ path, recursive: args.recursive });
-			return options?.createFailure ? fail(options.createFailure) : ok(undefined);
+		fileInfo: async (path) => {
+			if (path !== target || created.includes(path)) return ok({ kind: "directory" });
+			return options?.targetKind ? ok({ kind: options.targetKind }) : fail(options?.lookupFailure ?? "not_found");
 		},
 	};
 	return { env, calls, writes, removed, created, events };
@@ -177,7 +184,7 @@ it("checks cleanup Results in an independent context after cancellation, without
 	});
 });
 
-it("requires a new directory and passes no-overwrite to Restic", async () => {
+it("creates a new private directory before running Restic with no-overwrite", async () => {
 	const args = { ...input, snapshotId: fullA, target };
 	for (const targetKind of ["directory", "file", "symlink"]) {
 		const fixture = fakeEnv({ targetKind });
@@ -190,7 +197,9 @@ it("requires a new directory and passes no-overwrite to Restic", async () => {
 	await assert.rejects(runRestic(fixture.env, "restore", refused, context), /overwrite is not supported/);
 	const outcome = await runRestic(fixture.env, "restore", args, context);
 	assert.match(outcome.summary, /restored 3/);
-	assert.deepEqual(fixture.created, [{ path: target, recursive: false }]);
+	assert.deepEqual(fixture.created, [target]);
+	assert.deepEqual(fixture.calls.at(-2)?.argv, ["mkdir", "-m", "700", "--", target]);
+	assert.equal(fixture.calls.at(-2)?.timeout, 10);
 	assert.deepEqual(fixture.calls.at(-1)?.argv.slice(-6), ["--target", target, "--overwrite", "never", "--", fullA]);
 });
 
@@ -219,13 +228,22 @@ it("refuses restore aliases, protected paths, roots, lookup errors and a mkdir c
 		runRestic(fixture.env, "restore", { ...args, repository: "/srv/restore/repo" }, context),
 		/repository/,
 	);
-	const collision = fakeEnv({ createFailure: "already_exists" });
-	await assert.rejects(runRestic(collision.env, "restore", args, context), /create the new restore directory/);
+	for (const options of [{ mkdirExitCode: 1 }, { mkdirError: "timeout" }]) {
+		const failed = fakeEnv(options);
+		await assert.rejects(runRestic(failed.env, "restore", args, context), /create the new restore directory/);
+		assert.equal(
+			failed.calls.some((call) => call.argv[0] === "restic"),
+			false,
+		);
+		assert.equal(failed.removed.length, 1);
+	}
+	const replaced = fakeEnv({ createdTargetAlias: "/private/other" });
+	await assert.rejects(runRestic(replaced.env, "restore", args, context), /without symlinks or aliases/);
+	assert.deepEqual(replaced.created, [target]);
 	assert.equal(
-		collision.calls.some((call) => call.argv[0] === "restic"),
+		replaced.calls.some((call) => call.argv[0] === "restic"),
 		false,
 	);
-	assert.equal(collision.removed.length, 1);
 });
 
 it("previews the whole repository and applies only explicit reviewed full IDs", async () => {
