@@ -8,6 +8,7 @@ import {
 	callerKeyOf,
 	BACKGROUND_CONTEXT as context,
 	idOf,
+	Session,
 	sessionOf,
 	ThingsList,
 	until,
@@ -16,7 +17,7 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import * as serverApi from "@earendil-works/pi-roam/v1/server";
-import { makeThing, makeWorkspace, Things, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
+import { makeThing, makeWorkspace, ServerRuntime, Things, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
 import { AgentKind, SessionStart, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	owner,
@@ -107,6 +108,7 @@ test("journaled brokers stay fenced; restart reaps only the exact old scope and 
 		assert.deepEqual(rows(ledger), []);
 		await ownership.claim({ workspace: stale, home, generation }, ctx);
 		assert.deepEqual(rows(ledger), [{ workspace: stale, home, generation }]);
+		await staleRef.setRole!({ party: { kind: "agent", session: sessionOf(stale) }, role: "editor" }, ctx);
 		await staleRef.hideThing!({ thing: provider, shown: true }, ctx);
 		assert.equal((await use())?.ticks.includes("use"), true);
 		await assert.rejects(
@@ -117,12 +119,23 @@ test("journaled brokers stay fenced; restart reaps only the exact old scope and 
 		const { workspace: moved } = await fresh();
 		await ownership.claim({ workspace: moved, home, generation }, ctx);
 		const movedRef = await ctx.get(Workspace, { workspace: moved });
+		await movedRef.setRole!({ party: { kind: "agent", session: sessionOf(moved) }, role: "editor" }, ctx);
 		await movedRef.hideThing!({ thing: provider, shown: true }, ctx);
 		const parent = await ctx.get(Workspace, { workspace: home });
 		await parent.moveWorkspace!({ workspace: moved, to: folder }, ctx);
 		const { workspace: closed } = await fresh();
 		await ownership.claim({ workspace: closed, home, generation }, ctx);
 		const { workspace: orphan } = await fresh();
+		const nativeRunner = await (await server!.host.registry(ServerRuntime, ctx)).value.runner(ctx);
+		assert.ok(nativeRunner);
+		await assert.rejects(
+			nativeRunner.start(Session({ session: sessionOf(orphan) }), ctx),
+			/broker ownership unavailable/,
+		);
+		await assert.rejects(
+			nativeRunner.start(Session({ session: sessionOf(stale) }), ctx),
+			/start without provider Use/,
+		);
 		const { workspace: ordinary } = await makeWorkspace(
 			things,
 			SessionWorkspace,
@@ -178,12 +191,11 @@ test("journaled brokers stay fenced; restart reaps only the exact old scope and 
 	const db = new DatabaseSync(ledger);
 	try {
 		db.prepare("UPDATE broker SET generation = ? WHERE workspace IN (?, ?)").run(beforeCrash, ids.stale, ids.moved);
-		if (workerRefusals)
-			db.prepare("INSERT INTO broker (workspace, home, generation) VALUES (?, ?, ?)").run(
-				ids.wrongKind,
-				ids.home,
-				beforeCrash,
-			);
+		db.prepare("INSERT INTO broker (workspace, home, generation) VALUES (?, ?, ?)").run(
+			ids.wrongKind,
+			ids.home,
+			beforeCrash,
+		);
 	} finally {
 		db.close();
 	}
@@ -197,6 +209,18 @@ test("journaled brokers stay fenced; restart reaps only the exact old scope and 
 		assert.equal(await kind(ids.closed), null);
 		assert.equal(await kind(ids.ordinary), SessionWorkspace.name);
 		assert.equal(await kind(ids.wrongKind), SessionWorkspace.name);
+		const ordinaryStart = await ctx.get(SessionStart, { session: sessionOf(ids.ordinary) });
+		ordinaryStart.release();
+		const nativeRunner = await (await server!.host.registry(ServerRuntime, ctx)).value.runner(ctx);
+		assert.ok(nativeRunner);
+		await assert.rejects(
+			nativeRunner.start(Session({ session: sessionOf(ids.moved) }), ctx),
+			/start without provider Use|broker ownership unavailable/,
+		);
+		await assert.rejects(
+			nativeRunner.start(Session({ session: sessionOf(ids.wrongKind) }), ctx),
+			/worker start refused/,
+		);
 		assert.equal(await kind(ids.orphan), BrokerWorkspace.name);
 		assert.equal(await kind(ids.moved), BrokerWorkspace.name);
 		const moved = await ctx.get(Workspace, { workspace: ids.moved });
@@ -216,9 +240,7 @@ test("journaled brokers stay fenced; restart reaps only the exact old scope and 
 		assert.equal(access?.ticks.includes("use") ?? false, false, "an unwritten workspace is harmless after restart");
 		assert.deepEqual(
 			rows(ledger),
-			(workerRefusals ? [ids.moved, ids.wrongKind] : [ids.moved])
-				.sort()
-				.map((workspace) => ({ workspace, home: ids.home, generation: beforeCrash })),
+			[ids.moved, ids.wrongKind].sort().map((workspace) => ({ workspace, home: ids.home, generation: beforeCrash })),
 		);
 	}, deadline());
 	const restartedClient = await server.client(by, context);

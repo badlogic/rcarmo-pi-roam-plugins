@@ -5,9 +5,11 @@ import { DatabaseSync } from "node:sqlite";
 import {
 	BACKGROUND_CONTEXT,
 	type Ctx,
+	callerKeyOf,
 	contribute,
 	type FacetHost,
 	isChordError,
+	type Link,
 	method,
 	obj,
 	type PiRoamPrincipal,
@@ -21,11 +23,14 @@ import {
 	WorkspaceId,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import * as serverApi from "@earendil-works/pi-roam/v1/server";
 import {
+	Gives,
 	processLock,
 	ServerRuntime,
 	Things,
+	WorkerRunnerWraps,
 	WorkspaceKindOf,
 	workspaceServer,
 } from "@earendil-works/pi-roam/v1/server";
@@ -34,10 +39,10 @@ import { messages } from "./messages.ts";
 import { stewardPlugin } from "./plugin.ts";
 
 // The ordinary session kind starts with inherited things visible. Keep this
-// server-only workspace private, hidden, and model-free from its first commit.
+// server-only workspace private, hidden, model-free and without even the
+// automatic own-agents role until after the durable claim.
 export const BrokerWorkspace = stewardPlugin.workspace("broker-scope", {
 	leaf: true,
-	agent: true,
 	showsThings: false,
 	input: obj({}),
 });
@@ -56,6 +61,8 @@ export const BrokerOwnership = stewardPlugin.local("broker-ownership", {
 		ready: method(obj({}), obj({ generation: ownerFields.generation })),
 		claim: method(obj(ownerFields)),
 		verify: method(obj(ownerFields)),
+		permit: method(obj(ownerFields)),
+		lost: method(obj(ownerFields)),
 		clean: method(obj(ownerFields)),
 	},
 });
@@ -116,6 +123,41 @@ class Ledger {
 	}
 }
 
+/** Model listings don’t include zero-model providers. Use the same grants that authorize ModelProvider calls. */
+export async function brokerProviderReader(workspace: WorkspaceId, ctx: Ctx<PiRoamPrincipal>): Promise<() => string[]> {
+	const { answers } = await ctx.get(Gives, {
+		workspace,
+		callerKey: callerKeyOf({ kind: "agent", session: sessionOf(workspace) }),
+	});
+	return () =>
+		Object.entries(answers.value)
+			.filter(([, answer]) => answer.implements === ModelProvider.name && answer.ticks.includes("use"))
+			.map(([thing]) => thing);
+}
+
+export async function brokerProviderUses(workspace: WorkspaceId, ctx: Ctx<PiRoamPrincipal>): Promise<string[]> {
+	return (await brokerProviderReader(workspace, ctx))();
+}
+
+function watchWorkerLink(link: Link, lost: () => void): Link {
+	let closed = false;
+	let listener: (() => void) | undefined;
+	link.onClose(() => {
+		closed = true;
+		lost();
+		listener?.();
+	});
+	return {
+		send: (message) => link.send(message),
+		onMessage: (receive) => link.onMessage(receive),
+		close: () => link.close(),
+		onClose: (receive) => {
+			if (closed) receive();
+			else listener = receive;
+		},
+	};
+}
+
 function cleanupTimeout() {
 	return withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT);
 }
@@ -156,6 +198,7 @@ class Generation {
 	readonly #ledger: Ledger;
 	readonly #publish: (rows: readonly Ownership[]) => void;
 	readonly #cleaning = new Map<WorkspaceId, Promise<void>>();
+	readonly #permits = new Map<WorkspaceId, { readonly lost: AbortController; spent: boolean }>();
 	accepting = false;
 
 	constructor(runtime: ServerRuntime, ledger: Ledger, publish: (rows: readonly Ownership[]) => void) {
@@ -181,6 +224,8 @@ class Generation {
 			info.showsThings
 		)
 			throw new Error("Steward broker scope not hidden");
+		if ((await brokerProviderUses(entry.workspace, ctx)).length)
+			throw new Error("Steward broker has provider Use before its claim");
 		ctx.abortSignal?.throwIfAborted();
 		this.assertCurrent(entry);
 		this.#ledger.claim(entry);
@@ -194,6 +239,32 @@ class Generation {
 			throw new Error("Steward broker ownership unavailable");
 	}
 
+	permit(entry: Ownership) {
+		this.verify(entry);
+		if (this.#permits.has(entry.workspace)) throw new Error("Steward broker worker start already issued");
+		this.#permits.set(entry.workspace, { lost: new AbortController(), spent: false });
+	}
+
+	consume(workspace: WorkspaceId, home: WorkspaceId) {
+		this.verify({ workspace, home, generation: this.id });
+		const permit = this.#permits.get(workspace);
+		if (!permit || permit.spent || permit.lost.signal.aborted) throw new Error("Steward broker worker start refused");
+		permit.spent = true;
+		return permit.lost;
+	}
+
+	lost(entry: Ownership) {
+		this.verify(entry);
+		const permit = this.#permits.get(entry.workspace);
+		if (!permit) throw new Error("Steward broker worker start not issued");
+		return permit.lost.signal;
+	}
+
+	closeStarts() {
+		this.accepting = false;
+		for (const { lost } of this.#permits.values()) lost.abort();
+	}
+
 	clean(entry: Ownership, recovery = false) {
 		if (!recovery && entry.generation !== this.id) throw new Error("Steward broker generation changed");
 		const saved = this.#ledger.entry(entry.workspace);
@@ -201,9 +272,11 @@ class Generation {
 			throw new Error("Steward broker ownership changed");
 		const current = this.#cleaning.get(entry.workspace);
 		if (current) return current;
+		this.#permits.get(entry.workspace)?.lost.abort();
 		const pending = (async () => {
 			await removeScope(entry, this.#runtime);
 			if (saved) this.#ledger.forget(saved);
+			this.#permits.delete(entry.workspace);
 			this.#publish(this.#ledger.rows());
 		})();
 		this.#cleaning.set(entry.workspace, pending);
@@ -278,6 +351,22 @@ export function serveBrokerOwnership(host: FacetHost<PiRoamPrincipal>) {
 			owner.verify(entry);
 			return null;
 		},
+		permit: async (entry, ctx) => {
+			const { wait, fence } = lifecycle();
+			const owner = await wait(ctx);
+			await fence(sessionOf(entry.workspace), ctx);
+			ctx.abortSignal?.throwIfAborted();
+			owner.permit(entry);
+			return null;
+		},
+		lost: async (entry, ctx) => {
+			const signal = (await lifecycle().wait(ctx)).lost(entry);
+			await untilAborted(
+				withAbortSignal(AbortSignal.any([signal, ...(ctx.abortSignal ? [ctx.abortSignal] : [])]), ctx),
+			);
+			ctx.abortSignal?.throwIfAborted();
+			return null;
+		},
 		clean: async (entry, ctx) => {
 			await (await lifecycle().wait(ctx)).clean(entry);
 			return null;
@@ -289,10 +378,78 @@ export function serveBrokerOwnership(host: FacetHost<PiRoamPrincipal>) {
 		const composed = workerRefusals ? part.registry(workerRefusals) : undefined;
 		const ready = part.writable<Generation | null>(null);
 		const reason = messages.message("brokerPrivate");
+		let loadedLedger = false;
 		const publish = (rows: readonly Ownership[]) => {
 			refused.set(Object.fromEntries(rows.map(({ workspace }) => [sessionOf(workspace), reason])));
+			loadedLedger = true;
 		};
 		if (workerRefusals) part.contribute(workerRefusals, refused);
+		part.contribute(WorkerRunnerWraps, (inner) => ({
+			start: async (address, ctx) => {
+				const native = runtime.value;
+				const { session } = address.params;
+				const gate = await native.host.root(async (root) => {
+					const kind = (await root.get(WorkspaceKindOf, { workspace: session })).kind.value;
+					if (kind !== BrokerWorkspace.name) {
+						let claimed = Object.hasOwn(refused.value, session);
+						// The runner may be called before the lifecycle opener or its
+						// recovery. Check an early ledger directly, never by name.
+						if (!loadedLedger) {
+							const ledger = new Ledger(native.dataDir);
+							try {
+								claimed = ledger.entry(session) !== undefined;
+							} finally {
+								ledger.close();
+							}
+						}
+						if (claimed) throw new Error("Steward broker worker start refused");
+						return null;
+					}
+					const owner = ready.value;
+					if (!owner?.accepting) throw new Error("Steward broker worker start refused");
+					const workspace = await root.get(Workspace, { workspace: session });
+					const info = workspace.info.value;
+					if (
+						info.workspace !== session ||
+						info.kind !== BrokerWorkspace.name ||
+						!info.parent ||
+						!info.present ||
+						!info.private ||
+						info.showsThings ||
+						(await brokerProviderUses(session, root)).length
+					)
+						throw new Error("Steward broker worker must start without provider Use");
+					return { owner, home: info.parent };
+				}, ctx);
+				if (!gate) return inner.start(address, ctx);
+				ctx.abortSignal?.throwIfAborted();
+				const lost = gate.owner.consume(session, gate.home);
+				try {
+					const started = await inner.start(
+						address,
+						withAbortSignal(AbortSignal.any([lost.signal, ...(ctx.abortSignal ? [ctx.abortSignal] : [])]), ctx),
+					);
+					return {
+						link: watchWorkerLink(started.link, () => lost.abort()),
+						refused: () => {
+							lost.abort();
+							started.refused();
+						},
+					};
+				} catch (error) {
+					lost.abort();
+					throw error;
+				}
+			},
+			stop: (session) => inner.stop(session),
+			retry: (session) => inner.retry(session),
+			remove: (session, ctx) => inner.remove(session, ctx),
+			stored: (ctx) => inner.stored(ctx),
+			state: () => inner.state(),
+			pids: () => inner.pids(),
+			reload: (ctx) => inner.reload(ctx),
+		}));
+
 		part.open(
 			async () => {
 				const ledger = new Ledger(runtime.value.dataDir);
@@ -344,7 +501,7 @@ export function serveBrokerOwnership(host: FacetHost<PiRoamPrincipal>) {
 			} finally {
 				try {
 					if (owner) {
-						owner.accepting = false;
+						owner.closeStarts();
 						await owner.sweep(false);
 					}
 				} finally {

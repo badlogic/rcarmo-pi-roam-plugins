@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { BACKGROUND_CONTEXT as context, withAbortSignal } from "@earendil-works/pi-roam/v1";
-import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { BACKGROUND_CONTEXT as context, Session, Workspace, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import { makeThing, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { owner, TEST_MODEL_PROVIDER, testServer } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { openNativeBroker } from "../broker.server.ts";
+import { BrokerOwnership } from "../broker-ownership.server.ts";
 import { Fixture, KEY } from "./fixtures/customprovider/contract.ts";
 
 test("server-side broker helper scopes, streams and removes a custom-provider session", async (t) => {
@@ -93,6 +94,20 @@ test("server-side broker helper scopes, streams and removes a custom-provider se
 			const first = await iterator.next();
 			assert.equal(hasGrantRecord(active.identity.session), true);
 			assert.equal(first.done, false);
+			const runtime = (await server!.host.registry(ServerRuntime, ctx)).value;
+			const runner = await runtime.runner(ctx);
+			assert.ok(runner);
+			await runner.stop(active.identity.session);
+			assert.equal(hasGrantRecord(active.identity.session), true);
+			const workspace = await ctx.get(Workspace, { workspace: active.identity.session });
+			await workspace.hideThing!({ thing: provider, shown: false }, ctx);
+			await assert.rejects(runner.start(Session({ session: active.identity.session }), ctx), /worker start refused/);
+			const ownership = await ctx.get(BrokerOwnership, {});
+			const { generation } = await ownership.ready({}, ctx);
+			await assert.rejects(
+				ownership.permit({ workspace: active.identity.session, home, generation }, ctx),
+				/start already issued/,
+			);
 			controller.abort();
 			await Promise.all([active.close(), active.close()]);
 			await iterator.return?.();

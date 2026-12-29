@@ -14,7 +14,9 @@ Steward uses the upstream provider’s installed Pi Roam request adapter. This a
 
 The provider must live in a place that can contain a private session. The temporary worker connects through a local Unix socket before Steward sends the request. A remote runner cannot act as the broker. Requests have a 32 MiB transcript limit and bounded concurrency and event buffers. A server restart ends active requests. The broker does not persist the request transcript in its conversation.
 
-Steward records the private workspace before enabling the provider and blocks ordinary access to its worker. On restart it removes recorded workspaces at their original location. If Steward cannot verify a workspace, it leaves access blocked and reports it in the server log. A crash before the ownership record is saved can leave an empty private workspace, with no default model or upstream access.
+Steward creates the private workspace without an agent role, records it, then grants the role. Its worker can start only once and only after Steward verifies that no provider is usable there. Steward then authenticates that worker locally and exposes the approved provider. A device policy that makes a provider usable before the worker starts causes Steward to refuse the request.
+
+On restart, Steward removes recorded workspaces at their original location. If it cannot verify a workspace, it blocks access and reports it in the server log. A crash before the ownership record is saved can leave an empty private workspace with no upstream access. If Steward is removed before it can recover a recorded workspace, ordinary session access remains blocked, but the host no longer has Steward’s one-start check. Enable Steward again to let it reap recorded workspaces before removing the plugin.
 
 ## Auto routing
 

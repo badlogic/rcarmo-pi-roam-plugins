@@ -22,7 +22,7 @@ import { type AssistantMessageEvent, makeWorkspace, Things } from "@earendil-wor
 import { AgentKind, SessionStart } from "@earendil-works/pi-roam/v1/sessions";
 import { StewardBroker } from "./broker.contract.ts";
 import { openLocalBrokerStream } from "./broker.local.server.ts";
-import { BrokerOwnership, BrokerWorkspace } from "./broker-ownership.server.ts";
+import { BrokerOwnership, BrokerWorkspace, brokerProviderReader } from "./broker-ownership.server.ts";
 import { trustedFetchKind } from "./fetch-observer.ts";
 import { stewardPlugin } from "./plugin.ts";
 import { jsonBytes, MAX_CONTEXT_BYTES, sanitizeOptions } from "./proxy.ts";
@@ -90,8 +90,11 @@ export async function openNativeBroker(
 	let start: Awaited<ReturnType<typeof ctx.get<typeof SessionStart>>> | undefined;
 	let local: Awaited<ReturnType<typeof openLocalBrokerStream>> | undefined;
 	let closing: Promise<void> | undefined;
+	const brokerLife = new AbortController();
+	const endWait = new AbortController();
 	const close = () => {
 		closing ??= (async () => {
+			endWait.abort();
 			let socketFailure: unknown;
 			try {
 				await local?.close();
@@ -129,36 +132,70 @@ export async function openNativeBroker(
 		const workspace = await ctx.get(Workspace, { workspace: place });
 		if (!workspace.hideThing) throw new Error("native broker unavailable");
 		await owner.claim({ workspace: place, home: request.home, generation }, ctx);
-		const hidden = await things.answerOf(
-			{ workspace: place, thing: request.provider, callerKey: callerKeyOf({ kind: "agent", session }) },
+		if (!workspace.setRole) throw new Error("native broker unavailable");
+		await workspace.setRole({ party: { kind: "agent", session }, role: "editor" }, ctx);
+		const brokerContext = withAbortSignal(
+			AbortSignal.any([
+				brokerLife.signal,
+				...(ctx.abortSignal ? [ctx.abortSignal] : []),
+				...(hooks.signal ? [hooks.signal] : []),
+			]),
 			ctx,
 		);
-		if (hidden?.ticks.includes("use")) throw new Error("native broker provider visible before locality");
-		const models = await ctx.get(SessionModels, { workspace: place, agents: "own" });
-		await until(models.complete, Boolean, ctx);
-		if (models.providers.value.includes(request.provider))
-			throw new Error("native broker provider visible before locality");
-		await hooks.verify();
-		start = await ctx.get(SessionStart, { session });
-		const prepare = async () => {
+		const ownership = { workspace: place, home: request.home, generation };
+		const readUses = await brokerProviderReader(place, ctx);
+		const verify = async (provider?: ProviderId) => {
+			brokerContext.abortSignal?.throwIfAborted();
 			await hooks.verify();
-			await owner.verify({ workspace: made.workspace, home: request.home, generation }, ctx);
-			await workspace.hideThing!({ thing: request.provider, shown: true }, ctx);
+			const scope = workspace.info.value;
+			if (
+				!scope.present ||
+				scope.parent !== request.home ||
+				scope.kind !== BrokerWorkspace.name ||
+				!scope.private ||
+				scope.showsThings
+			)
+				throw new Error("native broker workspace changed");
+			const uses = readUses();
+			if (provider ? uses.length !== 1 || uses[0] !== provider : uses.length !== 0)
+				throw new Error("native broker has unexpected provider Use");
+			brokerContext.abortSignal?.throwIfAborted();
+		};
+		await verify();
+		await owner.permit(ownership, brokerContext);
+		const watch = withAbortSignal(AbortSignal.any([endWait.signal, brokerContext.abortSignal!]), brokerContext);
+		void owner.lost(ownership, watch).then(
+			() => brokerLife.abort(),
+			() => {
+				if (!watch.abortSignal?.aborted) brokerLife.abort();
+			},
+		);
+		start = await ctx.get(SessionStart, { session });
+		await verify();
+		const models = await ctx.get(SessionModels, { workspace: place, agents: "own" });
+		await until(models.complete, Boolean, brokerContext);
+		let selected = false;
+		const prepare = async () => {
+			await verify();
+			await owner.verify(ownership, brokerContext);
+			await workspace.hideThing!({ thing: request.provider, shown: true }, brokerContext);
+			await verify(request.provider);
 			const agents = await ctx.get(ThingsList, { workspace: place!, kind: AgentKind.name, from: "" });
-			const { rows } = await until(agents.list, (v) => v.rows.length === 1, ctx);
+			const { rows } = await until(agents.list, (v) => v.rows.length === 1, brokerContext);
 			const agentId = idOf(AgentKind, rows[0]!);
 			if (!agentId) throw new Error("native broker unavailable");
 			const agent = await ctx.get(AgentKind.contract, { workspace: place!, thing: agentId });
 			if (!agent.setModel) throw new Error("native broker unavailable");
-			await agent.setModel({ model: { provider: request.provider, model: request.model, thinking: "off" } }, ctx);
-			const answer = await things.answerOf(
-				{ workspace: place!, thing: request.provider, callerKey: callerKeyOf({ kind: "agent", session }) },
-				ctx,
+			// The released provider registry only loads chat definitions named by
+			// session settings. Set it after authenticating the one permitted worker.
+			await agent.setModel(
+				{ model: { provider: request.provider, model: request.model, thinking: "off" } },
+				brokerContext,
 			);
-			if (!answer?.ticks.includes("use")) throw new Error("native broker unavailable");
-			const providers = await until(models.providers, (p) => p.includes(request.provider), ctx);
+			const providers = await until(models.providers, (p) => p.includes(request.provider), brokerContext);
 			if (providers.length !== 1 || providers[0] !== request.provider) throw new Error("native broker unavailable");
-			await hooks.verify();
+			await verify(request.provider);
+			selected = true;
 		};
 		const broker = await ctx.get(StewardBroker, { session });
 		local = await openLocalBrokerStream(
@@ -172,8 +209,8 @@ export async function openNativeBroker(
 				kind: providerAnswer.kind,
 			},
 			ctx,
-			hooks.verify,
-			hooks.signal,
+			() => verify(selected ? request.provider : undefined),
+			brokerContext.abortSignal,
 			hooks.onSecrets,
 			hooks.onEndpoint,
 			prepare,
@@ -183,7 +220,7 @@ export async function openNativeBroker(
 			let terminal: AssistantMessageEvent | undefined;
 			try {
 				for await (const raw of stream) {
-					await hooks.verify();
+					await verify(request.provider);
 					if (!raw || typeof raw !== "object" || !("type" in raw) || typeof raw.type !== "string" || terminal)
 						throw new Error("native broker invalid response");
 					if (raw.type === "done" || raw.type === "error") terminal = raw as AssistantMessageEvent;
