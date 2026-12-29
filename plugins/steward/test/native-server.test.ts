@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { normalizeContext } from "@earendil-works/pi-ai";
 import {
 	BACKGROUND_CONTEXT as context,
 	idOf,
@@ -28,8 +29,10 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { StewardMasking } from "../../../shared/steward-contract.ts";
+import { replayStewardHistory, storedStewardBackend } from "../attribution.ts";
 import { StewardModels, StewardProxy } from "../contract.ts";
 import { AUTO_MODEL_ID } from "../model.ts";
+import { RouteTag } from "../route-tag.ts";
 import { isContinuityRef } from "../wire.ts";
 
 const KEY = "synthetic-steward-key-a5e7";
@@ -111,7 +114,7 @@ test("native Steward pins Auto through a normalized tool round without returning
 							"tool_calls",
 						)
 					: requests.length === 2
-						? reply({ content: `Fixture answer after the tool round. ${KEY.slice(0, 10)}` }, "stop", [
+						? reply({ content: `Fixture answer after the tool round. 0 retries. ${KEY.slice(0, 10)}` }, "stop", [
 								{ content: KEY.slice(10) },
 								{ content: ` ${DEFINITION_HEADER} ${MASKED}.` },
 							])
@@ -344,7 +347,13 @@ test("native Steward pins Auto through a normalized tool round without returning
 		);
 		assert.doesNotMatch(JSON.stringify(second), new RegExp(NATIVE_CALL));
 		assert.equal(HAS_SECRET.test(JSON.stringify(result)), false);
-		const settled = await (await (await harness.harness(context)).durable.root(context)).context(context);
+		const conversation = await (await harness.harness(context)).durable.root(context);
+		let settled = await conversation.context(context);
+		for (let attempt = 0; attempt < 100 && !settled.entries.some((e) => e.kind === RouteTag.kind); attempt++) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			settled = await conversation.context(context);
+		}
+
 		assert.doesNotMatch(JSON.stringify(settled.messages), new RegExp(NATIVE_CALL));
 		assert.ok(
 			settled.messages.some(
@@ -356,17 +365,33 @@ test("native Steward pins Auto through a normalized tool round without returning
 		);
 		const answer = settled.messages.findLast((message) => message.role === "assistant");
 		assert.ok(answer);
+		assert.equal(answer.model, ALLOWED);
+		assert.equal(answer.responseModel, ALLOWED);
+		assert.equal(storedStewardBackend(answer), ALLOWED);
+		const tags = settled.entries.filter((e) => e.kind === RouteTag.kind);
+		assert.equal(tags.length, 1);
+		assert.deepEqual(tags[0]?.data, {
+			answer: settled.entries.findLast((e) => e.model?.[0]?.role === "assistant")?.id,
+			backend: ALLOWED,
+			separated: false,
+		});
+		assert.equal(tags[0]?.model?.length ?? 0, 0);
+		assert.equal(settled.messages.filter((m) => m.role === "assistant").length, 2);
+
 		assert.equal(
 			HAS_SECRET.test(JSON.stringify(answer)),
 			false,
 			"successful assistant output must not retain credential fragments",
 		);
 		assert.deepEqual(answer.content, [
-			{ type: "text", text: "Fixture answer after the tool round. [redacted] [redacted] [redacted]." },
+			{ type: "text", text: `Fixture answer after the tool round. 0 retries. [redacted] [redacted] ${MASKED}.` },
 		]);
 		const lastTool = settled.messages.findLastIndex((message) => message.role === "toolResult");
 		assert.ok(lastTool > 0);
-		const continuation = { messages: settled.messages.slice(0, lastTool + 1) };
+		const continuation = {
+			messages: replayStewardHistory(normalizeContext({ messages: settled.messages.slice(0, lastTool + 1) }))
+				.messages,
+		};
 		const assertRetryWithoutDispatch = async (before: number, transcript = continuation) => {
 			await harness.host.root(
 				async (ctx) => {

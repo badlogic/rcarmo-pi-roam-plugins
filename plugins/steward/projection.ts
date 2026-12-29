@@ -41,8 +41,6 @@ function sensitive(
 /** An upstream partial is a mutable transport object. Only authoritative complete logical blocks become wire data. */
 export class StewardStreamProjection {
 	#secrets: readonly string[];
-	#control: readonly string[];
-	readonly #masked: ReadonlySet<string>;
 	readonly #continuity: ContinuityCapture;
 	readonly #blocks = new Map<number, WireBlock>();
 	readonly #arguments = new Map<number, readonly ArgumentString[]>();
@@ -56,22 +54,14 @@ export class StewardStreamProjection {
 
 	constructor({
 		secrets,
-		maskedIds = [],
 		capture,
 	}: {
 		readonly secrets: readonly string[];
-		readonly maskedIds?: readonly string[];
-		readonly capture: (guard: {
-			forbiddenSecret(value: string): boolean;
-			forbiddenControl(value: string): boolean;
-		}) => ContinuityCapture;
+		readonly capture: (guard: { forbiddenControl(value: string): boolean }) => ContinuityCapture;
 	}) {
 		this.#secrets = sensitive(secrets);
-		this.#control = sensitive([...secrets, ...maskedIds], 16_384, 2 * 1024 * 1024);
-		this.#masked = new Set(maskedIds.filter(Boolean));
 		this.#continuity = capture({
-			forbiddenSecret: (text) => this.#contains(text, this.#secrets),
-			forbiddenControl: (text) => this.#contains(text, this.#control),
+			forbiddenControl: (text) => this.#contains(text, this.#secrets),
 		});
 	}
 
@@ -83,9 +73,7 @@ export class StewardStreamProjection {
 		// The broker may send start first, but it must describe the dispatch's
 		// secret values before any completed block can leave this projection.
 		if (this.#blocks.size || this.#ended) throw invalidWire();
-		const control = sensitive([...secrets, ...this.#masked], 16_384, 2 * 1024 * 1024);
 		this.#secrets = secrets;
-		this.#control = control;
 	}
 
 	#contains(text: string, values: readonly string[]) {
@@ -94,22 +82,11 @@ export class StewardStreamProjection {
 
 	#text(value: unknown): string {
 		let result = blockText(value);
-		const marker = this.#contains("[redacted]", this.#secrets) || this.#masked.has("redacted") ? "" : "[redacted]";
+		const marker = this.#contains("[redacted]", this.#secrets) ? "" : "[redacted]";
 		for (const secret of this.#secrets) {
 			if (result.includes(secret)) result = result.replaceAll(secret, marker);
 			// A very short candidate can inflate the replacement. Never keep an oversized result.
 			if (result.length > MAX_BLOCK_BYTES) throw invalidWire();
-		}
-		if (this.#masked.size) {
-			// Match model-like tokens in one pass. A short masked ID does not
-			// match inside words or longer IDs; preserve prose punctuation.
-			result = result.replace(/[\p{L}\p{N}_.:/@+~-]+/gu, (token) => {
-				if (this.#masked.has(token)) return marker;
-				const leading = token.match(/^[.:]+/)?.[0] ?? "";
-				const trailing = token.match(/[.:]+$/)?.[0] ?? "";
-				const bare = token.slice(leading.length, token.length - trailing.length);
-				return bare && this.#masked.has(bare) ? `${leading}${marker}${trailing}` : token;
-			});
 		}
 		return this.#contains(result, this.#secrets) ? "" : blockText(result);
 	}
@@ -123,7 +100,7 @@ export class StewardStreamProjection {
 			id,
 			tool.name,
 			tool.arguments,
-			(text) => this.#contains(text, this.#control),
+			(text) => this.#contains(text, this.#secrets),
 			(part) => pieces.push(part),
 		);
 	}

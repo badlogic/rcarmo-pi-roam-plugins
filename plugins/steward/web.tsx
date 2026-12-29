@@ -4,8 +4,10 @@
 import { Button, Stack, Text } from "@earendil-works/elanor-react";
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import type { ModelInfo, ProviderRows } from "@earendil-works/pi-roam/v1/providers";
+import { AgentConversation, ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	CheckRow,
+	type ConversationView,
 	ErrorLine,
 	PickRow,
 	RowHeading,
@@ -14,10 +16,20 @@ import {
 	type ThingSettingsProps,
 	thingPage,
 	useAction,
+	useComponent,
+	useHeld,
 	useMessages,
+	useTargetNames,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { ModelsRefreshedRow, ModelsRow } from "@earendil-works/pi-roam/v1/web/providers";
+import {
+	type ComposerButtonProps,
+	composerPart,
+	type EntryRendererProps,
+	entryRenderer,
+	TranscriptEntryLink,
+} from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useMemo, useState } from "react";
 import {
 	groupedModels,
@@ -33,6 +45,9 @@ import { StewardModels } from "./contract.ts";
 import { StewardIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
 import { normalizeStewardConfig } from "./model.ts";
+import { lastRoutedBackend } from "./route-hint.ts";
+import styles from "./route-tag.module.css";
+import { RouteTag, type RouteTagData } from "./route-tag.ts";
 import {
 	capabilityHintFor,
 	cheapestOfferedModel,
@@ -53,8 +68,52 @@ export default defineFacet((_host, self) => {
 		status: { component: Status, read: ["status", "config"] },
 		settings: { component: Settings, read: READ },
 	});
+	entryRenderer(self, RouteTag, RoutedResponse);
+	composerPart(self, { slot: "footer", part: "rcarmo.steward.router-backend", component: RouterBackendHint });
 	self.contribute(Translations, messages.translations);
 });
+
+const READ_CHOICE = ["model"] as const;
+const READ_VIEW = ["view"] as const;
+function RouterBackendHint({ where }: ComposerButtonProps) {
+	const { t } = useMessages(messages);
+	const { workspace, session, conversation } = where;
+	const params = session !== undefined && conversation !== undefined ? { session, conversation } : undefined;
+	const choice = useHeld(ConversationChoice, params, READ_CHOICE);
+	const selected = choice.kind === "ready" ? choice.held.data.model : null;
+	const provider = selected?.model === "auto" ? selected.provider : undefined;
+	const { things } = useTargetNames({ things: provider === undefined ? [] : [provider], at: workspace });
+	const steward = provider !== undefined && things.get(provider)?.kind === StewardModels.name;
+	const feed = useHeld(AgentConversation, steward ? params : undefined, READ_VIEW);
+	const backend =
+		steward && conversation !== undefined && feed.kind === "ready"
+			? lastRoutedBackend(feed.held.data.view as ConversationView | null, conversation)
+			: undefined;
+	return backend === undefined ? null : <span className={styles.hint}>{t("lastRouted", backend)}</span>;
+}
+
+function RoutedResponse({ entry, committed, session, conversation }: EntryRendererProps<RouteTagData>) {
+	const { t } = useMessages(messages);
+	const EntryLink = useComponent(TranscriptEntryLink);
+	const data = entry.data;
+	if (committed === undefined || committed.model !== undefined || typeof data?.backend !== "string") return null;
+	const label = t("lastRouted", data.backend);
+	return (
+		<Text className={styles.caption}>
+			{data.separated && EntryLink !== undefined ? (
+				<EntryLink session={session} conversation={conversation} entry={data.answer}>
+					{(href) => (
+						<a href={href} aria-label={t("viewRoutedResponse", label)} data-pi-roam-reactivate="">
+							{label}
+						</a>
+					)}
+				</EntryLink>
+			) : (
+				label
+			)}
+		</Text>
+	);
+}
 
 function Status({ held }: ThingSettingsProps<typeof StewardModels, readonly ["status", "config"]>) {
 	const { t } = useMessages(messages);

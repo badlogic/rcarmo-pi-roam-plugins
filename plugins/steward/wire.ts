@@ -6,6 +6,7 @@ import type {
 	ToolCall,
 	Usage,
 } from "@earendil-works/pi-roam/v1/worker";
+import { attributedStewardAnswer, routeId } from "./attribution.ts";
 
 export const MAX_BLOCK_BYTES = 256 * 1024;
 export const MAX_REPLY_BYTES = 1024 * 1024;
@@ -20,7 +21,7 @@ export type WireBlock =
 	| { readonly kind: "thinking"; readonly text: string }
 	| { readonly kind: "tool"; readonly id: string; readonly name: string; readonly args: JsonObject };
 export type StewardWireEvent =
-	| { readonly type: "start" }
+	| { readonly type: "start"; readonly routedTo?: string }
 	| { readonly type: "block"; readonly block: WireBlock }
 	| {
 			readonly type: "done";
@@ -28,7 +29,7 @@ export type StewardWireEvent =
 			readonly usage: Usage;
 			readonly ref?: string;
 	  }
-	| { readonly type: "error"; readonly reason: "aborted" | "error" | "retry" };
+	| { readonly type: "error"; readonly reason: "aborted" | "error" | "retry" | "invalid-response" };
 
 export function isContinuityRef(value: unknown): value is string {
 	return typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
@@ -39,7 +40,27 @@ export const stewardWireError = (aborted: boolean): Extract<StewardWireEvent, { 
 	reason: aborted ? "aborted" : "error",
 });
 export const retryWireError = (): Extract<StewardWireEvent, { type: "error" }> => ({ type: "error", reason: "retry" });
-export const invalidWire = () => new Error("Steward: could not safely read the model response");
+export const invalidWireError = (): Extract<StewardWireEvent, { type: "error" }> => ({
+	type: "error",
+	reason: "invalid-response",
+});
+export const INVALID_WIRE_MESSAGE = "Steward: could not safely read the model response";
+export class InvalidStewardWire extends Error {
+	constructor() {
+		super(INVALID_WIRE_MESSAGE);
+	}
+}
+export const invalidWire = () => new InvalidStewardWire();
+
+// Pi Durable classifies retries using fixed text patterns in pi-ai. Keep the
+// transient transport wording only for unclassified upstream failures, never
+// for a deterministic public-protocol or continuity refusal.
+const ERROR_MESSAGES = {
+	aborted: "Steward: request aborted",
+	error: "Steward: upstream request failed",
+	retry: "Steward: this tool round could not be continued safely. Start a new turn and retry.",
+	"invalid-response": INVALID_WIRE_MESSAGE,
+} satisfies Record<Extract<StewardWireEvent, { type: "error" }>["reason"], string>;
 
 export function record(value: unknown): Record<string, unknown> | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return;
@@ -195,8 +216,10 @@ export function readStewardEvent(value: unknown): StewardWireEvent {
 	if (!event) throw invalidWire();
 	switch (event.type) {
 		case "start":
-			exact(event, ["type"]);
-			return { type: "start" };
+			exact(event, ["type", "routedTo"]);
+			if (event.routedTo !== undefined && (!routeId(event.routedTo) || event.routedTo === "auto"))
+				throw invalidWire();
+			return { type: "start", ...(event.routedTo ? { routedTo: event.routedTo } : {}) };
 		case "block": {
 			exact(event, ["type", "block"]);
 			const block = record(event.block);
@@ -222,6 +245,7 @@ export function readStewardEvent(value: unknown): StewardWireEvent {
 		case "error":
 			exact(event, ["type", "reason"]);
 			if (event.reason === "retry") return retryWireError();
+			if (event.reason === "invalid-response") return invalidWireError();
 			if (event.reason !== "aborted" && event.reason !== "error") throw invalidWire();
 			return stewardWireError(event.reason === "aborted");
 		default:
@@ -237,6 +261,7 @@ export function wireBlockBytes(block: WireBlock) {
 export class StewardWorkerStream {
 	readonly #identity: Pick<AssistantMessage, "api" | "provider" | "model">;
 	readonly #emit: (event: AssistantMessageEvent) => void;
+	#backend?: string;
 	readonly #content: AssistantMessage["content"] = [];
 	readonly #ids = new Set<string>();
 	readonly #at = Date.now();
@@ -258,6 +283,7 @@ export class StewardWorkerStream {
 			api: this.#identity.api,
 			provider: this.#identity.provider,
 			model: this.#identity.model,
+			...(stopReason === "pending" && this.#backend ? { responseModel: this.#backend } : {}),
 			content: [...this.#content],
 			stopReason,
 			usage,
@@ -277,12 +303,7 @@ export class StewardWorkerStream {
 				error: {
 					...this.#message(reason),
 					content: [],
-					errorMessage:
-						event.reason === "aborted"
-							? "Steward: request aborted"
-							: event.reason === "retry"
-								? "Steward: this tool round could not be continued safely. Start a new turn and retry."
-								: "Steward: upstream request failed",
+					errorMessage: ERROR_MESSAGES[event.reason],
 				},
 			});
 			return true;
@@ -290,6 +311,7 @@ export class StewardWorkerStream {
 		if (event.type === "start") {
 			if (this.#started) throw invalidWire();
 			this.#started = true;
+			if (this.#identity.model === "auto") this.#backend = event.routedTo;
 			this.#emit({ type: "start", partial: this.#message() });
 			return false;
 		}
@@ -297,13 +319,14 @@ export class StewardWorkerStream {
 		if (event.type === "done") {
 			if ((event.reason === "toolUse") !== this.#ids.size > 0 && event.reason !== "length") throw invalidWire();
 			this.#ended = true;
+			const answer = {
+				...this.#message(event.reason, event.usage),
+				...(event.ref ? { responseId: event.ref } : {}),
+			};
 			this.#emit({
 				type: "done",
 				reason: event.reason,
-				message: {
-					...this.#message(event.reason, event.usage),
-					...(event.ref ? { responseId: event.ref } : {}),
-				},
+				message: this.#backend ? attributedStewardAnswer(answer, this.#backend) : answer,
 			});
 			return true;
 		}

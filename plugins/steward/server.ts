@@ -121,7 +121,14 @@ import {
 	tierOrderingForConfig,
 } from "./router.ts";
 import { readStewardTranscript, type StewardTranscript, transcriptToolCount } from "./transcript.ts";
-import { projectUsage, retryWireError, type StewardWireEvent, stewardWireError } from "./wire.ts";
+import {
+	InvalidStewardWire,
+	invalidWireError,
+	projectUsage,
+	retryWireError,
+	type StewardWireEvent,
+	stewardWireError,
+} from "./wire.ts";
 
 // Delegation never appears in the public StewardConfig. It is committed with
 // that config in the same thing-value transaction; old configs migrate unapproved.
@@ -745,13 +752,7 @@ async function runProxied(
 		if (fresh.revision !== config.revision || fresh.upstream !== config.upstream)
 			throw refused(messages.message("refusedChanged"));
 		checkUsable(fresh, chosen, "request");
-		const snap = entry.snapshot();
-		const maskedIds =
-			snap.upstream === fresh.upstream
-				? snap.models.filter(({ model }) => !isExposed(fresh, model)).map(({ model }) => model)
-				: [];
-		if (fresh.routerModel && !isExposed(fresh, fresh.routerModel as ModelId))
-			maskedIds.push(fresh.routerModel as ModelId);
+		// Restrict selection, not the contents of an allowed model's reply or tool arguments.
 		const terminal = await callUpstream(
 			entry,
 			fresh,
@@ -765,7 +766,6 @@ async function runProxied(
 				let done: Extract<StewardWireEvent, { type: "done" }> | undefined;
 				const projection = new StewardStreamProjection({
 					secrets,
-					maskedIds,
 					capture: (guard) => continuity.capture(scope, guard),
 				});
 				for await (const event of stream) {
@@ -780,7 +780,10 @@ async function runProxied(
 							done = safe;
 							continue;
 						}
-						if (!proxyStore.push(request, safe)) {
+						// Bind the approved choice to this one stream, never the latest router decision.
+						const outgoing =
+							safe.type === "start" && model === AUTO_MODEL_ID ? { ...safe, routedTo: chosen } : safe;
+						if (!proxyStore.push(request, outgoing)) {
 							proxyStore.fail(request, stewardWireError(false));
 							return;
 						}
@@ -798,9 +801,13 @@ async function runProxied(
 	} catch (error) {
 		proxyStore.fail(
 			request,
-			error instanceof StewardRetry && !request.controller.signal.aborted
-				? retryWireError()
-				: stewardWireError(request.controller.signal.aborted),
+			request.controller.signal.aborted
+				? stewardWireError(true)
+				: error instanceof StewardRetry
+					? retryWireError()
+					: error instanceof InvalidStewardWire
+						? invalidWireError()
+						: stewardWireError(false),
 		);
 	} finally {
 		watchLife.abort();

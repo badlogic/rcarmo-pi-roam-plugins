@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1] - 2026-12-29
+
+- Show the model Auto chose in parentheses under the reply and in the composer. Count usage against that model while keeping Auto selected.
+- Apply the allowlist to model selection, not mentions of model names in replies or tool arguments. Keep upstream diagnostics and credentials private.
+- Continue portable tool rounds when a provider returns signed reasoning or a native call ID that Steward replaces.
+
 ## [0.1.0] - 2026-12-29
 
 - Steward Thing that wraps an upstream model provider in a place and exposes only a whitelist of its models, with the PowerToys dual-list editor, provider-level enforcement, and an empty whitelist exposing nothing.
