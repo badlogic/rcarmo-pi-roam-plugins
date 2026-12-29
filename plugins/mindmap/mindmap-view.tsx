@@ -291,6 +291,9 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 	const onUnsavedChange = useCallback((dirty: boolean) => {
 		unsavedRef.current = dirty;
 		if (dirty) {
+			if (pinnedAtRouteKeyRef.current === null) {
+				pinnedAtRouteKeyRef.current = lastSettledRouteKeyRef.current;
+			}
 			const current = pinnedDirtyRef.current ?? activeVerifiedRef.current;
 			if (current) {
 				pinnedDirtyRef.current = current;
@@ -306,6 +309,8 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 		} else if (pinnedDirtyRef.current !== null) {
 			pinnedDirtyRef.current = null;
 			setPinnedDirty(null);
+		} else {
+			pinnedAtRouteKeyRef.current = null;
 		}
 	}, []);
 
@@ -338,26 +343,51 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 	useEffect(() => () => cancelPendingFinderOpen(), [cancelPendingFinderOpen]);
 
 	const isPinnedDirty = pinnedDirty !== null;
+	const prevRequestKeyRef = useRef(currentRequestKey);
+	const lastSettledRouteKeyRef = useRef(currentRequestKey ?? "");
+	const pinnedAtRouteKeyRef = useRef<string | null>(null);
 
+	// Scope route-sync and finder cancellation strictly to real external `currentRequestKey` transitions,
+	// never to `localSpot` picker opens or `isPinnedDirty` autosave transitions on an unchanged route.
 	useEffect(() => {
-		void currentRequestKey;
+		if (prevRequestKeyRef.current === currentRequestKey) return;
+		prevRequestKeyRef.current = currentRequestKey;
 		cancelPendingFinderOpen();
 		const pinned = pinnedDirtyRef.current;
-		if (isPinnedDirty && pinned) {
+		if (unsavedRef.current && pinned) {
 			setPathInput(pinned.spot.path);
 			const sameAsPinned = routeMachine === pinned.spot.machine && routePath === pinned.spot.path;
 			setLoadErr(sameAsPinned ? undefined : routeNavRef.current.t("unsavedSwitchBlocked"));
 			return;
 		}
-		if (routeMachine !== undefined && routePath !== undefined) {
-			setPathInput(routePath);
+		lastSettledRouteKeyRef.current = currentRequestKey ?? "";
+		setPathInput(routePath ?? "");
+		setLocalSpot(undefined);
+		setLoadErr(undefined);
+	}, [cancelPendingFinderOpen, currentRequestKey, routeMachine, routePath]);
+
+	// Catch up deferred external route transitions ONLY when the external route key `(currentRequestKey ?? "")`
+	// actually changed away from `pinnedAtRouteKeyRef.current` while `pinnedDirty` was active.
+	// Standalone `localSpot` edits/cancels/saves where the incoming `route` prop stayed on `B` or empty `""`
+	// have `(currentRequestKey ?? "") === pinnedRouteKey`, so `localSpot` and any in-flight finder Open stay intact.
+	useEffect(() => {
+		if (pinnedDirty !== null) {
+			if (pinnedAtRouteKeyRef.current === null) {
+				pinnedAtRouteKeyRef.current = lastSettledRouteKeyRef.current;
+			}
+			return;
+		}
+		const pinnedRouteKey = pinnedAtRouteKeyRef.current;
+		pinnedAtRouteKeyRef.current = null;
+		if (pinnedRouteKey === null) return;
+		const nowRouteKey = currentRequestKey ?? "";
+		if (nowRouteKey !== pinnedRouteKey) {
+			lastSettledRouteKeyRef.current = nowRouteKey;
+			setPathInput(routePath ?? "");
 			setLocalSpot(undefined);
 			setLoadErr(undefined);
-		} else if (!localSpot) {
-			setPathInput("");
-			setLoadErr(undefined);
 		}
-	}, [cancelPendingFinderOpen, currentRequestKey, isPinnedDirty, localSpot, routeMachine, routePath]);
+	}, [currentRequestKey, pinnedDirty, routePath]);
 
 	const activeSpot = pinnedDirty?.spot ?? localSpot ?? route.value;
 	const effectiveMachine = activeSpot?.machine ?? sessionMachine;
@@ -1258,6 +1288,7 @@ function MindmapValidCanvas({
 	});
 
 	useEffect(() => {
+		isComposingRef.current = false;
 		if (editingNodeId) {
 			inlineTextareaRef.current?.focus();
 			inlineTextareaRef.current?.select();
@@ -1378,6 +1409,7 @@ function MindmapValidCanvas({
 			// While a write is already in flight, `runSaveLoop` will observe `latestYamlRef.current`
 			// after the current request settles; never mark `"saved"` early or arm an overlapping timer.
 			if (saveInFlightRef.current) {
+				setIsSaving(true);
 				setSaveStatus("saving");
 				return;
 			}
@@ -1968,9 +2000,15 @@ function MindmapValidCanvas({
 			setDragOverlay(null);
 
 			if (drag.kind === "crosslink" && drag.nodeId && drag.hoverTargetId && writable) {
-				const linked = addCrossLink(doc, drag.nodeId, drag.hoverTargetId);
-				if (linked) {
-					applyMutation(linked.document, linked.label);
+				const pairKey = makeEdgeKey(drag.nodeId, drag.hoverTargetId);
+				const pendingLabel = pendingNewLinkDrafts[pairKey]?.label;
+				const linked = addCrossLink(doc, drag.nodeId, drag.hoverTargetId, pendingLabel);
+				if (linked && applyMutation(linked.document, linked.label)) {
+					setPendingNewLinkDrafts((prev) => {
+						if (!(pairKey in prev)) return prev;
+						const { [pairKey]: _drop, ...rest } = prev;
+						return rest;
+					});
 				}
 				return;
 			}
@@ -2012,7 +2050,7 @@ function MindmapValidCanvas({
 			window.removeEventListener("pointerup", onPointerUp);
 			window.removeEventListener("pointercancel", onPointerCancel);
 		};
-	}, [applyMutation, doc, layoutResult, transform, writable]);
+	}, [applyMutation, doc, layoutResult, pendingNewLinkDrafts, transform, writable]);
 
 	const handleViewportPointerDown = useCallback(
 		(event: ReactPointerEvent<HTMLDivElement>) => {
@@ -2977,10 +3015,7 @@ function MindmapValidCanvas({
 													}
 												}}
 												readOnly={reloading}
-												ref={(el) => {
-													inlineTextareaRef.current = el;
-													if (!el) isComposingRef.current = false;
-												}}
+												ref={inlineTextareaRef}
 												value={editingDraft}
 											/>
 											<div className={styles.inlineEditorActions}>

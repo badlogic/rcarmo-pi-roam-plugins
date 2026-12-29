@@ -1176,9 +1176,12 @@ it("serializes queued autosaves without self-conflict and keeps close protection
 		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-sibling]")!);
 		await waitFor(() => {
 			assert.equal(inFlightWrites.length, 3);
+			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saving");
 		});
 		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-undo]")!);
-		assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saving");
+		await waitFor(() => {
+			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saving");
+		});
 
 		emitClose?.({ id: 1, machine, path: mapPath });
 		assert.deepEqual(area.closed, [], "Tab must stay protected while in-flight write #3 has not settled");
@@ -1675,6 +1678,7 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Discard, untouched empty titles, keyboard Undo/Redo focus rehoming, delayed picker Open races, and mismatched reload path rejection", async () => {
 	const pathA = "/workspace/alpha.mindmap.yaml";
 	const pathB = "/workspace/bravo.mindmap.yaml";
+	let yamlA = "version: 1\nroot:\n  id: root\n  text: Stale Map A\n";
 	let yamlB = [
 		"version: 1",
 		"layout: horizontal-tree",
@@ -1693,6 +1697,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 	].join("\n");
 
 	let holdResolveA: (() => void) | undefined;
+	let holdSaveB: (() => void) | undefined;
 	let symlinkRetargetAToB = false;
 	let forceMismatchedReloadPath = false;
 	let returnStaleOnSaveB = false;
@@ -1829,7 +1834,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 											diagnostics: [],
 										};
 									}
-									const text = path === pathA ? "version: 1\nroot:\n  id: root\n  text: Stale Map A\n" : yamlB;
+									const text = path === pathA ? yamlA : yamlB;
 									return {
 										machine,
 										path,
@@ -1843,6 +1848,12 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 									};
 								},
 								saveFile: async ({ path, content }): Promise<MindmapSaveResult> => {
+									if (path === pathB && holdSaveB !== undefined) {
+										await new Promise<void>((r) => {
+											holdSaveB = r;
+										});
+										holdSaveB = undefined;
+									}
 									if (path === pathB && returnStaleOnSaveB) {
 										return {
 											ok: false,
@@ -1855,7 +1866,9 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 											remoteValid: true,
 										};
 									}
-									if (path === pathB) {
+									if (path === pathA) {
+										yamlA = content;
+									} else if (path === pathB) {
 										yamlB = content;
 										savedB.push(content);
 									}
@@ -1968,12 +1981,16 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		});
 		assert.equal(rootEditor.value, "");
 		fireEvent.compositionStart(rootEditor);
+		// Unflagged Enter before onChange stays open
+		fireEvent.keyDown(rootEditor, { key: "Enter" });
+		// onChange triggers React re-render while composition is STILL active (no compositionEnd yet!)
 		fireEvent.change(rootEditor, { target: { value: "にほん" } });
-		fireEvent.keyDown(rootEditor, { key: "Enter", isComposing: true });
-		fireEvent.keyDown(rootEditor, { key: "Escape", isComposing: true });
+		// Unflagged Enter & Escape AFTER onChange (without compositionEnd) MUST STILL stay open!
+		fireEvent.keyDown(rootEditor, { key: "Enter" });
+		fireEvent.keyDown(rootEditor, { key: "Escape" });
 		assert.ok(
 			document.querySelector('[data-node-editor="root"]'),
-			"Composing Enter/Escape must not close inline editor",
+			"Unflagged Enter/Escape after onChange during active composition must not close or save inline editor",
 		);
 		assert.equal(savedB.length, 0);
 		fireEvent.compositionEnd(rootEditor);
@@ -1983,17 +2000,60 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		await sleep(450);
 		assert.equal(savedB.length, 0, "Untouched empty title F2->Enter must be a no-op with zero saves");
 
-		// 1b. Last toolbar Undo disabling focused Undo button moves focus to enabled Redo button (never BODY)!
+		// 1c. Held autosave finishing for `B` MUST NOT reset Finder input or cancel an already-submitted Open for `A`!
+		holdSaveB = () => {};
 		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-child]")!);
+		await sleep(420);
+
+		holdResolveA = () => {};
+		await page.user.clear(liveFinderInput());
+		await page.user.type(liveFinderInput(), pathA);
+		await page.user.click(document.querySelector<HTMLElement>("[data-workspace-finder-open] button")!);
+		await sleep(40);
+
+		// Finish `B`'s held autosave while `route` is still `B` and `A` Open is pending!
+		holdSaveB?.();
 		await waitFor(() => {
-			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 4);
+			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saved");
+		});
+		assert.equal(
+			liveFinderInput().value,
+			pathA,
+			"Finishing autosave on current route must not wipe typed/submitted Finder input",
+		);
+
+		// Release `A`'s in-flight `resolveTarget` -> `A` opens cleanly instead of being silently ignored!
+		holdResolveA?.();
+		await waitFor(
+			() => {
+				assert.ok(document.body.textContent?.includes("Stale Map A"));
+			},
+			{ timeout: 3000 },
+		);
+
+		// Return to `pathB`, delete the temporary child node back to 3 nodes, and test last-toolbar-Undo/Redo focus handoff!
+		activePiece = pieceB;
+		rerenderPicker();
+		await waitFor(
+			() => {
+				assert.ok(document.querySelector('[data-node-id="a->a"]'));
+			},
+			{ timeout: 3000 },
+		);
+		const tempExtra = [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(
+			(c) => !["root", "a", "a->a"].includes(c.getAttribute("data-node-id") ?? ""),
+		)!;
+		await page.user.click(tempExtra);
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-delete-node]")!);
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 3);
 		});
 		const initialUndoBtn = document.querySelector<HTMLButtonElement>("[data-mindmap-undo]")!;
 		const initialRedoBtn = document.querySelector<HTMLButtonElement>("[data-mindmap-redo]")!;
 		initialUndoBtn.focus();
 		fireEvent.click(initialUndoBtn);
 		await waitFor(() => {
-			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 3);
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 4);
 		});
 		assert.equal(initialUndoBtn.disabled, true);
 		assert.equal(
@@ -2001,14 +2061,17 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 			true,
 			"Last toolbar Undo must move focus to enabled Redo button instead of stranding BODY",
 		);
-		// Immediate Ctrl+Shift+Z on `document.activeElement` redoes cleanly, then undo again to return to 3 nodes!
-		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Z", ctrlKey: true, shiftKey: true });
-		await waitFor(() => {
-			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 4);
-		});
-		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "z", ctrlKey: true });
+		fireEvent.click(initialRedoBtn);
 		await waitFor(() => {
 			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 3);
+		});
+		assert.equal(
+			document.activeElement === initialUndoBtn,
+			true,
+			"Last toolbar Redo must move focus back to enabled Undo button",
+		);
+		await waitFor(() => {
+			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saved");
 		});
 		savedB.length = 0;
 
@@ -2055,13 +2118,47 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 				"bound-to-root-a",
 			);
 		});
-		// Discard off-pair `a->a -> root` draft, then clear `root -> a` draft, and return to `a->a`!
+		// Discard off-pair `a->a -> root` draft, then verify Ctrl+drag `root -> a` after dismissing Popover
+		// preserves `"bound-to-root-a"` as the created cross-link's label!
 		const discardOffPair = document.querySelector<HTMLButtonElement>("[data-mindmap-discard-link-draft]")!;
 		await page.user.click(discardOffPair);
 		assert.ok(!document.querySelector("[data-mindmap-discard-link-draft]"));
-		fireEvent.change(document.querySelector<HTMLInputElement>("[data-mindmap-link-label-input]")!, {
-			target: { value: "" },
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+
+		const rootBox = document.querySelector<HTMLElement>('[data-node-id="root"]')!.getBoundingClientRect();
+		const aBox = document.querySelector<HTMLElement>('[data-node-id="a"]')!.getBoundingClientRect();
+		fireEvent.pointerDown(document.querySelector<HTMLElement>('[data-node-id="root"]')!, {
+			button: 0,
+			ctrlKey: true,
+			pointerId: 31,
+			clientX: rootBox.left + rootBox.width / 2,
+			clientY: rootBox.top + rootBox.height / 2,
 		});
+		fireEvent.pointerMove(window, {
+			pointerId: 31,
+			clientX: aBox.left + aBox.width / 2,
+			clientY: aBox.top + aBox.height / 2,
+		});
+		fireEvent.pointerUp(window, {
+			pointerId: 31,
+			clientX: aBox.left + aBox.width / 2,
+			clientY: aBox.top + aBox.height / 2,
+		});
+		await waitFor(() => {
+			assert.match(yamlB, /bound-to-root-a/);
+		});
+		// Remove that `root -> a` link so subsequent assertions start with the original `a -> a->a` link!
+		await page.user.click(document.querySelector<HTMLElement>('[data-node-id="root"]')!);
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+		const removeRootToA = await waitFor(() => {
+			const key = JSON.stringify(["root", "a"]);
+			const btn = [...document.querySelectorAll<HTMLElement>("[data-mindmap-remove-link]")].find(
+				(el) => el.getAttribute("data-mindmap-remove-link") === key,
+			);
+			assert.ok(btn);
+			return btn;
+		});
+		await page.user.click(removeRootToA);
 		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
 		await page.user.click(arrowCard);
 		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
@@ -2292,9 +2389,10 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		assert.equal(standaloneEditor.value, "Standalone dirty draft in B");
 		assert.equal(liveFinderInput().value, pathB);
 
-		// 8. Clean restored route `pathA` after external symlink retarget `pathA -> pathB`:
-		// Cancel `standaloneEditor` so `B` is clean, then navigate to retargeted `pathA` ->
-		// Must refuse canonical mismatch BEFORE mounting `MindmapDocumentHost`, never reading or saving `pathB`!
+		// 7b. Clean standalone (`!side || !tabs`) at BOTH restored `pieceB` AND empty `[]` route:
+		// Cancel `standaloneEditor` so `B` is clean, then open `pathA` via picker (`localSpot = pathA`) ->
+		// MUST NOT bounce `B -> A -> B`, and BOTH `F2 -> Escape` and `F2 -> Enter` autosave on `localSpot = pathA`
+		// MUST keep `pathA` mounted without reverting to `B` or empty!
 		fireEvent.keyDown(standaloneEditor, { key: "Escape" });
 		await waitFor(
 			() => {
@@ -2302,6 +2400,85 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 			},
 			{ timeout: 3000 },
 		);
+
+		for (const basePiece of [pieceB, [] as readonly string[]]) {
+			const stageName = basePiece.length > 0 ? "from-b" : "from-empty";
+			page.render(
+				<div data-standalone-clean-stage={stageName} key={stageName}>
+					<HostedMindmapPane piece={basePiece} />
+				</div>,
+			);
+			await waitFor(
+				() => {
+					if (basePiece.length > 0) {
+						assert.ok(document.querySelector('[data-standalone-clean-stage="from-b"] [data-node-id="a"]'));
+					} else {
+						assert.ok(document.querySelector('[data-standalone-clean-stage="from-empty"] [data-mindmap-empty]'));
+					}
+				},
+				{ timeout: 3000 },
+			);
+
+			readPaths.length = 0;
+			await page.user.clear(liveFinderInput());
+			await page.user.type(liveFinderInput(), pathA);
+			await page.user.click(document.querySelector<HTMLElement>("[data-workspace-finder-open] button")!);
+			await waitFor(
+				() => {
+					assert.ok(
+						document.body.textContent?.includes("Stale Map A") ||
+							document.body.textContent?.includes("Standalone Saved A"),
+					);
+				},
+				{ timeout: 3000 },
+			);
+			await sleep(60);
+			assert.ok(
+				readPaths.length >= 1 && readPaths.every((p) => p === pathA),
+				`Clean standalone picker Open (${stageName}) must read only A without bouncing back to B (got ${JSON.stringify(readPaths)})`,
+			);
+
+			// Edit & Escape on standalone `localSpot = pathA` -> stays on `pathA`!
+			const cardRootA = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
+			cardRootA.focus();
+			fireEvent.keyDown(cardRootA, { key: "F2" });
+			const editorRootA = await waitFor(() => {
+				const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="root"]');
+				assert.ok(el);
+				return el;
+			});
+			fireEvent.change(editorRootA, { target: { value: "Temporary unsaved" } });
+			fireEvent.keyDown(editorRootA, { key: "Escape" });
+			await sleep(60);
+			assert.equal(liveFinderInput().value, pathA, "Standalone Escape must keep localSpot A active");
+
+			// Edit & Enter autosave on standalone `localSpot = pathA` -> saves and stays on `pathA`!
+			const nextTitle = `Standalone Saved A (${stageName})`;
+			const cardRootA2 = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
+			cardRootA2.focus();
+			fireEvent.keyDown(cardRootA2, { key: "F2" });
+			const editorRootA2 = await waitFor(() => {
+				const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="root"]');
+				assert.ok(el);
+				return el;
+			});
+			fireEvent.change(editorRootA2, { target: { value: nextTitle } });
+			fireEvent.keyDown(editorRootA2, { key: "Enter" });
+			await waitFor(
+				() => {
+					assert.equal(
+						document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"),
+						"saved",
+					);
+				},
+				{ timeout: 3000 },
+			);
+			assert.equal(liveFinderInput().value, pathA, "Standalone autosave completion must keep localSpot A active");
+			assert.ok(document.body.textContent?.includes(nextTitle));
+		}
+
+		// 8. Clean restored route `pathA` after external symlink retarget `pathA -> pathB`:
+		// Must refuse canonical mismatch BEFORE mounting `MindmapDocumentHost`, never reading or saving `pathB`!
 		symlinkRetargetAToB = true;
 		readPaths.length = 0;
 		const savesBeforeSymlinkRoute = savedB.length;
@@ -2328,6 +2505,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		await page.loaded();
 		assert.equal(page.errors.length, 0);
 	} finally {
+		holdSaveB?.();
 		holdResolveA?.();
 		await page.close(ctx);
 	}
