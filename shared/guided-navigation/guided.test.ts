@@ -227,6 +227,16 @@ test("a slow resolution is ignored once another guide, a reset or teardown came 
 	release();
 	assert.deepEqual(await moving, { dropped: "stale" });
 	assert.deepEqual(view.scroll, { lane: "todo", index: 1 });
+
+	assert.equal(await other.receive(guide(AGENT, { card: "b" }, { scope: view.scope })), "followed");
+	view.gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const superseded = other.receive(guide(AGENT, { card: "a" }, { scope: view.scope }));
+	assert.deepEqual(other.receive(guide(AGENT, { card: "b" }, { scope: view.scope })), { dropped: "duplicate" });
+	release();
+	assert.deepEqual(await superseded, { dropped: "stale" }, "returning to the current place cancels the detour");
+	assert.deepEqual(view.scroll, { lane: "todo", index: 1 });
 });
 
 test("a followed guide does not move a view that is being edited: it is offered, and Show still works", () => {

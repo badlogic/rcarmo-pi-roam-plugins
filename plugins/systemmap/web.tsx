@@ -87,7 +87,7 @@ function MapPane({
 	const { t } = useMessages(messages);
 	const { read, edit } = held.can;
 	const connection = useRegistry(PageConnection);
-	const connected = connection === undefined || connection === "connected";
+	const connected = connection === "connected";
 	const { snapshot, here } = held.data;
 	const { spec, revision } = snapshot;
 	const [tab] = useState(() => uuidv7());
@@ -142,7 +142,7 @@ function MapPane({
 	for (const peer of peers) {
 		if (peer.tab === "guide" || (myIdentity !== undefined && peer.identity === myIdentity)) continue;
 		const existing = viewersByIdentity.get(peer.identity);
-		if (existing?.key === following) continue;
+		if (existing && existing.key === following) continue;
 		if (
 			!existing ||
 			peer.key === following ||
