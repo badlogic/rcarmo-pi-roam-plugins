@@ -77,11 +77,11 @@ Reviewed summary`"]
   Board --> Share
 ```
 
-- Viewers with **Read** access see a **Read-only** badge and can browse lanes, follow board links and view **Source**, while editing controls stay disabled.
-- Failed saves report the error and keep your unsaved draft in place.
+- Viewers with **Read** access see a **Read-only** badge and can browse lanes, follow board links and view **Source**, while editing controls stay disabled. If **Use** access is revoked while a draft is open, saving switches the pane to **Read-only** without discarding your draft so you can still copy it from **Source**.
+- Failed saves and failed disk reloads report the error and keep your unsaved draft (and any conflict notice) in place.
 - If the file changed on disk after you opened it, **Save** stops without replacing the newer file and shows a conflict alert; **Reload disk** asks for confirmation before discarding local edits. External processes have no kernel-level compare-and-swap between the server’s check and write.
-- **Send to Agent** previews the board path, lane and card counts, and any selected card’s first-line summary.
-- From Code Mode, `rcarmo__kanban__board__open({ path, machine? })` opens an existing `.kanban.md` board for session viewers, and `rcarmo__kanban__board__close({ path? })` returns `{ requested: true }` while skipping tabs with unsaved work or open forms.
+- **Send to Agent** previews the board path, lane and card counts, and any selected card’s first-line summary, re-checking your live access to that board when you submit.
+- From Code Mode, `rcarmo__kanban__board__open({ path, machine? })` opens a `.kanban.md` board beside the conversation without taking focus (falling back to the **Kanban** board picker with `pickerFallback: true` when `machine::path` exceeds the 200-character `ShownPart` wire limit), and `rcarmo__kanban__board__close({ path?, machine? })` returns `{ requested: true }` for clean matching tabs while skipping tabs with unsaved work or open forms.
 
 ## Installation
 

@@ -1,7 +1,10 @@
 // Pure board path & link helpers for `rcarmo.kanban`:
 // - `.kanban.md` suffix check (pre- and post-canonicalisation)
 // - `[[board]]`, `[[../shared/backlog]]`, `[[board|Label]]` and relative `[Label](./board.kanban.md)` parsing
+// - Host-native path resolution (`parentPath` + `appendedPath` + `pathParts`) preserving POSIX backslashes and Windows/UNC roots
 // - Safe inline card text tokeniser (code spans, wiki links, Markdown links, bold, italic, strikethrough)
+
+import { appendedPath, lastName, parentPath, pathParts } from "@earendil-works/pi-roam/v1";
 
 export const KANBAN_SUFFIX = ".kanban.md";
 
@@ -9,6 +12,8 @@ const KANBAN_SUFFIX_RE = /\.kanban\.md$/i;
 const KANBAN_SHORT_SUFFIX_RE = /\.kanban$/i;
 const EXTERNAL_URL_RE = /^(?:https?:|mailto:)/i;
 const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const DRIVE_PREFIX_RE = /^[a-zA-Z]:/;
+const WINDOWS_SEPARATORS = /[\\/]/;
 
 export function isKanbanBoardPath(path: string): boolean {
 	return KANBAN_SUFFIX_RE.test(path.trim());
@@ -23,8 +28,7 @@ export interface ParsedWikiLink {
 
 export function defaultBoardLinkLabel(rawTarget: string): string {
 	const withoutHash = (rawTarget.split("#")[0] ?? "").split("?")[0]?.trim() ?? "";
-	const normalized = withoutHash.replaceAll("\\", "/").replace(/\/+$/, "");
-	const base = normalized.split("/").pop() || normalized;
+	const base = lastName(withoutHash) || withoutHash;
 	const stripped = base.replace(KANBAN_SUFFIX_RE, "").replace(KANBAN_SHORT_SUFFIX_RE, "");
 	return stripped || base || "board";
 }
@@ -62,22 +66,22 @@ export type BoardLinkResolution =
 			readonly error: string;
 	  };
 
-function normalizeBoardTargetExtension(rawPathPart: string): BoardLinkResolution {
-	const normalized = rawPathPart.replaceAll("\\", "/").trim();
-	if (!normalized || normalized.endsWith("/")) {
+function normalizeBoardTargetExtension(rawPathPart: string, isWindows: boolean): BoardLinkResolution {
+	const trimmed = rawPathPart.trim();
+	if (!trimmed || trimmed.endsWith("/") || (isWindows && trimmed.endsWith("\\"))) {
 		return { ok: false, error: "Board link must name a .kanban.md file." };
 	}
-	const lastSeg = normalized.split("/").pop() ?? "";
+	const segments = isWindows ? trimmed.split(WINDOWS_SEPARATORS) : trimmed.split("/");
+	const lastSeg = segments.at(-1) ?? "";
 	if (!lastSeg || lastSeg === "." || lastSeg === "..") {
 		return { ok: false, error: "Board link must name a .kanban.md file." };
 	}
 	if (KANBAN_SUFFIX_RE.test(lastSeg)) {
-		return { ok: true, path: normalized };
+		return { ok: true, path: trimmed };
 	}
 	if (KANBAN_SHORT_SUFFIX_RE.test(lastSeg)) {
-		return { ok: true, path: `${normalized}.md` };
+		return { ok: true, path: `${trimmed}.md` };
 	}
-	// Hidden file without extension (e.g. `.board`) vs explicit non-kanban extension (`notes.md`, `spec.txt`)
 	const dotIdx = lastSeg.lastIndexOf(".");
 	if (dotIdx > 0) {
 		return {
@@ -85,20 +89,48 @@ function normalizeBoardTargetExtension(rawPathPart: string): BoardLinkResolution
 			error: `Board link "${rawPathPart}" must reference a .kanban.md board.`,
 		};
 	}
-	return { ok: true, path: `${normalized}${KANBAN_SUFFIX}` };
+	return { ok: true, path: `${trimmed}${KANBAN_SUFFIX}` };
+}
+
+function checkRelativeDepth(
+	segments: readonly string[],
+	initialDepth: number,
+	rawTarget: string,
+): BoardLinkResolution | null {
+	let depth = initialDepth;
+	for (const seg of segments) {
+		if (!seg || seg === ".") continue;
+		if (seg === "..") {
+			if (depth === 0) {
+				return { ok: false, error: `Board link "${rawTarget}" escapes the board root folder.` };
+			}
+			depth -= 1;
+		} else {
+			depth += 1;
+		}
+	}
+	if (depth === 0) {
+		return { ok: false, error: "Board link must name a .kanban.md file." };
+	}
+	return null;
 }
 
 /**
  * Resolve a wiki-link target or relative board path against `currentBoardPath`
- * (either an absolute machine path like `/work/boards/team/sprint.kanban.md` or a
- * workspace-relative path like `boards/team/sprint.kanban.md`).
+ * using Pi Roam's host path rules (`parentPath` + `appendedPath` + `pathParts`) so
+ * POSIX backslashes in folder names and Windows drive / UNC share roots stay intact.
  */
 export function resolveBoardLinkTargetPath(currentBoardPath: string, rawTarget: string): BoardLinkResolution {
 	const trimmed = rawTarget.trim();
 	if (!trimmed || trimmed.includes("\0")) {
 		return { ok: false, error: "Board link target is empty." };
 	}
-	if (trimmed.startsWith("//") || SCHEME_PREFIX_RE.test(trimmed)) {
+	if (
+		trimmed.startsWith("//") ||
+		trimmed.startsWith("\\\\") ||
+		DRIVE_PREFIX_RE.test(trimmed) ||
+		SCHEME_PREFIX_RE.test(trimmed)
+	) {
 		return { ok: false, error: `Unsupported board link target "${trimmed}".` };
 	}
 
@@ -114,44 +146,70 @@ export function resolveBoardLinkTargetPath(currentBoardPath: string, rawTarget: 
 	} catch {
 		decoded = withoutQuery;
 	}
-	if (decoded.includes("\0")) {
+	if (
+		decoded.includes("\0") ||
+		decoded.startsWith("//") ||
+		decoded.startsWith("\\\\") ||
+		DRIVE_PREFIX_RE.test(decoded)
+	) {
 		return { ok: false, error: "Board link target is invalid." };
 	}
 
-	const withExt = normalizeBoardTargetExtension(decoded);
+	const currentTrimmed = currentBoardPath.trim();
+	const currentFullParts = pathParts(currentTrimmed);
+	const isWindows = currentFullParts?.rules.system === "windows";
+
+	const withExt = normalizeBoardTargetExtension(decoded, isWindows);
 	if (!withExt.ok) return withExt;
 
-	const cleanCurrent = currentBoardPath.trim().replaceAll("\\", "/");
-	// Windows drive-letter root (`C:/...`) or POSIX absolute root (`/...`)
-	const driveMatch = /^([a-zA-Z]:)\/(.*)$/.exec(cleanCurrent);
-	const isPosixAbs = cleanCurrent.startsWith("/");
-
-	if (withExt.path.startsWith("/")) {
-		const parts: string[] = [];
-		for (const seg of withExt.path.split("/")) {
-			if (!seg || seg === ".") continue;
-			if (seg === "..") {
-				if (parts.length === 0) {
-					return { ok: false, error: `Board link "${rawTarget}" escapes the root folder.` };
-				}
-				parts.pop();
-			} else {
-				parts.push(seg);
-			}
+	if (currentFullParts !== undefined) {
+		if (currentFullParts.names.length === 0) {
+			return { ok: false, error: "Current board path must name a file." };
 		}
-		if (parts.length === 0) {
+		const boardDir = parentPath(currentTrimmed);
+		const dirParts = boardDir ? pathParts(boardDir) : undefined;
+		if (!boardDir || !dirParts) {
+			return { ok: false, error: "Invalid current board path." };
+		}
+
+		if (withExt.path.startsWith("/")) {
+			if (isWindows) {
+				return { ok: false, error: `Unsupported root-relative board link "${rawTarget}" on Windows.` };
+			}
+			const rootSegs = withExt.path.split("/");
+			const depthErr = checkRelativeDepth(rootSegs, 0, rawTarget);
+			if (depthErr) return depthErr;
+			const resolved = appendedPath("/", withExt.path);
+			if (!resolved || !isKanbanBoardPath(lastName(resolved))) {
+				return { ok: false, error: "Board link must name a .kanban.md file." };
+			}
+			return { ok: true, path: resolved };
+		}
+
+		const relSegs = isWindows ? withExt.path.split(WINDOWS_SEPARATORS) : withExt.path.split("/");
+		const depthErr = checkRelativeDepth(relSegs, dirParts.names.length, rawTarget);
+		if (depthErr) return depthErr;
+
+		const resolved = appendedPath(boardDir, withExt.path);
+		if (!resolved || !isKanbanBoardPath(lastName(resolved))) {
 			return { ok: false, error: "Board link must name a .kanban.md file." };
 		}
-		const joined = driveMatch ? `${driveMatch[1]}/${parts.join("/")}` : `/${parts.join("/")}`;
-		return { ok: true, path: joined };
+		return { ok: true, path: resolved };
 	}
 
-	const rawBase = driveMatch ? driveMatch[2]! : cleanCurrent;
-	const baseParts = rawBase.split("/").filter(Boolean);
+	// Relative `currentBoardPath` helper path (POSIX `/` separators only; literal `\` preserved).
+	if (withExt.path.startsWith("/")) {
+		const absSegs = withExt.path.split("/");
+		const depthErr = checkRelativeDepth(absSegs, 0, rawTarget);
+		if (depthErr) return depthErr;
+		const resolved = appendedPath("/", withExt.path);
+		return resolved ? { ok: true, path: resolved } : { ok: false, error: "Invalid board link path." };
+	}
+
+	const baseParts = currentTrimmed.split("/").filter(Boolean);
 	if (baseParts.length > 0) {
 		baseParts.pop();
 	}
-
 	for (const seg of withExt.path.split("/")) {
 		if (!seg || seg === ".") continue;
 		if (seg === "..") {
@@ -163,17 +221,10 @@ export function resolveBoardLinkTargetPath(currentBoardPath: string, rawTarget: 
 			baseParts.push(seg);
 		}
 	}
-
 	if (baseParts.length === 0) {
 		return { ok: false, error: "Board link must name a .kanban.md file." };
 	}
-
-	const joined = driveMatch
-		? `${driveMatch[1]}/${baseParts.join("/")}`
-		: isPosixAbs
-			? `/${baseParts.join("/")}`
-			: baseParts.join("/");
-	return { ok: true, path: joined };
+	return { ok: true, path: baseParts.join("/") };
 }
 
 export type CardInlineToken =

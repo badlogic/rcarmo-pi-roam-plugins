@@ -7,10 +7,9 @@ import {
 	opt,
 	type PiRoamPrincipal,
 	type Static,
-	str,
 } from "@earendil-works/pi-roam/v1";
 import { admitBySessionAccess } from "@earendil-works/pi-roam/v1/worker";
-import { KanbanPaneClose, KanbanPaneCloseEvent } from "./contract.ts";
+import { KanbanCloseTargetSchema, KanbanPaneClose, KanbanPaneCloseEvent } from "./contract.ts";
 import { kanbanPlugin } from "./plugin.ts";
 
 export const KanbanPaneCloseRequests = kanbanPlugin.local("pane-close-requests", {
@@ -18,7 +17,7 @@ export const KanbanPaneCloseRequests = kanbanPlugin.local("pane-close-requests",
 	params: {},
 	members: {
 		requested: event(KanbanPaneCloseEvent),
-		close: method(obj({ target: opt(str({ min: 1, max: 2048 })) }), obj({ requested: lit(true) })),
+		close: method(obj({ target: opt(KanbanCloseTargetSchema) }), obj({ requested: lit(true) })),
 	},
 });
 

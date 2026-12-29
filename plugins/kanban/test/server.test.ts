@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT as ctx, type FolderPath, idOf, PI_WORKSPACE, ThingsL
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import {
 	builtInPlugin,
+	ids,
 	owner,
 	person,
 	TEST_MODEL_PROVIDER,
@@ -74,8 +75,10 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 		const plainMdPath = join(teamDir, "README.md");
 		const unsupportedPath = join(teamDir, "malformed.kanban.md");
 		const outsideBoard = join(outsideDir, "secret.kanban.md");
+		const missingOutsideBoard = join(outsideDir, "missing-secret.kanban.md");
 		const formatSwapLink = join(teamDir, "disguised.kanban.md");
 		const escapeLink = join(teamDir, "escaped.kanban.md");
+		const danglingEscapeLink = join(teamDir, "dangling-escaped.kanban.md");
 
 		await Promise.all([
 			writeFile(boardPath, STARTER, "utf8"),
@@ -85,6 +88,7 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 			writeFile(outsideBoard, "## Secret\n\n- [ ] Classified\n", "utf8"),
 			symlink(plainMdPath, formatSwapLink),
 			symlink(outsideBoard, escapeLink),
+			symlink(missingOutsideBoard, danglingEscapeLink),
 		]);
 
 		const harness = await testHarness(
@@ -234,26 +238,37 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 				});
 			}, ctx);
 
-			// Viewer (Read-only) receives writable: false, cannot save, and cannot follow escaping symlinks
+			// Viewer (Read-only) receives writable: false, gets typed readonly refusal on save, and cannot follow escaping symlinks
 			await reader.root(async (call) => {
 				const service = await call.get(KanbanService, {});
 				const snap = await service.openBoard({ workspace, machine, path: boardPath }, call);
 				assert.equal(snap.writable, false);
-				await assert.rejects(
-					service.saveBoard(
-						{
-							workspace,
-							machine,
-							path: snap.path,
-							content: snap.content,
-							expectedRevision: snap.revision,
-						},
-						call,
-					),
-					/requires Use access/,
+				const readonlySave = await service.saveBoard(
+					{
+						workspace,
+						machine,
+						path: snap.path,
+						content: snap.content,
+						expectedRevision: snap.revision,
+					},
+					call,
 				);
+				assert.deepEqual(readonlySave, {
+					ok: false,
+					reason: "readonly",
+					error: "Saving a board requires Use access on the machine.",
+				});
 				await assert.rejects(
 					service.openBoard({ workspace, machine, path: outsideBoard }, call),
+					/outside this place's folders/,
+				);
+				// Outside missing paths and dangling symlinks receive the exact same outside-folders refusal (no existence oracle)
+				await assert.rejects(
+					service.resolveTarget({ workspace, machine, target: outsideBoard }, call),
+					/outside this place's folders/,
+				);
+				await assert.rejects(
+					service.resolveTarget({ workspace, machine, target: missingOutsideBoard }, call),
 					/outside this place's folders/,
 				);
 				await assert.rejects(
@@ -268,6 +283,18 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 					),
 					/outside this place's folders/,
 				);
+				await assert.rejects(
+					service.resolveTarget(
+						{
+							workspace,
+							machine,
+							baseBoardPath: boardPath,
+							target: "./dangling-escaped.kanban.md",
+						},
+						call,
+					),
+					/outside this place's folders/,
+				);
 			}, ctx);
 
 			// Outsider has no access
@@ -276,7 +303,14 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 				await assert.rejects(service.openBoard({ workspace, machine, path: boardPath }, call), /machine|access/i);
 			}, ctx);
 
-			// Worker exposes pane-only open/close tools (no write/inspect tools, and cannot call person-only KanbanService)
+			// Create a deep >200-char board path to exercise the ShownPart 200-char picker fallback
+			const deepDir = join(teamDir, "a".repeat(80), "b".repeat(80), "c".repeat(40));
+			await mkdir(deepDir, { recursive: true });
+			const deepBoard = join(deepDir, "roadmap.kanban.md");
+			await writeFile(deepBoard, "## Deep\n\n- [ ] Long path board\n", "utf8");
+			const otherMachine = ids.thing("remote-peer", Machine);
+
+			// Worker exposes pane-only open/close tools (no write/inspect tools, ShownPart 200-char fallback, machine-scoped close)
 			harness.respond([
 				() =>
 					fauxAssistantMessage(
@@ -284,7 +318,21 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 							code: `
 								const ns = await api("rcarmo__kanban");
 								const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kanban.md" });
+								const longOpened = await tools.rcarmo__kanban__board__open({ path: ${JSON.stringify(deepBoard)} });
 								const closed = await tools.rcarmo__kanban__board__close({ path: "team/current.kanban.md" });
+								const remoteClosed = await tools.rcarmo__kanban__board__close({
+									machine: ${JSON.stringify(otherMachine)},
+									path: "/nonexistent/on/local/remote-board.kanban.md"
+								});
+								let remoteRelRejected = false;
+								try {
+									await tools.rcarmo__kanban__board__close({
+										machine: ${JSON.stringify(otherMachine)},
+										path: "relative-board.kanban.md"
+									});
+								} catch (err) {
+									remoteRelRejected = String(err).includes("target machine");
+								}
 								let plainRejected = false;
 								try {
 									await tools.rcarmo__kanban__board__open({ path: "team/README.md" });
@@ -297,7 +345,7 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 								} catch (err) {
 									disguisedRejected = String(err).includes("symbolic link");
 								}
-								return { ns, opened, closed, plainRejected, disguisedRejected };
+								return { ns, opened, longOpened, closed, remoteClosed, remoteRelRejected, plainRejected, disguisedRejected };
 							`,
 						}),
 						{ stopReason: "toolUse" },
@@ -308,7 +356,9 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 			const result = harness.results().at(-1);
 			assert.ok(result && !result.isError, result?.text);
 			assert.match(result.text, /"opened":true/);
+			assert.match(result.text, /"pickerFallback":true/);
 			assert.match(result.text, /"requested":true/);
+			assert.match(result.text, /"remoteRelRejected":true/);
 			assert.match(result.text, /"plainRejected":true/);
 			assert.match(result.text, /"disguisedRejected":true/);
 			assert.doesNotMatch(result.text, /rcarmo__kanban__board__write|rcarmo__kanban__write/);

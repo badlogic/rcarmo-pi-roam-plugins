@@ -1,12 +1,22 @@
 // roam-test: server plugins/kanban/test/screenshot.node.ts
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { allow, constant, BACKGROUND_CONTEXT as ctx, deny, forbidden, pathSegments } from "@earendil-works/pi-roam/v1";
+import {
+	allow,
+	constant,
+	BACKGROUND_CONTEXT as ctx,
+	deny,
+	type FolderPath,
+	forbidden,
+	pathSegments,
+} from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import { AgentKind, ROOT_MAIN } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { FilePane, FileViewers } from "@earendil-works/pi-roam/v1/web/files";
+import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type SessionSide, SessionSideProvider } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import {
@@ -16,10 +26,11 @@ import {
 	tabArea,
 } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
-import { fixturePage, type StandIn } from "../../../shared/test/component.ts";
+import { fixturePage, type StandIn, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	encodeKanbanShowSpot,
 	type KanbanBoardSnapshot,
+	type KanbanCloseTarget,
 	KanbanPaneClose,
 	KanbanService,
 	type KanbanSpot,
@@ -33,6 +44,7 @@ import { captureKanbanShot, changeScheme, setBrowserViewport } from "./screensho
 const pi = ids.workspace("pi");
 const session = ids.session("kanban-demo");
 const machine = ids.thing("studio-host", Machine);
+const otherMachine = ids.thing("remote-host", Machine);
 
 const BUILT_INS = [
 	"things",
@@ -104,11 +116,18 @@ function makeSnapshot(
 	};
 }
 
+function LocationProbe() {
+	const loc = useConversationLocation(session, ROOT_CONVERSATION);
+	const folder = loc.kind === "ready" ? (loc.chosen?.folder ?? "") : "";
+	const mach = loc.kind === "ready" ? (loc.chosen?.machine ?? "") : "";
+	return <span data-observed-folder={folder} data-observed-machine={mach} hidden />;
+}
+
 function HostedKanban({
 	piece,
 	side,
 	width = "100%",
-	height = "640px",
+	height = "100%",
 }: {
 	readonly piece: readonly string[];
 	readonly side?: SessionSide;
@@ -138,13 +157,14 @@ function HostedKanban({
 				<KanbanIcon size={18} />
 				<KanbanIcon size={32} />
 			</span>
+			<LocationProbe />
 			{side ? <SessionSideProvider value={side}>{content}</SessionSideProvider> : content}
 		</div>
 	);
 }
 
-it("edits, moves cards by keyboard & drag-and-drop, preserves focus/draft across narrow & wide light/dark switches, and round-trips", async () => {
-	let diskText = INITIAL_BOARD_PATH ? INITIAL_MARKDOWN : "";
+it("edits, drags by card grip with before/after slot ordering, preserves focus & selection across real narrow/wide light/dark switches, saves and reopens UI", async () => {
+	let diskText = INITIAL_MARKDOWN;
 	let diskRevision = "1".repeat(64);
 	const savedWrites: Array<{ path: string; content: string; expectedRevision: string }> = [];
 	const openedSideCalls: Array<{ token: unknown; value: unknown }> = [];
@@ -242,7 +262,7 @@ it("edits, moves cards by keyboard & drag-and-drop, preserves focus/draft across
 
 	await setBrowserViewport(940, 390, "light");
 	const piece = [machine, ...pathSegments(INITIAL_BOARD_PATH)];
-	await page.render(<HostedKanban height="390px" piece={piece} side={fakeSide} width="940px" />);
+	await page.render(<HostedKanban height="390px" piece={piece} side={fakeSide} width="100%" />);
 
 	await waitFor(() => {
 		assert.equal(document.querySelectorAll("[data-kanban-lane]").length, 3);
@@ -256,6 +276,20 @@ it("edits, moves cards by keyboard & drag-and-drop, preserves focus/draft across
 	await changeScheme("dark");
 	await captureKanbanShot("kanban-pane-dark.png");
 	await setBrowserViewport(1040, 680, "light");
+	await page.render(<HostedKanban height="640px" piece={piece} side={fakeSide} width="100%" />);
+	await waitFor(() => {
+		assert.equal(document.querySelectorAll("[data-kanban-lane]").length, 3);
+	});
+
+	// Wide pane (>30rem) lays out lanes horizontally in a row.
+	const scroller = document.querySelector<HTMLElement>("[data-kanban-lanes]")!;
+	assert.equal(window.getComputedStyle(scroller).flexDirection, "row");
+
+	// Only the card grip button is draggable (article itself is NOT draggable so text stays selectable).
+	const firstArticle = document.querySelector<HTMLElement>("[data-kanban-card-item]")!;
+	const firstGrip = firstArticle.querySelector<HTMLElement>("[data-kanban-card]")!;
+	assert.equal(firstArticle.hasAttribute("draggable"), false);
+	assert.equal(firstGrip.getAttribute("draggable"), "true");
 
 	// Follow [[../shared/ops-roadmap|Ops roadmap]] board link -> opens KanbanPane with canonical path.
 	const linkBtn = within(document.body).getByRole("button", { name: "Open board Ops roadmap" });
@@ -274,8 +308,7 @@ it("edits, moves cards by keyboard & drag-and-drop, preserves focus/draft across
 	assert.deepEqual(openedSideCalls[1]!.value, { machine, path: INITIAL_BOARD_PATH });
 
 	// Source mode renders escaped raw Markdown in a selectable <pre>.
-	const sourceToggle = document.querySelector<HTMLElement>('[data-kanban-mode="source"]')!;
-	await page.user.click(sourceToggle);
+	await page.user.click(document.querySelector<HTMLElement>('[data-kanban-mode="source"]')!);
 	await waitFor(() => {
 		assert.equal(document.querySelector("[data-kanban-source]") !== null, true);
 	});
@@ -295,8 +328,8 @@ it("edits, moves cards by keyboard & drag-and-drop, preserves focus/draft across
 	await page.user.keyboard("{Alt>}{ArrowUp}{/Alt}");
 	await waitFor(() => {
 		const backlogLane = document.querySelector('[data-kanban-lane-title="Backlog"]')!;
-		const firstCard = backlogLane.querySelector("[data-kanban-card-item]")!;
-		assert.equal(firstCard.getAttribute("aria-label"), "Draft release checklist");
+		const topCard = backlogLane.querySelector("[data-kanban-card-item]")!;
+		assert.equal(topCard.getAttribute("aria-label"), "Draft release checklist");
 	});
 	assert.equal(document.activeElement?.getAttribute("aria-label"), "Card Draft release checklist");
 
@@ -307,27 +340,73 @@ it("edits, moves cards by keyboard & drag-and-drop, preserves focus/draft across
 	});
 	assert.equal(document.activeElement?.getAttribute("aria-label"), "Card Draft release checklist");
 
-	// Drag-and-drop card from In Progress to Done lane!
-	const draggedArticle = document
+	// Native grip drag-and-drop with BEFORE and AFTER card-slot positioning!
+	// Move "Validate Markdown round-trip" from In Progress BEFORE "Scaffold Kanban side-pane" in Done,
+	// then drag "Draft release checklist" AFTER "Scaffold Kanban side-pane" in Done!
+	const doingGrips = document
 		.querySelector('[data-kanban-lane-title="In Progress"]')!
-		.querySelectorAll<HTMLElement>("[data-kanban-card-item]")[0]!;
-	const doneLane = document.querySelector<HTMLElement>('[data-kanban-lane-title="Done"]')!;
-	fireEvent.dragStart(draggedArticle);
-	fireEvent.dragOver(doneLane);
-	fireEvent.drop(doneLane);
-	fireEvent.dragEnd(draggedArticle);
+		.querySelectorAll<HTMLElement>("[data-kanban-card]");
+	const validateGrip = doingGrips[0]!;
+	const doneSlot0 = document
+		.querySelector('[data-kanban-lane-title="Done"]')!
+		.querySelector<HTMLElement>("[data-kanban-card-slot]")!;
+	const rectBefore = doneSlot0.getBoundingClientRect();
+
+	fireEvent.dragStart(validateGrip);
+	fireEvent.dragOver(doneSlot0, { clientY: rectBefore.top + 2 });
 	await waitFor(() => {
-		assert.equal(doneLane.querySelectorAll("[data-kanban-card-item]").length, 2);
+		assert.equal(doneSlot0.getAttribute("data-kanban-drop-edge"), "before");
+	});
+	fireEvent.drop(doneSlot0, { clientY: rectBefore.top + 2 });
+	fireEvent.dragEnd(validateGrip);
+
+	await waitFor(() => {
+		const doneCards = [
+			...document
+				.querySelector('[data-kanban-lane-title="Done"]')!
+				.querySelectorAll<HTMLElement>("[data-kanban-card-item]"),
+		].map((el) => el.getAttribute("aria-label"));
+		assert.deepEqual(doneCards, ["Validate Markdown round-trip", "Scaffold Kanban side-pane"]);
 	});
 
-	// Open inline edit on a card, switch light <-> dark at BOTH wide (1040px) and narrow (360px) viewports,
-	// and verify focus, selection and draft text survive every theme and viewport switch!
+	// Now drag "Draft release checklist" from In Progress AFTER "Scaffold Kanban side-pane" in Done!
+	const draftGrip = document
+		.querySelector('[data-kanban-lane-title="In Progress"]')!
+		.querySelector<HTMLElement>("[data-kanban-card]")!;
+	const doneSlots = document
+		.querySelector('[data-kanban-lane-title="Done"]')!
+		.querySelectorAll<HTMLElement>("[data-kanban-card-slot]");
+	const scaffoldSlot = doneSlots[1]!;
+	const rectAfter = scaffoldSlot.getBoundingClientRect();
+
+	fireEvent.dragStart(draftGrip);
+	fireEvent.dragOver(scaffoldSlot, { clientY: rectAfter.bottom - 2 });
+	await waitFor(() => {
+		assert.equal(scaffoldSlot.getAttribute("data-kanban-drop-edge"), "after");
+	});
+	fireEvent.drop(scaffoldSlot, { clientY: rectAfter.bottom - 2 });
+	fireEvent.dragEnd(draftGrip);
+
+	await waitFor(() => {
+		const doneCards = [
+			...document
+				.querySelector('[data-kanban-lane-title="Done"]')!
+				.querySelectorAll<HTMLElement>("[data-kanban-card-item]"),
+		].map((el) => el.getAttribute("aria-label"));
+		assert.deepEqual(doneCards, [
+			"Validate Markdown round-trip",
+			"Scaffold Kanban side-pane",
+			"Draft release checklist",
+		]);
+	});
+
+	// Open inline edit on a card, select a substring range, and switch light <-> dark at BOTH wide (1040px)
+	// and real narrow (360px < 30rem) container widths — verifying focus, caret selection, draft and stacked layout!
 	const cardMenuBtn = within(document.body).getByRole("button", {
 		name: "Actions for card Draft release checklist",
 	});
 	await page.user.click(cardMenuBtn);
-	const editMenuItem = await within(document.body).findByRole("menuitem", { name: "Edit card" });
-	await page.user.click(editMenuItem);
+	await page.user.click(await within(document.body).findByRole("menuitem", { name: "Edit card" }));
 
 	const textarea = await waitFor(() => {
 		const el = document.querySelector<HTMLTextAreaElement>("[data-kanban-card-textarea]");
@@ -339,19 +418,34 @@ it("edits, moves cards by keyboard & drag-and-drop, preserves focus/draft across
 	});
 
 	await page.user.type(textarea, " — updated in draft");
-	assert.match(textarea.value, /Draft release checklist — updated in draft/);
+	textarea.setSelectionRange(6, 13);
+	assert.equal(textarea.selectionStart, 6);
+	assert.equal(textarea.selectionEnd, 13);
 
-	// Switch to dark mode at wide width while editing
+	// Wide dark mode
 	await changeScheme("dark");
 	assert.equal(document.activeElement === textarea, true);
+	assert.equal(textarea.selectionStart, 6);
+	assert.equal(textarea.selectionEnd, 13);
 	assert.match(textarea.value, /Draft release checklist — updated in draft/);
 
-	// Switch to narrow viewport (360px) and back to light mode while editing
-	await setBrowserViewport(360, 740, "light");
+	// Real narrow container (360px < 30rem) in dark and light modes!
+	await setBrowserViewport(360, 740, "dark");
+	await waitFor(() => {
+		const narrowScroller = document.querySelector<HTMLElement>("[data-kanban-lanes]")!;
+		assert.equal(window.getComputedStyle(narrowScroller).flexDirection, "column");
+	});
 	assert.equal(document.activeElement === textarea, true);
+	assert.equal(textarea.selectionStart, 6);
+	assert.equal(textarea.selectionEnd, 13);
+
+	await changeScheme("light");
+	assert.equal(document.activeElement === textarea, true);
+	assert.equal(textarea.selectionStart, 6);
+	assert.equal(textarea.selectionEnd, 13);
 	assert.match(textarea.value, /Draft release checklist — updated in draft/);
 
-	// Apply inline edit, toggle completion, add a new card, and test Send to Agent
+	// Apply inline edit, toggle completion, test missing & forbidden wiki links, and Save!
 	await page.user.click(within(document.body).getByRole("button", { name: "Apply" }));
 	await waitFor(() => {
 		assert.equal(document.querySelector("[data-kanban-card-textarea]") === null, true);
@@ -365,26 +459,22 @@ it("edits, moves cards by keyboard & drag-and-drop, preserves focus/draft across
 		assert.equal(checkbox.getAttribute("aria-checked"), "true");
 	});
 
-	// Test missing & forbidden wiki links show clear errors without losing draft
 	const backlogAddBtn = within(document.body).getByRole("button", { name: "Add card to Backlog" });
 	await page.user.click(backlogAddBtn);
 	const newCardBox = document.querySelector<HTMLTextAreaElement>("[data-kanban-new-card-input]")!;
 	await page.user.type(newCardBox, "Links [[missing-board]] and [[../private/restricted]]");
 	await page.user.click(within(document.body).getByRole("button", { name: "Add card" }));
 
-	const missingLink = await within(document.body).findByRole("button", { name: "Open board missing-board" });
-	await page.user.click(missingLink);
+	await page.user.click(await within(document.body).findByRole("button", { name: "Open board missing-board" }));
 	await waitFor(() => {
 		assert.match(document.body.textContent ?? "", /Linked board not found/);
 	});
 
-	const restrictedLink = within(document.body).getByRole("button", { name: "Open board restricted" });
-	await page.user.click(restrictedLink);
+	await page.user.click(within(document.body).getByRole("button", { name: "Open board restricted" }));
 	await waitFor(() => {
 		assert.match(document.body.textContent ?? "", /Outside this workspace's folders/);
 	});
 
-	// Save back to Markdown and verify round-trip structure
 	const saveBtn = document.querySelector<HTMLButtonElement>("[data-kanban-save]")!;
 	assert.equal(saveBtn.disabled, false);
 	await page.user.click(saveBtn);
@@ -392,14 +482,6 @@ it("edits, moves cards by keyboard & drag-and-drop, preserves focus/draft across
 		assert.equal(savedWrites.length, 1);
 		assert.equal(document.querySelector('[data-kanban-status="saved"]') !== null, true);
 	});
-
-	const reopened = parseKanbanMarkdown(diskText);
-	assert.equal(reopened.editable, true);
-	assert.match(diskText, /^---\nkanban-plugin: board\n---/);
-	assert.equal(reopened.lanes[0]!.cards.length, 2);
-	assert.equal(reopened.lanes[1]!.cards[0]!.title, "Draft release checklist — updated in draft");
-	assert.equal(reopened.lanes[1]!.cards[0]!.checked, true);
-	assert.equal(reopened.lanes[2]!.cards.length, 2);
 
 	// Send to Agent shares board path, counts and selected card summary
 	const sendTrigger = within(document.body).getByRole("button", { name: /Send to agent/i });
@@ -410,21 +492,49 @@ it("edits, moves cards by keyboard & drag-and-drop, preserves focus/draft across
 		return dialog.textContent ?? "";
 	});
 	assert.match(previewText, /Lanes: 3/);
+
+	// Re-open the board UI from scratch (unmount -> remount reading saved diskText) and verify full UI persistence!
+	await page.render(<div data-unmounted="" />);
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-board]") === null, true);
+	});
+	await setBrowserViewport(1040, 680, "light");
+	await page.render(<HostedKanban height="640px" key="reopened-ui" piece={piece} side={fakeSide} width="100%" />);
+	await waitFor(() => {
+		assert.equal(document.querySelectorAll("[data-kanban-lane]").length, 3);
+	});
+	const reopenedDoneCards = [
+		...document
+			.querySelector('[data-kanban-lane-title="Done"]')!
+			.querySelectorAll<HTMLElement>("[data-kanban-card-item]"),
+	];
+	assert.deepEqual(
+		reopenedDoneCards.map((el) => el.getAttribute("aria-label")),
+		["Validate Markdown round-trip", "Scaffold Kanban side-pane", "Draft release checklist — updated in draft"],
+	);
+	assert.equal(reopenedDoneCards[2]!.getAttribute("data-kanban-checked"), "true");
+	assert.match(reopenedDoneCards[0]!.textContent ?? "", /Preserve YAML frontmatter and multiline notes/);
 });
 
-it("handles read-only access, unsupported Markdown, failed saves, external conflicts and close-request protection", async () => {
+it("handles read-only access, revoked Use on save, unsupported Markdown, failed reloads, external conflicts and machine-scoped close protection", async () => {
 	let writable = false;
 	let currentContent = INITIAL_MARKDOWN;
 	let currentRev = "a".repeat(64);
-	let saveBehavior: "fail" | "conflict" | "ok" = "fail";
+	let saveBehavior: "fail" | "readonly" | "conflict" | "ok" = "fail";
+	let reloadGate: Promise<KanbanBoardSnapshot> | null = null;
 
-	let emitClose: ((event: { id: number; target?: string }) => void) | undefined;
-	const cleanSpot: KanbanSpot = { machine, path: "/workspace/boards/clean.kanban.md" };
+	let emitClose: ((event: { id: number; target?: KanbanCloseTarget }) => void) | undefined;
+	const cleanSameMachineSpot: KanbanSpot = { machine, path: "/workspace/boards/clean.kanban.md" };
+	const cleanOtherMachineSpot: KanbanSpot = { machine: otherMachine, path: "/workspace/boards/clean.kanban.md" };
 	const dirtySpot: KanbanSpot = { machine, path: INITIAL_BOARD_PATH };
-	const cleanPiece = [cleanSpot.machine, ...pathSegments(cleanSpot.path)];
-	const dirtyPiece = [encodeKanbanShowSpot(dirtySpot)];
+	const cleanSamePiece = kanbanPaneRoute.format(cleanSameMachineSpot);
+	const cleanOtherPiece = kanbanPaneRoute.format(cleanOtherMachineSpot);
+	const dirtyPiece = kanbanPaneRoute.format(dirtySpot);
 
-	const area = tabArea(sidePaneId(KanbanPane.part, dirtyPiece), [sidePaneId(KanbanPane.part, cleanPiece)]);
+	const area = tabArea(sidePaneId(KanbanPane.part, dirtyPiece), [
+		sidePaneId(KanbanPane.part, cleanSamePiece),
+		sidePaneId(KanbanPane.part, cleanOtherPiece),
+	]);
 
 	const page = await fixturePage(
 		{
@@ -444,7 +554,7 @@ it("handles read-only access, unsupported Markdown, failed saves, external confl
 						host.serve(
 							KanbanPaneClose,
 							(_params, _principal, _admitted, self) => {
-								const requested = self.events<{ id: number; target?: string }>();
+								const requested = self.events<{ id: number; target?: KanbanCloseTarget }>();
 								emitClose = (ev) => requested.emit(ev);
 								return { requested: () => requested };
 							},
@@ -468,10 +578,20 @@ it("handles read-only access, unsupported Markdown, failed saves, external confl
 									machine,
 									resolvedPath: target,
 								}),
-								openBoard: async ({ path }) => makeSnapshot(currentContent, path, writable, currentRev),
+								openBoard: async ({ path }) => {
+									if (reloadGate) return reloadGate;
+									return makeSnapshot(currentContent, path, writable, currentRev);
+								},
 								saveBoard: async ({ path, content }): Promise<SaveBoardResult> => {
 									if (saveBehavior === "fail") {
 										throw new Error("Disk quota exceeded.");
+									}
+									if (saveBehavior === "readonly") {
+										return {
+											ok: false,
+											reason: "readonly",
+											error: "Saving a board requires Use access on the machine.",
+										};
 									}
 									if (saveBehavior === "conflict") {
 										return {
@@ -520,13 +640,13 @@ it("handles read-only access, unsupported Markdown, failed saves, external confl
 	});
 	assert.equal(document.querySelector("[data-kanban-save]") === null, true);
 
-	// 3. Writable board: failed save keeps draft, conflict banner reloads disk, and dirty tab resists close requests
+	// 3. Writable board: machine-scoped close, failed save, failed reload keeping conflict, then successful reload
 	currentContent = INITIAL_MARKDOWN;
 	await page.render(
 		<>
 			<TabNameReporters
 				part={KanbanPane.part}
-				pieces={[cleanPiece, dirtyPiece]}
+				pieces={[cleanSamePiece, cleanOtherPiece, dirtyPiece]}
 				session={session}
 				tabs={area.tabs}
 			/>
@@ -541,24 +661,30 @@ it("handles read-only access, unsupported Markdown, failed saves, external confl
 	});
 
 	// Delete a card to make draft dirty
-	const menuBtn = within(document.body).getByRole("button", {
-		name: "Actions for card Draft release checklist",
-	});
-	await page.user.click(menuBtn);
+	await page.user.click(
+		within(document.body).getByRole("button", { name: "Actions for card Draft release checklist" }),
+	);
 	await page.user.click(await within(document.body).findByRole("menuitem", { name: "Delete card" }));
 	await waitFor(() => {
 		assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
 	});
 
-	// Close request closes only the clean background tab, leaving the dirty tab open!
+	// Targeted close on `otherMachine` closes ONLY `otherMachine`'s tab, never `machine`'s clean tab or dirty tab!
 	await waitFor(() => {
 		assert.equal(typeof emitClose, "function");
 	});
-	emitClose!({ id: 1 });
+	emitClose!({ id: 1, target: cleanOtherMachineSpot });
 	await waitFor(() => {
 		assert.equal(area.closed.length, 1);
 	});
-	assert.deepEqual(area.closed[0], [sidePaneId(KanbanPane.part, cleanPiece)]);
+	assert.deepEqual(area.closed[0], [sidePaneId(KanbanPane.part, cleanOtherPiece)]);
+
+	// Untargeted close closes clean tabs while leaving dirty tab open!
+	emitClose!({ id: 2 });
+	await waitFor(() => {
+		assert.equal(area.closed.length, 2);
+	});
+	assert.equal(area.closed[1]!.includes(sidePaneId(KanbanPane.part, dirtyPiece)), false);
 
 	// Failed save reports error and keeps the unsaved draft intact
 	saveBehavior = "fail";
@@ -568,19 +694,279 @@ it("handles read-only access, unsupported Markdown, failed saves, external confl
 	});
 	assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
 
-	// External change conflict shows alert banner without replacing disk, then Reload disk loads newer content
+	// External change conflict -> failed reload keeps conflict & draft and renders error -> retry reload succeeds!
 	saveBehavior = "conflict";
-	currentContent = "## Updated Externally\n\n- [x] Fresh disk card\n";
-	currentRev = "f".repeat(64);
 	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-save]")!);
 	await waitFor(() => {
 		assert.equal(document.querySelector("[data-kanban-conflict]") !== null, true);
 	});
 
+	const deferredReload = Promise.withResolvers<KanbanBoardSnapshot>();
+	reloadGate = deferredReload.promise;
 	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-reload-disk]")!);
-	const confirmBtn = await within(document.body).findByRole("button", { name: "Discard and reload" });
-	await page.user.click(confirmBtn);
+	await page.user.click(await within(document.body).findByRole("button", { name: "Discard and reload" }));
+
+	// While reload is in flight, edits are disabled and conflict stays mounted
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-editable"), "false");
+	});
+	assert.equal(document.querySelector("[data-kanban-conflict]") !== null, true);
+
+	// Reject reload -> error is visible, conflict stays mounted, and unsaved draft (1 card in Backlog) stays preserved!
+	deferredReload.reject(new Error("SSH connection dropped during reload."));
+	reloadGate = null;
+	await waitFor(() => {
+		assert.match(document.body.textContent ?? "", /SSH connection dropped during reload/);
+	});
+	assert.equal(document.querySelector("[data-kanban-conflict]") !== null, true);
+	assert.equal(
+		document.querySelector('[data-kanban-lane-title="Backlog"]')?.querySelectorAll("[data-kanban-card-item]").length,
+		1,
+	);
+
+	// Now succeed reload -> loads newer disk content and clears conflict!
+	currentContent = "## Updated Externally\n\n- [x] Fresh disk card\n";
+	currentRev = "f".repeat(64);
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-reload-disk]")!);
+	await page.user.click(await within(document.body).findByRole("button", { name: "Discard and reload" }));
 	await waitFor(() => {
 		assert.equal(document.querySelector('[data-kanban-lane-title="Updated Externally"]') !== null, true);
 	});
+	assert.equal(document.querySelector("[data-kanban-conflict]") === null, true);
+
+	// 4. Revoked Use permission on save transitions pane to Read-only while keeping the local draft!
+	await page.user.click(within(document.body).getByRole("button", { name: "Add card to Updated Externally" }));
+	const addedBox = document.querySelector<HTMLTextAreaElement>("[data-kanban-new-card-input]")!;
+	await page.user.type(addedBox, "Keep my unsaved card");
+	await page.user.click(within(document.body).getByRole("button", { name: "Add card" }));
+	await waitFor(() => {
+		assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
+	});
+
+	saveBehavior = "readonly";
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-save]")!);
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-readonly]") !== null, true);
+	});
+	assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-editable"), "false");
+	assert.match(document.body.textContent ?? "", /requires Use access/);
+	assert.match(document.body.textContent ?? "", /Keep my unsaved card/);
+});
+
+it("verifies canonical route formatting, folder-change immunity, form contention, focus return, last-lane archive guard, refused route clear and live Send guard", async () => {
+	// 1. Shows.showPart string and KanbanSpot canonicalize to the exact same segmented route piece
+	const spot: KanbanSpot = { machine, path: INITIAL_BOARD_PATH };
+	assert.deepEqual(
+		kanbanPaneRoute.format(encodeKanbanShowSpot(spot) as unknown as KanbanSpot),
+		kanbanPaneRoute.format(spot),
+	);
+	assert.deepEqual(kanbanPaneRoute.format("" as unknown as KanbanSpot), []);
+
+	const agentThing = ids.thing("agent", AgentKind);
+	const locationCell = standInValue({
+		machine,
+		folder: "/workspace/boards" as FolderPath,
+	});
+	const emptyList = constant({ rows: [], moreAfter: false });
+	const noAgentWrite = async () => {
+		throw forbidden("Read-only in test");
+	};
+
+	let openBoardCalls = 0;
+	let allowResolve = true;
+	let boardMarkdown = "## Only Active Lane\n\n- [ ] Card A\n- [ ] Card B\n\n---\n\n## Archive\n\n- [x] Old\n";
+	const sentPayloads: unknown[] = [];
+
+	const page = await fixturePage(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				children: [
+					{
+						workspace: session,
+						kind: ids.kind("pi.sessions.session"),
+						name: "Kanban",
+						things: [{ thing: agentThing, kind: AgentKind.name, name: "Agent", ticks: ["read"] }],
+					},
+				],
+			},
+			builtIns: BUILT_INS,
+			facets: [{ name: "rcarmo.kanban", facet: kanbanWeb }],
+			serve: [
+				PI_KEYS,
+				sendStandIn(session, (call) => {
+					sentPayloads.push(call);
+				}),
+				standIn(AgentKind, ({ self }) => ({
+					main: constant(ROOT_MAIN),
+					model: constant(null),
+					location: locationCell.watch(self),
+					settings: emptyList,
+					conversations: emptyList,
+					subagents: emptyList,
+					archivedSubagents: emptyList,
+					moveLocation: noAgentWrite,
+					setModel: noAgentWrite,
+					setCompaction: noAgentWrite,
+					setMain: noAgentWrite,
+					addAgent: noAgentWrite,
+					setTools: noAgentWrite,
+					archiveAgent: noAgentWrite,
+				})),
+				{
+					serve: (host) => {
+						host.serve(
+							KanbanService,
+							() => ({
+								findFiles: async () => ({
+									machine,
+									rootFolder: "/workspace",
+									items: [],
+									truncated: false,
+								}),
+								resolveTarget: async ({ target }) => {
+									if (!allowResolve || target.endsWith("refused.kanban.md")) {
+										throw forbidden("Access revoked.");
+									}
+									return { kind: "board" as const, machine, resolvedPath: target };
+								},
+								openBoard: async ({ path }) => {
+									openBoardCalls += 1;
+									return makeSnapshot(boardMarkdown, path, true, "1".repeat(64));
+								},
+								saveBoard: async ({ path, content }): Promise<SaveBoardResult> => {
+									boardMarkdown = content;
+									return {
+										ok: true,
+										path,
+										size: content.length,
+										mtimeMs: Date.now(),
+										revision: "2".repeat(64),
+									};
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+					},
+				},
+			],
+		},
+		ctx,
+	);
+
+	const piece = [machine, ...pathSegments(INITIAL_BOARD_PATH)];
+	await page.render(<HostedKanban piece={piece} width="100%" />);
+	await waitFor(() => {
+		assert.equal(document.querySelectorAll("[data-kanban-lane]").length, 1);
+	});
+	const callsAfterMount = openBoardCalls;
+	assert.equal(callsAfterMount >= 1, true);
+
+	// 2. Last active lane cannot be deleted when an Archive section exists
+	await page.user.click(within(document.body).getByRole("button", { name: "Actions for lane Only Active Lane" }));
+	const deleteLaneItem = await within(document.body).findByRole("menuitem", { name: "Delete lane" });
+	assert.equal(deleteLaneItem.getAttribute("aria-disabled"), "true");
+	await page.user.keyboard("{Escape}");
+
+	// 3. Escape from Add card and Add lane returns focus to the initiating button, never BODY
+	const addCardBtn = within(document.body).getByRole("button", { name: "Add card to Only Active Lane" });
+	await page.user.click(addCardBtn);
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-new-card-input]") !== null, true);
+	});
+	await page.user.keyboard("{Escape}");
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-new-card-input]") === null, true);
+	});
+	await waitFor(() => {
+		assert.equal(document.activeElement?.getAttribute("aria-label"), "Add card to Only Active Lane");
+	});
+
+	const addLaneBtn = document.querySelector<HTMLButtonElement>("[data-kanban-add-lane]")!;
+	await page.user.click(addLaneBtn);
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-new-lane-input]") !== null, true);
+	});
+	await page.user.keyboard("{Escape}");
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-new-lane-input]") === null, true);
+	});
+	await waitFor(() => {
+		assert.equal(document.activeElement?.hasAttribute("data-kanban-add-lane"), true);
+	});
+
+	// 4. Live conversation folder & machine change must NOT re-run openBoard or clear an open card edit form!
+	await page.user.click(within(document.body).getByRole("button", { name: "Actions for card Card A" }));
+	await page.user.click(await within(document.body).findByRole("menuitem", { name: "Edit card" }));
+	const cardATextarea = await waitFor(() => {
+		const el = document.querySelector<HTMLTextAreaElement>("[data-kanban-card-textarea]");
+		assert.ok(el);
+		return el;
+	});
+	await page.user.type(cardATextarea, " — unsaved form text");
+
+	locationCell.set({ machine, folder: "/workspace/other-folder" as FolderPath });
+	await waitFor(() => {
+		assert.equal(
+			document.querySelector("[data-observed-folder]")?.getAttribute("data-observed-folder"),
+			"/workspace/other-folder",
+		);
+	});
+	locationCell.set({ machine: otherMachine, folder: "/remote/folder" as FolderPath });
+	await waitFor(() => {
+		assert.equal(
+			document.querySelector("[data-observed-machine]")?.getAttribute("data-observed-machine"),
+			otherMachine,
+		);
+	});
+	assert.equal(openBoardCalls, callsAfterMount);
+	assert.match(
+		document.querySelector<HTMLTextAreaElement>("[data-kanban-card-textarea]")?.value ?? "",
+		/Card A — unsaved form text/,
+	);
+
+	// 5. Form contention: pressing `e` on Card B's grip refuses replacement, warns, and keeps Card A's textarea focused & intact!
+	const cardBGrip = within(document.body).getByRole("button", { name: "Card Card B" });
+	cardBGrip.focus();
+	await page.user.keyboard("e");
+	await waitFor(() => {
+		assert.match(document.body.textContent ?? "", /Apply or cancel the open card or lane edit first/);
+	});
+	assert.match(
+		document.querySelector<HTMLTextAreaElement>("[data-kanban-card-textarea]")?.value ?? "",
+		/Card A — unsaved form text/,
+	);
+	assert.equal(document.activeElement === cardATextarea, true);
+
+	// Cancel Card A edit -> focus returns to Card A's grip!
+	await page.user.keyboard("{Escape}");
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-card-textarea]") === null, true);
+	});
+	assert.equal(document.activeElement?.getAttribute("aria-label"), "Card Card A");
+
+	// 6. SendToAgent live source access guard: open preview while readable, revoke source access, click Send -> refused!
+	await page.user.click(within(document.body).getByRole("button", { name: /Send to agent/i }));
+	await waitFor(() => {
+		assert.match(document.body.textContent ?? "", /Only Active Lane|Lanes: 1/);
+	});
+	allowResolve = false;
+	const submitSendBtn = within(document.body).getByRole("button", { name: "Send" });
+	await page.user.click(submitSendBtn);
+	await waitFor(() => {
+		assert.match(document.body.textContent ?? "", /Board access is no longer available; nothing was sent/);
+	});
+	assert.equal(sentPayloads.length, 0);
+	allowResolve = true;
+	await page.user.keyboard("{Escape}");
+
+	// 7. Same-machine route change to a refused target clears the previous board instead of leaving stale content below the error!
+	const refusedPiece = [machine, ...pathSegments("/workspace/boards/team/refused.kanban.md")];
+	await page.render(<HostedKanban piece={refusedPiece} width="100%" />);
+	await waitFor(() => {
+		assert.match(document.body.textContent ?? "", /Access revoked/);
+	});
+	assert.equal(document.querySelector("[data-kanban-board]") === null, true);
 });

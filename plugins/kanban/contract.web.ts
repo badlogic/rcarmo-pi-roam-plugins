@@ -3,9 +3,9 @@
 import { checkValue, isFullPath, pathSegments, segmentsPath } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { plugin, type RouteShape } from "@earendil-works/pi-roam/v1/web";
-import { encodeKanbanShowSpot, isKanbanBoardPath, type KanbanSpot } from "./contract.ts";
+import { decodeKanbanShowSpot, encodeKanbanShowSpot, isKanbanBoardPath, type KanbanSpot } from "./contract.ts";
 
-export { encodeKanbanShowSpot } from "./contract.ts";
+export { decodeKanbanShowSpot, encodeKanbanShowSpot } from "./contract.ts";
 
 const kanbanWeb = plugin("rcarmo.kanban");
 
@@ -16,18 +16,10 @@ export const kanbanPaneRoute: RouteShape<KanbanSpot | undefined> = {
 		if (segments.length === 0 || (segments.length === 1 && segments[0] === "")) {
 			return { value: undefined, inner: [] };
 		}
-		// Single encoded segment emitted by `Shows.showPart({ value: "<machine>::<fullPath>" })`.
+		// Support legacy or direct single-segment `<machine>::<fullPath>` values.
 		if (segments.length === 1 && segments[0]!.includes("::")) {
-			const sep = segments[0]!.indexOf("::");
-			const machineRaw = segments[0]!.slice(0, sep);
-			const pathRaw = segments[0]!.slice(sep + 2);
-			if (checkValue(MachineId, machineRaw) === undefined && isFullPath(pathRaw) && isKanbanBoardPath(pathRaw)) {
-				return {
-					value: { machine: machineRaw as MachineId, path: pathRaw },
-					inner: [],
-				};
-			}
-			return undefined;
+			const decoded = decodeKanbanShowSpot(segments[0]!);
+			return decoded ? { value: decoded, inner: [] } : undefined;
 		}
 
 		const [machine, ...names] = segments;
@@ -42,7 +34,11 @@ export const kanbanPaneRoute: RouteShape<KanbanSpot | undefined> = {
 	},
 	format: (spot) => {
 		if (!spot) return [];
-		if (typeof spot === "string") return spot ? [spot] : [];
+		// Canonicalise `Shows.showPart` string values to the exact same segmented route as `side.open(KanbanPane, spot)`.
+		if (typeof spot === "string") {
+			const decoded = decodeKanbanShowSpot(spot);
+			return decoded ? [decoded.machine, ...pathSegments(decoded.path)] : [];
+		}
 		return [spot.machine, ...pathSegments(spot.path)];
 	},
 };

@@ -1,14 +1,17 @@
 // Lossless Markdown board codec and immutable board operations for `rcarmo.kanban`.
 //
 // Format invariants:
-// - Preserves leading UTF-8 BOM (`\uFEFF`), CRLF vs LF line endings, trailing newline presence,
+// - Preserves leading UTF-8 BOM (`\uFEFF`), uniform CRLF vs LF line endings, trailing newline presence,
 //   verbatim preamble before the first `## ` lane (YAML frontmatter, `# Title`, starter `---` rule,
-//   intro notes), `## Archive` section after `---`, and trailing `%% kanban:settings ... %%` blocks.
-// - Escapes/unescapes leading `#` and `---` on card lines with an exact backslash bijection
-//   compatible with Obsidian Kanban and starter `.kanban.md` files.
-// - Never silently drops unsupported or malformed content: marks `editable: false` with a line-numbered
-//   `unsupportedReason` when unclosed frontmatter, orphan tasks before lanes, unclosed settings blocks,
-//   fenced code blocks, subheadings, non-task bullets or unindented prose inside lanes would be lost on save.
+//   intro notes), `## Archive` section after `---` (including empty Archive sections and each archived
+//   card's exact check marker), single-code-point BMP and non-BMP task markers, and trailing
+//   `%% kanban:settings ... %%` blocks.
+// - Escapes/unescapes leading `#` and `---` on card lines with an exact backslash bijection.
+// - Never silently drops or normalises unsupported/malformed content: marks `editable: false` with a
+//   diagnostic `unsupportedReason` on mixed LF/CRLF or bare CR line endings, unclosed frontmatter
+//   (even when followed by an Archive `---` separator), stray `---` rules before the first lane,
+//   orphan tasks before lanes, unclosed settings blocks, fenced code blocks, subheadings, non-task
+//   bullets or unindented prose inside lanes.
 
 export interface KanbanCard {
 	readonly id: string;
@@ -32,6 +35,7 @@ export interface KanbanBoardDocument {
 	/** Whether an explicit blank line separated `preamble` from the first lane (true for non-empty preambles). */
 	readonly hasPreambleSeparator: boolean;
 	readonly lanes: readonly KanbanLane[];
+	readonly hasArchiveSection: boolean;
 	readonly archive: readonly KanbanCard[];
 	/** Verbatim `%% kanban:settings ... %%` block (lines joined with `\n`), if present. */
 	readonly settingsFooter: string;
@@ -49,6 +53,10 @@ export function makeKanbanId(prefix: "lane" | "card"): string {
 	return `${prefix}-${Date.now()}-${fallbackCounter}`;
 }
 
+function isSingleCodePoint(value: string): boolean {
+	return [...value].length === 1;
+}
+
 /**
  * Exact bijection for card lines starting with `#` or `---` (or backslashes preceding them):
  * - `"#tag"`      -> `"\\#tag"`
@@ -64,11 +72,55 @@ export function unescapeCardLine(line: string): string {
 	return line.replace(/^\\(\\*)((?:#|---))/, "$1$2");
 }
 
-function detectEol(raw: string): "\n" | "\r\n" {
-	const crlfIdx = raw.indexOf("\r\n");
-	if (crlfIdx === -1) return "\n";
-	const firstLf = raw.indexOf("\n");
-	return firstLf === crlfIdx + 1 ? "\r\n" : "\n";
+type EolInspection =
+	| { readonly ok: true; readonly eol: "\n" | "\r\n"; readonly normalizedLf: string }
+	| { readonly ok: false; readonly eol: "\n" | "\r\n"; readonly reason: string };
+
+function inspectLineEndings(withoutBom: string): EolInspection {
+	const hasCrlf = withoutBom.includes("\r\n");
+	const withoutCrlf = hasCrlf ? withoutBom.replaceAll("\r\n", "") : withoutBom;
+	if (withoutCrlf.includes("\r")) {
+		return {
+			ok: false,
+			eol: hasCrlf ? "\r\n" : "\n",
+			reason: "Unsupported bare carriage-return (CR) line endings; open source to inspect.",
+		};
+	}
+	if (hasCrlf && withoutCrlf.includes("\n")) {
+		return {
+			ok: false,
+			eol: "\r\n",
+			reason:
+				"Mixed LF and CRLF line endings cannot be saved without altering untouched lines; open in Files to normalize line endings.",
+		};
+	}
+	return {
+		ok: true,
+		eol: hasCrlf ? "\r\n" : "\n",
+		normalizedLf: hasCrlf ? withoutBom.replaceAll("\r\n", "\n") : withoutBom,
+	};
+}
+
+function nonEditableDoc(
+	hasBom: boolean,
+	eol: "\n" | "\r\n",
+	hasTrailingNewline: boolean,
+	settingsFooter: string,
+	unsupportedReason: string,
+): KanbanBoardDocument {
+	return {
+		hasBom,
+		eol,
+		hasTrailingNewline,
+		preamble: "",
+		hasPreambleSeparator: false,
+		lanes: [],
+		hasArchiveSection: false,
+		archive: [],
+		settingsFooter,
+		editable: false,
+		unsupportedReason,
+	};
 }
 
 interface ParsedCardSection {
@@ -108,9 +160,9 @@ function parseLaneCardLines(
 			continue;
 		}
 
-		// Task item at column 0: `- [ ] Title`, `- [x] Title`, `- [X] Title`, `- [/] Title`, or `- [ ]`
+		// Task item at column 0: `- [ ] Title`, `- [x] Title`, `- [X] Title`, `- [/] Title`, `- [🟢] Title`, or `- [ ]`
 		const taskMatch = /^- \[([^\r\n\]]+)\](?: (.*))?$/.exec(line);
-		if (taskMatch && [...taskMatch[1]!].length === 1) {
+		if (taskMatch && isSingleCodePoint(taskMatch[1]!)) {
 			flushCurrent();
 			const checkChar = taskMatch[1]!;
 			const firstText = unescapeCardLine(taskMatch[2] ?? "");
@@ -152,24 +204,12 @@ function parseLaneCardLines(
 export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 	const hasBom = rawInput.startsWith("\uFEFF");
 	const withoutBom = hasBom ? rawInput.slice(1) : rawInput;
-	const eol = detectEol(withoutBom);
-
-	// Reject stray bare `\r` line endings that would silently change on round-trip.
-	const normalizedLf = withoutBom.replaceAll("\r\n", "\n");
-	if (normalizedLf.includes("\r")) {
-		return {
-			hasBom,
-			eol,
-			hasTrailingNewline: true,
-			preamble: "",
-			hasPreambleSeparator: false,
-			lanes: [],
-			archive: [],
-			settingsFooter: "",
-			editable: false,
-			unsupportedReason: "Unsupported bare carriage-return (CR) line endings; open source to inspect.",
-		};
+	const eolCheck = inspectLineEndings(withoutBom);
+	if (!eolCheck.ok) {
+		return nonEditableDoc(hasBom, eolCheck.eol, true, "", eolCheck.reason);
 	}
+
+	const { eol, normalizedLf } = eolCheck;
 
 	if (normalizedLf.length === 0) {
 		return {
@@ -179,6 +219,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 			preamble: "",
 			hasPreambleSeparator: false,
 			lanes: [],
+			hasArchiveSection: false,
 			archive: [],
 			settingsFooter: "",
 			editable: true,
@@ -205,7 +246,6 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 
 	if (settingsStart !== -1) {
 		let settingsClose = -1;
-		// Closing `%%` may be on the same line (`%% kanban:settings ... %%`) or a subsequent line.
 		if (/%%\s*$/.test(rawLines[settingsStart]!.slice(2).trim())) {
 			settingsClose = settingsStart;
 		} else {
@@ -218,34 +258,24 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		}
 
 		if (settingsClose === -1) {
-			return {
+			return nonEditableDoc(
 				hasBom,
 				eol,
 				hasTrailingNewline,
-				preamble: "",
-				hasPreambleSeparator: false,
-				lanes: [],
-				archive: [],
-				settingsFooter: "",
-				editable: false,
-				unsupportedReason: `Line ${settingsStart + 1}: unclosed "%% kanban:settings" block.`,
-			};
+				"",
+				`Line ${settingsStart + 1}: unclosed "%% kanban:settings" block.`,
+			);
 		}
 
 		for (let i = settingsClose + 1; i < rawLines.length; i += 1) {
 			if (rawLines[i]!.trim() !== "") {
-				return {
+				return nonEditableDoc(
 					hasBom,
 					eol,
 					hasTrailingNewline,
-					preamble: "",
-					hasPreambleSeparator: false,
-					lanes: [],
-					archive: [],
-					settingsFooter: "",
-					editable: false,
-					unsupportedReason: `Line ${i + 1}: unexpected content after "%% kanban:settings" block.`,
-				};
+					"",
+					`Line ${i + 1}: unexpected content after "%% kanban:settings" block.`,
+				);
 			}
 		}
 
@@ -256,6 +286,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 	const bodyLines = rawLines.slice(0, contentEnd);
 
 	// 2. Check leading YAML frontmatter vs starter `---` horizontal rule.
+	// Never scan past a Markdown heading (`## ...`) or task item (`- [ ] ...`) to consume a later `---` archive separator!
 	let scanStart = 0;
 	if (bodyLines.length > 0 && bodyLines[0] === "---") {
 		let fmClose = -1;
@@ -263,12 +294,30 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		for (let i = 1; i < bodyLines.length; i += 1) {
 			const line = bodyLines[i]!;
 			if (line === "---" || line === "...") {
+				if (i > 1 && !sawNonBlankBeforeLane) {
+					return nonEditableDoc(
+						hasBom,
+						eol,
+						hasTrailingNewline,
+						settingsFooter,
+						`Line ${i + 1}: unexpected "---" separator before the first lane heading.`,
+					);
+				}
 				fmClose = i;
 				break;
 			}
-			if (/^## /.test(line) && !sawNonBlankBeforeLane) {
-				// Starter board pattern: `---\n\n## Backlog` (a standalone horizontal rule followed by blank lines).
-				break;
+			if (/^#{2,}(?:\s|$)/.test(line) || /^\s*[-*+] \[.\]/.test(line)) {
+				if (!sawNonBlankBeforeLane && /^## /.test(line)) {
+					// Starter board pattern: `---\n\n## Backlog` (standalone horizontal rule followed by blank lines).
+					break;
+				}
+				return nonEditableDoc(
+					hasBom,
+					eol,
+					hasTrailingNewline,
+					settingsFooter,
+					"Line 1: unclosed YAML frontmatter block.",
+				);
 			}
 			if (line.trim() !== "") {
 				sawNonBlankBeforeLane = true;
@@ -278,20 +327,14 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		if (fmClose !== -1) {
 			scanStart = fmClose + 1;
 		} else if (sawNonBlankBeforeLane) {
-			return {
+			return nonEditableDoc(
 				hasBom,
 				eol,
 				hasTrailingNewline,
-				preamble: "",
-				hasPreambleSeparator: false,
-				lanes: [],
-				archive: [],
 				settingsFooter,
-				editable: false,
-				unsupportedReason: "Line 1: unclosed YAML frontmatter block.",
-			};
+				"Line 1: unclosed YAML frontmatter block.",
+			);
 		} else {
-			// Standalone `---` line followed only by blank lines (or first `## ` lane).
 			scanStart = 1;
 		}
 	}
@@ -313,19 +356,24 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		}
 		if (inFence) continue;
 
-		if (/^##(\s*)$/.test(line)) {
-			return {
+		if (/^---\s*$/.test(line)) {
+			return nonEditableDoc(
 				hasBom,
 				eol,
 				hasTrailingNewline,
-				preamble: "",
-				hasPreambleSeparator: false,
-				lanes: [],
-				archive: [],
 				settingsFooter,
-				editable: false,
-				unsupportedReason: `Line ${i + 1}: lane heading "##" must have a title.`,
-			};
+				`Line ${i + 1}: unexpected "---" separator before the first lane heading.`,
+			);
+		}
+
+		if (/^##(\s*)$/.test(line)) {
+			return nonEditableDoc(
+				hasBom,
+				eol,
+				hasTrailingNewline,
+				settingsFooter,
+				`Line ${i + 1}: lane heading "##" must have a title.`,
+			);
 		}
 
 		if (/^## \S/.test(line)) {
@@ -333,54 +381,37 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 			break;
 		}
 
-		// Orphan task item before any `## ` lane heading would be invisible in the board!
 		if (/^\s*[-*+] \[.\]/.test(line)) {
-			return {
+			return nonEditableDoc(
 				hasBom,
 				eol,
 				hasTrailingNewline,
-				preamble: "",
-				hasPreambleSeparator: false,
-				lanes: [],
-				archive: [],
 				settingsFooter,
-				editable: false,
-				unsupportedReason: `Line ${i + 1}: task item appears before any "## " lane heading.`,
-			};
+				`Line ${i + 1}: task item appears before any "## " lane heading.`,
+			);
 		}
 	}
 
 	if (inFence) {
-		return {
+		return nonEditableDoc(
 			hasBom,
 			eol,
 			hasTrailingNewline,
-			preamble: "",
-			hasPreambleSeparator: false,
-			lanes: [],
-			archive: [],
 			settingsFooter,
-			editable: false,
-			unsupportedReason: "Unclosed fenced code block in board preamble.",
-		};
+			"Unclosed fenced code block in board preamble.",
+		);
 	}
 
-	// If no `## ` lane exists yet, make sure there are no `###`+ headings masquerading as lanes.
 	if (firstLaneIdx === -1) {
 		for (let i = scanStart; i < bodyLines.length; i += 1) {
 			if (/^#{3,}\s/.test(bodyLines[i]!)) {
-				return {
+				return nonEditableDoc(
 					hasBom,
 					eol,
 					hasTrailingNewline,
-					preamble: "",
-					hasPreambleSeparator: false,
-					lanes: [],
-					archive: [],
 					settingsFooter,
-					editable: false,
-					unsupportedReason: `Line ${i + 1}: expected second-level "## " headings for board lanes.`,
-				};
+					`Line ${i + 1}: expected second-level "## " headings for board lanes.`,
+				);
 			}
 		}
 
@@ -396,6 +427,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 			preamble,
 			hasPreambleSeparator: preamble.length > 0,
 			lanes: [],
+			hasArchiveSection: false,
 			archive: [],
 			settingsFooter,
 			editable: true,
@@ -456,6 +488,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 	}
 
 	// 6. Parse optional `---` -> `## Archive` section.
+	let hasArchiveSection = false;
 	let archive: KanbanCard[] = [];
 	if (hrIdx !== -1 && !unsupportedReason) {
 		let cursor = hrIdx + 1;
@@ -467,6 +500,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 			if (!archiveHeader || archiveHeader[1]!.trim().toLowerCase() !== "archive") {
 				unsupportedReason = `Line ${cursor + 1}: expected "## Archive" after "---" separator, found "${bodyLines[cursor]!.slice(0, 48)}".`;
 			} else {
+				hasArchiveSection = true;
 				const parsedArchive = parseLaneCardLines(bodyLines.slice(cursor + 1), cursor + 2, 'section "Archive"');
 				if (parsedArchive.error) {
 					unsupportedReason = parsedArchive.error;
@@ -486,6 +520,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		preamble,
 		hasPreambleSeparator,
 		lanes,
+		hasArchiveSection,
 		archive,
 		settingsFooter,
 		editable: unsupportedReason === undefined,
@@ -494,7 +529,11 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 }
 
 function serializeCardLines(card: KanbanCard): string[] {
-	const marker = card.checked ? (card.checkChar !== " " && card.checkChar.length === 1 ? card.checkChar : "x") : " ";
+	const marker = card.checked
+		? card.checkChar !== " " && isSingleCodePoint(card.checkChar)
+			? card.checkChar
+			: "x"
+		: " ";
 	const rawLines = card.title.split("\n");
 	const first = escapeCardLine(rawLines[0] ?? "");
 	const out: string[] = [first.length > 0 ? `- [${marker}] ${first}` : `- [${marker}]`];
@@ -511,11 +550,15 @@ function serializeCardLines(card: KanbanCard): string[] {
 
 /**
  * Serialise an editable `KanbanBoardDocument` back to Markdown.
- * Throws if `board.editable` is `false` so malformed/unsupported files can never suffer a lossy write.
+ * Throws if `board.editable` is `false` or if an Archive section has zero active lanes before it.
  */
 export function serializeKanbanMarkdown(board: KanbanBoardDocument): string {
 	if (!board.editable) {
 		throw new Error(board.unsupportedReason ?? "Board contains unsupported Markdown and cannot be saved.");
+	}
+	const includeArchive = board.hasArchiveSection || board.archive.length > 0;
+	if (includeArchive && board.lanes.length === 0) {
+		throw new Error("Cannot save a board with an Archive section and no active lanes.");
 	}
 
 	const blocks: string[] = [];
@@ -538,14 +581,13 @@ export function serializeKanbanMarkdown(board: KanbanBoardDocument): string {
 		}
 	}
 
-	if (board.archive.length > 0) {
-		const archiveCards = board.archive.map((card) => ({
-			...card,
-			checked: true,
-			checkChar: card.checkChar !== " " && card.checkChar.length === 1 ? card.checkChar : "x",
-		}));
-		const archiveLines = archiveCards.flatMap((card) => serializeCardLines(card));
-		laneBlocks.push(`---\n\n## Archive\n\n${archiveLines.join("\n")}`);
+	if (includeArchive) {
+		if (board.archive.length === 0) {
+			laneBlocks.push("---\n\n## Archive");
+		} else {
+			const archiveLines = board.archive.flatMap((card) => serializeCardLines(card));
+			laneBlocks.push(`---\n\n## Archive\n\n${archiveLines.join("\n")}`);
+		}
 	}
 
 	let combined = "";
@@ -604,8 +646,20 @@ export function renameLane(board: KanbanBoardDocument, laneId: string, rawTitle:
 	return changed ? { ...board, lanes } : board;
 }
 
+/**
+ * Whether `laneId` can be deleted without making an existing `## Archive` section ambiguous on reopen.
+ */
+export function canDeleteLane(board: KanbanBoardDocument, laneId: string): boolean {
+	if (!board.editable) return false;
+	if (!board.lanes.some((lane) => lane.id === laneId)) return false;
+	if (board.lanes.length <= 1 && (board.hasArchiveSection || board.archive.length > 0)) {
+		return false;
+	}
+	return true;
+}
+
 export function deleteLane(board: KanbanBoardDocument, laneId: string): KanbanBoardDocument {
-	if (!board.editable) return board;
+	if (!canDeleteLane(board, laneId)) return board;
 	const lanes = board.lanes.filter((lane) => lane.id !== laneId);
 	return lanes.length === board.lanes.length ? board : { ...board, lanes };
 }
@@ -676,7 +730,11 @@ export function toggleCardChecked(board: KanbanBoardDocument, laneId: string, ca
 			return {
 				...card,
 				checked: nextChecked,
-				checkChar: nextChecked ? (card.checkChar !== " " ? card.checkChar : "x") : " ",
+				checkChar: nextChecked
+					? card.checkChar !== " " && isSingleCodePoint(card.checkChar)
+						? card.checkChar
+						: "x"
+					: " ",
 			};
 		});
 		return changed ? { ...lane, cards } : lane;
@@ -704,6 +762,7 @@ export function archiveCard(board: KanbanBoardDocument, laneId: string, cardId: 
 	if (!lane || !target) return board;
 	return {
 		...board,
+		hasArchiveSection: true,
 		lanes: board.lanes.map((item) =>
 			item.id === laneId ? { ...item, cards: item.cards.filter((card) => card.id !== cardId) } : item,
 		),
@@ -712,7 +771,7 @@ export function archiveCard(board: KanbanBoardDocument, laneId: string, cardId: 
 			{
 				...target,
 				checked: true,
-				checkChar: target.checkChar !== " " ? target.checkChar : "x",
+				checkChar: target.checkChar !== " " && isSingleCodePoint(target.checkChar) ? target.checkChar : "x",
 			},
 		],
 	};
@@ -750,9 +809,6 @@ export function restoreArchivedCard(
 
 /**
  * Move or reorder a card within a lane or across lanes.
- * Note on `toIndex`:
- * - Cross-lane move: insertion index into `toLane.cards` (`0 .. toLane.cards.length`).
- * - Same-lane move: target index in the final `cards` array (`0 .. fromLane.cards.length - 1`).
  */
 export function moveCard(
 	board: KanbanBoardDocument,

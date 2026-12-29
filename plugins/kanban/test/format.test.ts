@@ -38,7 +38,7 @@ const STARTER_BOARD = `---
 
 ## Done
 
-- [x] Install starter
+- [x] Install PiClaw
 `;
 
 describe("board-format parser & serializer", () => {
@@ -208,14 +208,71 @@ describe("board-format parser & serializer", () => {
 			["trailing text after kanban:settings", "## Backlog\n\n%% kanban:settings\n{}\n%%\nExtra line\n"],
 			["third-level headings without lanes", "### Not a lane\n\n- [ ] Task\n"],
 			["bare CR line endings", "## Backlog\r- [ ] Task\r"],
+			[
+				"unclosed frontmatter followed by archive separator",
+				"---\nowner: me\n## Active\n- [ ] Foo\n---\n## Archive\n- [x] old\n",
+			],
+			["mixed LF and CRLF line endings", "## Backlog\r\n\r\n- [ ] First\n- [ ] Second\r\n"],
+			[
+				"stray separator before first lane after closed frontmatter",
+				"---\nkanban-plugin: board\n---\n\n---\n\n## Archive\n\n- [x] old\n",
+			],
 		];
 
 		for (const [label, input] of unsupportedFixtures) {
 			const parsed = parseKanbanMarkdown(input);
 			assert.equal(parsed.editable, false, `Expected "${label}" to be non-editable`);
 			assert.ok(parsed.unsupportedReason, `Expected unsupportedReason for "${label}"`);
-			assert.throws(() => serializeKanbanMarkdown(parsed), /unsupported|unclosed|expected|before|after/i);
+			assert.throws(
+				() => serializeKanbanMarkdown(parsed),
+				/unsupported|unclosed|expected|before|after|mixed|separator/i,
+			);
 		}
+	});
+
+	it("preserves unchecked/custom archive markers, empty Archive sections, non-BMP task markers, and refuses last-lane deletion with Archive", () => {
+		// 1. Unchecked card in Archive and non-BMP marker in lane + Archive must round-trip untouched when editing another card
+		const rawWithArchive = [
+			"## Active",
+			"",
+			"- [🟢] Non-BMP marker card",
+			"- [ ] Editable card",
+			"",
+			"---",
+			"",
+			"## Archive",
+			"",
+			"- [ ] Unchecked archived item",
+			"- [🟣] Non-BMP archived item",
+			"",
+		].join("\n");
+
+		let board = parseKanbanMarkdown(rawWithArchive);
+		assert.equal(board.editable, true);
+		board = updateCardTitle(board, board.lanes[0]!.id, board.lanes[0]!.cards[1]!.id, "Edited card");
+		const saved = serializeKanbanMarkdown(board);
+		assert.match(saved, /- \[🟢\] Non-BMP marker card/);
+		assert.match(saved, /## Archive\n\n- \[ \] Unchecked archived item\n- \[🟣\] Non-BMP archived item/);
+
+		// 2. Empty Archive section must be preserved across edits
+		const emptyArchiveRaw = "## Active\n\n- [ ] Task\n\n---\n\n## Archive\n";
+		let emptyArcBoard = parseKanbanMarkdown(emptyArchiveRaw);
+		assert.equal(emptyArcBoard.editable, true);
+		emptyArcBoard = toggleCardChecked(
+			emptyArcBoard,
+			emptyArcBoard.lanes[0]!.id,
+			emptyArcBoard.lanes[0]!.cards[0]!.id,
+		);
+		const savedEmptyArc = serializeKanbanMarkdown(emptyArcBoard);
+		assert.equal(savedEmptyArc, "## Active\n\n- [x] Task\n\n---\n\n## Archive\n");
+
+		// 3. Deleting the last active lane when an Archive section exists must be refused so Archive never reopens as an active lane
+		const afterRefusedDelete = deleteLane(board, board.lanes[0]!.id);
+		assert.equal(afterRefusedDelete.lanes.length, 1);
+		const reopened = parseKanbanMarkdown(serializeKanbanMarkdown(afterRefusedDelete));
+		assert.equal(reopened.lanes.length, 1);
+		assert.equal(reopened.lanes[0]!.title, "Active");
+		assert.equal(reopened.archive.length, 2);
 	});
 });
 
@@ -261,6 +318,29 @@ describe("board-links wiki & relative link resolution", () => {
 		assert.equal(resolveBoardLinkTargetPath(current, "../../../../escape").ok, false);
 		assert.equal(resolveBoardLinkTargetPath(current, "notes.md").ok, false);
 		assert.equal(resolveBoardLinkTargetPath(current, "javascript:alert(1)").ok, false);
+
+		// Preserve POSIX folder names containing literal backslashes (never splitting them as path separators)
+		assert.deepEqual(resolveBoardLinkTargetPath("/workspace/dir\\with\\backslash/current.kanban.md", "ops-roadmap"), {
+			ok: true,
+			path: "/workspace/dir\\with\\backslash/ops-roadmap.kanban.md",
+		});
+
+		// Preserve Windows drive and UNC roots via host path operations
+		assert.deepEqual(
+			resolveBoardLinkTargetPath("C:\\workspace\\boards\\team\\current.kanban.md", "../shared/backlog"),
+			{
+				ok: true,
+				path: "C:\\workspace\\boards\\shared\\backlog.kanban.md",
+			},
+		);
+		assert.deepEqual(
+			resolveBoardLinkTargetPath("\\\\fileserver\\share\\boards\\team\\current.kanban.md", "../shared/backlog"),
+			{
+				ok: true,
+				path: "\\\\fileserver\\share\\boards\\shared\\backlog.kanban.md",
+			},
+		);
+		assert.equal(resolveBoardLinkTargetPath("\\\\fileserver\\share\\current.kanban.md", "../escape").ok, false);
 	});
 
 	it("tokenises inline card formatting and keeps code spans inert", () => {

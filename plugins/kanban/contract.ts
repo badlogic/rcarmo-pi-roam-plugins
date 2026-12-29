@@ -2,7 +2,9 @@
 
 import {
 	bool,
+	checkValue,
 	int,
+	isFullPath,
 	lit,
 	method,
 	num,
@@ -23,12 +25,14 @@ import {
 	FindFilesResultSchema,
 	TypeaheadItemSchema,
 } from "../../shared/workspace-finder/schema.ts";
+import { isKanbanBoardPath } from "./board-links.ts";
 import { kanbanPlugin } from "./plugin.ts";
 
 export {
 	addCard,
 	addLane,
 	archiveCard,
+	canDeleteLane,
 	deleteCard,
 	deleteLane,
 	escapeCardLine,
@@ -113,7 +117,7 @@ export const SaveBoardResultSchema = union([
 	}),
 	obj({
 		ok: lit(false),
-		reason: oneOf("busy", "missing"),
+		reason: oneOf("busy", "missing", "readonly"),
 		error: str(),
 	}),
 ]);
@@ -163,10 +167,21 @@ export const KanbanService = kanbanPlugin.remote("service", {
 	},
 });
 
+export interface KanbanSpot {
+	readonly machine: MachineId;
+	readonly path: string;
+}
+
+export const KanbanCloseTargetSchema = obj({
+	machine: MachineId,
+	path: str({ min: 1, max: 4096 }),
+});
+export type KanbanCloseTarget = Static<typeof KanbanCloseTargetSchema>;
+
 // Live close request, not persisted layout state.
 export const KanbanPaneCloseEvent = obj({
 	id: int({ min: 1 }),
-	target: opt(str({ min: 1, max: 2048 })),
+	target: opt(KanbanCloseTargetSchema),
 });
 
 export const KanbanPaneClose = kanbanPlugin.remote("pane-close", {
@@ -179,12 +194,19 @@ export const KanbanPaneClose = kanbanPlugin.remote("pane-close", {
 	ticks: { read: { gives: ["requested"] } },
 });
 
-export interface KanbanSpot {
-	readonly machine: MachineId;
-	readonly path: string;
-}
-
-/** Encodes a `KanbanSpot` into a single segment for `Shows.showPart`. */
+/** Encodes a `KanbanSpot` into a single `Shows.showPart` wire value. */
 export function encodeKanbanShowSpot(spot: KanbanSpot): string {
 	return `${spot.machine}::${spot.path}`;
+}
+
+/** Decodes a single `Shows.showPart` wire value back into a validated `KanbanSpot`. */
+export function decodeKanbanShowSpot(raw: string): KanbanSpot | undefined {
+	if (!raw || !raw.includes("::")) return undefined;
+	const sep = raw.indexOf("::");
+	const machineRaw = raw.slice(0, sep);
+	const pathRaw = raw.slice(sep + 2);
+	if (checkValue(MachineId, machineRaw) !== undefined || !isFullPath(pathRaw) || !isKanbanBoardPath(pathRaw)) {
+		return undefined;
+	}
+	return { machine: machineRaw as MachineId, path: pathRaw };
 }

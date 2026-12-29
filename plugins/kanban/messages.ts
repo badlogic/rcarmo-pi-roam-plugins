@@ -20,6 +20,7 @@ export const messages = kanbanPlugin.messages({
 		missingLinkedBoard: (target: string) => `Linked board not found: ${target}`,
 		unavailableLinkedBoard: (target: string, detail: string) => `Cannot open linked board "${target}": ${detail}`,
 		discardBeforeOpen: "Save or revert your changes before replacing this board.",
+		finishEditFirst: "Apply or cancel the open card or lane edit first.",
 		finishEditBeforeOpen: "Apply or cancel the open card or lane form before switching boards.",
 		finishSaveBeforeOpen: "Wait for the save to finish before switching boards.",
 		viewModeLabel: "Board view",
@@ -87,5 +88,6 @@ export const messages = kanbanPlugin.messages({
 			`Lanes: ${lanes} · Cards: ${cards} (${completed} completed)`,
 		shareSelectedCard: (laneTitle: string, firstLine: string) => `Selected in ${laneTitle}: ${firstLine}`,
 		shareDraft: "Note: local draft has unsaved changes.",
+		shareAccessDenied: "Board access is no longer available; nothing was sent.",
 	},
 });

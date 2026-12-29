@@ -3,6 +3,8 @@
 // each viewer's browser checks its own live machine and path access via `KanbanService`.
 
 import {
+	bool,
+	checkValue,
 	contribute,
 	defineFacet,
 	invalid,
@@ -15,10 +17,10 @@ import {
 	str,
 } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
-import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { chord, defineExtension } from "@earendil-works/pi-roam/v1/worker";
+import { conversationKey, ShownPart } from "@earendil-works/pi-roam/v1/harness";
+import { chord, defineExtension, type ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, HarnessPlugins, SessionHarness, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
-import { encodeKanbanShowSpot, isKanbanBoardPath, KANBAN_PANE_ID } from "./contract.ts";
+import { encodeKanbanShowSpot, isKanbanBoardPath, KANBAN_PANE_ID, type KanbanSpot } from "./contract.ts";
 import { KanbanPaneCloseRequests, serveKanbanPaneClose } from "./pane-close.worker.ts";
 import { kanbanPlugin } from "./plugin.ts";
 
@@ -28,10 +30,65 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 	contribute(host, kanbanPlugin.id("tools"), (self) => {
 		const harness = self.registry(SessionHarness);
 
+		const resolveBoardTarget = async (options: {
+			readonly path: string;
+			readonly explicitMachine: MachineId | undefined;
+			readonly conversationId: Parameters<typeof conversationKey>[0];
+			readonly env: ExecutionEnv | undefined;
+			readonly requireExisting: boolean;
+			readonly context: Parameters<ExecutionEnv["canonicalPath"]>[1];
+		}): Promise<KanbanSpot> => {
+			const { path, explicitMachine, conversationId, env, requireExisting, context } = options;
+			const open = harness.value;
+			const convLoc = open ? await open.location(conversationKey(conversationId), context) : undefined;
+			const resolvedMachine = explicitMachine ?? convLoc?.machine;
+			if (!resolvedMachine) {
+				throw invalid("args", "rcarmo.kanban: session has no active machine; pass `machine` explicitly.");
+			}
+
+			const sameMachine = !explicitMachine || explicitMachine === convLoc?.machine;
+			let full: string | undefined;
+			if (isFullPath(path)) {
+				full = resolvedPath(path, "") ?? path;
+			} else if (sameMachine && convLoc?.folder) {
+				full = resolvedPath(convLoc.folder, path) ?? undefined;
+			}
+			if (!full || !isFullPath(full)) {
+				throw invalid(
+					"args",
+					"rcarmo.kanban: relative `path` requires an active working folder on the target machine.",
+				);
+			}
+			if (!isKanbanBoardPath(full)) {
+				throw invalid("args", 'rcarmo.kanban: `path` must end with ".kanban.md".');
+			}
+
+			// Never canonicalise against `api.env` when targeting a different machine!
+			if (sameMachine && env) {
+				const canonical = await env.canonicalPath(full, context);
+				if (canonical.ok) {
+					if (!isKanbanBoardPath(canonical.value)) {
+						throw invalid("args", "Board path changes format through a symbolic link.");
+					}
+					if (requireExisting) {
+						const info = await env.fileInfo(canonical.value, context);
+						if (!info.ok || info.value.kind !== "file") {
+							throw invalid("args", "Expected an existing .kanban.md regular file.");
+						}
+					}
+					full = canonical.value;
+				} else if (requireExisting) {
+					throw invalid("args", `Could not resolve board "${full}": ${canonical.error.message}`);
+				}
+			}
+
+			return { machine: resolvedMachine, path: full };
+		};
+
 		const openTool = defineTool({
 			name: "rcarmo__kanban__board__open",
 			description:
-				"Open an existing .kanban.md board in the Kanban side-pane for viewers of this session. Each viewer checks their own machine and file access.",
+				"Open a .kanban.md board beside the conversation for viewers of this session without taking focus. Each viewer checks their own machine and file access.",
 			parameters: obj({
 				path: str({ min: 1, max: 4096 }),
 				machine: opt(MachineId),
@@ -40,58 +97,36 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				opened: lit(true),
 				machine: MachineId,
 				path: str(),
+				pickerFallback: opt(bool()),
 			}),
 			replay: "safe",
 			execute: async ({ path, machine: explicitMachine }, api, context) => {
-				const open = harness.value;
-				const convLoc = open ? await open.location(conversationKey(api.conversationId), context) : undefined;
-				const resolvedMachine = explicitMachine ?? convLoc?.machine;
-				if (!resolvedMachine) {
-					throw invalid("args", "rcarmo.kanban: session has no active machine; pass `machine` explicitly.");
+				const spot = await resolveBoardTarget({
+					path,
+					explicitMachine,
+					conversationId: api.conversationId,
+					env: api.env,
+					requireExisting: true,
+					context,
+				});
+
+				const encoded = encodeKanbanShowSpot(spot);
+				const fitsShownPart = checkValue(ShownPart, { part: KANBAN_PANE_ID, value: encoded }) === undefined;
+				const wireValue = fitsShownPart ? encoded : "";
+				if (checkValue(ShownPart, { part: KANBAN_PANE_ID, value: wireValue }) !== undefined) {
+					throw invalid("args", "rcarmo.kanban: unable to encode Kanban pane open request.");
 				}
 
-				const sameMachine = !explicitMachine || explicitMachine === convLoc?.machine;
-				let full: string | undefined;
-				if (isFullPath(path)) {
-					full = resolvedPath(path, "") ?? path;
-				} else if (sameMachine && convLoc?.folder) {
-					full = resolvedPath(convLoc.folder, path) ?? undefined;
-				}
-				if (!full || !isFullPath(full)) {
-					throw invalid(
-						"args",
-						"rcarmo.kanban: relative `path` requires an active working folder on the target machine.",
-					);
-				}
-				if (!isKanbanBoardPath(full)) {
-					throw invalid("args", 'rcarmo.kanban: `path` must end with ".kanban.md".');
-				}
-
-				if (sameMachine && api.env) {
-					const canonical = await api.env.canonicalPath(full, context);
-					if (!canonical.ok) {
-						throw invalid("args", `Could not resolve board "${full}": ${canonical.error.message}`);
-					}
-					if (!isKanbanBoardPath(canonical.value)) {
-						throw invalid("args", "Board path changes format through a symbolic link.");
-					}
-					const info = await api.env.fileInfo(canonical.value, context);
-					if (!info.ok || info.value.kind !== "file") {
-						throw invalid("args", "Expected an existing .kanban.md regular file.");
-					}
-					full = canonical.value;
-				}
-
-				const encoded = encodeKanbanShowSpot({ machine: resolvedMachine, path: full });
 				await chord(
-					async (ctx) => (await ctx.get(Shows, {})).showPart({ part: KANBAN_PANE_ID, value: encoded }, ctx),
+					async (ctx) => (await ctx.get(Shows, {})).showPart({ part: KANBAN_PANE_ID, value: wireValue }, ctx),
 					context,
 				);
 
 				return answered({
 					opened: true as const,
-					machine: resolvedMachine,
-					path: full,
+					machine: spot.machine,
+					path: spot.path,
+					...(!fitsShownPart ? { pickerFallback: true as const } : {}),
 				});
 			},
 		});
@@ -99,34 +134,34 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 		const closeTool = defineTool({
 			name: "rcarmo__kanban__board__close",
 			description:
-				"Request closing clean Kanban side-panes in this session, optionally targeting an exact .kanban.md `path`.",
+				"Request closing clean Kanban side-panes in this session, optionally targeting an exact .kanban.md `path` (and `machine`).",
 			parameters: obj({
-				path: opt(str({ min: 1, max: 2048 })),
+				path: opt(str({ min: 1, max: 4096 })),
+				machine: opt(MachineId),
 			}),
 			structuredOutputSchema: obj({
 				requested: lit(true),
 			}),
 			replay: "unsafe",
-			execute: async ({ path }, api, context) => {
-				let target = path;
-				if (path !== undefined) {
-					if (!isFullPath(path)) {
-						const abs = await api.env?.absolutePath(path, context);
-						if (!abs?.ok) {
-							throw invalid("args", "Relative path requires an active working folder.");
-						}
-						target = abs.value;
-					}
-					if (target && !isKanbanBoardPath(target)) {
-						throw invalid("args", 'rcarmo.kanban: `path` must end with ".kanban.md".');
-					}
-					if (target && api.env) {
-						const canonical = await api.env.canonicalPath(target, context);
-						if (canonical.ok && isKanbanBoardPath(canonical.value)) {
-							target = canonical.value;
-						}
-					}
+			execute: async ({ path, machine: explicitMachine }, api, context) => {
+				if (path === undefined && explicitMachine !== undefined) {
+					throw invalid(
+						"args",
+						"rcarmo.kanban: pass `path` when targeting `machine`, or omit both to close all clean Kanban tabs.",
+					);
 				}
+
+				const target =
+					path === undefined
+						? undefined
+						: await resolveBoardTarget({
+								path,
+								explicitMachine,
+								conversationId: api.conversationId,
+								env: api.env,
+								requireExisting: false,
+								context,
+							});
 
 				await chord(
 					async (ctx) =>

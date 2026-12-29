@@ -153,6 +153,16 @@
         "@earendil-works/pi-roam": "^1.10.0",
       },
     },
+    "plugins/kanban": {
+      "name": "@rcarmo/pi-roam-plugin-kanban",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@earendil-works/pi-roam": "^1.11.0",
+      },
+      "peerDependencies": {
+        "@earendil-works/pi-roam": "^1.10.0",
+      },
+    },
     "plugins/notify": {
       "name": "@rcarmo/pi-roam-plugin-notify",
       "version": "0.4.12",
@@ -646,6 +656,8 @@
     "@rcarmo/pi-roam-plugin-goals": ["@rcarmo/pi-roam-plugin-goals@workspace:plugins/goals"],
 
     "@rcarmo/pi-roam-plugin-images": ["@rcarmo/pi-roam-plugin-images@workspace:plugins/images"],
+
+    "@rcarmo/pi-roam-plugin-kanban": ["@rcarmo/pi-roam-plugin-kanban@workspace:plugins/kanban"],
 
     "@rcarmo/pi-roam-plugin-notify": ["@rcarmo/pi-roam-plugin-notify@workspace:plugins/notify"],
 

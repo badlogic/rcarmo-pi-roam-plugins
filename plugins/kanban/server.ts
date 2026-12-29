@@ -13,11 +13,11 @@ import {
 	deny,
 	forbidden,
 	invalid,
+	isChordError,
 	isFullPath,
-	lastName,
 	type PiRoamPrincipal,
-	parentPath,
 	type Reference,
+	resolvedPath,
 	type Watchable,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -103,6 +103,14 @@ function requireKanbanPath(path: string, contextLabel = "Board path"): void {
 	}
 }
 
+function isSdkNotFoundError(err: unknown): boolean {
+	if (!isChordError(err) || err.code !== "invalid" || err.reason !== "args") return false;
+	const msg = (
+		err.details as { readonly message?: { readonly namespace?: unknown; readonly key?: unknown } } | undefined
+	)?.message;
+	return msg?.namespace === "pi.files" && msg?.key === "notFound";
+}
+
 async function reachableOrMissingPath(
 	machineHost: MachineHost,
 	reach: Exclude<Awaited<ReturnType<typeof placeReachNow>>, { readonly kind: "none" }>,
@@ -114,15 +122,10 @@ async function reachableOrMissingPath(
 		const canonical = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx);
 		return { exists: true, path: canonical };
 	} catch (err) {
-		const parent = parentPath(candidatePath);
-		const name = lastName(candidatePath);
-		if (!parent || !name) throw err;
-		// Verify the parent folder is reachable under `reach` before revealing `not_found`.
-		const canonicalParent = await reachablePath(machineHost, reach, workspace, parent, callCtx);
-		const targetInParent = appendedPath(canonicalParent, name) ?? `${canonicalParent.replace(/\/+$/, "")}/${name}`;
-		const info = await machineHost.env.fileInfo(targetInParent, callCtx);
-		if (!info.ok && info.error.code === "not_found") {
-			return { exists: false, path: targetInParent };
+		// Rely strictly on `reachablePath`'s own `pi.files.notFound` classification so outside/dangling paths
+		// always receive the same `outsideFolders` refusal without extra `fileInfo` probes.
+		if (isSdkNotFoundError(err)) {
+			return { exists: false, path: resolvedPath(candidatePath, "") ?? candidatePath };
 		}
 		throw err;
 	}
@@ -142,7 +145,6 @@ export default defineFacet((host) => {
 				workspace: WorkspaceId,
 				machine: MachineId,
 				callCtx: Ctx<PiRoamPrincipal>,
-				requireUse = false,
 			) => {
 				if (callCtx.principal?.kind !== "person") {
 					throw forbidden(PERSON_ONLY_REASON);
@@ -151,9 +153,6 @@ export default defineFacet((host) => {
 				const reach = await placeReachNow(things, { workspace, machine }, caller, callCtx);
 				if (reach.kind === "none") {
 					throw forbidden(reach.denial.text, { message: reach.denial.message });
-				}
-				if (requireUse && reach.kind !== "use") {
-					throw forbidden("Saving a board requires Use access on the machine.");
 				}
 				const machineHost = await connectMachineInWorkspace(things, keep.value, workspace, machine, callCtx);
 				return { reach, machineHost };
@@ -379,7 +378,14 @@ export default defineFacet((host) => {
 					}
 					requireKanbanPath(path);
 
-					const { reach, machineHost } = await resolveAuthorizedMachine(workspace, machine, callCtx, true);
+					const { reach, machineHost } = await resolveAuthorizedMachine(workspace, machine, callCtx);
+					if (reach.kind !== "use") {
+						return {
+							ok: false as const,
+							reason: "readonly" as const,
+							error: "Saving a board requires Use access on the machine.",
+						};
+					}
 					const checked = await reachableOrMissingPath(machineHost, reach, workspace, path, callCtx);
 					if (!checked.exists) {
 						return {

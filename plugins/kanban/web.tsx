@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { unprotectedSidePaneIds } from "../../shared/pane-close/protection.ts";
-import { KanbanPaneClose, type KanbanSpot, messages } from "./contract.ts";
+import { type KanbanCloseTarget, KanbanPaneClose, type KanbanSpot, messages } from "./contract.ts";
 import { KanbanPane, kanbanPaneKey, kanbanPaneRoute } from "./contract.web.ts";
 import { KanbanIcon } from "./icon.tsx";
 import { KanbanSidePane } from "./kanban-view.tsx";
@@ -25,8 +25,9 @@ export { KanbanBoardEditor, KanbanSidePane } from "./kanban-view.tsx";
 const CLOSE_READ = [] as const;
 const handledByArea = new WeakMap<object, { id: number; at: number }>();
 
-function matchesCloseTarget(piece: readonly string[], target: string): boolean {
-	return kanbanPaneRoute.parse(piece)?.value?.path === target;
+function matchesCloseTarget(piece: readonly string[], target: KanbanCloseTarget): boolean {
+	const spot = kanbanPaneRoute.parse(piece)?.value;
+	return Boolean(spot && spot.machine === target.machine && spot.path === target.path);
 }
 
 export function KanbanPaneCloseWatcher({ session }: { readonly session: SessionId }) {
