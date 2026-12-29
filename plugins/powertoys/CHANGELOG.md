@@ -1,8 +1,12 @@
 # Changelog
 
+## [0.7.34] - 2026-12-29
+
+- Fix falsely high macOS RAM readings in the System meter by counting reclaimable pages. The `vm_stat` probe runs asynchronously and falls back to the OS counters if it fails.
+
 ## [0.7.33] - 2026-12-29
 
-- Fix the System meter RAM reading on macOS: it used `os.freemem()`, which counts only truly free pages, so reclaimable inactive cache made RAM report ~99% permanently. Darwin readings now use `vm_stat` (free + inactive + speculative available, mirroring Linux `MemAvailable`) and report the inactive cache in `bufferCacheBytes`.
+- Restore the seeded **Settings → PowerToys** Global item. It shows the existing preferences and uses the PowerToys icon, and is created only when missing.
 
 ## [0.7.32] - 2026-12-28
 

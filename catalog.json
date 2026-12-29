@@ -3,6 +3,92 @@
   "source": "git:github.com/rcarmo/pi-roam-plugins",
   "plugins": [
     {
+      "slug": "crm",
+      "pluginName": "rcarmo.crm",
+      "packageName": "@rcarmo/pi-roam-plugin-crm",
+      "title": "CRM",
+      "version": "0.2.0",
+      "description": "Track contacts, organisations and pipelines with a searchable archive of original email.",
+      "icon": "group",
+      "iconSvg": "plugins/crm/icon.svg",
+      "default": "off",
+      "path": "plugins/crm",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.harness",
+        "pi.transcript"
+      ],
+      "tags": [
+        "contacts",
+        "crm",
+        "email",
+        "pipelines"
+      ],
+      "compatibleVersions": "^1.12.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/crm/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.crm"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
+      "slug": "daisy",
+      "pluginName": "rcarmo.daisy",
+      "packageName": "@rcarmo/pi-roam-plugin-daisy",
+      "title": "Daisy",
+      "version": "0.1.0",
+      "description": "Storage sunburst for This device and every machine Pi Roam can connect to: scan a folder with du or a bounded walk and see what is using the space.",
+      "icon": "folder_open",
+      "iconSvg": "plugins/daisy/icon.svg",
+      "default": "off",
+      "path": "plugins/daisy",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.chrome",
+        "pi.coding",
+        "pi.commands",
+        "pi.environments",
+        "pi.files",
+        "pi.harness",
+        "pi.preferences",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "tags": [
+        "disk",
+        "du",
+        "machines",
+        "storage",
+        "sunburst"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/daisy/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.daisy"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "drawio",
       "pluginName": "rcarmo.drawio",
       "packageName": "@rcarmo/pi-roam-plugin-drawio",
@@ -364,6 +450,100 @@
       "contributors": []
     },
     {
+      "slug": "kanban",
+      "pluginName": "rcarmo.kanban",
+      "packageName": "@rcarmo/pi-roam-plugin-kanban",
+      "title": "Kanban",
+      "version": "0.1.0",
+      "description": "Open .kanban.md boards, edit cards, and move work between lanes while saving directly to Markdown.",
+      "icon": "view_column_2",
+      "iconSvg": "plugins/kanban/icon.svg",
+      "default": "off",
+      "path": "plugins/kanban",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.coding",
+        "pi.commands",
+        "pi.environments",
+        "pi.files",
+        "pi.harness",
+        "pi.layout",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "tags": [
+        "boards",
+        "editor",
+        "files",
+        "kanban",
+        "markdown",
+        "tasks"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/kanban/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.kanban"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
+      "slug": "mindmap",
+      "pluginName": "rcarmo.mindmap",
+      "packageName": "@rcarmo/pi-roam-plugin-mindmap",
+      "title": "Mindmap",
+      "version": "0.2.0",
+      "description": "Open .mindmap.yaml and .mindmap.yml files in a visual mind map editor with cross-references, four layouts, keyboard and drag editing, and SVG/PNG export.",
+      "icon": "call_split",
+      "iconSvg": "plugins/mindmap/icon.svg",
+      "default": "off",
+      "path": "plugins/mindmap",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.chrome",
+        "pi.coding",
+        "pi.commands",
+        "pi.environments",
+        "pi.files",
+        "pi.harness",
+        "pi.layout",
+        "pi.preferences",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "tags": [
+        "diagrams",
+        "editor",
+        "mindmap",
+        "yaml"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/mindmap/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.mindmap"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "notify",
       "pluginName": "rcarmo.notify",
       "packageName": "@rcarmo/pi-roam-plugin-notify",
@@ -558,7 +738,7 @@
       "pluginName": "rcarmo.powertoys",
       "packageName": "@rcarmo/pi-roam-plugin-powertoys",
       "title": "PowerToys",
-      "version": "0.7.33",
+      "version": "0.7.34",
       "description": "Choose which remote links and local images to preview in the timeline. Filter the model picker, monitor system resources, inspect session timing, dictate into drafts and customise panes, terminals, the compose box and browser titles.",
       "icon": "build",
       "iconSvg": "plugins/powertoys/icon.svg",
@@ -704,7 +884,7 @@
       "pluginName": "rcarmo.scheduler",
       "packageName": "@rcarmo/pi-roam-plugin-scheduler",
       "title": "Scheduler",
-      "version": "0.2.11",
+      "version": "0.2.12",
       "description": "Cron and one-shot scheduled agent prompts and shell scripts with IANA timezones, quiet-hour gates, per-task model overrides, Preferences defaults, and a session Scheduler pane.",
       "icon": "calendar_month",
       "iconSvg": "plugins/scheduler/icon.svg",
@@ -739,7 +919,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.scheduler"
       },
-      "updatedAt": "2026-12-28",
+      "updatedAt": "2026-12-29",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
@@ -1015,7 +1195,7 @@
       "pluginName": "rcarmo.viewer",
       "packageName": "@rcarmo/pi-roam-plugin-viewer",
       "title": "Viewer",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "description": "3D STEP/IGES/STL and glTF CAD viewport, vector SVG stage, capability-confined Three.js HTML scenes, and live-reloading preview pane.",
       "icon": "open_in_full",
       "iconSvg": "plugins/viewer/icon.svg",
@@ -1053,7 +1233,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.viewer"
       },
-      "updatedAt": "2026-12-26",
+      "updatedAt": "2026-12-29",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
