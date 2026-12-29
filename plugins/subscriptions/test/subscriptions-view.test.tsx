@@ -320,6 +320,7 @@ it("shows the pacing legend only for gaps displayed by the active account", asyn
 	});
 	await page.user.click(summary);
 	await waitFor(() => assert.equal(legend.checkVisibility(), true));
+	assert.equal(legend.textContent?.trim(), "ahead of pace · behind pace");
 	rail.style.inlineSize = "160px";
 	await waitFor(() => {
 		const lastLabel = legend.querySelector(".subscription-behind")!;

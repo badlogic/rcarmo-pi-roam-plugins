@@ -43,7 +43,6 @@ export const messages = subscriptionsPlugin.messages({
 		unmeteredActive: "No meter for the active provider. View other subscriptions.",
 		couldNotCheck: "Could not check subscriptions.",
 		noAccounts: "No supported subscription or credit accounts connected.",
-		legendPrefix: "Coloured gap:",
 		legendAhead: "ahead of pace",
 		legendBehind: "behind pace",
 		unusedLimits: (count: number) => `Unused limits (${count})`,

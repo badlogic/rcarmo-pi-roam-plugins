@@ -5,6 +5,7 @@ import {
 	redactSecrets,
 	retentionArgs,
 	validateAbsolutePath,
+	validateBackupOptions,
 	validateBackupPaths,
 	validateCredential,
 	validateRepositoryUri,
@@ -108,4 +109,37 @@ it("allowlists credential env keys and redacts secret values", () => {
 		B2_ACCOUNT_ID: "abc=def",
 	});
 	assert.throws(() => parseCredentialEnv("no-equals"), /KEY=value/);
+});
+
+it("validates backup options as lists of bounded plain values", () => {
+	assert.deepEqual(
+		validateBackupOptions(["**/node_modules", "[a-z]*.tmp", "**/node_modules"], ["work files", "work files"]),
+		{
+			excludes: ["**/node_modules", "[a-z]*.tmp"],
+			tags: ["work files"],
+		},
+	);
+	for (const pattern of [
+		"!include-again",
+		"[unclosed",
+		"[a-]",
+		"[z-a]",
+		"/",
+		"a/../b",
+		"a//b",
+		"bad\npath",
+		"z\\*",
+		"x".repeat(257),
+	])
+		assert.throws(() => validateBackupOptions([pattern]), /invalid exclude/);
+	for (const tag of ["one,two", "one\ntwo", " ", " leading", "x\u202ey", "x".repeat(257)])
+		assert.throws(() => validateBackupOptions([], [tag]), /invalid backup tags/);
+	assert.throws(
+		() =>
+			validateBackupOptions(
+				[],
+				Array.from({ length: 33 }, (_, i) => `tag${i}`),
+			),
+		/at most 32/,
+	);
 });
