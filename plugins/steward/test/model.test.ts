@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ModelInfo } from "@earendil-works/pi-roam/v1/providers";
-import { exposedModels, isExposed, maskingOf, normalizeStewardConfig } from "../model.ts";
+import {
+	autoEnabled,
+	effectiveRoutedModels,
+	exposedModels,
+	isExposed,
+	isRoutedModel,
+	maskingOf,
+	normalizeStewardConfig,
+	offeredRoutedModels,
+} from "../model.ts";
 
 const info = (id: string): ModelInfo => ({
 	model: id as ModelInfo["model"],
@@ -85,4 +94,37 @@ test("pass2: auto does not consume cap, order/fallback trimmed, defaults unshare
 	empty1.whitelist.push({ model: "x" as never });
 	assert.equal(normalizeStewardConfig(null).whitelist.length, 0);
 	assert.equal(normalizeStewardConfig({ upstream: "u", revision: 1e21 }).revision, 2_147_483_646);
+});
+
+test("legacy configs keep the same Auto order and fallback until the routed list is edited", () => {
+	const old = normalizeStewardConfig({ ...cfg, fallbackModel: "a" });
+	assert.equal(old.routedModels, undefined);
+	assert.deepEqual(effectiveRoutedModels(old), old.whitelist);
+	assert.deepEqual(old.order, ["gone", "a"]);
+	assert.equal(old.fallbackModel, "a");
+	assert.equal(autoEnabled(old), true);
+
+	const independent = normalizeStewardConfig({
+		...old,
+		routedModels: [{ model: "b", modelName: "B" }, { model: "gone" }, { model: "b" }, { model: "auto" }],
+	});
+	assert.deepEqual(independent.order, ["gone", "b"]);
+	assert.equal(independent.fallbackModel, "");
+	assert.equal(isRoutedModel(independent, "b" as never), true);
+	assert.equal(isExposed(independent, "b" as never), false);
+	assert.deepEqual(
+		offeredRoutedModels(independent, [info("a"), info("b")]).map(({ model }) => model),
+		["b"],
+	);
+	const withoutRoster = normalizeStewardConfig({ ...independent, whitelist: [] });
+	assert.equal(autoEnabled(withoutRoster), true);
+	assert.deepEqual(withoutRoster.routedModels, independent.routedModels);
+
+	const empty = normalizeStewardConfig({ ...old, routedModels: [] });
+	assert.deepEqual(effectiveRoutedModels(empty), []);
+	assert.deepEqual(empty.order, []);
+	assert.equal(empty.fallbackModel, "");
+	assert.equal(autoEnabled(empty), false);
+	assert.equal(isExposed(empty, "a" as never), true);
+	assert.deepEqual(normalizeStewardConfig(JSON.parse(JSON.stringify(empty))).routedModels, []);
 });

@@ -1,6 +1,6 @@
 // The steward kind (`rcarmo.steward.models`): a model provider thing
 // living in a place, wrapping an upstream provider thing and exposing only a
-// whitelist of its models there. Configuration (upstream + whitelist) is stored
+// selection of its models there. Configuration is stored
 // on the thing, so it is folder-scoped; hiding the upstream in that place is the
 // host's Disable here on the upstream thing.
 import {
@@ -33,10 +33,8 @@ export const WhitelistItem = obj({
 export type WhitelistItem = Static<typeof WhitelistItem>;
 
 /**
- * A steward's configuration as everyone let in sees it: the upstream
- * provider thing (`upstream`, empty while unconfigured), its name/kind/pi-ai
- * type snapshots, the whitelist (PowerToys caps: at most 512), and the config
- * revision/time the masking hook reports.
+ * A person's Settings configuration, gated by Configure. The upstream ID is
+ * empty while unconfigured. Each list has a cap of 512 models.
  */
 export const StewardConfig = obj({
 	upstream: str({ max: 200 }),
@@ -44,6 +42,8 @@ export const StewardConfig = obj({
 	upstreamKind: str({ max: 200 }),
 	providerType: str({ max: 100 }),
 	whitelist: arr(WhitelistItem, { max: MAX_MODEL_ALLOWLIST_ITEMS }),
+	// Missing in legacy configs: Auto follows the direct whitelist until edited.
+	routedModels: opt(arr(WhitelistItem, { max: MAX_MODEL_ALLOWLIST_ITEMS })),
 	routerEnabled: bool(),
 	order: arr(ModelId, { max: MAX_MODEL_ALLOWLIST_ITEMS }),
 	routerModel: str({ max: 256 }),
@@ -78,7 +78,7 @@ export type RouteDecision = Static<typeof RouteDecision>;
  * Admin. Configure (Admin) chooses the upstream and edits the whitelist; the
  * interface's Read/Use/Manage ticks are the model provider interface's own.
  * Input may name the upstream and an initial whitelist; both can be changed
- * later in Settings. Empty whitelist exposes nothing.
+ * later in Settings. Empty whitelist exposes no direct models.
  */
 export const StewardModels = stewardPlugin.thing("models", {
 	implements: ModelProvider,
@@ -87,19 +87,34 @@ export const StewardModels = stewardPlugin.thing("models", {
 	state: { config: StewardConfig, status: StewardStatus, lastDecision: RouteDecision },
 	methods: {
 		/** Chooses (or clears, with an empty id) the upstream provider; answers the config as committed. */
-		setUpstream: method(obj({ upstream: str({ max: 200 }) }), StewardConfig),
+		setUpstream: method(obj({ upstream: str({ max: 200 }), expectedRevision: opt(int({ min: 0 })) }), StewardConfig),
 		/** Replaces the whitelist whole (the dual-list editor saves each transfer); answers the config. */
-		setWhitelist: method(obj({ whitelist: arr(WhitelistItem, { max: MAX_MODEL_ALLOWLIST_ITEMS }) }), StewardConfig),
-		/** Upstream candidates this person may wrap, with their models, for Settings. */
+		setWhitelist: method(
+			obj({
+				whitelist: arr(WhitelistItem, { max: MAX_MODEL_ALLOWLIST_ITEMS }),
+				expectedRevision: opt(int({ min: 0 })),
+			}),
+			StewardConfig,
+		),
+		/** Replaces the Auto pool without changing the directly selectable models. */
+		setRoutedModels: method(
+			obj({
+				routedModels: arr(WhitelistItem, { max: MAX_MODEL_ALLOWLIST_ITEMS }),
+				expectedRevision: int({ min: 0 }),
+			}),
+			StewardConfig,
+		),
 		setRouter: method(
 			obj({
 				routerEnabled: bool(),
 				order: arr(ModelId, { max: MAX_MODEL_ALLOWLIST_ITEMS }),
 				routerModel: str({ max: 256 }),
 				fallbackModel: str({ max: 256 }),
+				expectedRevision: opt(int({ min: 0 })),
 			}),
 			StewardConfig,
 		),
+		/** Upstream candidates this person may wrap, with their models, for Settings. */
 		candidates: method(
 			obj({}),
 			obj({ rows: arr(ProviderRows), kinds: arr(obj({ provider: ProviderId, kind: str() })) }),
@@ -109,7 +124,16 @@ export const StewardModels = stewardPlugin.thing("models", {
 		configure: {
 			label: messages.message("tickConfigure"),
 			for: "people",
-			gives: ["config", "status", "lastDecision", "setUpstream", "setWhitelist", "setRouter", "candidates"],
+			gives: [
+				"config",
+				"status",
+				"lastDecision",
+				"setUpstream",
+				"setWhitelist",
+				"setRoutedModels",
+				"setRouter",
+				"candidates",
+			],
 		},
 	},
 	input: obj({
@@ -122,11 +146,11 @@ export const StewardModels = stewardPlugin.thing("models", {
  * Worker-to-server request proxy: the worker facet sends one request (a
  * whitelisted model id or `auto`, the transcript context and stream options)
  * and polls for stream events. The server re-checks admission and the
- * whitelist, routes Auto (classifier included), fetches the upstream auth as
+ * selection policy, routes Auto (classifier included), fetches the upstream auth as
  * the server principal and performs the upstream call itself, so upstream
  * credentials never leave the server facet — no method here returns auth
- * material, definitions, config or masked model ids. Admission is an agent
- * that may Use this steward; requests are bound to that agent's session.
+ * material, upstream definitions or config. Auto replies report the selected backend.
+ * Admission is an agent that may Use this steward; requests are bound to that agent's session.
  */
 export const StewardProxy = stewardPlugin.remote("proxy", {
 	version: 1,
