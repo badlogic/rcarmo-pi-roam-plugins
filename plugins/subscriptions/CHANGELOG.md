@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.21] - 2026-12-29
+
+- Indent the generic model’s chart under the session token card label.
+
 ## [0.1.20] - 2026-12-29
 
 - Make the generic session token card collapsible and aligned with subscription accounts while preserving compact status.

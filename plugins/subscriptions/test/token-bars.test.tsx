@@ -84,6 +84,9 @@ function colourContrast(first: string, second: string): number {
 
 function assertAxis(slider: HTMLInputElement) {
 	const track = rect(slider);
+	const label = slider.closest("details")?.querySelector("summary .subscription-name");
+	assert.ok(label);
+	assert.ok(Math.abs(rect(label).left - track.left) < 0.75, "plot starts under the disclosure label");
 	assert.ok(ticks().length >= 2);
 	let previousRight = track.left;
 	for (const tick of ticks()) {

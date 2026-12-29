@@ -11,6 +11,7 @@
 }
 
 .subscriptions-root {
+	--sub-chevron-size: 12px;
 	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
 	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
 
@@ -397,8 +398,8 @@
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	inline-size: 12px;
-	block-size: 12px;
+	inline-size: var(--sub-chevron-size);
+	block-size: var(--sub-chevron-size);
 	flex: none;
 	color: var(--semantic-color-icon-secondary);
 	transition: transform 120ms ease;
@@ -712,10 +713,17 @@
 	text-align: end;
 }
 
+/* Start the plot under the summary text, not the disclosure chevron. */
 .subscriptions-model-body {
 	display: flex;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-x-small, 6px);
+	padding-inline-start: calc(
+		var(--sub-inset-inline, 0px) +
+		var(--sub-row-start, 0px) +
+		var(--sub-chevron-size) +
+		var(--semantic-dimension-space-gap-small)
+	);
 }
 
 .subscriptions-model-usage small,

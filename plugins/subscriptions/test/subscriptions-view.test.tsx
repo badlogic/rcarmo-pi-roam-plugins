@@ -962,7 +962,12 @@ it("keeps the compact generic-model status in the footer and collapsible rail ca
 	});
 	await activePage.user.click(graph.querySelector("summary")!);
 	await waitFor(() => assert.equal(graph.open, true));
-	await waitFor(() => assert.ok(graph.querySelector("input[type='range']")));
+	await waitFor(() => {
+		const plot = graph.querySelector(".subscriptions-token-plot");
+		const label = graph.querySelector("summary .subscription-name");
+		assert.ok(plot && label);
+		assert.ok(Math.abs(plot.getBoundingClientRect().left - label.getBoundingClientRect().left) < 0.75);
+	});
 	model.set({ ...choice, model: "Different model" as ModelId });
 	await waitFor(() => {
 		assert.match(graph.querySelector("summary")?.textContent ?? "", /Different model/);
