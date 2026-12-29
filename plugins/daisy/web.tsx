@@ -11,6 +11,7 @@ import {
 	Translations,
 	uuidv7,
 } from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import {
 	CheckRow,
@@ -31,6 +32,7 @@ import {
 import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
+import { FilePane, FilesPane } from "@earendil-works/pi-roam/v1/web/files";
 import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { preferenceSection, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import {
@@ -39,6 +41,7 @@ import {
 	type SideCommandsProps,
 	type SidePartProps,
 	sidePart,
+	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
@@ -910,6 +913,7 @@ export function DaisyResultView({
 }) {
 	const { t } = useMessages(messages);
 	const send = usePaneSend(sendTarget);
+	const side = useSessionSide();
 	const [copied, setCopied] = useState<string | null>(null);
 	const [shownState, setShownState] = useState({ key: "", value: 50 });
 	const shownKey = `${result.scanId}|${search}|${sort}`;
@@ -936,6 +940,18 @@ export function DaisyResultView({
 		result.capacityBytes && result.freeBytes !== null
 			? Math.max(0, Math.min(100, (1 - result.freeBytes / result.capacityBytes) * 100))
 			: null;
+	const reveal = (segment: { readonly path: string; readonly kind: string }) => {
+		if (!side) return;
+		const machine = result.machine as MachineId;
+		if (segment.kind === "dir") {
+			side.open(FilesPane, { spot: { machine, path: segment.path } });
+		} else if (segment.kind === "file") {
+			side.open(FilePane, { machine, path: segment.path }, { pending: true });
+		} else {
+			const parent = segment.path.replace(/[\\/][^\\/]*$/, "") || segment.path;
+			side.open(FilesPane, { spot: { machine, path: parent } });
+		}
+	};
 	const zoomFor = (path: string): string[] => {
 		const chain: string[] = [];
 		let cursor = result.nodes.find((node) => node.path === path);
@@ -1042,6 +1058,11 @@ export function DaisyResultView({
 							),
 					})
 				: null}
+			{selected && side ? (
+				<Button density="compact" onClick={() => reveal(selected)}>
+					{t("openInFiles")}
+				</Button>
+			) : null}
 			<h3>{t("segmentsTitle")}</h3>
 			<div className={styles.row}>
 				<Field.Root className={styles.grow}>
@@ -1087,6 +1108,11 @@ export function DaisyResultView({
 									: ""}
 							</span>
 						</button>
+						{side ? (
+							<Button density="compact" onClick={() => reveal(segment)}>
+								{t("openInFiles")}
+							</Button>
+						) : null}
 						<Button
 							density="compact"
 							onClick={() => {

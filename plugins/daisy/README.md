@@ -6,7 +6,7 @@ Open **Daisy** in a session to see what is using storage on This device or any o
 
 ## Scan a machine
 
-Choose **+ → Daisy** in a session or run **Open Daisy pane** from `Cmd+K` / `Ctrl+K`. Select a machine, enter a folder (`~` for the machine account's home, or an absolute path), and choose **Scan**. Click a sunburst segment to zoom into it; the breadcrumb zooms back out. Hover or keyboard-focus a segment for its path and size. The largest entries are listed under the chart.
+Choose **+ → Daisy** in a session or run **Open Daisy pane** from `Cmd+K` / `Ctrl+K`. Select a machine, enter a folder (`~` for the machine account's home, or an absolute path), and choose **Scan**. Click a sunburst segment to zoom into it; the breadcrumb zooms back out. Hover or keyboard-focus a segment for its path and size. Segments are listed under the chart with search and sorting; copy a path or open the segment in Files from there.
 
 Scanning needs **Use** access to the machine. With **Read** access you can view the last completed scan but not start a new one. A machine last seen unavailable can still be scanned; Daisy tries to connect again and says so plainly when it cannot. One scan runs per machine at a time — concurrent requests for the same folder join it — and **Cancel scan** stops it.
 

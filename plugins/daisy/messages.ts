@@ -52,6 +52,7 @@ export const messages = daisyPlugin.messages({
 		noSegments: "No segments match.",
 		showMoreSegments: (count: number) => `Show more segments (${count.toLocaleString()} remaining)`,
 		copyPath: "Copy path",
+		openInFiles: "Open in Files",
 		copiedPath: "Copied",
 		askSegmentLabel: "Ask Agent about segment",
 		askSegment: (segment: string, size: string, share: string, machine: string, root: string, scanId: string) =>

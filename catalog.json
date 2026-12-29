@@ -62,6 +62,7 @@
         "pi.coding",
         "pi.commands",
         "pi.environments",
+        "pi.files",
         "pi.harness",
         "pi.preferences",
         "pi.sessions",
