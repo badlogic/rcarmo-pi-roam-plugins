@@ -1,6 +1,6 @@
 # Agent pane controls and collaboration
 
-The catalogue has 19 session side panes and two closeable workspace Things. Each has an agent open path and a close request. CRM adds archive, contact and organisation Things with native open and Settings, but no plugin close request. Themes and Telemetry have settings but no session pane of their own. An agent can inspect both without opening personal preferences. Turnstile has no session pane or agent tools.
+The catalogue has 20 session side panes and two closeable workspace Things. Each has an agent open path and a close request. CRM adds archive, contact and organisation Things with native open and Settings, but no plugin close request. Themes and Telemetry have settings but no session pane of their own. An agent can inspect both without opening personal preferences. Turnstile has no session pane or agent tools.
 
 ## Open and close a view
 
@@ -10,7 +10,7 @@ Use `pi__things__workspace__open({ thing })` to open a Thing by ID. The two plug
 
 ## Choose what to share
 
-**Send to Agent** opens a preview in 17 side panes and Sample counter. A person reviews the snapshot, can add a note where offered, then chooses **Send** to queue a follow-up. In the main conversation, **Post to chat** shares the same message without starting a turn. Chat is not private from the agent: it can appear in the next digest. Plan and System Map keep their own structured actions.
+**Send to Agent** opens a preview in 18 side panes and Sample counter. A person reviews the snapshot, can add a note where offered, then chooses **Send** to queue a follow-up. In the main conversation, **Post to chat** shares the same message without starting a turn. Chat is not private from the agent: it can appear in the next digest. Plan and System Map keep their own structured actions.
 
 Opening a pane does not grant access to its data. Sending a snapshot makes the included text visible to conversation readers even if they cannot open the source. Check paths, excerpts and notes for sensitive details. Detached Files viewers do not infer a conversation from the active tab.
 
