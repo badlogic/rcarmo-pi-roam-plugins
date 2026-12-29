@@ -82,6 +82,13 @@ const OPERATE_REFUSED = "This session can only inspect Syncthing. Ask for operat
 const START_WAIT_MS = 20_000;
 const RESTART_WAIT_MS = 30_000;
 
+/** The grant a change was proposed under is no longer current. */
+class AccessEnded extends Error {
+	constructor() {
+		super("The session’s Syncthing access changed or ended before the change ran.");
+	}
+}
+
 function refusedWorker() {
 	return forbidden("Syncthing agent tools are available to session agents only.");
 }
@@ -187,6 +194,16 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 		);
 	}
 
+	/** Wait for a process started after `before` to become ready and still run. */
+	async function restarted(before: number, ms: number): Promise<boolean> {
+		const deadline = Date.now() + ms;
+		while (Date.now() < deadline) {
+			if (services.daemon.readiness() > before && services.daemon.state().phase === "running") return true;
+			await sleep(100);
+		}
+		return false;
+	}
+
 	/** Wait for the supervisor to leave the given phases, up to a deadline. */
 	async function settle(leave: readonly DaemonPhase[], ms: number): Promise<DaemonPhase> {
 		const deadline = Date.now() + ms;
@@ -217,40 +234,53 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 				await finish("applied");
 				return;
 			}
-			// The same grant the change was proposed under, still operate and unexpired.
-			const grant = await services.store().grant(session);
-			if (grant?.scope !== "operate" || grant.generation !== op.generation || grant.until <= Date.now()) {
-				await finish("refused", "The session’s Syncthing access changed or ended before the change ran.");
-				return;
-			}
+			// The same grant the change was proposed under, still operate and unexpired. Checked
+			// here and again at the commit boundary, so a revocation meanwhile stops the write.
+			const authorise = async () => {
+				const grant = await services.store().grant(session);
+				if (grant?.scope !== "operate" || grant.generation !== op.generation || grant.until <= Date.now())
+					throw new AccessEnded();
+			};
+			await authorise();
 			if (payload.kind === "daemon") {
 				if (payload.action === "stop") {
 					services.daemon.stop();
 					const phase = await settle(["running", "starting", "unavailable"], RESTART_WAIT_MS);
 					await (phase === "stopped" ? finish("applied") : finish("failed", "The daemon did not stop in time."));
 				} else {
+					// Done only when a new process became ready, not while the old one still answers.
+					const before = services.daemon.readiness();
 					services.daemon.restart();
-					await sleep(200);
-					const phase = await settle(["starting", "stopped"], RESTART_WAIT_MS);
-					await (phase === "running"
+					const ready = await restarted(before, RESTART_WAIT_MS);
+					await (ready
 						? finish("applied")
 						: finish("failed", "The daemon restarted but is not running. Check its binary and data directory."));
 				}
 				return;
 			}
+			const manager = services.manager();
 			if (payload.kind === "change") {
-				await services.manager().applyReviewed(op.fingerprint, payload.change);
+				await manager.applyReviewed(op.fingerprint, payload.change, authorise);
 			} else {
-				const manager = services.manager();
-				const folder = await manager.folderPath(payload.folder);
-				if (folder !== payload.path || (await manager.folderScope(payload.folder)) !== payload.folderScope) {
+				// A restore runs inside the writer, so no configuration change interleaves with it.
+				const stale = await manager.exclusive(async () => {
+					const folder = await manager.folderPath(payload.folder);
+					if (folder !== payload.path || (await manager.folderScope(payload.folder)) !== payload.folderScope)
+						return true;
+					await restoreVersion(manager.root, folder, payload.plan, authorise);
+					return false;
+				});
+				if (stale) {
 					await finish("stale", "The folder’s configuration changed. Review the restore again.");
 					return;
 				}
-				await restoreVersion(manager.root, folder, payload.plan);
 			}
 			await finish("applied");
 		} catch (error) {
+			if (error instanceof AccessEnded) {
+				await finish("refused", error.message);
+				return;
+			}
 			await finish(
 				staleError(error) ? "stale" : "failed",
 				safeMessage(error, "Syncthing refused the change. Check the daemon and retry."),
@@ -493,18 +523,35 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 		return details.add("Versioning", retention(f));
 	}
 
+	/** An existing folder before and after: everything that grants or removes access or history. */
+	function compare(snapshot: Snapshot, before: Folder, after: Folder) {
+		const details = folderDetails(snapshot, after);
+		for (const id of after.peers.filter((p) => !before.peers.includes(p)))
+			details.add("Starts sharing with", device(snapshot, id));
+		for (const id of before.peers.filter((p) => !after.peers.includes(p)))
+			details.add("Stops sharing with", device(snapshot, id));
+		if (before.direction !== after.direction) details.add("Direction before", DIRECTIONS[before.direction]);
+		if (retention(before) !== retention(after)) details.add("Versioning before", retention(before));
+		if (before.label !== after.label) details.add("Label before", before.label || "No label");
+		return details;
+	}
+
 	async function folderChange(session: SessionId, grant: Grant, change: FolderChange, ctx: Ctx<PiRoamPrincipal>) {
 		const manager = services.manager();
 		switch (change.action) {
 			case "share":
 			case "accept": {
 				const source = change.action === "share" ? "new" : "offer";
-				const { entries } = await manager.inspect(change.folder.path);
+				const destination = await manager.inspect(change.folder.path);
+				if (!destination.complete)
+					throw new Error(
+						"The destination holds too many entries to review completely. Choose a smaller or empty directory.",
+					);
 				const next: Change = {
 					kind: "folder",
 					source,
 					folder: change.folder,
-					entries,
+					entries: destination.entries,
 					...(change.action === "accept" ? { from: change.from } : {}),
 				};
 				return review(
@@ -513,10 +560,14 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 					change.action === "share" ? "Share a folder" : "Accept a folder offer",
 					next,
 					async (snapshot) => {
-						const destination = await manager.inspect(change.folder.path);
-						if (destination.entries !== entries)
+						const current = await manager.inspect(change.folder.path);
+						if (!current.complete || current.identity !== destination.identity)
 							throw new Error("The destination changed while the review was prepared. Propose it again.");
-						const details = folderDetails(snapshot, change.folder, destination);
+						const existing = snapshot.folders.find((f) => f.folder.id === change.folder.id)?.folder;
+						// Accepting an offer for a folder this Pi already syncs changes that folder.
+						const details = existing
+							? compare(snapshot, existing, change.folder)
+							: folderDetails(snapshot, change.folder, current);
 						if (change.action === "accept") details.add("Offered by", device(snapshot, change.from));
 						return details;
 					},
@@ -543,14 +594,7 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 						const before = snapshot.folders.find((f) => f.folder.id === change.folder.id)?.folder;
 						if (!before) throw new Error("The folder no longer exists.");
 						if (before.path !== change.folder.path) throw new Error("A folder's directory cannot be changed.");
-						const details = folderDetails(snapshot, change.folder);
-						for (const id of change.folder.peers.filter((p) => !before.peers.includes(p)))
-							details.add("Starts sharing with", device(snapshot, id));
-						for (const id of before.peers.filter((p) => !change.folder.peers.includes(p)))
-							details.add("Stops sharing with", device(snapshot, id));
-						if (before.direction !== change.folder.direction)
-							details.add("Direction before", DIRECTIONS[before.direction]);
-						return details.add("Versioning before", retention(before));
+						return compare(snapshot, before, change.folder);
 					},
 					ctx,
 				);
@@ -634,7 +678,8 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 					const operation = await propose(
 						session,
 						{ type: "access", input: { scope, hours, why: reason } },
-						reason ? `The agent’s reason: ${reason}` : "The agent gave no reason.",
+						// A fixed reason: Inbox lists `why`, and the agent's own words belong only in the form.
+						"An agent in this session asks for time-limited Syncthing access.",
 						{ kind: "access", scope, hours },
 						"",
 						`${scope === "operate" ? "Operate" : "Inspect"} Syncthing for ${hours} h`,
@@ -675,17 +720,27 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 				},
 				versions: async ({ folder, under }, ctx) => {
 					await requireGrant(worker(), "inspect", ctx);
-					return wrap(async () => listVersions(await services.manager().folderPath(folder), under));
+					return wrap(async () => {
+						const manager = services.manager();
+						return listVersions(manager.root, await manager.folderPath(folder), under);
+					});
 				},
 				control: async ({ action }, ctx) => {
 					const session = worker();
 					const grant = await requireGrant(session, "operate", ctx);
 					if (action === "start") {
 						services.daemon.start();
-						await services.store().record({ session, kind: "daemon", summary: "Start the daemon" });
 						await sleep(200);
 						const phase = await settle(["stopped", "starting"], START_WAIT_MS);
-						return { applied: phase === "running", phase };
+						const applied = phase === "running";
+						await services.store().record({
+							session,
+							kind: "daemon",
+							summary: "Start the daemon",
+							status: applied ? "applied" : "failed",
+							detail: applied ? "Started under the session’s operate access." : `The daemon is ${phase}.`,
+						});
+						return { applied, phase };
 					}
 					const operation = await propose(
 						session,

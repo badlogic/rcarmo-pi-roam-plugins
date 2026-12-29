@@ -202,7 +202,8 @@ it(
 					// Newest first, reviewed and direct changes alike.
 					[
 						["Restart the Syncthing daemon", "refused"],
-						["Start the daemon", "applied"],
+						// This test has no binary: the start is recorded as failed, as the agent was told.
+						["Start the daemon", "failed"],
 						["Stop the Syncthing daemon", "applied"],
 						["Operate Syncthing for 2 h", "applied"],
 						["Operate Syncthing for 2 h", "refused"],

@@ -144,6 +144,17 @@ export const FolderChangeSchema = union([
 ]);
 export type FolderChange = Static<typeof FolderChangeSchema>;
 export const ChangeResultSchema = obj({ applied: bool(), operation: opt(str()), phase: opt(PhaseSchema) });
+/** A directory below the sync root, as agents list it. Shared by the worker tool and the server. */
+export const DirectoryListingSchema = obj({
+	absolute: str(),
+	entries: int({ min: 0 }),
+	directories: arr(str()),
+	truncated: opt(bool()),
+});
+export const VersionsSchema = obj({
+	versions: arr(obj({ version: str(), original: str(), archived: str(), size: int({ min: 0 }) })),
+	truncated: bool(),
+});
 export const VersionSchema = obj({ version: str(), original: str(), archived: str(), size: int({ min: 0 }) });
 
 // Session workers only. The server reads the session from the caller, never from arguments.
@@ -165,21 +176,10 @@ export const SyncAgents = syncthingPlugin.remote("agents", {
 		overview: method(obj({}), AgentSnapshotSchema),
 		daemon: method(obj({}), DaemonStatusSchema),
 		control: method(obj({ action: oneOf("start", "stop", "restart") }), ChangeResultSchema),
-		directories: method(
-			obj({ path: str({ max: 4096 }) }),
-			obj({
-				absolute: str(),
-				entries: int({ min: 0 }),
-				directories: arr(str()),
-				truncated: opt(bool()),
-			}),
-		),
+		directories: method(obj({ path: str({ max: 4096 }) }), DirectoryListingSchema),
 		device: method(obj({ change: DeviceChangeSchema }), ChangeResultSchema),
 		folder: method(obj({ change: FolderChangeSchema }), ChangeResultSchema),
-		versions: method(
-			obj({ folder: FolderId, under: opt(str({ max: 4096 })) }),
-			obj({ versions: arr(VersionSchema), truncated: bool() }),
-		),
+		versions: method(obj({ folder: FolderId, under: opt(str({ max: 4096 })) }), VersionsSchema),
 		restore: method(
 			obj({ folder: FolderId, version: str({ min: 1, max: 4096 }), to: opt(str({ min: 1, max: 4096 })) }),
 			ChangeResultSchema,

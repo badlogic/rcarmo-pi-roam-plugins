@@ -73,11 +73,14 @@ function originalOf(version: string): { original: string; archived: string } {
 
 /** List retained copies under `.stversions`, optionally below one original path. Bounded, no links followed. */
 export async function listVersions(
+	syncRoot: string,
 	folder: string,
 	under = "",
 ): Promise<{ versions: RetainedVersion[]; truncated: boolean }> {
+	await insideRoot(syncRoot, folder);
 	const root = join(folder, VERSIONS_DIR);
 	const start = under ? cleanRelative(under, false) : "";
+	const prefix = start.split(sep).join("/");
 	const stat = await lstat(root).catch(() => undefined);
 	if (!stat) return { versions: [], truncated: false };
 	if (!stat.isDirectory()) throw refused();
@@ -93,10 +96,11 @@ export async function listVersions(
 		const handle = await opendir(join(root, dir)).catch(() => undefined);
 		if (!handle) return;
 		const names: { name: string; directory: boolean; file: boolean }[] = [];
+		let budget = false;
 		try {
 			for await (const entry of handle) {
 				if (++visited > MAX_VISITED) {
-					truncated = true;
+					budget = true;
 					break;
 				}
 				names.push({ name: entry.name, directory: entry.isDirectory(), file: entry.isFile() });
@@ -104,6 +108,7 @@ export async function listVersions(
 		} finally {
 			await handle.close().catch(() => undefined);
 		}
+		// Process what was read before stopping, so a large archive still answers its first rows.
 		names.sort((a, b) => a.name.localeCompare(b.name));
 		for (const entry of names) {
 			if (truncated) return;
@@ -115,15 +120,40 @@ export async function listVersions(
 			if (entry.directory) await walk(rel, depth + 1);
 			else if (entry.file) {
 				const { original, archived } = originalOf(rel);
-				const prefix = start.split(sep).join("/");
 				if (prefix && original !== prefix && !original.startsWith(`${prefix}/`)) continue;
 				const info = await lstat(join(root, rel)).catch(() => undefined);
 				if (!info?.isFile()) continue;
 				versions.push({ version: rel.split(sep).join("/"), original, archived, size: info.size });
 			}
 		}
+		if (budget) truncated = true;
 	};
-	await walk("", 0);
+	// Start where the originals below `under` keep their copies, without links on the way.
+	let from = "";
+	let depth = 0;
+	if (start) {
+		const parts = start.split(sep);
+		const dirOf = async (rel: string) =>
+			(await lstat(join(root, rel)).catch(() => undefined))?.isDirectory() === true;
+		const candidates = [start, parts.slice(0, -1).join(sep)].filter((rel) => rel);
+		for (const candidate of candidates) {
+			let ok = true;
+			let walked = "";
+			for (const part of candidate.split(sep)) {
+				walked = walked ? join(walked, part) : part;
+				if (!(await dirOf(walked))) {
+					ok = false;
+					break;
+				}
+			}
+			if (ok) {
+				from = candidate;
+				depth = candidate.split(sep).length;
+				break;
+			}
+		}
+	}
+	await walk(from, depth);
 	return { versions, truncated };
 }
 
@@ -182,7 +212,12 @@ export async function planRestore(root: string, folder: string, version: string,
  * is written to a temporary name Syncthing ignores, checked, then published with a hard link,
  * which fails rather than replace a file that appeared meanwhile.
  */
-export async function restoreVersion(root: string, folder: string, plan: RestorePlan): Promise<void> {
+export async function restoreVersion(
+	root: string,
+	folder: string,
+	plan: RestorePlan,
+	authorise?: () => Promise<void>,
+): Promise<void> {
 	const current = await planRestore(root, folder, plan.version, plan.to);
 	if (current.fingerprint !== plan.fingerprint)
 		throw new Error("The retained version or destination changed. Review the restore again.");
@@ -216,6 +251,8 @@ export async function restoreVersion(root: string, folder: string, plan: Restore
 		output = undefined;
 		if (written !== plan.size || (await lstat(temp)).size !== plan.size)
 			throw new Error("The retained version changed while it was copied. Review the restore again.");
+		// The last check before the copy becomes visible.
+		await authorise?.();
 		// A hard link never replaces: it fails if the destination appeared meanwhile.
 		await link(temp, into).catch((error: NodeJS.ErrnoException) => {
 			if (error.code === "EEXIST")

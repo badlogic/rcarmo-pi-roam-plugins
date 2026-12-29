@@ -170,16 +170,26 @@ export class AgentStore {
 		});
 	}
 	/** Record a change an agent made directly, so the owner sees it among agent changes. */
-	record(operation: Pick<StoredOperation, "session" | "kind" | "summary">): Promise<void> {
+	record(
+		operation: Pick<StoredOperation, "session" | "kind" | "summary"> & {
+			readonly status?: "applied" | "failed";
+			readonly detail?: string;
+		},
+	): Promise<void> {
 		return this.locked((d) => {
 			const now = Date.now();
+			const {
+				status = "applied",
+				detail = "Applied directly under the session’s operate access.",
+				...rest
+			} = operation;
 			d.operations.push({
-				...operation,
+				...rest,
 				payload: null,
 				fingerprint: "",
 				id: randomUUID(),
-				status: "applied",
-				detail: "Applied directly under the session’s operate access.",
+				status,
+				detail,
 				created: now,
 				expires: now,
 				settled: now,

@@ -86,6 +86,12 @@ export function OfferReview(props: RequestFormProps<OfferInput, Handled>) {
 		) : (
 			<LoadingStatus label={t("loading")} />
 		);
+	// A withdrawn or changed offer may not change the configuration revision.
+	const offerChanged = (before: Snapshot, now: Snapshot) => {
+		const was = find(before);
+		const is = find(now);
+		return was.pending !== is.pending || JSON.stringify(was.offer ?? null) !== JSON.stringify(is.offer ?? null);
+	};
 	const find = (from: Snapshot) => {
 		const offer =
 			input.kind === "folder"
@@ -100,10 +106,10 @@ export function OfferReview(props: RequestFormProps<OfferInput, Handled>) {
 				client={client}
 				initial={edit.change}
 				snapshot={edit.snapshot}
-				busy={write.pending}
+				busy={write.pending || props.pending}
 				failure={write.error}
-				unavailable={!!read.error}
-				stale={snapshot.revision !== edit.snapshot.revision}
+				unavailable={!!read.error || !props.canAnswer}
+				stale={snapshot.revision !== edit.snapshot.revision || offerChanged(edit.snapshot, snapshot)}
 				cancel={() => start(undefined)}
 				save={async (change: Change) => {
 					const result = await write.run((ctx) => client.apply({ revision: edit.snapshot.revision, change }, ctx));

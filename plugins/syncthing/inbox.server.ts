@@ -4,7 +4,7 @@
 // only after the request has gone away. Repeated checks, more panes and restarts reuse the
 // same Inbox item.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -57,8 +57,9 @@ export function raiser(runtime: () => ServerRuntime, signal: AbortSignal): Raise
 		);
 }
 
-type Subject = { generation: number; active: boolean; missed: number };
-type Saved = { version: 1; subjects: Record<string, Subject> };
+/** A generation is a fresh id, so forgetting a subject can never reuse an Inbox key. */
+type Subject = { generation: string; active: boolean; missed: number };
+type Saved = { version: 2; subjects: Record<string, Subject> };
 
 /** Generations per request subject, kept on disk so a restart reuses the same reminders. */
 export class ReminderState {
@@ -69,11 +70,11 @@ export class ReminderState {
 	}
 	async load(): Promise<Saved> {
 		if (this.data) return this.data;
-		this.data = { version: 1, subjects: {} };
+		this.data = { version: 2, subjects: {} };
 		if (!this.file) return this.data;
 		try {
 			const parsed = JSON.parse(await readFile(this.file, "utf8")) as Saved;
-			if (parsed?.version === 1 && parsed.subjects && typeof parsed.subjects === "object") this.data = parsed;
+			if (parsed?.version === 2 && parsed.subjects && typeof parsed.subjects === "object") this.data = parsed;
 		} catch {
 			// Missing or unreadable: start over. The Inbox key still deduplicates open reminders.
 		}
@@ -94,7 +95,8 @@ export class ReminderState {
 }
 
 export class Reminders {
-	private readonly raised = new Set<string>();
+	/** The key raised for each active subject in this process; dropped when the subject goes away. */
+	private readonly raised = new Map<string, string>();
 	private alerted: number | undefined;
 	private failing: number | undefined;
 	private readonly raise: Raise;
@@ -145,9 +147,9 @@ export class Reminders {
 		for (const item of items) {
 			const subject = subjectOf(item);
 			seen.add(subject);
-			const entry = saved.subjects[subject] ?? { generation: 0, active: false, missed: 0 };
+			const entry = saved.subjects[subject] ?? { generation: "", active: false, missed: 0 };
 			if (!entry.active) {
-				entry.generation += 1;
+				entry.generation = randomUUID();
 				entry.active = true;
 				changed = true;
 			}
@@ -157,7 +159,7 @@ export class Reminders {
 			}
 			saved.subjects[subject] = entry;
 			const key = `offer:${subject}:${entry.generation}`;
-			if (this.raised.has(key)) continue;
+			if (this.raised.get(subject) === key) continue;
 			if (changed) {
 				// Record the generation before raising, so a crash cannot raise it twice under different keys.
 				await this.state.save();
@@ -180,12 +182,15 @@ export class Reminders {
 					: "Review the destination before accepting. Nothing is shared until you accept.",
 				key,
 			);
-			this.raised.add(key);
+			this.raised.set(subject, key);
 		}
 		for (const [subject, entry] of Object.entries(saved.subjects)) {
 			if (seen.has(subject) || !entry.active) continue;
 			entry.missed += 1;
-			if (entry.missed >= GONE_AFTER) entry.active = false;
+			if (entry.missed >= GONE_AFTER) {
+				entry.active = false;
+				this.raised.delete(subject);
+			}
 			changed = true;
 		}
 		// Forget subjects long gone, keeping the file small.

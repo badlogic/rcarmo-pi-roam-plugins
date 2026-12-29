@@ -2,8 +2,6 @@
 // the session from the worker and checks its grant. Reviews reach the owner's Inbox.
 
 import {
-	arr,
-	bool,
 	contribute,
 	type FacetHost,
 	int,
@@ -19,14 +17,15 @@ import {
 	ChangeResultSchema,
 	DaemonStatusSchema,
 	DeviceChangeSchema,
+	DirectoryListingSchema,
 	FolderChangeSchema,
 	GrantSchema,
 	OperationStatusSchema,
 	ScopeSchema,
 	SyncAgents,
-	VersionSchema,
+	VersionsSchema,
 } from "./agents-contract.ts";
-import { SnapshotSchema } from "./contract.ts";
+import { AgentSnapshotSchema } from "./contract.ts";
 import { syncthingPlugin } from "./plugin.ts";
 
 const REVIEW_NOTE =
@@ -124,7 +123,7 @@ const extensions = [
 				description:
 					"Read this Pi's device ID, settings, paired devices and connections, pending pairing requests and folder offers, folders with direction, recipients, retention and per-device progress. Paths are relative to root. Needs inspect access.",
 				parameters: obj({}),
-				structuredOutputSchema: SnapshotSchema,
+				structuredOutputSchema: AgentSnapshotSchema,
 				replay: "safe",
 				execute: async (_args, _api, ctx) =>
 					answered(await chord(async (c) => (await c.get(SyncAgents, {})).overview({}, c), ctx)),
@@ -132,9 +131,9 @@ const extensions = [
 			defineTool({
 				name: "rcarmo__syncthing__sync__directories",
 				description:
-					"List subdirectories of a path relative to the sync root ('' for the root) and its entry count. Hidden directories and links are refused. Reads names only, never file contents. Needs inspect access.",
+					"List up to 500 subdirectories of a path relative to the sync root ('' for the root) and its entry count; truncated means more exist. Hidden directories and links are refused. Reads names only, never file contents. Needs inspect access.",
 				parameters: obj({ path: str({ max: 4096 }) }),
-				structuredOutputSchema: obj({ absolute: str(), entries: int({ min: 0 }), directories: arr(str()) }),
+				structuredOutputSchema: DirectoryListingSchema,
 				replay: "safe",
 				execute: async (args, _api, ctx) =>
 					answered(await chord(async (c) => (await c.get(SyncAgents, {})).directories(args, c), ctx)),
@@ -189,7 +188,7 @@ const extensions = [
 				description:
 					"List retained copies in a folder's .stversions, optionally below one original path. Names, archive time and size only, never contents. At most 500 rows. Needs inspect access.",
 				parameters: obj({ folder: str({ min: 1, max: 128 }), under: opt(str({ max: 4096 })) }),
-				structuredOutputSchema: obj({ versions: arr(VersionSchema), truncated: bool() }),
+				structuredOutputSchema: VersionsSchema,
 				replay: "safe",
 				execute: async (args, _api, ctx) =>
 					answered(await chord(async (c) => (await c.get(SyncAgents, {})).versions(args, c), ctx)),
@@ -197,7 +196,7 @@ const extensions = [
 			defineTool({
 				name: "rcarmo__syncthing__versions__restore",
 				description:
-					"Ask the owner to restore one retained copy (version, from versions__list) to a new file. By default it goes beside the original as name.restored-<time>.ext; set to for another new path relative to the folder. Never replaces an existing file; the new file syncs like any added file. Needs operate access and owner approval.",
+					"Ask the owner to restore one retained copy (version, from versions__list) to a new file. By default it goes beside the original as name.restored-<time>.ext; set to for another new path relative to the folder. Never replaces an existing file; the new file syncs like any added file, except in a receiveonly folder, where it stays on this Pi. Needs operate access and owner approval.",
 				parameters: obj({
 					folder: str({ min: 1, max: 128 }),
 					version: str({ min: 1, max: 4096 }),

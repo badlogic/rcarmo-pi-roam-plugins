@@ -227,15 +227,12 @@ it("keeps one reminder per request across reconnects and restarts, and a new one
 	// After a restart the same generation is raised again under the same key; the Inbox deduplicates it.
 	reminders = new Reminders(raise, new ReminderState(dir));
 	await reminders.check(daemon, manager);
-	assert.deepEqual(
-		raised.map((r) => r.key),
-		[
-			`offer:${subjectOf(device)}:1`,
-			`offer:${subjectOf(folder)}:1`,
-			`offer:${subjectOf(device)}:1`,
-			`offer:${subjectOf(folder)}:1`,
-		],
-	);
+	const keys = raised.map((r) => r.key);
+	assert.equal(keys.length, 4);
+	assert.equal(keys[0]?.startsWith(`offer:${subjectOf(device)}:`), true);
+	assert.equal(keys[1]?.startsWith(`offer:${subjectOf(folder)}:`), true);
+	// The same keys after the restart: the Inbox answers them with the existing reminders.
+	assert.deepEqual(keys.slice(2), keys.slice(0, 2));
 	assert.equal(raised[1]?.input.label, "Photos");
 	// One missed check is not enough to count a request as gone.
 	items = [folder];
@@ -248,7 +245,8 @@ it("keeps one reminder per request across reconnects and restarts, and a new one
 	for (let i = 0; i < GONE_AFTER; i++) await reminders.check(daemon, manager);
 	items = [device, folder];
 	await reminders.check(daemon, manager);
-	assert.equal(raised.at(-1)?.key, `offer:${subjectOf(device)}:2`);
+	assert.notEqual(raised.at(-1)?.key, keys[0]);
+	assert.equal(raised.at(-1)?.key.startsWith(`offer:${subjectOf(device)}:`), true);
 });
 
 it("alerts once per continuous outage, including an API that keeps failing, and never for a stop", async () => {
@@ -316,7 +314,7 @@ it("lists retained versions and restores one to a new path without replacing any
 	await writeFile(join(store, "untagged.txt"), "trash");
 	await mkdir(join(folder, "notes"));
 	await writeFile(join(folder, "notes", "plan.md"), "current plan");
-	const { versions } = await listVersions(folder);
+	const { versions } = await listVersions(root, folder);
 	assert.deepEqual(
 		versions.map((v) => [v.version, v.original, v.archived]),
 		[
@@ -325,7 +323,7 @@ it("lists retained versions and restores one to a new path without replacing any
 		],
 	);
 	assert.deepEqual(
-		(await listVersions(folder, "notes")).versions.map((v) => v.original),
+		(await listVersions(root, folder, "notes")).versions.map((v) => v.original),
 		["notes/plan.md"],
 	);
 	assert.equal(restoredPath("notes/plan~20261229-101500.md"), "notes/plan.restored-20261229-101500.md");
@@ -344,6 +342,7 @@ it("lists retained versions and restores one to a new path without replacing any
 	await writeFile(join(store, "untagged.txt"), "changed");
 	await utimes(join(store, "untagged.txt"), new Date(), new Date(Date.now() + 5000));
 	await assert.rejects(restoreVersion(root, folder, later), /changed/);
+	await assert.rejects(listVersions(join(root, "Other"), folder), /Choose/);
 	// A folder outside the sync root, or reached through a link, is refused.
 	await assert.rejects(planRestore(join(root, "Other"), folder, "untagged.txt", "x.txt"), /Choose/);
 	await symlink(folder, join(root, "Linked"));
@@ -356,7 +355,7 @@ it("lists retained versions and restores one to a new path without replacing any
 	// Links inside the archive are not followed.
 	await symlink("/etc/hostname", join(store, "link.txt"));
 	assert.equal(
-		(await listVersions(folder)).versions.some((v) => v.version === "link.txt"),
+		(await listVersions(root, folder)).versions.some((v) => v.version === "link.txt"),
 		false,
 	);
 	await assert.rejects(planRestore(root, folder, "link.txt"), /Choose/);
@@ -379,4 +378,80 @@ it("ends a stopped or retrying daemon loop promptly when the plugin unloads", as
 		await running;
 		assert.ok(Date.now() - started < 2000, `${held ? "stopped" : "retrying"} loop ended promptly`);
 	}
+});
+
+it("lists the first rows of a large archive instead of nothing", async (t) => {
+	const root = await realpath(await temp(t, "st-large-"));
+	const folder = join(root, "Big");
+	await mkdir(join(folder, ".stversions"), { recursive: true });
+	await Promise.all(
+		Array.from({ length: 5001 }, (_, i) =>
+			writeFile(join(folder, ".stversions", `f${String(i).padStart(5, "0")}~20261229-101500.txt`), ""),
+		),
+	);
+	const { versions, truncated } = await listVersions(root, folder);
+	assert.equal(truncated, true);
+	assert.equal(versions.length, 500);
+});
+
+it("raises a new reminder after a forgotten subject returns", async () => {
+	const raised: string[] = [];
+	const reminders = new Reminders(async (_type, _input, _why, key) => {
+		raised.push(key);
+	});
+	const state: DaemonState = { phase: "running", since: 0 };
+	const subjects = Array.from(
+		{ length: 1001 },
+		(_, i): PendingItem => ({
+			kind: "device",
+			device: `DEVICE-${i}`,
+			name: "",
+			time: "",
+		}),
+	);
+	let items: PendingItem[] = subjects;
+	const daemon = { state: () => state } as unknown as Daemon;
+	const manager = { pendingItems: async () => items } as unknown as Manager;
+	await reminders.check(daemon, manager);
+	const first = raised[0];
+	// Everything goes away long enough to be forgotten, then the first device asks again.
+	items = [];
+	for (let i = 0; i < GONE_AFTER; i++) await reminders.check(daemon, manager);
+	items = [subjects[0]!];
+	await reminders.check(daemon, manager);
+	assert.notEqual(raised.at(-1), first);
+	assert.equal(raised.at(-1)?.startsWith(`offer:${subjectOf(subjects[0]!)}:`), true);
+});
+
+it("checks authorisation inside the writer, just before a reviewed write", async () => {
+	const writes: unknown[] = [];
+	const config = {
+		devices: [
+			{ deviceID: "ME", name: "pi", addresses: [], paused: false, autoAcceptFolders: false, introducer: false },
+		],
+		folders: [],
+		options: {},
+		defaults: {},
+	};
+	const rest = (async (endpoint: string, method?: string, body?: unknown) => {
+		if (endpoint === "config" && method === "PUT") return void writes.push(body);
+		if (endpoint === "config") return structuredClone(config);
+		if (endpoint === "system/status") return { myID: "ME" };
+		throw new Error(`Unexpected ${endpoint}`);
+	}) as never;
+	const manager = new Manager(rest, "/sync", "/data");
+	const change = {
+		kind: "settings" as const,
+		settings: { name: "pi 2", local: true, global: false, relays: false, nat: false, upload: 0, download: 0 },
+	};
+	const reviewed = await manager.fingerprint(change);
+	await assert.rejects(
+		manager.applyReviewed(reviewed, change, async () => {
+			throw new Error("revoked");
+		}),
+		/revoked/,
+	);
+	assert.deepEqual(writes, []);
+	await manager.applyReviewed(reviewed, change, async () => {});
+	assert.equal(writes.length, 1);
 });

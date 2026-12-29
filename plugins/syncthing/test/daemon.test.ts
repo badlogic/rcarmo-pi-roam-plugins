@@ -245,7 +245,7 @@ it(
 			);
 			// Recover the archived copy to a new file. The current file stays as synced.
 			const received = await b.manager.folderPath("photos");
-			const { versions } = await listVersions(received);
+			const { versions } = await listVersions(b.manager.root, received);
 			assert.deepEqual(
 				versions.map((v) => v.original),
 				["proof.txt"],

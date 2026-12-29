@@ -117,6 +117,11 @@ export class Daemon {
 		return this.current;
 	}
 	private outage: number | undefined;
+	private ready = 0;
+	/** How many times a process became ready. A restart is done when this rises and it runs. */
+	readiness(): number {
+		return this.ready;
+	}
 	private enter(phase: DaemonPhase) {
 		const now = Date.now();
 		if (phase === "running" || phase === "stopped") this.outage = undefined;
@@ -207,6 +212,7 @@ export class Daemon {
 						try {
 							await rest("system/ping");
 							this.client = rest;
+							this.ready += 1;
 							this.enter("running");
 							break;
 						} catch {

@@ -55,7 +55,7 @@ The pane refreshes every 15 seconds while the page is visible. Check each recipi
 
 ## Get reminders in Inbox
 
-A new pairing request or folder offer appears in your Pi Roam Inbox, even when no Syncthing pane is open. Open it to review the request with the same steps as the pane. Saving the review marks the reminder handled. **Dismiss reminder** only closes the reminder; the request stays pending in Syncthing. The Inbox row names the device by its first seven characters and the folder by its label, without paths.
+A new pairing request or folder offer appears in your Pi Roam Inbox, even when no Syncthing pane is open. Open it to review the request with the same steps as the pane. Saving the review marks the reminder handled. **Dismiss reminder** only closes the reminder; the request stays pending in Syncthing. The Inbox row shows only the first seven characters of the device ID. Names, labels and paths appear when you open it.
 
 Syncthing does not close a reminder by itself. If you accepted or dismissed a request elsewhere, the reminder says it is no longer pending; choose **Mark handled**. While a request stays pending, the other device reconnecting does not add reminders. Once it has gone, a request made again later gets a new one. Reminders expire after 14 days.
 

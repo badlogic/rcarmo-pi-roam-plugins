@@ -136,7 +136,9 @@ const server = createServer((req, res) => {
 				save(state);
 				return send(200);
 			}
-			for (const f of config.folders) delete state.pendingFolders[f.id];
+			// An offer stays pending until the folder is shared with the offering device, as in Syncthing.
+			for (const f of config.folders)
+				for (const d of f.devices) delete state.pendingFolders[f.id]?.offeredBy?.[d.deviceID];
 			return send(200, state.pendingFolders);
 		}
 		if (path === "db/status")

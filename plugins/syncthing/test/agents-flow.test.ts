@@ -26,6 +26,7 @@ type Detail = { label: string; value: string };
 /** The stand-in daemon's state file, as far as this test changes it. */
 type FakeState = {
 	pendingDevices: Record<string, { name: string; time: string }>;
+	pendingFolders: Record<string, { offeredBy: Record<string, { label: string; time: string }> }>;
 	folderErrors: Record<string, string>;
 	config: { folders: Record<string, unknown>[] };
 };
@@ -132,13 +133,12 @@ it(
 				assert.ok(pairing.some((d) => d.value === "Pairing shares no folders."));
 				await allow(request);
 				assert.equal(await settled(accept.operation!), "applied");
-				await agent(async (c) =>
+				const acceptOther = await agent(async (c) =>
 					(await c.get(SyncAgents, {})).device({ change: { action: "accept", id: OTHER, name: "Laptop" } }, c),
 				);
-				const pairOther = request;
-				request = await latest(ChangeReview.name, pairOther);
+				request = await latest(ChangeReview.name, request);
 				await allow(request);
-				await delay(300);
+				assert.equal(await settled(acceptOther.operation!), "applied");
 				assert.deepEqual((await config()).peers.map((p) => p.peer.id).sort(), [OTHER, PEER].sort());
 
 				// Share a directory with one entry; the review shows it in full. The destination changes
@@ -225,11 +225,42 @@ it(
 				await allow(removeRequest);
 				assert.equal(await settled(remove.operation!), "stale");
 
+				// Accepting an offer for a folder this Pi already syncs shows what it takes away.
+				await fake((s) => {
+					s.pendingFolders = {
+						photos: { offeredBy: { [OTHER]: { label: "Photos", time: "2026-12-29T10:00:00Z" } } },
+					};
+				});
+				const narrow = await agent(async (c) =>
+					(await c.get(SyncAgents, {})).folder(
+						{
+							change: {
+								action: "accept",
+								from: OTHER,
+								folder: { ...folder, label: "Pictures", peers: [OTHER] },
+							},
+						},
+						c,
+					),
+				);
+				const narrowRequest = await latest(ChangeReview.name, removeRequest);
+				const narrowDetails = await detailsOf(narrowRequest);
+				assert.ok(narrowDetails.some((d) => d.label === "Stops sharing with" && d.value.includes(PEER)));
+				await asOwner(async (c) => (await c.get(Request, { request: narrowRequest as never })).decline!({}, c));
+				assert.equal(await settled(narrow.operation!), "refused");
+
+				// A restart is applied only once a new process is ready.
+				const restart = await agent(async (c) => (await c.get(SyncAgents, {})).control({ action: "restart" }, c));
+				const restartRequest = await latest(ChangeReview.name, narrowRequest);
+				await allow(restartRequest);
+				assert.equal(await settled(restart.operation!), "applied");
+				assert.equal((await asOwner(async (c) => (await c.get(SyncOwner, {})).daemon({}, c))).phase, "running");
+
 				// A grant replaced while a change waits invalidates that change.
 				const pause = await agent(async (c) =>
 					(await c.get(SyncAgents, {})).folder({ change: { action: "remove", id: "docs" } }, c),
 				);
-				const pauseRequest = await latest(ChangeReview.name, removeRequest);
+				const pauseRequest = await latest(ChangeReview.name, restartRequest);
 				await grant("operate");
 				await allow(pauseRequest);
 				assert.equal(await settled(pause.operation!), "refused");

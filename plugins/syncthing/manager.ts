@@ -159,7 +159,14 @@ export class Manager {
 		)
 			throw refused();
 		const absolute = join(this.root, path);
-		const absent = { absolute, entries: 0, directories: [] as string[], truncated: false, identity: "absent" };
+		const absent = {
+			absolute,
+			entries: 0,
+			directories: [] as string[],
+			truncated: false,
+			identity: "absent",
+			complete: true,
+		};
 		// Validate the deepest existing ancestor on a first run without creating
 		// the directory. Syncthing creates the configured folder after approval.
 		for (let ancestor = this.root; ; ancestor = dirname(ancestor)) {
@@ -208,12 +215,14 @@ export class Manager {
 		const identity = createHash("sha256")
 			.update(JSON.stringify([info.dev, info.ino, entries, names.digest("hex")]))
 			.digest("hex");
+		// `complete` is false when the count stopped early: the identity then covers only a prefix.
 		return {
 			absolute,
 			entries: Math.min(entries, MAX_COUNTED),
 			directories: directories.sort(),
 			truncated,
 			identity,
+			complete: entries <= MAX_COUNTED,
 		};
 	}
 	/** Pending device and folder requests, with Syncthing's time for each, for Inbox reminders. */
@@ -410,6 +419,15 @@ export class Manager {
 			.update(JSON.stringify({ kind: c.kind, myID, subject }))
 			.digest("hex");
 	}
+	/** Run work that must not interleave with configuration writes, such as a restore. */
+	exclusive<T>(work: () => Promise<T>): Promise<T> {
+		const result = this.tail.then(work);
+		this.tail = result.then(
+			() => undefined,
+			() => undefined,
+		);
+		return result;
+	}
 	/** A fingerprint of one folder's whole record, for reviews that depend on its configuration. */
 	async folderScope(id: string): Promise<string> {
 		const config = await this.rest<Config>("config");
@@ -451,10 +469,12 @@ export class Manager {
 	 * Apply a reviewed change if what it depends on still matches the reviewed fingerprint.
 	 * Unrelated configuration changes since the review do not refuse it.
 	 */
-	applyReviewed(fingerprint: string, change: Change) {
+	applyReviewed(fingerprint: string, change: Change, authorise?: () => Promise<void>) {
 		const result = this.tail.then(async () => {
 			const config = await this.rest<Config>("config");
 			if ((await this.scope(config, change)) !== fingerprint) conflict();
+			// The last check before the write, inside the single writer.
+			await authorise?.();
 			await this.save(revision(config), change);
 		});
 		this.tail = result.catch(() => undefined);
