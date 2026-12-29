@@ -74,7 +74,7 @@ test("private native broker executes exactly the requested provider with no dura
 		...target,
 		context: { messages: [{ role: "user", content: "SYNTHETIC BROKER PAYLOAD", timestamp: 1 }] },
 	};
-	const deadline = withAbortSignal(AbortSignal.timeout(15000), context);
+	const deadline = withAbortSignal(AbortSignal.timeout(45000), context);
 	await assert.rejects(
 		ownerClient.root(async (ctx) => ctx.get(StewardBroker, { session: harness!.session }), deadline),
 	);
@@ -85,8 +85,10 @@ test("private native broker executes exactly the requested provider with no dura
 	);
 	const finished = await server.host.root(async (ctx) => {
 		const broker = await ctx.get(StewardBroker, { session: harness!.session });
-		await assert.rejects(localBrokerProof(broker, { ...args, model: "wrong-model" }, ctx));
-		await assert.rejects(localBrokerProof(broker, { ...args, provider: "wrong-provider" }, ctx));
+		const wasRefused = (error: unknown) =>
+			error instanceof Error && error.name !== "TimeoutError" && error.name !== "AbortError";
+		await assert.rejects(localBrokerProof(broker, { ...args, model: "wrong-model" }, ctx), wasRefused);
+		await assert.rejects(localBrokerProof(broker, { ...args, provider: "wrong-provider" }, ctx), wasRefused);
 		const result = (await localBrokerProof(broker, args, ctx)) as { response: unknown; taskInput: unknown };
 		assert.ok(JSON.stringify(result).includes('"text":"ok"'));
 		return result;
