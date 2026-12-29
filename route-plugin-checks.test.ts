@@ -433,3 +433,63 @@ describe("publication workflow", () => {
 		}
 	});
 });
+
+test("catalogue and Hydra CI install and verify the exact Bun pin", async () => {
+	const setup = "./.github/actions/setup-pinned-bun";
+	for (const [file, names] of [
+		["build", ["routes", "build", "plugin-tests"]],
+		["hydra", ["gate", "build"]],
+	] as const) {
+		const fileBody = await Bun.file(join(import.meta.dir, `.github/workflows/${file}.yml`)).text();
+		const workflow = Bun.YAML.parse(fileBody) as {
+			jobs: Record<string, { steps: { uses?: string }[] }>;
+			on: Record<string, { paths?: string[] }>;
+		};
+		for (const name of names) expect(workflow.jobs[name]?.steps.some((step) => step.uses === setup)).toBe(true);
+		expect(fileBody).not.toContain("bun-version-file:");
+		if (file === "hydra") {
+			for (const event of ["pull_request", "push"]) {
+				expect(workflow.on[event]?.paths).toContain(".github/actions/setup-pinned-bun/**");
+			}
+		}
+	}
+	const action = Bun.YAML.parse(await Bun.file(join(import.meta.dir, setup, "action.yml")).text()) as {
+		runs: { steps: { id?: string; run?: string; with?: Record<string, string>; env?: Record<string, string> }[] };
+	};
+	const [read, install, verify] = action.runs.steps;
+	expect(read?.id).toBe("pin");
+	expect(install?.with?.["bun-version"]).toBe(`\${{ steps.pin.outputs.version }}`);
+	expect(verify?.env?.EXPECTED_BUN_VERSION).toBe(`\${{ steps.pin.outputs.version }}`);
+	const dir = await mkdtemp(join(tmpdir(), "ci-bun-pin-"));
+	try {
+		const version = join(dir, "BUN_VERSION");
+		const output = join(dir, "github-output");
+		const shell = (source: string, variables: Record<string, string> = {}) =>
+			Bun.spawnSync(["bash", "-c", source], {
+				env: {
+					...process.env,
+					PATH: `${dir}:${process.env.PATH}`,
+					GITHUB_WORKSPACE: dir,
+					GITHUB_OUTPUT: output,
+					...variables,
+				},
+			});
+		await writeFile(version, "9.8.7\n");
+		expect(shell(read!.run!).exitCode).toBe(0);
+		expect(await Bun.file(output).text()).toBe("version=9.8.7\n");
+		await writeFile(output, "");
+		await writeFile(version, "latest\n");
+		expect(shell(read!.run!).exitCode).not.toBe(0);
+		expect(await Bun.file(output).text()).toBe("");
+		await writeFile(
+			join(dir, "bun"),
+			'#!/bin/sh\n[ "$1" = --version ] || exit 99\nprintf "%s\\n" "$FIXTURE_BUN_VERSION"\n',
+			{ mode: 0o700 },
+		);
+		const expected = { EXPECTED_BUN_VERSION: "9.8.7" };
+		expect(shell(verify!.run!, { ...expected, FIXTURE_BUN_VERSION: "9.8.7" }).exitCode).toBe(0);
+		expect(shell(verify!.run!, { ...expected, FIXTURE_BUN_VERSION: "9.8.8" }).exitCode).not.toBe(0);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
