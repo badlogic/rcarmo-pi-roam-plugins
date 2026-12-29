@@ -220,8 +220,12 @@ it("inspects snapshots read-only and pins restores and pruning to their reviewed
 	assert.equal(document.activeElement === opener, true);
 	await page.user.click(page.screen.getByRole("combobox", { name: "From snapshot" }));
 	await page.user.click(await page.screen.findByRole("option", { name: /^c7126ebb/ }));
-	await page.user.click(page.screen.getByRole("combobox", { name: "To snapshot" }));
-	await page.user.click(await page.screen.findByRole("option", { name: /^a4f2c83d/ }));
+	const to = page.screen.getByRole("combobox", { name: "To snapshot" });
+	to.focus();
+	await page.user.keyboard("{Enter}");
+	await page.screen.findByRole("option", { name: /^a4f2c83d/ });
+	await page.user.keyboard("{Home}{Enter}");
+	await waitFor(() => assert.match(to.textContent ?? "", /^a4f2c83d/));
 	await page.user.click(page.screen.getByRole("button", { name: "Compare snapshots" }));
 	await page.screen.findByText(/cannot fetch the comparison/);
 	assert.equal(page.screen.queryByRole("region", { name: /Changes from/ }) === null, true);
