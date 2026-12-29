@@ -59,6 +59,7 @@ import {
 } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
+import { unprotectedSidePaneIds, usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { cursorColor } from "../../shared/presence-cursor/presence-cursor.tsx";
 import { type SendTarget, usePaneSend } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { resolveZoomPath, Sunburst, type SunburstNode } from "../../shared/sunburst/sunburst.tsx";
@@ -102,7 +103,12 @@ function PaneCloseWatcher({ session }: { readonly session: SessionId }) {
 	const read = hold.kind === "ready" ? hold.held.can.read : undefined;
 	useEvents(read?.requested, () => {
 		if (!tabs) return;
-		const ids = closableSidePaneIds(tabs.views, DaisyPane.part);
+		const ids = unprotectedSidePaneIds(
+			tabs.area,
+			closableSidePaneIds(tabs.views, DaisyPane.part),
+			DaisyPane.part,
+			() => session,
+		);
 		if (ids.length > 0) tabs.close(ids);
 	});
 	return null;
@@ -371,6 +377,7 @@ export function DaisyPaneView({
 	const [requestedScan, setRequestedScan] = useState<{ from: ScanSource; key: string }>();
 	const presentAction = useAction(sessionClient);
 	const cancelAction = useAction(client);
+	usePaneCloseProtection(DaisyPane.part, session, draft !== undefined || presentAction.pending);
 	const [cancelledAttempt, setCancelledAttempt] = useState<{ source: ScanSource; scanId: string }>();
 	const [retained, setRetained] = useState<{ source: ScanSource; result: ScanResult }>();
 	const [failure, setFailure] = useState<{ source: ScanSource; message: string }>();
@@ -531,7 +538,7 @@ export function DaisyPaneView({
 		apply: () => void,
 	) => {
 		if (!source || currentSource.current !== source || presentAction.pending) return;
-		if (!following) {
+		if (!following || !sessionClient) {
 			apply();
 			return;
 		}
@@ -542,7 +549,6 @@ export function DaisyPaneView({
 			view.selectedPath === path &&
 			JSON.stringify(view.zoomPath) === JSON.stringify(zoom);
 		void presentAction.run(async (ctx) => {
-			if (!sessionClient) throw new Error(t("presentRefused"));
 			if (!sameView) {
 				let reply: Awaited<ReturnType<DaisySessionClient["setView"]>>;
 				try {

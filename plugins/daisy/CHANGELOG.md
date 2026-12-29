@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1] - 2026-12-29
+
+- Use native machine and preference controls. Keep the main scan actions in the toolbar and group advanced scan options separately.
+- Keep folder and scan option edits local until applied. Report refused shared-view updates and cancellations. Keep a reviewed Send to Agent preview on its original scan during a live refresh.
+- Page through all matching segments, including scans with more than 200 matches. Fit segment actions in narrow panes and report clipboard failures.
+- Keep keyboard focus in the sunburst after zooming, label the zoom percentage against its actual denominator and distinguish partial totals from truncated detail.
+
 ## [0.1.0] - 2026-12-29
 
 - Add Daisy: a storage sunburst pane that scans This device and every machine Pi Roam can connect to (SSH, Radius, Hydra and future machine kinds) with compatible GNU `du` for allocated sizes or a bounded walk for apparent sizes. Managed Pi paths are excluded.
