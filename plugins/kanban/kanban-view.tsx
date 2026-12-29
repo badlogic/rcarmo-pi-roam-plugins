@@ -1105,6 +1105,7 @@ function KanbanLaneColumn({
 export interface NavigationSlot {
 	readonly isCurrent: () => boolean;
 	readonly signal: AbortSignal;
+	readonly cancel: () => void;
 	readonly finish: () => void;
 }
 
@@ -1434,6 +1435,15 @@ export function KanbanBoardEditor({
 						return {
 							isCurrent: () => !controller.signal.aborted && seq === localLinkSeqRef.current,
 							signal: controller.signal,
+							cancel: () => {
+								if (localLinkSeqRef.current === seq) {
+									localLinkSeqRef.current += 1;
+								}
+								controller.abort();
+								if (localLinkAbortRef.current === controller) {
+									localLinkAbortRef.current = null;
+								}
+							},
 							finish: () => {
 								if (localLinkAbortRef.current === controller) {
 									localLinkAbortRef.current = null;
@@ -2107,6 +2117,17 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 			seq,
 			isCurrent: () => !controller.signal.aborted && seq === navSeqRef.current,
 			signal: controller.signal,
+			cancel: () => {
+				if (navSeqRef.current === seq) {
+					navSeqRef.current += 1;
+					resolvedNavRef.current = null;
+				}
+				controller.abort();
+				setResolvingNavSeq((curr) => (curr === seq ? null : curr));
+				if (navAbortRef.current === controller) {
+					navAbortRef.current = null;
+				}
+			},
 			finish: () => {
 				setResolvingNavSeq((curr) => (curr === seq ? null : curr));
 				if (navAbortRef.current === controller) {
@@ -2153,12 +2174,12 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 
 	useEffect(() => {
 		cancelPendingNav();
-		if (!routeKey) {
-			if (!guardRef.current) setPathInput("");
-		} else if (routePath) {
-			setPathInput(routePath);
-		}
 		if (!guardRef.current) {
+			if (!routeKey) {
+				setPathInput("");
+			} else if (routePath) {
+				setPathInput(routePath);
+			}
 			setLocalSpot(undefined);
 		}
 		setLoadErr(undefined);
@@ -2172,7 +2193,11 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 				return undefined;
 			}
 			const nav = beginNavigation(true);
-			const onCallerAbort = () => navAbortRef.current?.abort();
+			const onCallerAbort = () => nav.cancel();
+			if (context.abortSignal?.aborted) {
+				nav.cancel();
+				return undefined;
+			}
 			context.abortSignal?.addEventListener("abort", onCallerAbort, { once: true });
 
 			setLoadErr(undefined);
@@ -2255,12 +2280,28 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 						guardRef.current && lastVerifiedRef.current?.workspace === session
 							? lastVerifiedRef.current.spot
 							: undefined;
+					const isSameAsPinnedRoute =
+						pinned !== undefined && pinned.machine === routeMachine && pinned.path === routePath;
 					if (res.kind === "board") {
+						// Restored/route targets must already be canonical (`res.resolvedPath === routePath`).
+						// Explicit picker/link alias opens canonicalize the route via `commitReplaceSpot`/`openLinkedBoard`
+						// first, so refusing a mismatch here blocks silent symlink retargeting (`A -> B`) before opening `B`!
+						if (res.machine !== routeMachine || res.resolvedPath !== routePath) {
+							if (pinned) {
+								guardRef.current?.();
+							}
+							if (!isSameAsPinnedRoute) {
+								setCheckedRoute(undefined);
+							}
+							setLoadErr(tRef.current("boardRetargeted"));
+							return;
+						}
 						const nextSpot = { machine: res.machine, path: res.resolvedPath };
 						if (pinned && (pinned.machine !== nextSpot.machine || pinned.path !== nextSpot.path)) {
 							guardRef.current?.();
-							return;
 						}
+						// Keep verified `nextSpot` recorded so releasing the guard on `A` (via Revert or Save)
+						// transitions smoothly to `B` without dropping the editor!
 						setCheckedRoute({
 							workspace: session,
 							routeMachine,
@@ -2268,12 +2309,17 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 							resolved: nextSpot,
 						});
 					} else {
-						if (!pinned) {
+						if (pinned && !isSameAsPinnedRoute) {
+							guardRef.current?.();
+						}
+						if (!isSameAsPinnedRoute) {
 							setCheckedRoute(undefined);
 						}
 						if (res.kind === "directory") {
 							const dir = res.resolvedPath.endsWith("/") ? res.resolvedPath : `${res.resolvedPath}/`;
-							setPathInput((curr) => (curr === routePath ? dir : curr));
+							if (!guardRef.current) {
+								setPathInput((curr) => (curr === routePath ? dir : curr));
+							}
 						} else if (res.kind === "missing") {
 							setLoadErr(tRef.current("missingBoard"));
 						} else if (res.kind === "invalid") {
@@ -2284,7 +2330,16 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 				(err) => {
 					if (controller.signal.aborted) return;
 					setRouteResolving(false);
-					if (!(guardRef.current && lastVerifiedRef.current?.workspace === session)) {
+					const pinned =
+						guardRef.current && lastVerifiedRef.current?.workspace === session
+							? lastVerifiedRef.current.spot
+							: undefined;
+					const isSameAsPinnedRoute =
+						pinned !== undefined && pinned.machine === routeMachine && pinned.path === routePath;
+					if (pinned && !isSameAsPinnedRoute) {
+						guardRef.current?.();
+					}
+					if (!isSameAsPinnedRoute) {
 						setCheckedRoute(undefined);
 					}
 					setLoadErr(errorMessage(err));
@@ -2314,6 +2369,19 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 	} else {
 		lastVerifiedRef.current = null;
 	}
+
+	const verifiedKey = kanbanPaneKey(verifiedSpot);
+	const prevVerifiedKeyRef = useRef(verifiedKey);
+	useEffect(() => {
+		if (prevVerifiedKeyRef.current === verifiedKey) return;
+		prevVerifiedKeyRef.current = verifiedKey;
+		if (verifiedSpot) {
+			setPathInput(verifiedSpot.path);
+			setLoadErr(undefined);
+		} else {
+			setPathInput(routePath ?? "");
+		}
+	}, [routePath, verifiedKey, verifiedSpot]);
 
 	const commitReplaceSpot = useCallback(
 		(nextSpot: KanbanSpot) => {

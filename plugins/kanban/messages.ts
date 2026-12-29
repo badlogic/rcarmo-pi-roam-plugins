@@ -17,6 +17,7 @@ export const messages = kanbanPlugin.messages({
 		loading: "Loading board…",
 		unavailable: "Kanban service is unavailable.",
 		missingBoard: "Board file not found.",
+		boardRetargeted: "Board canonical target changed through a symbolic link; refusing to retarget.",
 		missingLinkedBoard: (target: string) => `Linked board not found: ${target}`,
 		unavailableLinkedBoard: (target: string, detail: string) => `Cannot open linked board "${target}": ${detail}`,
 		discardBeforeOpen: "Save or revert your changes before replacing this board.",
