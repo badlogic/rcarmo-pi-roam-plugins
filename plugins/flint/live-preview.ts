@@ -20,6 +20,7 @@ import type { SyntaxNode } from "@lezer/common";
 import type { FlintAsset, FlintProseFont } from "./contract.ts";
 import { parseMarkdownFrontmatter } from "./frontmatter.ts";
 import { classifyLivePreviewLinkHref } from "./markdown-links.ts";
+import { type CalloutStyle, calloutStyle } from "./obsidian-model.ts";
 import {
 	isImageTarget,
 	parseBlockId,
@@ -33,6 +34,8 @@ import {
 	type Wikilink,
 	withImageSize,
 } from "./obsidian-syntax.ts";
+import { insertSanitisedHtml, peekDiagram, peekMath, renderDiagram, renderMath, svgBlobUrl } from "./render-engines.ts";
+import { renderTransclusion } from "./transclusion-dom.ts";
 
 export interface DecorationEntry {
 	readonly from: number;
@@ -84,6 +87,19 @@ const CALLOUT_OCTICON_PATHS: Readonly<Record<string, string>> = {
 		"M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
 	danger:
 		"M4.47.22A.749.749 0 0 1 5 0h6c.199 0 .389.079.53.22l4.25 4.25c.141.14.22.331.22.53v6a.749.749 0 0 1-.22.53l-4.25 4.25A.749.749 0 0 1 11 16H5a.749.749 0 0 1-.53-.22L.22 11.53A.749.749 0 0 1 0 11V5c0-.199.079-.389.22-.53Zm.84 1.28L1.5 5.31v5.38l3.81 3.81h5.38l3.81-3.81V5.31L10.69 1.5ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z",
+	check: "M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0Zm3.78 5.22a.75.75 0 0 0-1.06-1.06L6.75 8.13 5.28 6.66a.75.75 0 1 0-1.06 1.06l2 2a.75.75 0 0 0 1.06 0l4.5-4.5Z",
+	success:
+		"M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0Zm3.78 5.22a.75.75 0 0 0-1.06-1.06L6.75 8.13 5.28 6.66a.75.75 0 1 0-1.06 1.06l2 2a.75.75 0 0 0 1.06 0l4.5-4.5Z",
+	question:
+		"M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM6.5 5.5a1.5 1.5 0 1 1 2.34 1.16c-.53.32-.84.53-.84 1.34a.75.75 0 0 1-1.5 0c0-1.4.66-2.02 1.34-2.44.31-.2.66-.42.66-.56a.5.5 0 1 0-1 0 .75.75 0 0 1-1.5 0Zm1.5 7.75a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z",
+	bug: "M7 1.25A.75.75 0 0 1 8 2.5v.5h1.5a.75.75 0 0 1 0 1.5H9.75a4.5 4.5 0 0 1 2.72 2.25h.78a.75.75 0 0 1 0 1.5h-.36c.07.42.11.84.11 1.25s-.04.83-.11 1.25h.36a.75.75 0 0 1 0 1.5h-.78A4.5 4.5 0 0 1 8 15.5a4.5 4.5 0 0 1-4.47-3.75h-.78a.75.75 0 0 1 0-1.5h.36C3.04 9.83 3 9.41 3 9s.04-.83.11-1.25H2.75a.75.75 0 0 1 0-1.5h.78A4.5 4.5 0 0 1 6.25 4H5.5a.75.75 0 0 1 0-1.5H7v-.5A.75.75 0 0 1 7 1.25Z",
+	example:
+		"M2 2.5A.5.5 0 0 1 2.5 2h11a.5.5 0 0 1 .5.5v11a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5Zm2.5 1a.75.75 0 0 0 0 1.5h7a.75.75 0 0 0 0-1.5Zm0 3.5a.75.75 0 0 0 0 1.5h7a.75.75 0 0 0 0-1.5Zm0 3.5a.75.75 0 0 0 0 1.5h4a.75.75 0 0 0 0-1.5Z",
+	quote: "M2.5 3A1.5 1.5 0 0 1 4 4.5v3A1.5 1.5 0 0 1 2.5 9H2v1.5a.75.75 0 0 1-1.5 0V9A3 3 0 0 1 3.5 6h.5V4.5H2.5a.75.75 0 0 1 0-1.5Zm7 0A1.5 1.5 0 0 1 11 4.5v3A1.5 1.5 0 0 1 9.5 9H9v1.5a.75.75 0 0 1-1.5 0V9a3 3 0 0 1 3-3h.5V4.5H9.5a.75.75 0 0 1 0-1.5Z",
+	abstract:
+		"M3.5 1.5h9A1.5 1.5 0 0 1 14 3v10a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 13V3a1.5 1.5 0 0 1 1.5-1.5Zm1 3a.75.75 0 0 0 0 1.5h7a.75.75 0 0 0 0-1.5Zm0 3.5a.75.75 0 0 0 0 1.5h7a.75.75 0 0 0 0-1.5Zm0 3.5a.75.75 0 0 0 0 1.5h4a.75.75 0 0 0 0-1.5Z",
+	failure:
+		"M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0Zm2.78 5.22a.75.75 0 0 0-1.06 0L8 6.94 6.28 5.22a.75.75 0 1 0-1.06 1.06L6.94 8 5.22 9.72a.75.75 0 1 0 1.06 1.06L8 9.06l1.72 1.72a.75.75 0 1 0 1.06-1.06L9.06 8l1.72-1.72a.75.75 0 0 0 0-1.06Z",
 };
 
 function makeCalloutOcticon(kind: string): SVGSVGElement {
@@ -298,7 +314,21 @@ export interface FlintLivePreviewHandlers {
 	readonly onWikilink?: (link: Wikilink, modKey: boolean) => void;
 	readonly onTag?: (tag: string) => void;
 	readonly onImageEdit?: (request: FlintImageEditRequest) => void;
-	readonly loadEmbed?: (note: string) => Promise<{ title: string; text: string } | null>;
+	/**
+	 * Load a transclusion slice for `![[note#heading]]` / `![[note#^block]]`.
+	 * `chain` holds the resolved paths already being transcluded, for cycle
+	 * protection; the loader returns null (or a notice) for cycles/missing.
+	 */
+	readonly loadEmbed?: (
+		link: Wikilink,
+		chain: readonly string[],
+	) => Promise<{ title: string; markdown: string; path: string } | null>;
+	/** Footnote definition text for hover popovers, by footnote id. */
+	readonly footnoteText?: (id: string) => string | null;
+	/** Jump between a footnote reference and its definition. */
+	readonly onFootnote?: (id: string, fromDefinition: boolean) => void;
+	/** Custom callout styles from preferences (#352). */
+	readonly customCallouts?: Readonly<Record<string, CalloutStyle>>;
 }
 
 const handlersFacet = Facet.define<FlintLivePreviewHandlers, FlintLivePreviewHandlers>({
@@ -457,12 +487,14 @@ class WikilinkWidget extends WidgetType {
 
 class EmbedWidget extends WidgetType {
 	readonly link: Wikilink;
-	constructor(link: Wikilink) {
+	readonly chain: readonly string[];
+	constructor(link: Wikilink, chain: readonly string[] = []) {
 		super();
 		this.link = link;
+		this.chain = chain;
 	}
 	override eq(other: EmbedWidget) {
-		return this.link.target === other.link.target;
+		return this.link.target === other.link.target && this.chain.join("\0") === other.chain.join("\0");
 	}
 	override toDOM(view: EditorView) {
 		const wrap = document.createElement("span");
@@ -470,26 +502,71 @@ class EmbedWidget extends WidgetType {
 		const title = document.createElement("span");
 		title.className = "cm-md-embed-title";
 		title.textContent = this.link.display;
+		title.title = "Open embedded note";
 		wrap.appendChild(title);
 		const body = document.createElement("span");
 		body.className = "cm-md-embed-body";
 		wrap.appendChild(body);
-		const load = view.state.facet(handlersFacet).loadEmbed;
+		const handlers = view.state.facet(handlersFacet);
+		const load = handlers.loadEmbed;
 		if (load) {
-			void load(this.link.note)
+			void load(this.link, this.chain)
 				.then((embed) => {
-					if (!embed || !view.dom.contains(wrap)) return;
+					if (!view.dom.contains(wrap)) return;
+					if (!embed) {
+						body.textContent = "Embedded note not found.";
+						body.classList.add("cm-md-embed-missing");
+						view.requestMeasure();
+						return;
+					}
 					title.textContent = embed.title;
-					body.textContent = embed.text;
+					renderTransclusion(body, embed.markdown, {
+						onWikilink: (target, modKey) =>
+							handlers.onWikilink?.(
+								{
+									from: 0,
+									to: 0,
+									embed: false,
+									target,
+									note: target.split("#")[0]!,
+									heading: target.split("#")[1]?.replace(/^\^/, ""),
+									blockId: target.includes("#^") ? target.split("#^")[1]! : undefined,
+									alias: undefined,
+									width: undefined,
+									height: undefined,
+									display: target,
+								},
+								modKey,
+							),
+						onTag: handlers.onTag,
+						customCallouts: handlers.customCallouts,
+						renderEmbed: (host, target) => {
+							const nested: Wikilink = {
+								from: 0,
+								to: 0,
+								embed: true,
+								target,
+								note: target.split("#")[0]!,
+								heading: target.split("#")[1]?.replace(/^\^/, ""),
+								blockId: target.includes("#^") ? target.split("#^")[1]! : undefined,
+								alias: undefined,
+								width: undefined,
+								height: undefined,
+								display: target,
+							};
+							const widget = new EmbedWidget(nested, [...this.chain, embed.path]);
+							host.replaceChildren(widget.toDOM(view));
+						},
+					});
 					view.requestMeasure();
 				})
 				.catch(() => {});
 		}
-		wrap.addEventListener("mousedown", (e) => {
+		title.addEventListener("mousedown", (e) => {
 			e.preventDefault();
 			e.stopPropagation();
 		});
-		wrap.addEventListener("click", (e) => {
+		title.addEventListener("click", (e) => {
 			e.preventDefault();
 			e.stopPropagation();
 			view.state.facet(handlersFacet).onWikilink?.(this.link, e.metaKey || e.ctrlKey);
@@ -512,12 +589,119 @@ class MathWidget extends WidgetType {
 	override eq(other: MathWidget) {
 		return this.tex === other.tex && this.display === other.display;
 	}
-	override toDOM() {
+	override toDOM(view: EditorView) {
 		const el = document.createElement("span");
 		el.className = this.display ? "cm-md-math cm-md-math-display" : "cm-md-math";
-		el.textContent = this.tex;
 		el.title = this.tex;
+		const cached = peekMath(this.tex, this.display);
+		if (cached) {
+			insertSanitisedHtml(el, cached);
+		} else {
+			// TeX stays visible until KaTeX loads; a parse error keeps it visible.
+			el.textContent = this.tex;
+			if (cached === undefined) {
+				void renderMath(this.tex, this.display).then((html) => {
+					if (html && view.dom.contains(el)) {
+						insertSanitisedHtml(el, html);
+						view.requestMeasure();
+					}
+				});
+			}
+		}
 		return el;
+	}
+}
+
+class DiagramWidget extends WidgetType {
+	readonly source: string;
+	constructor(source: string) {
+		super();
+		this.source = source;
+	}
+	override eq(other: DiagramWidget) {
+		return this.source === other.source;
+	}
+	override toDOM(view: EditorView) {
+		const wrap = document.createElement("span");
+		wrap.className = "cm-md-diagram";
+		const show = (svg: string | null) => {
+			if (svg) {
+				const img = document.createElement("img");
+				img.className = "cm-md-diagram-img";
+				img.alt = "Mermaid diagram";
+				img.src = svgBlobUrl(svg);
+				img.addEventListener("load", () => view.requestMeasure());
+				wrap.replaceChildren(img);
+			} else {
+				const error = document.createElement("span");
+				error.className = "cm-md-diagram-error";
+				error.textContent =
+					"Mermaid diagram could not be rendered. Move the cursor into the fence to edit its source.";
+				wrap.replaceChildren(error);
+			}
+			view.requestMeasure();
+		};
+		const cached = peekDiagram(this.source);
+		if (cached !== undefined) show(cached);
+		else {
+			const loading = document.createElement("span");
+			loading.className = "cm-md-diagram-loading";
+			loading.textContent = "Rendering diagram…";
+			wrap.appendChild(loading);
+			void renderDiagram(this.source).then((svg) => {
+				if (view.dom.contains(wrap)) show(svg);
+			});
+		}
+		return wrap;
+	}
+	override ignoreEvent() {
+		return false;
+	}
+}
+
+class FootnoteWidget extends WidgetType {
+	readonly id: string;
+	readonly text: string | null;
+	readonly definition: boolean;
+	constructor(id: string, text: string | null, definition = false) {
+		super();
+		this.id = id;
+		this.text = text;
+		this.definition = definition;
+	}
+	override eq(other: FootnoteWidget) {
+		return this.id === other.id && this.text === other.text && this.definition === other.definition;
+	}
+	override toDOM(view: EditorView) {
+		const el = document.createElement("sup");
+		el.className = this.definition ? "cm-md-footnote-def" : "cm-md-footnote-ref";
+		el.textContent = this.definition ? `${this.id}:` : this.id;
+		if (this.text) el.title = this.text;
+		let popover: HTMLElement | null = null;
+		el.addEventListener("mouseenter", () => {
+			if (!this.text) return;
+			popover = document.createElement("span");
+			popover.className = "cm-md-footnote-popover";
+			popover.textContent = this.text;
+			el.appendChild(popover);
+		});
+		el.addEventListener("mouseleave", () => {
+			popover?.remove();
+			popover = null;
+		});
+		el.addEventListener("mousedown", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+		});
+		el.addEventListener("click", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			view.state.facet(handlersFacet).onFootnote?.(this.id, this.definition);
+		});
+		return el;
+	}
+	override ignoreEvent() {
+		return false;
 	}
 }
 
@@ -1022,6 +1206,7 @@ function decorateBlockquote(node: SyntaxNode, view: EditorView): DecorationEntry
 	if (calloutMatch) {
 		const rawType = calloutMatch[1]!.toLowerCase();
 		const kind = CALLOUT_KIND_MAP[rawType] ?? "info";
+		const style = calloutStyle(rawType, view.state.facet(handlersFacet).customCallouts ?? {});
 		const marker = calloutMatch[2] ?? "";
 		const collapsed = marker === "-";
 		const customTitle = (calloutMatch[3] ?? "").trim();
@@ -1029,7 +1214,7 @@ function decorateBlockquote(node: SyntaxNode, view: EditorView): DecorationEntry
 
 		for (let ln = firstLine.number; ln <= lastLineNo; ln += 1) {
 			const l = doc.line(ln);
-			let cls = `cm-md-callout cm-md-callout-${kind}`;
+			let cls = `cm-md-callout cm-md-callout-${kind} cm-md-callout-hue-${style.hue}`;
 			if (ln === firstLine.number) cls += " cm-md-callout-line-first";
 			if (ln === lastLineNo) cls += " cm-md-callout-line-last";
 			if (collapsed && ln > firstLine.number) cls += " cm-md-callout-collapsed-line";
@@ -1054,7 +1239,7 @@ function decorateBlockquote(node: SyntaxNode, view: EditorView): DecorationEntry
 				entries.push({
 					from: bStart,
 					to: replaceEnd,
-					decoration: Decoration.replace({ widget: new CalloutTitleWidget(kind, "", collapsed, bEnd) }),
+					decoration: Decoration.replace({ widget: new CalloutTitleWidget(style.icon, "", collapsed, bEnd) }),
 				});
 				if (replaceEnd < firstLine.to) {
 					entries.push({
@@ -1068,7 +1253,7 @@ function decorateBlockquote(node: SyntaxNode, view: EditorView): DecorationEntry
 					from: bStart,
 					to: firstLine.to,
 					decoration: Decoration.replace({
-						widget: new CalloutTitleWidget(kind, defaultTitle, collapsed, bEnd),
+						widget: new CalloutTitleWidget(style.icon, defaultTitle, collapsed, bEnd),
 					}),
 				});
 			}
@@ -1118,6 +1303,22 @@ function decorateFencedCode(node: SyntaxNode, view: EditorView): DecorationEntry
 	const bodyFrom = startLine.number + 1 <= endLine.number - 1 ? doc.line(startLine.number + 1).from : startLine.to;
 	const bodyTo = startLine.number + 1 <= endLine.number - 1 ? doc.line(endLine.number - 1).to : startLine.to;
 	const codeBody = bodyTo > bodyFrom ? doc.sliceString(bodyFrom, bodyTo) : "";
+
+	// Mermaid and math fences render as diagrams/formulae; moving the cursor
+	// into the fence reveals the source (handled by the cursorInside branch).
+	const fenceLang = lang.toLowerCase();
+	if (fenceLang === "mermaid" || fenceLang === "math") {
+		return [
+			{
+				from: startLine.from,
+				to: endLine.to,
+				decoration: Decoration.replace({
+					widget: fenceLang === "mermaid" ? new DiagramWidget(codeBody) : new MathWidget(codeBody.trim(), true),
+					block: true,
+				}),
+			},
+		];
+	}
 
 	entries.push({
 		from: startLine.from,
@@ -1424,6 +1625,72 @@ class MarkdownLivePreviewPlugin {
 			});
 		}
 
+		// Block math ($$…$$): rendered as a display formula, source revealed
+		// when the cursor enters the block. Scanned from after the frontmatter
+		// so a block starting above the visible window is still recognised.
+		const coveredMathLines = new Set<number>();
+		{
+			const lastVisible = Math.max(
+				...visible.map((range) => doc.lineAt(Math.min(doc.length, range.to + LIVE_PREVIEW_MARGIN_CHARS)).number),
+			);
+			let fenceMarker: string | null = null;
+			let mathStart = -1;
+			let mathLines: string[] = [];
+			const fmLine = doc.lineAt(Math.min(doc.length, fmEndPos)).number;
+			for (let ln = fmLine; ln <= Math.min(doc.lines, lastVisible); ln += 1) {
+				const line = doc.line(ln);
+				const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line.text);
+				if (fenceMatch && mathStart < 0) {
+					const marker = fenceMatch[1]![0]!;
+					fenceMarker = fenceMarker === null ? marker : fenceMarker === marker ? null : fenceMarker;
+					continue;
+				}
+				if (fenceMarker) continue;
+				const trimmed = line.text.trim();
+				if (mathStart < 0) {
+					const single = /^\$\$(.+)\$\$$/.exec(trimmed);
+					if (single) {
+						if (!cursorInRange(view, line.from, line.to)) {
+							coveredMathLines.add(ln);
+							entries.push({
+								from: line.from,
+								to: line.to,
+								decoration: Decoration.replace({
+									widget: new MathWidget(single[1]!.trim(), true),
+									block: true,
+								}),
+							});
+						}
+						continue;
+					}
+					if (trimmed === "$$" || /^\$\$\S/.test(trimmed)) {
+						mathStart = ln;
+						mathLines = [trimmed.replace(/^\$\$/, "")];
+					}
+					continue;
+				}
+				if (trimmed === "$$" || /\S\$\$$/.test(trimmed)) {
+					mathLines.push(trimmed.replace(/\$\$$/, ""));
+					const startLine = doc.line(mathStart);
+					if (!cursorInRange(view, startLine.from, line.to)) {
+						for (let covered = mathStart; covered <= ln; covered += 1) coveredMathLines.add(covered);
+						entries.push({
+							from: startLine.from,
+							to: line.to,
+							decoration: Decoration.replace({
+								widget: new MathWidget(mathLines.join("\n").trim(), true),
+								block: true,
+							}),
+						});
+					}
+					mathStart = -1;
+					mathLines = [];
+				} else {
+					mathLines.push(line.text);
+				}
+			}
+		}
+
 		// Obsidian constructs Lezer does not model. Line-based, visible ranges
 		// only, skipped on the cursor line and inside fenced code / frontmatter.
 		for (const range of visible) {
@@ -1442,6 +1709,7 @@ class MarkdownLivePreviewPlugin {
 					continue;
 				}
 				if (fence) continue;
+				if (coveredMathLines.has(ln)) continue;
 				if (codeRanges.some(([a, b]) => a <= line.from && b >= line.to)) continue;
 				if (cursorInRange(view, line.from, line.to)) continue;
 				const text = line.text;
@@ -1509,11 +1777,18 @@ class MarkdownLivePreviewPlugin {
 					});
 				}
 				for (const ref of parseFootnoteRefs(text, line.from)) {
-					if (ref.definition || !claim(ref.from, ref.to)) continue;
+					if (!claim(ref.from, ref.to)) continue;
+					const handlers = view.state.facet(handlersFacet);
 					entries.push({
 						from: ref.from,
 						to: ref.to,
-						decoration: Decoration.mark({ class: "cm-md-footnote-ref" }),
+						decoration: Decoration.replace({
+							widget: new FootnoteWidget(
+								ref.id,
+								ref.definition ? null : (handlers.footnoteText?.(ref.id) ?? null),
+								ref.definition,
+							),
+						}),
 					});
 				}
 				for (const tag of parseTags(text, line.from)) {
@@ -1727,6 +2002,18 @@ export function markdownLivePreviewTheme(proseFont: FlintProseFont): Extension {
 		".cm-md-callout-important": { "--cm-callout-accent": "var(--semantic-color-text-code-type)" },
 		".cm-md-callout-warning": { "--cm-callout-accent": "var(--semantic-color-border-warning)" },
 		".cm-md-callout-danger": { "--cm-callout-accent": "var(--semantic-color-border-negative)" },
+		".cm-md-callout-hue-0": { "--cm-callout-accent": "hsl(0 65% 45%)" },
+		".cm-md-callout-hue-1": { "--cm-callout-accent": "hsl(30 65% 45%)" },
+		".cm-md-callout-hue-2": { "--cm-callout-accent": "hsl(60 65% 45%)" },
+		".cm-md-callout-hue-3": { "--cm-callout-accent": "hsl(90 65% 45%)" },
+		".cm-md-callout-hue-4": { "--cm-callout-accent": "hsl(120 65% 45%)" },
+		".cm-md-callout-hue-5": { "--cm-callout-accent": "hsl(150 65% 45%)" },
+		".cm-md-callout-hue-6": { "--cm-callout-accent": "hsl(180 65% 45%)" },
+		".cm-md-callout-hue-7": { "--cm-callout-accent": "hsl(210 65% 45%)" },
+		".cm-md-callout-hue-8": { "--cm-callout-accent": "hsl(240 65% 45%)" },
+		".cm-md-callout-hue-9": { "--cm-callout-accent": "hsl(270 65% 45%)" },
+		".cm-md-callout-hue-10": { "--cm-callout-accent": "hsl(300 65% 45%)" },
+		".cm-md-callout-hue-11": { "--cm-callout-accent": "hsl(330 65% 45%)" },
 		".cm-md-callout-line-first": { paddingTop: "6px", borderRadius: "0 6px 0 0" },
 		".cm-md-callout-line-last": { paddingBottom: "6px", borderRadius: "0 0 6px 0" },
 		".cm-md-callout-collapsed-line": { display: "none" },
@@ -1809,9 +2096,11 @@ export function markdownLivePreviewTheme(proseFont: FlintProseFont): Extension {
 			cursor: "pointer",
 		},
 		".cm-md-footnote-ref": {
+			position: "relative",
 			color: "var(--semantic-color-text-link)",
 			fontSize: "0.78em",
 			verticalAlign: "super",
+			cursor: "pointer",
 		},
 		".cm-md-math": {
 			fontFamily: "var(--semantic-typography-code-primary-font-family, monospace)",
@@ -1833,9 +2122,45 @@ export function markdownLivePreviewTheme(proseFont: FlintProseFont): Extension {
 		".cm-md-embed-body": {
 			display: "block",
 			color: "var(--semantic-color-text-secondary)",
+		},
+		".cm-md-embed-missing": { fontStyle: "italic" },
+		".cm-md-embed-heading": { margin: "0.4em 0 0.2em", fontSize: "1.05em" },
+		".cm-md-embed-paragraph": { margin: "0.3em 0" },
+		".cm-md-embed-list": { margin: "0.3em 0", paddingLeft: "1.4em" },
+		".cm-md-embed-code": {
+			margin: "0.3em 0",
+			padding: "6px 10px",
+			borderRadius: "6px",
+			backgroundColor: "var(--semantic-color-background-fill-tertiary)",
+			overflowX: "auto",
+			fontSize: "0.9em",
+		},
+		".cm-md-embed-table": { borderCollapse: "collapse", margin: "0.3em 0" },
+		".cm-md-embed-table th, .cm-md-embed-table td": {
+			border: "1px solid var(--semantic-color-border-primary)",
+			padding: "2px 8px",
+		},
+		".cm-md-diagram": { display: "block", textAlign: "center", padding: "6px 0" },
+		".cm-md-diagram-img": { maxWidth: "100%" },
+		".cm-md-diagram-error": { color: "var(--semantic-color-text-danger)", fontStyle: "italic" },
+		".cm-md-diagram-loading": { color: "var(--semantic-color-text-secondary)", fontStyle: "italic" },
+		".cm-md-footnote-def": {
+			color: "var(--semantic-color-text-link)",
+			fontWeight: "650",
+			cursor: "pointer",
+		},
+		".cm-md-footnote-popover": {
+			position: "absolute",
+			zIndex: "20",
+			maxWidth: "320px",
+			padding: "8px 10px",
+			borderRadius: "8px",
+			border: "1px solid var(--semantic-color-border-primary)",
+			backgroundColor: "var(--semantic-color-background-fill-primary)",
+			color: "var(--semantic-color-text-primary)",
+			fontSize: "0.9em",
 			whiteSpace: "pre-wrap",
-			maxHeight: "12em",
-			overflow: "hidden",
+			boxShadow: "0 4px 16px rgba(0,0,0,0.18)",
 		},
 		".cm-md-image-frame": { position: "relative", display: "inline-block", maxWidth: "100%" },
 		".cm-md-image-resize": {

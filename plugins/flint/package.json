@@ -8,7 +8,9 @@
 		"@codemirror/state": "^6.7.6",
 		"@codemirror/view": "^6.44.3",
 		"@lezer/highlight": "^1.2.5",
-		"@replit/codemirror-vim": "^6.4.0"
+		"@replit/codemirror-vim": "^6.4.0",
+		"katex": "^0.19.1",
+		"pele": "1.13.0"
 	},
 	"description": "Obsidian-style Markdown vault editor with cursor-aware live preview, typed properties, wikilinks, editable tables, image insert/resize/crop, outline, backlinks and autosave.",
 	"devDependencies": {

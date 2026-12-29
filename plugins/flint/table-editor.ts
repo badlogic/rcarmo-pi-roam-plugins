@@ -121,7 +121,9 @@ class EditableTableWidget extends WidgetType {
 			const from = view.posAtDOM(wrapper),
 				to = from + previous.length;
 			if (to > view.state.doc.length || view.state.sliceDoc(from, to) !== previous) return false;
-			const markdown = serializeMarkdownTable(next).replaceAll("\n", eol) + (previous.endsWith("\r") ? "\r" : "");
+			const markdown =
+				serializeMarkdownTable(next, previous.split(/\r?\n/)).replaceAll("\n", eol) +
+				(previous.endsWith("\r") ? "\r" : "");
 			if (previous !== markdown) {
 				rendered.set(wrapper, markdown);
 				view.dispatch({ changes: { from, to, insert: markdown }, userEvent: "input.table" });

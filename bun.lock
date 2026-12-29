@@ -85,6 +85,8 @@
         "@codemirror/view": "^6.44.3",
         "@lezer/highlight": "^1.2.5",
         "@replit/codemirror-vim": "^6.4.0",
+        "katex": "^0.19.1",
+        "pele": "1.13.0",
       },
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.12.0",
