@@ -1,0 +1,11 @@
+# Changelog
+
+## [0.1.0] - 2026-12-29
+
+- Add Daisy: a storage sunburst pane that scans This device and every machine Pi Roam can connect to (SSH, Radius, Hydra and future machine kinds) with compatible GNU `du` for allocated sizes or a bounded walk for apparent sizes. Managed Pi paths are excluded.
+- Add read-only agent tools to list scan targets and summarise storage use, plus pane open and close.
+- Extract the sunburst chart as a reusable shared component (`shared/sunburst`) with a pure layout API, adapted from rcarmo/daisy.
+- Optional live updates watch eligible folders on This device or poll the machine while an authorised pane is visible. Snapshots and update leases stay in their originating workspace.
+- Multiplayer panes: presence chips show who is in the session and which segment they selected, with peer outlines on the chart; a shared view (machine, folder, zoom, selection) can be followed or presented, revision-checked and redacted per viewer by machine access.
+- Segment consistency for agents: scans are snapshots with a `scanId`; `rcarmo__daisy__storage__segments` and `rcarmo__daisy__storage__segment` list and describe the same segment ids, paths and sizes the pane shows, with deltas against the previous snapshot. The pane can ask the agent about the selected segment.
+- Pane segment explorer with search, sorting, copy-path, changed-segment highlighting and keyboard navigation.
