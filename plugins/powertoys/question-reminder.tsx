@@ -1,21 +1,35 @@
 import type { EntryId } from "@earendil-works/pi-durable";
 import {
 	BACKGROUND_CONTEXT,
+	contribute,
+	type FacetHost,
+	type FacetSelf,
+	type PiRoamPrincipal,
 	Question,
 	type RequestId,
 	RequestInbox,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import { PageConnection, useComponent, useHeld, useMessages, useRegistry } from "@earendil-works/pi-roam/v1/web";
+import {
+	PageConnection,
+	pageHold,
+	useComponent,
+	useHeld,
+	useMe,
+	useMessages,
+	useRegistry,
+} from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import {
 	type ComposerButtonProps,
 	type ComposerPart,
+	ComposerParts,
 	TranscriptEntryLink,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { QuestionReminderPreference } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { powertoysPlugin } from "./plugin.ts";
 import {
 	gatherQuestions,
 	isCanonicalId,
@@ -29,7 +43,7 @@ import {
  * What the one page controller publishes to the composers of this page. One store per page facet: nothing is shared across
  * pages, and nothing outlives the controller.
  */
-export function createReminderStore() {
+function createReminderStore() {
 	let snapshot: ReminderSnapshot = NO_REMINDERS;
 	const listeners = new Set<() => void>();
 	const set = (next: ReminderSnapshot) => {
@@ -48,14 +62,38 @@ export function createReminderStore() {
 		clear: () => set(NO_REMINDERS),
 	};
 }
-export type ReminderStore = ReturnType<typeof createReminderStore>;
+type ReminderStore = ReturnType<typeof createReminderStore>;
 
 const REVISION = ["revision"] as const;
 
-/** One per signed-in page, mounted only while the preference is on: it is the only Inbox read this feature makes. */
-export function QuestionReminderController({ store }: { readonly store: ReminderStore }) {
-	const [enabled] = usePreference(QuestionReminderPreference);
-	return enabled ? <ReminderFeed store={store} /> : null;
+const NO_PARTS: readonly ComposerPart[] = [];
+export const questionReminderSlot = powertoysPlugin.id("question-reminder");
+
+/** Contribute nothing to composers until the signed-in person enables reminders. */
+export function contributeQuestionReminder(host: FacetHost<PiRoamPrincipal>, self: FacetSelf) {
+	const store = createReminderStore();
+	const enabledParts = [questionReminderPart(store)];
+	let setParts: ((value: readonly ComposerPart[]) => void) | undefined;
+	contribute(host, powertoysPlugin.id("question-reminder-parts"), (source) => {
+		const parts = source.writable(NO_PARTS);
+		setParts = (value) => parts.set(value);
+		source.contribute(ComposerParts, parts);
+	});
+
+	function ReminderPreference() {
+		const [enabled] = usePreference(QuestionReminderPreference);
+		useLayoutEffect(() => {
+			if (!enabled) return;
+			setParts?.(enabledParts);
+			return () => setParts?.(NO_PARTS);
+		}, [enabled]);
+		return enabled ? <ReminderFeed store={store} /> : null;
+	}
+
+	pageHold(self, function SignedInQuestionReminder() {
+		const me = useMe();
+		return me?.kind === "person" ? <ReminderPreference key={me.person} /> : null;
+	});
 }
 
 function ReminderFeed({ store }: { readonly store: ReminderStore }) {
@@ -96,10 +134,10 @@ function ReminderFeed({ store }: { readonly store: ReminderStore }) {
 }
 
 /** The composer's `below` part: a note and a link to the native card. It holds nothing and mounts no form. */
-export function questionReminderPart(store: ReminderStore): ComposerPart {
+function questionReminderPart(store: ReminderStore): ComposerPart {
 	return {
 		slot: "below",
-		part: "powertoys-question-reminder",
+		part: questionReminderSlot,
 		component: (props: ComposerButtonProps) => <QuestionReminder store={store} where={props.where} />,
 	};
 }
@@ -134,7 +172,9 @@ function QuestionReminder({
 			{Link === undefined || target?.entry === undefined ? null : (
 				<Link conversation={conversation} entry={Number(target.entry) as unknown as EntryId} session={session}>
 					{(href) => (
-						<a href={href}>{count === 1 ? t("questionReminderShow") : t("questionReminderShowNewest")}</a>
+						<a href={href}>
+							{target === rows[0] && count > 1 ? t("questionReminderShowNewest") : t("questionReminderShow")}
+						</a>
 					)}
 				</Link>
 			)}

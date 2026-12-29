@@ -13,17 +13,17 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ROOT_MAIN } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { Components, componentOf } from "@earendil-works/pi-roam/v1/web";
-import { TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
+import { Components, componentOf, useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { ComposerParts, TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
-import { useState } from "react";
 import { fixturePage, standInValue } from "../../../shared/test/component.ts";
 import { QuestionReminderPreference } from "../contract.ts";
 import { messages } from "../messages.ts";
-import { createReminderStore, QuestionReminderController, questionReminderPart } from "../question-reminder.tsx";
+import { contributeQuestionReminder, questionReminderSlot } from "../question-reminder.tsx";
 
 const chat = ids.session("chat");
-const reminderWeb = defineFacet((_host, self) => {
+const reminderWeb = defineFacet((host, self) => {
+	contributeQuestionReminder(host, self);
 	self.contribute(Translations, messages.translations);
 	self.contribute(Components, [
 		componentOf(TranscriptEntryLink, ({ session, conversation, entry, children }) =>
@@ -33,21 +33,18 @@ const reminderWeb = defineFacet((_host, self) => {
 });
 
 function Root() {
-	const [{ store, Below }] = useState(() => {
-		const store = createReminderStore();
-		const part = questionReminderPart(store);
-		if (part.slot !== "below") throw new Error("Expected a below-composer contribution");
-		return { store, Below: part.component };
-	});
+	const part = useRegistry(ComposerParts)?.get(questionReminderSlot)?.value;
+	const Below = part?.slot === "below" ? part.component : undefined;
 	return (
-		<>
-			<QuestionReminderController store={store} />
-			<Below
-				where={{ workspace: chat, session: chat, conversation: ROOT_MAIN }}
-				focus={() => {}}
-				insert={() => {}}
-			/>
-		</>
+		<div data-reminder-slot={Below ? "on" : "off"}>
+			{Below && (
+				<Below
+					where={{ workspace: chat, session: chat, conversation: ROOT_MAIN }}
+					focus={() => {}}
+					insert={() => {}}
+				/>
+			)}
+		</div>
 	);
 }
 
@@ -117,6 +114,7 @@ it("off adds no Inbox read and shows nothing", { timeout: 30_000 }, async () => 
 	const { page, reads } = await open(false);
 	await page.loaded();
 	assert.equal(reads.pages, 0);
+	assert.equal(document.querySelector("[data-reminder-slot]")?.getAttribute("data-reminder-slot"), "off");
 	assert.ok(document.querySelector("[data-powertoys-question-reminder]") === null);
 	await page.close(context);
 });

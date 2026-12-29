@@ -48,7 +48,6 @@ import { ModelChoices, ModelCommands, ModelPicker } from "@earendil-works/pi-roa
 import { markOf } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	ComposerFooterView,
-	composerPart,
 	type SessionPart,
 	SessionParts,
 	type SideCommandsProps,
@@ -84,12 +83,7 @@ import { PowertoysModelCommands } from "./model-commands.tsx";
 import { ModelAllowlistSection, PowertoysModelChoices, PowertoysModelPicker } from "./model-picker.tsx";
 import { mountPaneControlsController } from "./pane-controls.ts";
 import { powertoysPlugin } from "./plugin.ts";
-import {
-	createReminderStore,
-	QuestionReminderController,
-	questionReminderPart,
-	type ReminderStore,
-} from "./question-reminder.tsx";
+import { contributeQuestionReminder } from "./question-reminder.tsx";
 import { PowertoysComposerFooter } from "./remote-location.tsx";
 import { mountComposerResizeController } from "./resize.ts";
 import { isIPadWebKit, mountScribbleWorkaround } from "./scribble.ts";
@@ -189,11 +183,7 @@ export default defineFacet((host, self) => {
 		contribSelf.contribute(SessionParts, partsCell);
 	});
 
-	// One store per page: the one reminder controller publishes, and every composer's `below` part reads.
-	const reminders = createReminderStore();
-	const PowertoysPageHold = () => (
-		<PowertoysHold onTimingMenuChange={(inMenu) => setTimingMenuVisibility?.(inMenu)} reminders={reminders} />
-	);
+	const PowertoysPageHold = () => <PowertoysHold onTimingMenuChange={(inMenu) => setTimingMenuVisibility?.(inMenu)} />;
 
 	self.contribute(Translations, [...messages.translations, ...voiceMessages.translations]);
 	self.contribute(Components, [
@@ -204,7 +194,7 @@ export default defineFacet((host, self) => {
 		componentOf(ComposerFooterView, PowertoysComposerFooter, { replaces: true }),
 	]);
 	pageHold(self, PowertoysPageHold);
-	composerPart(self, questionReminderPart(reminders));
+	contributeQuestionReminder(host, self);
 	contributeDictation(host, self);
 	for (const each of [
 		OpenPowertoysCommand,
@@ -232,13 +222,7 @@ export default defineFacet((host, self) => {
 	});
 });
 
-export function PowertoysHold({
-	onTimingMenuChange,
-	reminders,
-}: {
-	readonly onTimingMenuChange?: (inMenu: boolean) => void;
-	readonly reminders?: ReminderStore;
-}) {
+export function PowertoysHold({ onTimingMenuChange }: { readonly onTimingMenuChange?: (inMenu: boolean) => void }) {
 	const me = useMe();
 	const signedIn = me?.kind === "person";
 	const isOwner = me?.kind === "person" && me.owner;
@@ -381,7 +365,6 @@ export function PowertoysHold({
 			{me?.kind === "person" ? <ScribbleController key={me.person} /> : null}
 			{signedIn ? <LinkPreviews owner={isOwner} /> : null}
 			{signedIn ? <ActiveAgentsController /> : null}
-			{me?.kind === "person" && reminders ? <QuestionReminderController key={me.person} store={reminders} /> : null}
 			{isOwner && systemMetersEnabled ? <SystemMetersDockController /> : null}
 		</>
 	);
