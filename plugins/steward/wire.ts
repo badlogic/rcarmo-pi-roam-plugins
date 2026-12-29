@@ -60,14 +60,24 @@ export function blockText(value: unknown): string {
 	return value;
 }
 
+export type ArgumentString = { readonly kind: "key" | "value"; readonly text: string };
+
 /** A tool call's JSON is data the tool must receive exactly, so refuse unsafe strings rather than editing them. */
-export function toolArguments(value: unknown, forbidden: (text: string) => boolean = () => false): JsonObject {
+export function toolArguments(
+	value: unknown,
+	forbidden?: (text: string) => boolean,
+	onString?: (piece: ArgumentString) => void,
+): JsonObject {
 	let nodes = 0;
 	let size = 0;
-	const addText = (text: string) => {
-		if (text.length > MAX_BLOCK_BYTES || !text.isWellFormed() || forbidden(text)) throw invalidWire();
+	const strings = forbidden ? { all: [] as string[], key: [] as string[], value: [] as string[] } : undefined;
+	const addText = (text: string, kind: ArgumentString["kind"]) => {
+		if (text.length > MAX_BLOCK_BYTES || !text.isWellFormed() || forbidden?.(text)) throw invalidWire();
 		size += bytes(text);
 		if (size > MAX_BLOCK_BYTES) throw invalidWire();
+		strings?.all.push(text);
+		strings?.[kind].push(text);
+		onString?.({ kind, text });
 	};
 	const visitObject = (source: Record<string, unknown>, depth: number): JsonObject => {
 		const keys = Object.keys(source);
@@ -75,7 +85,7 @@ export function toolArguments(value: unknown, forbidden: (text: string) => boole
 		const result: Record<string, JsonValue> = {};
 		for (const key of keys) {
 			if (key === "__proto__" || key === "constructor" || key === "prototype") throw invalidWire();
-			addText(key);
+			addText(key, "key");
 			result[key] = visit(source[key], depth + 1);
 		}
 		return result;
@@ -84,7 +94,7 @@ export function toolArguments(value: unknown, forbidden: (text: string) => boole
 		if (++nodes > MAX_JSON_NODES || depth > MAX_JSON_DEPTH) throw invalidWire();
 		if (item === null || typeof item === "boolean") return item;
 		if (typeof item === "string") {
-			addText(item);
+			addText(item, "value");
 			return item;
 		}
 		if (typeof item === "number" && Number.isFinite(item)) return item;
@@ -101,6 +111,10 @@ export function toolArguments(value: unknown, forbidden: (text: string) => boole
 	const output = visitObject(source, 0);
 	// Quotes, escapes, punctuation and numbers also count toward the fixed wire limit.
 	if (bytes(JSON.stringify(output)) > MAX_BLOCK_BYTES) throw invalidWire();
+	// Object labels between values (and values between keys) are not a safe separator.
+	// These are ordered literal joins, not decoding or arbitrary rearrangement.
+	if (forbidden && strings && Object.values(strings).some((pieces) => pieces.length > 1 && forbidden(pieces.join(""))))
+		throw invalidWire();
 	return output;
 }
 
@@ -108,18 +122,19 @@ export function toolBlock(
 	id: unknown,
 	name: unknown,
 	args: unknown,
-	reject: (text: string) => boolean = () => false,
+	reject?: (text: string) => boolean,
+	onString?: (piece: ArgumentString) => void,
 ): WireBlock {
 	if (
 		typeof id !== "string" ||
 		!ID.test(id) ||
 		typeof name !== "string" ||
 		!NAME.test(name) ||
-		reject(id) ||
-		reject(name)
+		reject?.(id) ||
+		reject?.(name)
 	)
 		throw invalidWire();
-	return { kind: "tool", id, name, args: toolArguments(args, reject) };
+	return { kind: "tool", id, name, args: toolArguments(args, reject, onString) };
 }
 
 export const emptyUsage = (): Usage => ({

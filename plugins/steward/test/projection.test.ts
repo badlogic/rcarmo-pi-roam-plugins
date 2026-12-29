@@ -6,9 +6,11 @@ import { projectAutoDefinition, projectStewardDefinition, StewardStreamProjectio
 import {
 	isContinuityRef,
 	MAX_BLOCK_BYTES,
+	MAX_REPLY_BLOCKS,
 	readStewardEvent,
 	type StewardWireEvent,
 	StewardWorkerStream,
+	toolArguments,
 } from "../wire.ts";
 
 // Synthetic values only. Nothing here opens a connection or invokes a real tool.
@@ -166,6 +168,149 @@ test("refuses unsafe tool data rather than mutating arguments or leaking masked 
 			/could not safely read/,
 		);
 	}
+});
+
+test("withholds a literal credential split across three completed blocks", () => {
+	const projection = projector();
+	const first = KEY.slice(0, 9);
+	const middle = KEY.slice(9, 18);
+	const end = KEY.slice(18);
+	projection.accept({ type: "start" });
+	assert.deepEqual(projection.accept({ type: "text_end", contentIndex: 0, content: first }), []);
+	assert.deepEqual(
+		projection.accept({ type: "text_end", contentIndex: 2, content: end }),
+		[],
+		"an out-of-order completion cannot leave the wire either",
+	);
+	assert.throws(
+		() =>
+			projection.accept({
+				type: "thinking_end",
+				contentIndex: 1,
+				content: middle,
+				partial: { content: [text(first), { type: "thinking", thinking: middle }] },
+			}),
+		/could not safely read/,
+	);
+});
+
+test("refuses credential fragments split between text and tool data in either order", () => {
+	const cut = 12;
+	const head = HEADER.slice(0, cut);
+	const tail = HEADER.slice(cut);
+	for (const [first, second] of [
+		[
+			{ type: "text_end", content: head },
+			{ type: "toolcall_end", toolCall: tool({ value: tail }) },
+		],
+		[
+			{ type: "toolcall_end", toolCall: tool({ value: head }) },
+			{ type: "text_end", content: tail },
+		],
+	]) {
+		const projection = projector();
+		projection.accept({ type: "start" });
+		assert.deepEqual(projection.accept({ ...first, contentIndex: 0 }), []);
+		assert.throws(() => projection.accept({ ...second, contentIndex: 1 }), /could not safely read/);
+	}
+});
+
+test("refuses split literal credentials in ordered tool argument values, keys, and mixed strings", () => {
+	const head = KEY.slice(0, 8);
+	const middle = KEY.slice(8, 17);
+	const tail = KEY.slice(17);
+	for (const args of [
+		{ head, list: [middle, { tail }] },
+		{ [head]: "unrelated", [middle]: { [tail]: 1 } },
+		{ [head]: [middle, { [tail]: 1 }] },
+	]) {
+		assert.throws(() => toolArguments(args, (value) => value.includes(KEY)), /could not safely read/);
+		const projection = projector();
+		projection.accept({ type: "start" });
+		assert.throws(
+			() => projection.accept({ type: "toolcall_end", contentIndex: 0, toolCall: tool(args) }),
+			/could not safely read/,
+		);
+	}
+});
+
+test("streams safe blocks immediately and releases a disambiguated prefix without waiting for done", () => {
+	const projection = projector();
+	projection.accept({ type: "start" });
+	assert.deepEqual(projection.accept({ type: "text_end", contentIndex: 0, content: "Ready." }), [
+		{ type: "block", block: { kind: "text", text: "Ready." } },
+	]);
+	assert.deepEqual(projection.accept({ type: "text_end", contentIndex: 1, content: "Read x" }), []);
+	assert.deepEqual(projection.accept({ type: "text_end", contentIndex: 2, content: " and s" }), [
+		{ type: "block", block: { kind: "text", text: "Read x" } },
+	]);
+	assert.deepEqual(projection.accept({ type: "text_end", contentIndex: 3, content: " again." }), [
+		{ type: "block", block: { kind: "text", text: " and s" } },
+		{ type: "block", block: { kind: "text", text: " again." } },
+	]);
+});
+
+test("drops suspicious pending blocks on provider error, but finalizes incomplete matches on a clean end", () => {
+	for (const reason of ["error", "aborted"]) {
+		const projection = projector();
+		projection.accept({ type: "start" });
+		assert.deepEqual(projection.accept({ type: "text_end", contentIndex: 0, content: "pending x" }), []);
+		assert.deepEqual(projection.accept({ type: "error", reason, error: { content: [{ text: KEY }] } }), [
+			{ type: "error", reason },
+		]);
+		assert.throws(() => projection.accept(success([text("pending x")])), /could not safely read/);
+	}
+	const projection = projector();
+	projection.accept({ type: "start" });
+	assert.deepEqual(projection.accept({ type: "text_end", contentIndex: 0, content: "pending x" }), []);
+	const events = projection.accept(success([text("pending x")]));
+	assert.equal(events[1]?.type, "done");
+	assert.deepEqual(events[0], { type: "block", block: { kind: "text", text: "pending x" } });
+});
+
+test("checks the terminal snapshot before publishing split tool blocks without end events", () => {
+	const projection = projector();
+	projection.accept({ type: "start" });
+	const head = KEY.slice(0, 10);
+	const middle = KEY.slice(10, -5);
+	const tail = KEY.slice(-5);
+	assert.throws(
+		() =>
+			projection.accept(
+				success([text(head), tool({ head: middle }), { ...tool({ tail }), id: "second_call" }], "toolUse"),
+			),
+		/could not safely read/,
+	);
+	assert.throws(() => projection.accept(success([text("Unrelated.")])), /could not safely read/);
+});
+
+test("refuses an indefinitely unresolved prefix without retaining all reply blocks", () => {
+	const projection = projector();
+	projection.accept({ type: "start" });
+	assert.deepEqual(projection.accept({ type: "text_end", contentIndex: 0, content: "synthetic" }), []);
+	let stopped = false;
+	for (let index = 1; index < MAX_REPLY_BLOCKS; index++) {
+		try {
+			assert.deepEqual(projection.accept({ type: "text_end", contentIndex: index, content: "" }), []);
+		} catch (error) {
+			assert.match(String(error), /could not safely read/);
+			stopped = true;
+			break;
+		}
+	}
+	assert.equal(stopped, true);
+});
+
+test("short and overlapping credential prefixes remain fail-closed across fields", () => {
+	const projection = projector();
+	projection.addSecrets(["gaggle", "gg"]);
+	projection.accept({ type: "start" });
+	assert.deepEqual(projection.accept({ type: "text_end", contentIndex: 0, content: "gag" }), []);
+	assert.throws(
+		() => projection.accept({ type: "text_end", contentIndex: 1, content: "g" }),
+		/could not safely read/,
+		"the shorter match is still refused when the longest candidate hasn't finished",
+	);
 });
 
 test("maps even masked provider-native tool IDs to local control IDs", () => {

@@ -1,6 +1,8 @@
 import type { Model } from "@earendil-works/pi-roam/v1/worker";
 import { type ContinuityCapture, StewardRetry } from "./continuity.ts";
+import { LiteralBoundary, type LiteralCursor } from "./literal-boundary.ts";
 import {
+	type ArgumentString,
 	blockText,
 	invalidWire,
 	MAX_BLOCK_BYTES,
@@ -17,6 +19,13 @@ import {
 
 const MAX_SENSITIVE_VALUES = 256;
 const MAX_SENSITIVE_LENGTH = 64 * 1024;
+// Even zero-length blocks must not leave an unbounded queue behind a suspicious suffix.
+const MAX_PENDING_BLOCKS = 16;
+
+// Every lane includes text/thinking. For tools, track all ordered argument strings, values only,
+// keys only, and the complete named traversal. Local opaque IDs and JSON punctuation are not content.
+type BlockTextLanes = readonly [all: LiteralCursor, values: LiteralCursor, keys: LiteralCursor, named: LiteralCursor];
+type PendingBlock = { readonly block: WireBlock; readonly ends: readonly number[] };
 
 function sensitive(
 	values: readonly string[],
@@ -36,6 +45,10 @@ export class StewardStreamProjection {
 	readonly #masked: ReadonlySet<string>;
 	readonly #continuity: ContinuityCapture;
 	readonly #blocks = new Map<number, WireBlock>();
+	readonly #arguments = new Map<number, readonly ArgumentString[]>();
+	readonly #pending: PendingBlock[] = [];
+	#lanes: BlockTextLanes | undefined;
+	// Next contiguous completed block to check, not necessarily to publish.
 	#next = 0;
 	#size = 0;
 	#active = false;
@@ -101,21 +114,27 @@ export class StewardStreamProjection {
 		return this.#contains(result, this.#secrets) ? "" : blockText(result);
 	}
 
-	#tool(source: unknown): WireBlock {
+	#tool(source: unknown, pieces: ArgumentString[]): WireBlock {
 		const tool = record(source);
 		if (!tool || tool.type !== "toolCall" || typeof tool.id !== "string" || tool.argumentsError !== undefined)
 			throw invalidWire();
 		const id = this.#continuity.toolId(tool.id);
-		return toolBlock(id, tool.name, tool.arguments, (text) => this.#contains(text, this.#control));
+		return toolBlock(
+			id,
+			tool.name,
+			tool.arguments,
+			(text) => this.#contains(text, this.#control),
+			(part) => pieces.push(part),
+		);
 	}
 
-	#block(source: unknown): WireBlock {
+	#block(source: unknown, pieces: ArgumentString[]): WireBlock {
 		const block = record(source);
 		if (!block) throw invalidWire();
 		if (block.type === "text") return { kind: "text", text: this.#text(block.text) };
 		if (block.type === "thinking")
 			return { kind: "thinking", text: block.redacted === true ? "" : this.#text(block.thinking) };
-		return this.#tool(block);
+		return this.#tool(block, pieces);
 	}
 
 	#at(value: unknown): number {
@@ -124,7 +143,7 @@ export class StewardStreamProjection {
 		return value;
 	}
 
-	#store(index: number, block: WireBlock) {
+	#store(index: number, block: WireBlock, pieces?: readonly ArgumentString[]) {
 		const previous = this.#blocks.get(index);
 		if (previous) {
 			if (JSON.stringify(previous) !== JSON.stringify(block)) throw invalidWire();
@@ -133,24 +152,64 @@ export class StewardStreamProjection {
 		this.#size += wireBlockBytes(block);
 		if (this.#size > MAX_REPLY_BYTES) throw invalidWire();
 		this.#blocks.set(index, block);
+		if (pieces?.length) this.#arguments.set(index, pieces);
 	}
 
-	#drain(): StewardWireEvent[] {
-		const events: StewardWireEvent[] = [];
-		for (;;) {
-			const block = this.#blocks.get(this.#next);
-			if (!block) return events;
-			this.#next++;
-			events.push({ type: "block", block });
+	#drain(final = false): StewardWireEvent[] {
+		if (!this.#lanes) {
+			const matcher = new LiteralBoundary(this.#secrets);
+			this.#lanes = [matcher.cursor(), matcher.cursor(), matcher.cursor(), matcher.cursor()];
 		}
+		const lanes = this.#lanes;
+		const [all, values, keys, named] = lanes;
+		const events: StewardWireEvent[] = [];
+		// A lane can have no text in a given block (e.g. no argument keys).
+		// Hold the entire block if an unresolved suffix in any lane reaches into it.
+		const release = (terminal = false) => {
+			while (this.#pending.length) {
+				const { block, ends } = this.#pending[0]!;
+				if (!terminal && lanes.some(({ safeThrough }, index) => safeThrough < ends[index]!)) return;
+				this.#pending.shift();
+				events.push({ type: "block", block });
+			}
+		};
+		for (let block = this.#blocks.get(this.#next); block; block = this.#blocks.get(this.#next)) {
+			if (block.kind === "tool") {
+				named.push(block.name);
+				for (const piece of this.#arguments.get(this.#next) ?? []) {
+					all.push(piece.text);
+					named.push(piece.text);
+					(piece.kind === "key" ? keys : values).push(piece.text);
+				}
+			} else {
+				for (const lane of lanes) lane.push(block.text);
+			}
+			this.#arguments.delete(this.#next++);
+			this.#pending.push({ block, ends: lanes.map(({ end }) => end) });
+			release();
+			if (this.#pending.length > MAX_PENDING_BLOCKS) throw invalidWire();
+		}
+		if (final) release(true);
+		return events;
 	}
 
 	accept(value: unknown): StewardWireEvent[] {
+		try {
+			return this.#accept(value);
+		} catch (error) {
+			this.#ended = true;
+			this.#pending.length = 0;
+			throw error;
+		}
+	}
+
+	#accept(value: unknown): StewardWireEvent[] {
 		if (this.#ended) throw invalidWire();
 		const event = record(value);
 		if (!event) throw invalidWire();
 		if (event.type === "error") {
 			this.#ended = true;
+			this.#pending.length = 0;
 			return [stewardWireError(event.reason === "aborted")];
 		}
 		if (event.type === "start") {
@@ -182,9 +241,12 @@ export class StewardStreamProjection {
 				this.#store(index, { kind: "thinking", text: block.redacted === true ? "" : this.#text(event.content) });
 				return this.#drain();
 			}
-			case "toolcall_end":
-				this.#store(this.#at(event.contentIndex), this.#tool(event.toolCall));
+			case "toolcall_end": {
+				const index = this.#at(event.contentIndex);
+				const pieces: ArgumentString[] = [];
+				this.#store(index, this.#tool(event.toolCall, pieces), pieces);
 				return this.#drain();
+			}
 			case "done": {
 				if (event.reason === "deferred") throw new StewardRetry();
 				if (event.reason !== "stop" && event.reason !== "length" && event.reason !== "toolUse") throw invalidWire();
@@ -194,20 +256,23 @@ export class StewardStreamProjection {
 				if ([...this.#blocks.keys()].some((index) => index >= content.length)) throw invalidWire();
 				const ids = new Set<string>();
 				for (let index = 0; index < content.length; index++) {
-					const block = this.#block(content[index]);
+					const pieces: ArgumentString[] = [];
+					const block = this.#block(content[index], pieces);
 					if (block.kind === "tool") {
 						if (ids.has(block.id)) throw invalidWire();
 						ids.add(block.id);
 					}
-					this.#store(index, block);
+					this.#store(index, block, pieces);
 				}
 				if (event.reason === "length" && ids.size) throw new StewardRetry();
 				if ((event.reason === "toolUse") !== ids.size > 0) throw invalidWire();
+				// Validate pending literals before retaining a resumable tool round, and never flush a failed response.
+				const tail = this.#drain(true);
 				const blocks = Array.from({ length: content.length }, (_, index) => this.#blocks.get(index)!);
 				const ref = message && event.reason === "toolUse" ? this.#continuity.finish(message, blocks) : undefined;
 				this.#ended = true;
 				return [
-					...this.#drain(),
+					...tail,
 					{ type: "done", reason: event.reason, usage: projectUsage(message?.usage), ...(ref ? { ref } : {}) },
 				];
 			}
