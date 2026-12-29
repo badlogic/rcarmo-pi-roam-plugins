@@ -8,7 +8,10 @@ describe("sync-catalog", () => {
 	test("generates deterministic catalog metadata for valid plugins", async () => {
 		const root = await mkdtemp(join(tmpdir(), "piroam-cat-"));
 		try {
-			await mkdir(join(root, "plugins", "alpha"), { recursive: true });
+			const docs = join(root, "plugins", "alpha", "docs");
+			await mkdir(docs, { recursive: true });
+			const guide = join(docs, "agent-guide.md");
+			await writeFile(guide, "# Alpha agent guide\n\nUse Alpha to work with fixtures.\n");
 			await writeFile(join(root, "package.json"), JSON.stringify({ name: "test", private: true }));
 			await writeFile(
 				join(root, "plugins", "alpha", "plugin.json"),
@@ -61,6 +64,11 @@ describe("sync-catalog", () => {
 
 			await writeFile(changelogPath, "## [0.2.0]\n\n- Initial.\n");
 			expect((await generateCatalog(root)).plugins[0]?.updatedAt).toBe("2026-01-31");
+
+			await writeFile(guide, "# Alpha agent guide\n\n<p>Raw HTML</p>\n");
+			await expect(generateCatalog(root)).rejects.toThrow(/agent-guide\.md: raw HTML/);
+			await rm(guide);
+			await expect(generateCatalog(root)).rejects.toThrow(/missing docs\/agent-guide\.md/);
 		} finally {
 			await rm(root, { recursive: true, force: true });
 		}
@@ -69,7 +77,9 @@ describe("sync-catalog", () => {
 	test("rejects forbidden host packages in runtime dependencies", async () => {
 		const root = await mkdtemp(join(tmpdir(), "piroam-cat-bad-"));
 		try {
-			await mkdir(join(root, "plugins", "bad"), { recursive: true });
+			const docs = join(root, "plugins", "bad", "docs");
+			await mkdir(docs, { recursive: true });
+			await writeFile(join(docs, "agent-guide.md"), "# Agent guide\n\nA fixture.\n");
 			await writeFile(join(root, "package.json"), JSON.stringify({ name: "test", private: true }));
 			await writeFile(
 				join(root, "plugins", "bad", "plugin.json"),

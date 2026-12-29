@@ -1,16 +1,23 @@
 name: Hydra Linux packages
 on:
+  # The provisioning skill is part of the native archive, unlike ordinary docs.
   pull_request:
-    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE', '!**/*.md']
+    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE', '!**/*.md', 'plugins/hydra/skills/hydra-provision/SKILL.md']
   push:
     branches: [main]
-    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE', '!**/*.md']
+    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE', '!**/*.md', 'plugins/hydra/skills/hydra-provision/SKILL.md']
   workflow_dispatch:
     inputs:
       publish:
         description: 'Publish the tested Hydra packages and tag this main commit.'
         type: boolean
         default: false
+
+# Only superseded PR runs compete. Main pushes and manual runs keep separate
+# groups, and the release job still serializes publication by tag.
+concurrency:
+  group: hydra-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 

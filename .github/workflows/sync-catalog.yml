@@ -17,6 +17,8 @@ permissions:
   contents: read
 
 jobs:
+  # Keep a metadata check on matching pushes even when the publication workflow
+  # replaces a pending run in its concurrency group.
   check:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
