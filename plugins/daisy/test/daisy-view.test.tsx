@@ -173,7 +173,7 @@ it("scans the selected machine and draws the sunburst with largest entries", asy
 	await screen.findByText("Largest entries");
 	await screen.findByText("/home/example/Videos");
 	// Zoom into Videos, then back out through the breadcrumb.
-	await user.click(document.querySelector('[data-sunburst-segment="Videos"]')!);
+	fireEvent.click(document.querySelector('[data-sunburst-segment="Videos"]')!);
 	await waitFor(() =>
 		assert.ok(document.querySelector('[data-sunburst] [aria-current="true"]')?.textContent === "Videos"),
 	);
