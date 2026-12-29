@@ -2,11 +2,11 @@
 // and Snapshots view via `thingPage`. Credentials are staged through `ResticDraft` and sealed
 // server-side; the password field is cleared as soon as staging succeeds.
 
-import { Button, Field, Input, Stack, Text, TextArea } from "@earendil-works/elanor-react";
+import { Button, Collapsible, Field, Input, Stack, Text, TextArea } from "@earendil-works/elanor-react";
 import { defineFacet, Translations, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import {
-	CheckRow,
+	ConfirmSheet,
 	ErrorLine,
 	type MakeProps,
 	type MakeState,
@@ -24,17 +24,22 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
 import { useMemo, useState } from "react";
+import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import {
 	type CredentialHandle,
+	type PrunePreview,
 	type RepositoryInput,
 	RepositoryKind,
+	type RepositorySummary,
 	RepositoryView,
 	ResticDraft,
 	type Retention,
+	type SnapshotRow,
 } from "./contract.ts";
 import { ResticIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
-import { parseCredentialEnv, validateBackupPaths, validateRepositoryUri } from "./validate.ts";
+import styles from "./restic.module.css";
+import { parseCredentialEnv, retentionKeepsSomething, validateBackupPaths, validateRepositoryUri } from "./validate.ts";
 
 const SUMMARY_READ = ["summary"] as const;
 const EMPTY_READ = [] as const;
@@ -92,17 +97,19 @@ function RetentionFields({
 	return (
 		<Stack gap="small">
 			<RowHeading>{t("retentionHeading")}</RowHeading>
-			{fields.map(([key, label]) => (
-				<Field.Root disabled={disabled} key={key}>
-					<Field.Label>{label}</Field.Label>
-					<Input
-						data-restic-input={key}
-						inputMode="numeric"
-						onValueChange={(next) => onChange(key, next)}
-						value={values[key] ?? ""}
-					/>
-				</Field.Root>
-			))}
+			<div className={styles.retention}>
+				{fields.map(([key, label]) => (
+					<Field.Root disabled={disabled} key={key}>
+						<Field.Label>{label}</Field.Label>
+						<Input
+							data-restic-input={key}
+							inputMode="numeric"
+							onValueChange={(next) => onChange(key, next)}
+							value={values[key] ?? ""}
+						/>
+					</Field.Root>
+				))}
+			</div>
 		</Stack>
 	);
 }
@@ -122,29 +129,25 @@ function MachinePicker({
 	const machines = useMachines(workspace);
 	if (machines.kind === "loading") return <RowNote>{t("machineLabel")}…</RowNote>;
 	if (machines.kind !== "ready") return <ErrorLine text={t("machineMissing")} />;
-	const usable = machines.rows.filter((row) => row.access === "use");
+	const items = machines.rows
+		.filter((row) => row.access === "use" && row.status !== "unavailable")
+		.map(({ machine, name }) => ({ value: machine, label: name }));
 	return (
 		<Stack gap="small">
 			<RowHeading>{t("machineLabel")}</RowHeading>
-			{usable.length === 0 ? <ErrorLine text={t("machineMissing")} /> : null}
-			<RowList>
-				{usable.map((row) => (
-					<ValueRow
-						data={{ "data-restic-machine": row.machine }}
-						key={row.machine}
-						label={row.name}
-						value={
-							<Button
-								disabled={disabled || row.status === "unavailable"}
-								onClick={() => onChange(row.machine)}
-								pending={false}
-							>
-								{value === row.machine ? "✓" : t("machineLabel")}
-							</Button>
-						}
-					/>
-				))}
-			</RowList>
+			{items.length === 0 ? (
+				<ErrorLine text={t("machineMissing")} />
+			) : disabled ? (
+				<Text>{items.find(({ value: id }) => id === value)?.label ?? t("machineMissing")}</Text>
+			) : (
+				<TargetPicker
+					items={items}
+					label={t("machineLabel")}
+					onChange={onChange}
+					value={value ?? null}
+					placeholder={t("machineMissing")}
+				/>
+			)}
 		</Stack>
 	);
 }
@@ -304,153 +307,330 @@ export function RepositoryStatus({ held }: ThingSettingsProps<typeof RepositoryK
 	);
 }
 
-export function RepositoryScreen({ held, workspace }: ThingViewProps<typeof RepositoryKind, typeof SUMMARY_READ>) {
+function formatDate(value: string | number, exact = false): string {
+	const date = new Date(value);
+	return Number.isFinite(date.valueOf())
+		? new Intl.DateTimeFormat(undefined, {
+				dateStyle: "medium",
+				timeStyle: exact ? "long" : "short",
+			}).format(date)
+		: "—";
+}
+
+function RunFailure(result: { ok: boolean; summary: string; exitCode: number }) {
+	if (!result.ok) throw new Error(`${result.summary} (${result.exitCode})`);
+}
+
+function SnapshotItem({
+	snapshot,
+	restore,
+}: {
+	readonly snapshot: SnapshotRow;
+	readonly restore?: (() => void) | undefined;
+}) {
+	const { t } = useMessages(messages);
+	return (
+		<li>
+			<Collapsible.Root>
+				<div className={styles.snapshotRow}>
+					<div>
+						<strong>{formatDate(snapshot.time)}</strong>
+						<RowNote>
+							{snapshot.hostname || "—"} · <code>{snapshot.shortId}</code> ·{" "}
+							{t("pathCount", snapshot.paths.length)}
+						</RowNote>
+					</div>
+					<div className={styles.actions}>
+						<Collapsible.Trigger
+							aria-label={t("snapshotDetailsFor", snapshot.shortId)}
+							render={<Button hierarchy="tertiary" density="compact" />}
+						>
+							{t("snapshotDetails")}
+						</Collapsible.Trigger>
+						{restore ? (
+							<Button
+								aria-label={t("restoreSnapshotFor", snapshot.shortId)}
+								density="compact"
+								hierarchy="tertiary"
+								onClick={restore}
+							>
+								{t("reviewRestore")}
+							</Button>
+						) : null}
+					</div>
+				</div>
+				<Collapsible.Panel className={styles.details}>
+					<dl className={styles.facts}>
+						<div>
+							<dt>{t("snapshotId")}</dt>
+							<dd>
+								<code>{snapshot.id}</code>
+							</dd>
+						</div>
+						<div>
+							<dt>{t("snapshotCreated")}</dt>
+							<dd>{formatDate(snapshot.time, true)}</dd>
+						</div>
+						<div>
+							<dt>{t("snapshotHost")}</dt>
+							<dd>{snapshot.hostname || "—"}</dd>
+						</div>
+						<div>
+							<dt>{t("snapshotPaths")}</dt>
+							<dd>
+								{snapshot.paths.length ? (
+									<ul>
+										{snapshot.paths.map((path, i) => (
+											<li key={`${i}:${path}`}>
+												<code>{path}</code>
+											</li>
+										))}
+									</ul>
+								) : (
+									t("none")
+								)}
+							</dd>
+						</div>
+						<div>
+							<dt>{t("snapshotTags")}</dt>
+							<dd>{snapshot.tags.join(", ") || t("none")}</dd>
+						</div>
+					</dl>
+				</Collapsible.Panel>
+			</Collapsible.Root>
+		</li>
+	);
+}
+
+function RunStatus({ summary }: { readonly summary: RepositorySummary }) {
+	const { t } = useMessages(messages);
+	const { running, progress, history } = summary;
+	if (!running)
+		return <RowNote>{history[0] ? t(history[0].ok ? "lastRunOk" : "lastRunFailed") : t("neverRun")}</RowNote>;
+	return (
+		<Stack gap="small">
+			<RowNote>
+				{t("operationRunning", t(`run_${running}`))}
+				{progress ? ` · ${formatDate(progress.startedAt)}` : ""}
+			</RowNote>
+			{progress?.percent != null ? (
+				<progress aria-label={t("runProgress")} max={100} value={progress.percent}>
+					{progress.percent}%
+				</progress>
+			) : null}
+			{progress?.filesDone != null && progress.totalFiles != null ? (
+				<RowNote>{t("runFiles", progress.filesDone, progress.totalFiles)}</RowNote>
+			) : null}
+		</Stack>
+	);
+}
+
+type Review =
+	| { readonly kind: "restore"; readonly snapshot: SnapshotRow; readonly summary: RepositorySummary }
+	| {
+			readonly kind: "forget";
+			readonly summary: RepositorySummary;
+			readonly plan: PrunePreview & { readonly previewId: string };
+	  }
+	| { readonly kind: "init"; readonly summary: RepositorySummary };
+
+function RepositoryReview({
+	review,
+	close,
+	run,
+}: {
+	readonly review: Review;
+	readonly close: () => void;
+	readonly run: (
+		input: { confirm: string; target: string },
+		ctx: Parameters<Parameters<typeof ConfirmSheet>[0]["onConfirm"]>[0],
+	) => Promise<unknown>;
+}) {
+	const { t } = useMessages(messages);
+	const [confirm, setConfirm] = useState("");
+	const [target, setTarget] = useState("");
+	const token = review.kind === "restore" ? review.snapshot.shortId : review.kind === "forget" ? "prune" : "init";
+	const { repository, machine, retention } = review.summary;
+	return (
+		<ConfirmSheet
+			act={t(review.kind === "restore" ? "restore" : review.kind === "forget" ? "prune" : "initRepository")}
+			title={t(
+				review.kind === "restore" ? "reviewRestore" : review.kind === "forget" ? "reviewPrune" : "reviewInit",
+			)}
+			text={t(
+				review.kind === "restore"
+					? "restoreConsequence"
+					: review.kind === "forget"
+						? "pruneConsequence"
+						: "initConsequence",
+			)}
+			onClose={close}
+			onConfirm={(ctx) => run({ confirm, target }, ctx)}
+			data={{ "data-restic-review": review.kind }}
+		>
+			<Stack gap="small">
+				<dl className={styles.facts}>
+					<div>
+						<dt>{t("repositoryLabel")}</dt>
+						<dd>
+							<code>{repository}</code>
+						</dd>
+					</div>
+					<div>
+						<dt>{t("machineLabel")}</dt>
+						<dd>{machine}</dd>
+					</div>
+					{review.kind === "restore" ? (
+						<div>
+							<dt>{t("snapshotId")}</dt>
+							<dd>
+								<code>{token}</code> · {review.snapshot.hostname} · {formatDate(review.snapshot.time)}
+							</dd>
+						</div>
+					) : null}
+					{review.kind === "forget" ? (
+						<>
+							<div>
+								<dt>{t("keepLastLabel")}</dt>
+								<dd>{retention.keepLast}</dd>
+							</div>
+							<div>
+								<dt>{t("keepDailyLabel")}</dt>
+								<dd>{retention.keepDaily}</dd>
+							</div>
+							<div>
+								<dt>{t("keepWeeklyLabel")}</dt>
+								<dd>{retention.keepWeekly}</dd>
+							</div>
+							<div>
+								<dt>{t("keepMonthlyLabel")}</dt>
+								<dd>{retention.keepMonthly}</dd>
+							</div>
+						</>
+					) : null}
+				</dl>
+				{review.kind === "forget" ? (
+					<>
+						<RowHeading>{t("pruneSnapshotCount", review.plan.snapshotIds.length)}</RowHeading>
+						<ul className={styles.pruneIds} aria-label={t("pruneSnapshotList")}>
+							{review.plan.snapshotIds.map((id) => (
+								<li key={id}>
+									<code>{id}</code>
+								</li>
+							))}
+						</ul>
+						<RowNote>{t("prunePreviewExpiry", formatDate(review.plan.expiresAt))}</RowNote>
+					</>
+				) : null}
+				{review.kind === "restore" ? (
+					<Field.Root>
+						<Field.Label>{t("restoreTargetLabel")}</Field.Label>
+						<Input onValueChange={setTarget} value={target} />
+					</Field.Root>
+				) : null}
+				<Field.Root>
+					<Field.Label>{t("confirmText", token)}</Field.Label>
+					<Input onValueChange={setConfirm} value={confirm} autoComplete="off" />
+				</Field.Root>
+			</Stack>
+		</ConfirmSheet>
+	);
+}
+
+export function RepositoryScreen({ held }: Pick<ThingViewProps<typeof RepositoryKind, typeof SUMMARY_READ>, "held">) {
 	const { t } = useMessages(messages);
 	const { summary } = held.data;
-	const can = held.can;
+	const { run, destructive } = held.can;
 	const action = useAction(held);
-	const [pruneConfirm, setPruneConfirm] = useState("");
-	const [restoreTarget, setRestoreTarget] = useState("");
-	const [restoreSnapshot, setRestoreSnapshot] = useState("");
-	const [restoreConfirm, setRestoreConfirm] = useState("");
-	const [overwrite, setOverwrite] = useState(false);
-	const [lastOutput, setLastOutput] = useState("");
-	void workspace;
-
-	const run = (call: (ctx: Parameters<Parameters<typeof action.run>[0]>[0]) => Promise<{ outputTail: string }>) =>
-		void action.run(async (ctx) => {
-			const result = await call(ctx);
-			setLastOutput(result.outputTail);
-		});
-
+	const [review, setReview] = useState<Review | null>(null);
+	const busy = action.pending || summary.running !== null || !summary.credentialConfigured;
 	return (
 		<Stack data-restic-view="" gap="small">
-			<ResticIcon size={28} />
 			<Text>{summary.repository}</Text>
-			<RowNote>{summary.credentialConfigured ? t("credentialConfigured") : t("credentialMissing")}</RowNote>
-			{summary.running ? <RowNote>{t("running")}</RowNote> : null}
-
+			{!summary.credentialConfigured ? <RowNote>{t("credentialMissing")}</RowNote> : null}
+			<RunStatus summary={summary} />
 			<RowHeading>{t("snapshotsHeading")}</RowHeading>
-			{summary.snapshots.length === 0 ? (
-				<RowNote>{t("noSnapshots")}</RowNote>
-			) : (
-				<RowList>
-					{summary.snapshots.map((snapshot) => (
-						<ValueRow
-							data={{ "data-restic-snapshot": snapshot.id }}
-							key={snapshot.id}
-							label={`${snapshot.shortId} · ${snapshot.time}`}
-							value={snapshot.paths.join(", ")}
-						/>
-					))}
-				</RowList>
-			)}
-
-			{can.run ? (
-				<Stack gap="small">
+			{summary.snapshotsAt !== null ? (
+				<RowNote>{t("snapshotsRefreshed", formatDate(summary.snapshotsAt))}</RowNote>
+			) : null}
+			{run ? (
+				<div className={styles.actions}>
 					<Button
-						disabled={action.pending || summary.running !== null}
-						onClick={() =>
-							void action.run(async (ctx) => {
-								await can.run!.listSnapshots({}, ctx);
-							})
-						}
-						pending={action.pending}
-					>
-						{t("refreshSnapshots")}
-					</Button>
-					<Button
-						disabled={action.pending || summary.running !== null}
-						onClick={() => run((ctx) => can.run!.backup({}, ctx))}
-						pending={action.pending}
+						density="compact"
+						disabled={busy}
+						onClick={() => void action.run(async (ctx) => RunFailure(await run.backup({}, ctx)))}
 					>
 						{t("runBackup")}
 					</Button>
 					<Button
-						disabled={action.pending || summary.running !== null}
-						onClick={() => run((ctx) => can.run!.check({}, ctx))}
-						pending={action.pending}
+						hierarchy="secondary"
+						density="compact"
+						disabled={busy}
+						onClick={() => void action.run(async (ctx) => RunFailure(await run.check({}, ctx)))}
 					>
 						{t("runCheck")}
 					</Button>
-				</Stack>
+					<Button
+						hierarchy="tertiary"
+						density="compact"
+						disabled={busy}
+						onClick={() => void action.run((ctx) => run.listSnapshots({}, ctx))}
+					>
+						{t("refreshSnapshots")}
+					</Button>
+				</div>
 			) : (
 				<RowNote>{t("readOnlyNote")}</RowNote>
 			)}
-
-			{can.destructive ? (
-				<Stack gap="small">
-					<Field.Root>
-						<Field.Label>{t("pruneConfirmLabel")}</Field.Label>
-						<Input data-restic-input="prune-confirm" onValueChange={setPruneConfirm} value={pruneConfirm} />
-					</Field.Root>
-					<Button
-						disabled={action.pending || pruneConfirm !== "prune"}
-						onClick={() => run((ctx) => can.destructive!.forgetPrune({ confirm: pruneConfirm }, ctx))}
-						pending={action.pending}
-					>
-						{t("prune")}
-					</Button>
-					<Field.Root>
-						<Field.Label>{t("restoreTargetLabel")}</Field.Label>
-						<Input data-restic-input="restore-target" onValueChange={setRestoreTarget} value={restoreTarget} />
-					</Field.Root>
-					<Field.Root>
-						<Field.Label>{t("snapshotsHeading")}</Field.Label>
-						<Input
-							data-restic-input="restore-snapshot"
-							onValueChange={setRestoreSnapshot}
-							placeholder={summary.snapshots[0]?.id ?? ""}
-							value={restoreSnapshot}
-						/>
-					</Field.Root>
-					<Field.Root>
-						<Field.Label>{t("restoreConfirmLabel")}</Field.Label>
-						<Input data-restic-input="restore-confirm" onValueChange={setRestoreConfirm} value={restoreConfirm} />
-					</Field.Root>
-					<RowList>
-						<CheckRow
-							checked={overwrite}
-							data={{ "data-restic-restore-overwrite": "" }}
-							label={t("restoreOverwriteLabel")}
-							onChange={setOverwrite}
-						/>
-					</RowList>
-					<Button
-						disabled={action.pending || !restoreTarget || !restoreSnapshot || restoreConfirm.length < 8}
-						onClick={() =>
-							run((ctx) =>
-								can.destructive!.restore(
-									{ snapshotId: restoreSnapshot, target: restoreTarget, confirm: restoreConfirm, overwrite },
-									ctx,
-								),
-							)
-						}
-						pending={action.pending}
-					>
-						{t("restore")}
-					</Button>
-				</Stack>
-			) : null}
-
-			{lastOutput ? <Text data-restic-output="">{lastOutput}</Text> : null}
 			<ErrorLine text={action.error} />
-
-			<RowHeading>{t("historyHeading")}</RowHeading>
-			{summary.history.length === 0 ? (
-				<RowNote>{t("noHistory")}</RowNote>
+			{summary.snapshots.length ? (
+				<ul className={styles.snapshots}>
+					{summary.snapshots.map((snapshot) => (
+						<SnapshotItem
+							key={snapshot.id}
+							snapshot={snapshot}
+							restore={
+								destructive && !busy ? () => setReview({ kind: "restore", snapshot, summary }) : undefined
+							}
+						/>
+					))}
+				</ul>
 			) : (
+				<RowNote>{t(summary.snapshotsAt === null ? "noSnapshots" : "emptySnapshots")}</RowNote>
+			)}
+			<RowHeading>{t("historyHeading")}</RowHeading>
+			{summary.history.length ? (
 				<RowList>
-					{summary.history.map((entry) => (
+					{summary.history.map((entry, i) => (
 						<ValueRow
-							data={{ "data-restic-history": entry.kind }}
-							key={`${entry.startedAt}-${entry.kind}`}
-							label={`${entry.kind} · ${new Date(entry.startedAt).toISOString()}`}
-							value={entry.summary}
+							key={`${entry.startedAt}-${entry.kind}-${i}`}
+							label={`${t(`run_${entry.kind}`)} · ${formatDate(entry.startedAt)}`}
+							value={`${t(entry.ok ? "runSucceeded" : "runFailed")} · ${entry.summary}`}
 						/>
 					))}
 				</RowList>
+			) : (
+				<RowNote>{t("noHistory")}</RowNote>
 			)}
+			{destructive && review?.kind === "restore" ? (
+				<RepositoryReview
+					review={review}
+					close={() => setReview(null)}
+					run={async ({ confirm, target }, ctx) =>
+						RunFailure(
+							await destructive.restore(
+								{
+									confirm,
+									target,
+									snapshotId: review.snapshot.id,
+									expectedRevision: review.summary.configRevision,
+								},
+								ctx,
+							),
+						)
+					}
+				/>
+			) : null}
 		</Stack>
 	);
 }
@@ -477,7 +657,9 @@ export function RepositorySettings({
 	});
 	const [password, setPassword] = useState("");
 	const [envText, setEnvText] = useState("");
-	const [initConfirm, setInitConfirm] = useState("");
+	const [revision, setRevision] = useState(summary.configRevision);
+	const [review, setReview] = useState<Review | null>(null);
+	const [pruneNotice, setPruneNotice] = useState(false);
 
 	if (!can.edit || readOnly) {
 		return (
@@ -488,6 +670,7 @@ export function RepositorySettings({
 		);
 	}
 	const edit = can.edit;
+	const busy = action.pending || summary.running !== null;
 	return (
 		<Stack data-restic-settings="" gap="small">
 			<Field.Root>
@@ -504,20 +687,25 @@ export function RepositorySettings({
 				values={retention}
 			/>
 			<Button
-				disabled={action.pending || !machine}
+				disabled={busy || !machine}
 				onClick={() =>
-					void action.run((ctx) =>
-						edit.setRepository(
-							{
-								repository,
-								machine: machine!,
-								paths: pathsText
-									.split("\n")
-									.map((line) => line.trim())
-									.filter(Boolean),
-								retention: retentionFrom(retention),
-							},
-							ctx,
+					void action.run(async (ctx) =>
+						setRevision(
+							(
+								await edit.setRepository(
+									{
+										expectedRevision: revision,
+										repository,
+										machine: machine!,
+										paths: pathsText
+											.split("\n")
+											.map((line) => line.trim())
+											.filter(Boolean),
+										retention: retentionFrom(retention),
+									},
+									ctx,
+								)
+							).configRevision,
 						),
 					)
 				}
@@ -541,7 +729,7 @@ export function RepositorySettings({
 				<TextArea data-restic-input="settings-env" onValueChange={setEnvText} value={envText} />
 			</Field.Root>
 			<Button
-				disabled={action.pending || !draft || !password}
+				disabled={busy || !draft || !password}
 				onClick={() =>
 					void action.run(async (ctx) => {
 						const env = parseCredentialEnv(envText);
@@ -551,7 +739,20 @@ export function RepositorySettings({
 						);
 						setPassword("");
 						setEnvText("");
-						await edit.setCredential({ credentialHandle: staged.credentialHandle }, ctx);
+						try {
+							setRevision(
+								(
+									await edit.setCredential(
+										{ credentialHandle: staged.credentialHandle, expectedRevision: revision },
+										ctx,
+									)
+								).configRevision,
+							);
+						} finally {
+							await draft!
+								.dropCredential({ credentialHandle: staged.credentialHandle }, ctx)
+								.catch(() => undefined);
+						}
 					})
 				}
 				pending={action.pending}
@@ -559,23 +760,63 @@ export function RepositorySettings({
 				{t("replaceCredential")}
 			</Button>
 			<Button
-				disabled={action.pending || !summary.credentialConfigured}
-				onClick={() => void action.run((ctx) => edit.clearCredential({}, ctx))}
+				disabled={busy || !summary.credentialConfigured}
+				onClick={() =>
+					void action.run(async (ctx) =>
+						setRevision((await edit.clearCredential({ expectedRevision: revision }, ctx)).configRevision),
+					)
+				}
 				pending={action.pending}
 			>
 				{t("clearCredential")}
 			</Button>
-			<Field.Root>
-				<Field.Label>{t("initRepository")}</Field.Label>
-				<Input data-restic-input="init-confirm" onValueChange={setInitConfirm} value={initConfirm} />
-			</Field.Root>
-			<Button
-				disabled={action.pending || initConfirm !== "init"}
-				onClick={() => void action.run((ctx) => edit.init({ confirm: initConfirm }, ctx))}
-				pending={action.pending}
-			>
-				{t("initRepository")}
-			</Button>
+			<RowNote>{t("retargetNote")}</RowNote>
+			<div className={styles.actions}>
+				<Button
+					hierarchy="tertiary"
+					disabled={busy || !summary.credentialConfigured}
+					onClick={() => setReview({ kind: "init", summary })}
+				>
+					{t("reviewInit")}
+				</Button>
+				{can.destructive ? (
+					<Button
+						hierarchy="tertiary"
+						disabled={busy || !summary.credentialConfigured || !retentionKeepsSomething(summary.retention)}
+						onClick={() => {
+							const destructive = can.destructive;
+							if (!destructive) return;
+							void action.run(async (ctx) => {
+								setPruneNotice(false);
+								const plan = await destructive.previewPrune({ expectedRevision: summary.configRevision }, ctx);
+								if (plan.previewId)
+									setReview({ kind: "forget", summary, plan: { ...plan, previewId: plan.previewId } });
+								else setPruneNotice(true);
+							});
+						}}
+					>
+						{t("reviewPrune")}
+					</Button>
+				) : null}
+			</div>
+			{pruneNotice && <RowNote>{t("noPruneMatches")}</RowNote>}
+			{review && (
+				<RepositoryReview
+					review={review}
+					close={() => setReview(null)}
+					run={async ({ confirm }, ctx) => {
+						const expectedRevision = review.summary.configRevision;
+						if (review.kind === "init") RunFailure(await edit.init({ confirm, expectedRevision }, ctx));
+						if (review.kind === "forget" && can.destructive)
+							RunFailure(
+								await can.destructive.forgetPrune(
+									{ confirm, expectedRevision, previewId: review.plan.previewId },
+									ctx,
+								),
+							);
+					}}
+				/>
+			)}
 			<ErrorLine text={action.error} />
 		</Stack>
 	);

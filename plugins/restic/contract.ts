@@ -52,6 +52,25 @@ export type SnapshotRow = Static<typeof SnapshotRowSchema>;
 export const RunKindSchema = oneOf("init", "snapshots", "backup", "check", "forget", "restore");
 export type RunKind = Static<typeof RunKindSchema>;
 
+export const RunProgressSchema = obj({
+	startedAt: int({ min: 0 }),
+	percent: union([int({ min: 0, max: 100 }), nul()]),
+	filesDone: union([int({ min: 0 }), nul()]),
+	totalFiles: union([int({ min: 0 }), nul()]),
+});
+export type RunProgress = Static<typeof RunProgressSchema>;
+
+const ConfigRevision = int({ min: 0 });
+
+export const MAX_PRUNE_IDS = 200;
+const PrunePreviewId = str({ min: 36, max: 36 });
+const PrunePreviewSchema = obj({
+	previewId: union([PrunePreviewId, nul()]),
+	expiresAt: int({ min: 0 }),
+	snapshotIds: arr(str({ min: 64, max: 64 }), { max: MAX_PRUNE_IDS }),
+});
+export type PrunePreview = Static<typeof PrunePreviewSchema>;
+
 export const RunRecordSchema = obj({
 	kind: RunKindSchema,
 	startedAt: int({ min: 0 }),
@@ -67,19 +86,20 @@ export const RunResultSchema = obj({
 	ok: bool(),
 	exitCode: int(),
 	summary: str({ max: 512 }),
-	outputTail: str({ max: 4000 }),
 	snapshotId: opt(str({ max: 64 })),
 });
 export type RunResult = Static<typeof RunResultSchema>;
 
 /** What every reader sees: where the repository is, what it backs up, and how runs went. No secrets. */
 export const RepositorySummarySchema = obj({
+	configRevision: ConfigRevision,
 	repository: str({ max: 2048 }),
 	machine: MachineId,
 	paths: arr(str({ max: 4096 }), { max: 64 }),
 	retention: RetentionSchema,
 	credentialConfigured: bool(),
 	running: union([RunKindSchema, nul()]),
+	progress: union([RunProgressSchema, nul()]),
 	snapshots: arr(SnapshotRowSchema, { max: 200 }),
 	snapshotsAt: union([int({ min: 0 }), nul()]),
 	history: arr(RunRecordSchema, { max: 20 }),
@@ -96,6 +116,7 @@ export const RepositoryInputSchema = obj({
 export type RepositoryInput = Static<typeof RepositoryInputSchema>;
 
 export const SetRepositorySchema = obj({
+	expectedRevision: ConfigRevision,
 	repository: opt(str({ min: 1, max: 2048 })),
 	machine: opt(MachineId),
 	paths: opt(arr(str({ min: 1, max: 4096 }), { max: 64 })),
@@ -110,8 +131,8 @@ export const RepositoryView = resticPlugin.view("repository");
  * An encrypted Restic repository run on a target machine (`rcarmo.restic.repository`).
  * - `Read` (Viewer+): summary, cached snapshots, run history.
  * - `Run backups` (Participant+, people and agents): list snapshots, back up, check.
- * - `Prune and restore` (Editor+, people only): `forget --prune` and restore, each with an
- *   explicit confirmation the server verifies.
+ * - `Prune and restore` (Editor+, people only): review and remove exact snapshot IDs,
+ *   or restore to a new folder. The server verifies each confirmation.
  * - `Edit` (Editor+, people only): repository, machine, paths, retention, credential, init.
  */
 export const RepositoryKind = resticPlugin.thing("repository", {
@@ -124,20 +145,27 @@ export const RepositoryKind = resticPlugin.thing("repository", {
 		listSnapshots: method(obj({}), obj({ snapshots: arr(SnapshotRowSchema, { max: 200 }) })),
 		backup: method(obj({}), RunResultSchema),
 		check: method(obj({}), RunResultSchema),
-		forgetPrune: method(obj({ confirm: str({ max: 64 }) }), RunResultSchema),
+		previewPrune: method(obj({ expectedRevision: ConfigRevision }), PrunePreviewSchema),
+		forgetPrune: method(
+			obj({ confirm: str({ max: 64 }), expectedRevision: ConfigRevision, previewId: PrunePreviewId }),
+			RunResultSchema,
+		),
 		restore: method(
 			obj({
-				snapshotId: str({ min: 8, max: 64 }),
+				snapshotId: str({ min: 64, max: 64 }),
+				expectedRevision: ConfigRevision,
 				target: str({ min: 1, max: 4096 }),
 				confirm: str({ max: 64 }),
-				overwrite: opt(bool()),
 			}),
 			RunResultSchema,
 		),
-		init: method(obj({ confirm: str({ max: 64 }) }), RunResultSchema),
+		init: method(obj({ confirm: str({ max: 64 }), expectedRevision: ConfigRevision }), RunResultSchema),
 		setRepository: method(SetRepositorySchema, RepositorySummarySchema),
-		setCredential: method(obj({ credentialHandle: CredentialHandle }), RepositorySummarySchema),
-		clearCredential: method(obj({}), RepositorySummarySchema),
+		setCredential: method(
+			obj({ credentialHandle: CredentialHandle, expectedRevision: ConfigRevision }),
+			RepositorySummarySchema,
+		),
+		clearCredential: method(obj({ expectedRevision: ConfigRevision }), RepositorySummarySchema),
 	},
 	ticks: {
 		read: {
@@ -153,7 +181,7 @@ export const RepositoryKind = resticPlugin.thing("repository", {
 		destructive: {
 			label: messages.message("tickDestructive"),
 			for: "people",
-			gives: ["run", "forgetPrune", "restore"],
+			gives: ["run", "previewPrune", "forgetPrune", "restore"],
 			atLeast: editor,
 		},
 		edit: {

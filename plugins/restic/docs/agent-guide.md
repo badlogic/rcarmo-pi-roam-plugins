@@ -1,6 +1,6 @@
 # Restic repositories
 
-List snapshots, run backups, and check integrity for encrypted Restic repositories whose credentials are sealed in pi.secrets. Prune and restore are people-only.
+List snapshots, run manual file backups and check encrypted Restic repositories. The plugin does not configure Pi Roam’s built-in Backup service.
 
 ## Find a repository
 
@@ -12,8 +12,10 @@ Inspect `api("rcarmo__restic__repository")` in Code Mode. Find repository Things
 - `rcarmo__restic__repository__backup({ repository })` backs up the configured paths and returns the structured run result.
 - `rcarmo__restic__repository__check({ repository })` verifies repository integrity.
 
-These need the Run backups tick on the repository and Work on its target machine. One run at a time per repository; a concurrent run is refused. Results are recorded in the repository's run history, which the person sees in the view.
+These need the Run backups tick on the repository and Work on its target machine. One run at a time per repository; a concurrent run is refused. Runs require Restic 0.17 or later on a POSIX target; the plugin does not install the binary. Results are structured and appear in run history. The agent does not receive raw command output or credentials.
 
 ## What only a person can do
 
 Creating or editing a repository, staging or replacing its credential, initialising it, forgetting and pruning snapshots, and restoring are UI-only, editor-only actions. Never ask a person to paste a repository password or cloud credential into chat; direct them to the repository's Settings instead. If a run reports no sealed credential or an unreachable machine, say so and let the person fix it in Settings.
+
+The repository Thing’s **Snapshots** view shows cached metadata with **Details** on each snapshot and displays progress while a run is active. People use the Thing’s native **Settings** to review pruning, initialise the repository or change credentials. Restore review starts at the snapshot row. Pruning is repository-wide: the UI dry-runs retention and shows the exact snapshot IDs. The five-minute review applies only to its requesting person and configuration. Restore only to a new folder under an existing, canonical parent. If the repository configuration changes or a review expires, ask the person to review again rather than attempting an alternative command.

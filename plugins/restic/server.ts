@@ -17,19 +17,22 @@ import {
 	contribute,
 	defineFacet,
 	deny,
+	forbidden,
 	int,
 	invalid,
+	type JsonValue,
 	nul,
 	obj,
 	type PiRoamPrincipal,
 	PluginError,
 	type Reference,
+	type Static,
 	str,
 	type ThingId,
 	union,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
-import { Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { callerOf, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
 import {
 	checkMachine,
 	MachineConnections,
@@ -38,15 +41,18 @@ import {
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { Secrets, valueUnavailable, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import {
+	type PrunePreview,
 	RepositoryKind,
 	ResticDraft,
 	RetentionSchema,
-	RunKindSchema,
+	type RunProgress,
 	RunRecordSchema,
 	SnapshotRowSchema,
 } from "./contract.ts";
+import { RepositoryGate } from "./gate.ts";
 import { resticPlugin } from "./plugin.ts";
-import { type RunKind, type RunOutcome, runRestic } from "./runner.ts";
+import { PruneReviews } from "./prune-reviews.ts";
+import { ResticRunError, type RunKind, type RunOutcome, runRestic } from "./runner.ts";
 import { CredentialStaging, credentialBytes, parseCredentialBytes } from "./staging.ts";
 import {
 	EMPTY_RETENTION,
@@ -56,76 +62,77 @@ import {
 	validateSnapshotId,
 } from "./validate.ts";
 
-type StoredRecord = {
-	readonly repository: string;
-	readonly machine: string;
-	readonly paths: readonly string[];
-	readonly retention: { keepLast: number; keepDaily: number; keepWeekly: number; keepMonthly: number };
-	readonly secretToken: string | null;
-	readonly running: RunKind | null;
-	readonly snapshots: readonly {
-		id: string;
-		shortId: string;
-		time: string;
-		hostname: string;
-		paths: readonly string[];
-		tags: readonly string[];
-	}[];
-	readonly snapshotsAt: number | null;
-	readonly history: readonly {
-		kind: RunKind;
-		startedAt: number;
-		finishedAt: number;
-		ok: boolean;
-		exitCode: number;
-		summary: string;
-	}[];
-};
-
 const RecordSchema = obj({
+	configRevision: int({ min: 0 }),
 	repository: str(),
 	machine: str(),
 	paths: arr(str()),
 	retention: RetentionSchema,
 	secretToken: union([str(), nul()]),
-	running: union([RunKindSchema, nul()]),
 	snapshots: arr(SnapshotRowSchema),
 	snapshotsAt: union([int({ min: 0 }), nul()]),
 	history: arr(RunRecordSchema),
 });
 
+type StoredRecord = Static<typeof RecordSchema>;
+
 const EMPTY_RECORD: StoredRecord = {
+	configRevision: 0,
 	repository: "",
 	machine: "",
 	paths: [],
 	retention: EMPTY_RETENTION,
 	secretToken: null,
-	running: null,
 	snapshots: [],
 	snapshotsAt: null,
 	history: [],
 };
 
-const RepositoryRecord = resticPlugin.thingValue(RepositoryKind, "record", {
-	version: 1,
-	// biome-ignore lint/suspicious/noExplicitAny: stored shape is checked on read in `toSummary`
-	schema: RecordSchema as any,
-	empty: { ...EMPTY_RECORD, snapshotsAt: null } as never,
-});
-
-/** Deep-clones a record out of a thingValue updater overlay, which settles at commit. */
-function cloneRecord(record: StoredRecord): StoredRecord {
-	return JSON.parse(JSON.stringify(record)) as StoredRecord;
+/** Keep valid pre-release settings and their existing vault binding; active runs and raw-derived caches do not migrate. */
+export function migrateRepositoryRecord(old: JsonValue) {
+	const stored = old as unknown as Omit<StoredRecord, "configRevision"> & { readonly configRevision?: number };
+	let repository = "";
+	let paths: string[] = [];
+	try {
+		repository = validateRepositoryUri(stored.repository);
+	} catch {
+		// An old URI may contain inline credentials; don't publish it or run commands with it.
+	}
+	try {
+		paths = validateBackupPaths(stored.paths);
+	} catch {
+		// Ask the person to replace paths the current runner cannot use.
+	}
+	return {
+		...EMPTY_RECORD,
+		configRevision: stored.configRevision ?? 0,
+		repository,
+		machine: stored.machine,
+		paths,
+		retention: stored.retention,
+		secretToken: stored.secretToken,
+	};
 }
 
-function toSummary(stored: StoredRecord) {
+const RepositoryRecord = resticPlugin.thingValue(RepositoryKind, "record", {
+	version: 2,
+	migrate: migrateRepositoryRecord,
+	schema: RecordSchema,
+	empty: EMPTY_RECORD,
+});
+
+type ActiveRun = { readonly kind: RunKind; readonly progress: RunProgress };
+
+function toSummary(stored: StoredRecord, active: ActiveRun | null = null) {
 	return {
+		configRevision: stored.configRevision,
 		repository: stored.repository,
 		machine: stored.machine as MachineId,
 		paths: [...stored.paths],
 		retention: stored.retention,
 		credentialConfigured: stored.secretToken !== null,
-		running: stored.running,
+		running: active?.kind ?? null,
+		progress: active?.progress ?? null,
 		snapshots: stored.snapshots.map((row) => ({ ...row, paths: [...row.paths], tags: [...row.tags] })),
 		snapshotsAt: stored.snapshotsAt,
 		history: stored.history.map((row) => ({ ...row })),
@@ -164,7 +171,15 @@ function userError(err: unknown): never {
 
 export default defineFacet((host, self) => {
 	const staging = new CredentialStaging();
-	const running = new Set<ThingId>();
+	const gate = new RepositoryGate();
+	const reviews = new PruneReviews();
+	const activeRuns = new Map<ThingId, ActiveRun>();
+	const listeners = new Map<ThingId, Set<(run: ActiveRun | null) => void>>();
+	const publish = (thing: ThingId, run: ActiveRun | null) => {
+		if (run) activeRuns.set(thing, run);
+		else activeRuns.delete(thing);
+		for (const listener of listeners.get(thing) ?? []) listener(run);
+	};
 
 	contribute(host, resticPlugin.id("lifecycle"), (lifeSelf) => {
 		lifeSelf.open(
@@ -207,7 +222,7 @@ export default defineFacet((host, self) => {
 	thingServer(host, RepositoryKind, {
 		policy: { restrict: {} },
 		values: [RepositoryRecord],
-		making: async ({ thing, input, by }, ctx) => {
+		making: async ({ thing, workspace, input, by }, ctx) => {
 			let repository: string;
 			let paths: string[];
 			try {
@@ -216,6 +231,12 @@ export default defineFacet((host, self) => {
 				validateRetention(input.retention);
 			} catch (err) {
 				userError(err);
+			}
+			if (by.kind === "person") {
+				const maker = callerOf(by);
+				const machine = input.machine as ThingId;
+				const things = await ctx.get(Things, {});
+				checkMachine(machine, maker, await machineAnswer(things, workspace, machine, maker, ctx));
 			}
 			let secretToken: string | null = null;
 			if (input.credentialHandle !== undefined) {
@@ -232,27 +253,41 @@ export default defineFacet((host, self) => {
 			await RepositoryRecord.start(
 				thing,
 				{
+					...EMPTY_RECORD,
 					repository: repository!,
 					machine: input.machine,
 					paths: paths!,
 					retention: input.retention,
 					secretToken,
-					running: null,
-					snapshots: [],
-					snapshotsAt: null,
-					history: [],
-				} as never,
+				},
 				ctx,
 			);
 		},
 		deleted: async (thing, ctx) => {
+			reviews.clear(thing);
 			const secrets = await ctx.get(Secrets, {});
 			await secrets.keepOnly({ thing }, ctx);
 		},
 		implement: ({ thing, workspace, caller, self: objSelf }) => {
 			const record = RepositoryRecord.at(objSelf, thing);
-			// Resolved lazily per call: holding the Thing for its summary must not require
-			// the secrets or environments plugins to be served in this host.
+			const keep = objSelf.registry(MachineConnections);
+			const active = objSelf.writable<ActiveRun | null>(null);
+			objSelf.open(
+				async () => {
+					const subscribe = (run: ActiveRun | null) => active.set(run);
+					const set = listeners.get(thing) ?? new Set<typeof subscribe>();
+					set.add(subscribe);
+					listeners.set(thing, set);
+					subscribe(activeRuns.get(thing) ?? null);
+					return subscribe;
+				},
+				(subscribe) => {
+					const set = listeners.get(thing);
+					set?.delete(subscribe);
+					if (set?.size === 0) listeners.delete(thing);
+				},
+			);
+			// Machine reach and the secret are requested only for a run.
 			const person = caller.kind === "person" ? caller.person : undefined;
 
 			const store = objSelf.get(RepositoryRecord["~owner"].Store, {});
@@ -262,121 +297,185 @@ export default defineFacet((host, self) => {
 				return held;
 			};
 
+			const exclusive = <T>(act: () => Promise<T>) => gate.run(thing, act);
+			const requirePerson = () => {
+				if (person === undefined) throw forbidden("restic: this action requires a signed-in person");
+				return person;
+			};
+			const reviewScope = (stored: StoredRecord) => ({
+				person: requirePerson(),
+				workspace,
+				thing,
+				machine: stored.machine,
+				repository: stored.repository,
+				configRevision: stored.configRevision,
+			});
+			const withMachineUse = async (machine: ThingId, ctx: Ctx<PiRoamPrincipal>) => {
+				const things = await ctx.get(Things, {});
+				checkMachine(machine, caller, await machineAnswer(things, workspace, machine, caller, ctx));
+				return things;
+			};
+			const requireRevision = (actual: StoredRecord, expected: number) => {
+				if (actual.configRevision !== expected)
+					throw invalid("args", "restic: settings changed; reopen the review or settings and try again");
+			};
+
 			const run = async (
 				kind: RunKind,
 				ctx: Ctx<PiRoamPrincipal>,
 				extra: {
 					readonly snapshotId?: string;
 					readonly target?: string;
-					readonly overwrite?: boolean;
+					readonly expectedRevision?: number;
+					readonly prune?: { readonly kind: "preview" } | { readonly kind: "apply"; readonly previewId: string };
 				} = {},
-			): Promise<RunOutcome> => {
-				if (running.has(thing)) throw invalid("args", "restic: a run is already in progress for this repository");
-				const stored = await readStored(ctx);
-				if (stored.secretToken === null) {
-					throw invalid("args", "restic: no credential sealed for this repository; add one in Settings");
-				}
-				// The machine rule decides: a person needs Use, an agent Work, on the target machine here.
-				const things = await ctx.get(Things, {});
-				const answer = await machineAnswer(things, workspace, stored.machine as ThingId, caller, ctx);
-				checkMachine(stored.machine as ThingId, caller, answer);
-				const keep = objSelf.registry(MachineConnections);
-				const hostMachine = await reachMachine(things, keep.value, workspace, stored.machine as ThingId, ctx);
-				const secrets = await ctx.get(Secrets, {});
-				if (!hostMachine) throw invalid("args", "restic: target machine cannot be reached from here");
-
-				running.add(thing);
-				const startedAt = Date.now();
-				try {
-					await record.update((cur) => ({ ...(cur as StoredRecord), running: kind }) as never, ctx);
-					const outcome = await withSecret(
-						secrets,
-						{ thing, token: stored.secretToken },
-						(bytes) =>
-							runRestic(
-								hostMachine.env,
-								kind,
-								{
-									repository: stored.repository,
-									credential: parseCredentialBytes(bytes),
-									paths: stored.paths,
-									retention: stored.retention,
-									platform: hostMachine.platform,
-									...extra,
-								},
-								ctx,
-							),
-						ctx,
+			): Promise<RunOutcome & { readonly review?: PrunePreview }> =>
+				exclusive(async () => {
+					const stored = await readStored(ctx);
+					if (extra.expectedRevision !== undefined) requireRevision(stored, extra.expectedRevision);
+					const previewing = extra.prune?.kind === "preview";
+					// Read live machine permissions before admitting the operation.
+					const machine = stored.machine as ThingId;
+					const things = await withMachineUse(machine, ctx);
+					const forgetMode =
+						extra.prune?.kind === "apply"
+							? {
+									kind: "apply" as const,
+									snapshotIds: reviews.consume(reviewScope(stored), extra.prune.previewId),
+								}
+							: extra.prune;
+					if (kind === "restore" && !stored.snapshots.some(({ id }) => id === extra.snapshotId))
+						throw invalid("args", "restic: this snapshot is no longer in the list; refresh and review it again");
+					if (stored.secretToken === null) {
+						throw invalid("args", "restic: no credential sealed for this repository; add one in Settings");
+					}
+					const hostMachine = await reachMachine(things, keep.value, workspace, machine, ctx).catch(
+						() => undefined,
 					);
-					await record.update((cur) => {
-						const current = cur as StoredRecord;
-						return {
-							...current,
-							running: null,
-							...(outcome.snapshots ? { snapshots: outcome.snapshots, snapshotsAt: Date.now() } : {}),
-							history: [
-								{
+					if (!hostMachine) throw invalid("args", "restic: target machine cannot be reached from here");
+					const secrets = await ctx.get(Secrets, {});
+
+					const startedAt = Date.now();
+					let lastProgress = 0;
+					const onProgress = (value: Omit<RunProgress, "startedAt">) => {
+						if (Date.now() - lastProgress < 1000) return;
+						lastProgress = Date.now();
+						publish(thing, { kind, progress: { startedAt, ...value } });
+					};
+					try {
+						publish(thing, { kind, progress: { startedAt, percent: null, filesDone: null, totalFiles: null } });
+						if (!previewing && (kind === "backup" || kind === "init" || kind === "forget")) {
+							reviews.clear(thing);
+							await record.update((current) => ({ ...current, snapshots: [], snapshotsAt: null }), ctx);
+						}
+						await withMachineUse(machine, ctx);
+						const outcome = await withSecret(
+							secrets,
+							{ thing, token: stored.secretToken },
+							(bytes) =>
+								runRestic(
+									hostMachine.env,
 									kind,
-									startedAt,
-									finishedAt: Date.now(),
-									ok: outcome.ok,
-									exitCode: outcome.exitCode,
-									summary: outcome.summary,
-								},
-								...current.history,
-							].slice(0, 20),
-						} as never;
-					}, ctx);
-					return outcome;
-				} catch (err) {
-					await record
-						.update((cur) => {
-							const current = cur as StoredRecord;
+									{
+										repository: stored.repository,
+										credential: parseCredentialBytes(bytes),
+										paths: stored.paths,
+										retention: stored.retention,
+										platform: hostMachine.platform,
+										target: extra.target,
+										snapshotId: extra.snapshotId,
+										forgetMode,
+										protectedPaths: [...hostMachine.hidden, hostMachine.uploads],
+										machineRootPaths: [hostMachine.home, hostMachine.env.cwd],
+										onProgress,
+									},
+									ctx,
+								),
+							ctx,
+						);
+						if (previewing) {
+							if (!outcome.ok || !outcome.pruneIds)
+								throw new ResticRunError("restic: could not preview pruning");
+							return { ...outcome, review: reviews.issue(reviewScope(stored), outcome.pruneIds) };
+						}
+						await record.update((cur) => {
+							const current = cur;
 							return {
 								...current,
-								running: null,
+								...(outcome.snapshots
+									? {
+											snapshots: outcome.snapshots.map((row) => ({
+												...row,
+												paths: [...row.paths],
+												tags: [...row.tags],
+											})),
+											snapshotsAt: Date.now(),
+										}
+									: {}),
 								history: [
 									{
 										kind,
 										startedAt,
 										finishedAt: Date.now(),
-										ok: false,
-										exitCode: -1,
-										summary: err instanceof Error ? err.message.slice(0, 512) : "run failed",
+										ok: outcome.ok,
+										exitCode: outcome.exitCode,
+										summary: outcome.summary,
 									},
 									...current.history,
 								].slice(0, 20),
-							} as never;
-						}, ctx)
-						.catch(() => undefined);
-					if (valueUnavailable(err)) {
-						throw invalid(
-							"args",
-							"restic: the sealed credential can no longer be unlocked by Pi's vault; replace it in Settings",
-						);
+							};
+						}, ctx);
+						return outcome;
+					} catch (err) {
+						const diagnostic = valueUnavailable(err)
+							? "restic: the sealed credential can no longer be unlocked; replace it in Settings"
+							: err instanceof ResticRunError
+								? err.message
+								: "restic: the operation could not complete";
+						if (!previewing)
+							await record
+								.update((cur) => {
+									const current = cur;
+									return {
+										...current,
+										history: [
+											{
+												kind,
+												startedAt,
+												finishedAt: Date.now(),
+												ok: false,
+												exitCode: -1,
+												summary: diagnostic,
+											},
+											...current.history,
+										].slice(0, 20),
+									};
+								}, ctx)
+								.catch(() => undefined);
+						throw invalid("args", diagnostic);
+					} finally {
+						publish(thing, null);
 					}
-					userError(err);
-				} finally {
-					running.delete(thing);
-				}
-			};
+				});
 
 			const resultOf = (outcome: RunOutcome) => ({
 				kind: outcome.kind,
 				ok: outcome.ok,
 				exitCode: outcome.exitCode,
 				summary: outcome.summary,
-				outputTail: outcome.outputTail,
 				...(outcome.snapshotId ? { snapshotId: outcome.snapshotId } : {}),
 			});
 
 			return {
-				summary: () => objSelf.derive([record.value], ([stored]) => toSummary(stored as unknown as StoredRecord)),
+				summary: () =>
+					objSelf.derive([record.value, active], ([stored, run]) =>
+						toSummary(stored as unknown as StoredRecord, run),
+					),
 
 				listSnapshots: async (_args, ctx) => {
 					const outcome = await run("snapshots", ctx);
 					if (!outcome.ok) {
-						throw invalid("args", `restic snapshots failed: ${outcome.outputTail.slice(-500)}`);
+						throw invalid("args", `restic snapshots failed (exit ${outcome.exitCode})`);
 					}
 					return {
 						snapshots: (outcome.snapshots ?? []).map((row) => ({
@@ -388,83 +487,95 @@ export default defineFacet((host, self) => {
 				},
 				backup: async (_args, ctx) => resultOf(await run("backup", ctx)),
 				check: async (_args, ctx) => resultOf(await run("check", ctx)),
-				forgetPrune: async ({ confirm }, ctx) => {
-					if (confirm !== "prune") {
-						throw invalid(
-							"args",
-							"restic: type prune to confirm forgetting snapshots outside the retention policy",
-						);
-					}
-					return resultOf(await run("forget", ctx));
+				previewPrune: async ({ expectedRevision }, ctx) => {
+					requirePerson();
+					const { review } = await run("forget", ctx, { expectedRevision, prune: { kind: "preview" } });
+					if (!review) throw invalid("args", "restic: could not create the pruning review");
+					return review;
 				},
-				restore: async ({ snapshotId, target, confirm, overwrite }, ctx) => {
+				forgetPrune: async ({ confirm, expectedRevision, previewId }, ctx) => {
+					requirePerson();
+					if (confirm !== "prune")
+						throw invalid("args", "restic: type prune to confirm removing the reviewed snapshots");
+					return resultOf(await run("forget", ctx, { expectedRevision, prune: { kind: "apply", previewId } }));
+				},
+				restore: async ({ snapshotId, target, confirm, expectedRevision }, ctx) => {
+					requirePerson();
 					const id = validateSnapshotId(snapshotId);
-					if (confirm.trim().toLowerCase() !== id && !id.startsWith(confirm.trim().toLowerCase())) {
+					if (confirm.trim().toLowerCase() !== id.slice(0, 8))
 						throw invalid("args", "restic: type the snapshot ID to confirm the restore");
-					}
-					if (confirm.trim().length < 8) {
-						throw invalid("args", "restic: type the snapshot ID to confirm the restore");
-					}
-					return resultOf(await run("restore", ctx, { snapshotId: id, target, overwrite: overwrite ?? false }));
+					return resultOf(await run("restore", ctx, { snapshotId: id, target, expectedRevision }));
 				},
-				init: async ({ confirm }, ctx) => {
+				init: async ({ confirm, expectedRevision }, ctx) => {
+					requirePerson();
 					if (confirm !== "init")
 						throw invalid("args", "restic: type init to confirm initialising the repository");
-					return resultOf(await run("init", ctx));
+					return resultOf(await run("init", ctx, { expectedRevision }));
 				},
-				setRepository: async (input, ctx) => {
-					try {
-						if (input.repository !== undefined) validateRepositoryUri(input.repository);
-						if (input.paths !== undefined) validateBackupPaths(input.paths);
-						if (input.retention !== undefined) validateRetention(input.retention);
-					} catch (err) {
-						userError(err);
-					}
-					let next: StoredRecord | undefined;
-					await record.update((cur) => {
-						const current = cur as StoredRecord;
-						next = cloneRecord({
-							...current,
-							...(input.repository !== undefined ? { repository: validateRepositoryUri(input.repository) } : {}),
-							...(input.machine !== undefined ? { machine: input.machine } : {}),
-							...(input.paths !== undefined ? { paths: validateBackupPaths(input.paths) } : {}),
-							...(input.retention !== undefined ? { retention: input.retention } : {}),
-							// A different repository invalidates the cached snapshot list.
-							...(input.repository !== undefined && input.repository !== current.repository
-								? { snapshots: [], snapshotsAt: null }
-								: {}),
-						});
-						return next as never;
-					}, ctx);
-					return toSummary(next!);
-				},
-				setCredential: async ({ credentialHandle }, ctx) => {
-					if (person === undefined) throw invalid("args", "Only a person may replace the restic credential.");
-					const credential = staging.take(person, credentialHandle);
-					const bytes = credentialBytes(credential);
-					let token: string;
-					try {
-						token = await putSecretWithRetry(await ctx.get(Secrets, {}), thing, bytes, ctx);
-					} finally {
-						bytes.fill(0);
-					}
-					let next: StoredRecord | undefined;
-					await record.update((cur) => {
-						next = cloneRecord({ ...(cur as StoredRecord), secretToken: token });
-						return next as never;
-					}, ctx);
-					await (await ctx.get(Secrets, {})).keepOnly({ thing, tokens: [token] }, ctx);
-					return toSummary(next!);
-				},
-				clearCredential: async (_args, ctx) => {
-					let next: StoredRecord | undefined;
-					await record.update((cur) => {
-						next = cloneRecord({ ...(cur as StoredRecord), secretToken: null });
-						return next as never;
-					}, ctx);
-					await (await ctx.get(Secrets, {})).keepOnly({ thing }, ctx);
-					return toSummary(next!);
-				},
+				setRepository: (input, ctx) =>
+					exclusive(async () => {
+						requirePerson();
+						const stored = await readStored(ctx);
+						requireRevision(stored, input.expectedRevision);
+						let config: Pick<StoredRecord, "repository" | "machine" | "paths" | "retention">;
+						try {
+							config = {
+								repository:
+									input.repository === undefined ? stored.repository : validateRepositoryUri(input.repository),
+								machine: input.machine ?? stored.machine,
+								paths: input.paths === undefined ? stored.paths : validateBackupPaths(input.paths),
+								retention:
+									input.retention === undefined ? stored.retention : validateRetention(input.retention),
+							};
+						} catch (err) {
+							userError(err);
+						}
+						await withMachineUse(config.machine as ThingId, ctx);
+						const retargeted = config.repository !== stored.repository || config.machine !== stored.machine;
+						const next = {
+							...stored,
+							...config,
+							configRevision: stored.configRevision + 1,
+							...(retargeted ? { secretToken: null, snapshots: [], snapshotsAt: null, history: [] } : {}),
+						};
+						reviews.clear(thing);
+						await record.update(() => next, ctx);
+						if (retargeted && stored.secretToken !== null)
+							await (await ctx.get(Secrets, {})).keepOnly({ thing }, ctx);
+						return toSummary(next);
+					}),
+				setCredential: ({ credentialHandle, expectedRevision }, ctx) =>
+					exclusive(async () => {
+						const author = requirePerson();
+						const stored = await readStored(ctx);
+						requireRevision(stored, expectedRevision);
+						await withMachineUse(stored.machine as ThingId, ctx);
+						const secrets = await ctx.get(Secrets, {});
+						const bytes = credentialBytes(staging.take(author, credentialHandle));
+						let token: string;
+						try {
+							token = await putSecretWithRetry(secrets, thing, bytes, ctx);
+						} finally {
+							bytes.fill(0);
+						}
+						const next = { ...stored, configRevision: stored.configRevision + 1, secretToken: token };
+						reviews.clear(thing);
+						await record.update(() => next, ctx);
+						await secrets.keepOnly({ thing, tokens: [token] }, ctx);
+						return toSummary(next);
+					}),
+				clearCredential: ({ expectedRevision }, ctx) =>
+					exclusive(async () => {
+						requirePerson();
+						const stored = await readStored(ctx);
+						requireRevision(stored, expectedRevision);
+						await withMachineUse(stored.machine as ThingId, ctx);
+						const next = { ...stored, configRevision: stored.configRevision + 1, secretToken: null };
+						reviews.clear(thing);
+						await record.update(() => next, ctx);
+						await (await ctx.get(Secrets, {})).keepOnly({ thing }, ctx);
+						return toSummary(next);
+					}),
 			};
 		},
 	});

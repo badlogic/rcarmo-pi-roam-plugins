@@ -846,7 +846,7 @@
       "packageName": "@rcarmo/pi-roam-plugin-restic",
       "title": "Restic",
       "version": "0.1.0",
-      "description": "Encrypted Restic backup repositories on a target machine: browse snapshots, run backups and checks, prune by retention policy, and restore with explicit confirmation. Credentials stay sealed in pi.secrets.",
+      "description": "Manual file backups to encrypted Restic repositories. Browse snapshots, run integrity checks, review snapshot IDs before pruning and restore to a new folder. Credentials stay sealed in pi.secrets.",
       "icon": "archive",
       "iconSvg": "plugins/restic/icon.svg",
       "default": "off",

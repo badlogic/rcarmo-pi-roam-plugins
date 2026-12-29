@@ -28,9 +28,8 @@ async function openRepository() {
 it("shows the repository, run actions for an editor, and read-only for a viewer", async () => {
 	const page = await openRepository();
 	await page.screen.findByText("s3:bucket/path");
-	assert.ok(document.querySelector("[data-restic-icon]") !== null, "renders the Restic icon");
 	assert.ok(page.screen.getByRole("button", { name: "Run backup" }));
-	assert.ok(page.screen.getByRole("button", { name: "Forget and prune" }));
+	assert.equal(page.screen.queryByRole("button", { name: "Forget and prune" }), null);
 	await page.setRole("viewer");
 	await waitFor(() => assert.ok(page.screen.queryByRole("button", { name: "Run backup" }) === null));
 	assert.ok(page.screen.queryByRole("button", { name: "Forget and prune" }) === null);

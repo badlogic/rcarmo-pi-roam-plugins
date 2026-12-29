@@ -40,54 +40,116 @@ function hasControl(value: string): boolean {
 	return /[\u0000-\u001f\u007f]/.test(value);
 }
 
-/**
- * A repository URI restic can open, with no embedded password: a known backend prefix
- * (`s3:bucket/path`, `sftp:user@host:/path`, `rest:https://host/path`, …) or a local absolute path.
- * Embedded `user:password@` credentials are refused so a secret never lands in Thing state.
- */
+const badRepository = () => new Error("restic: invalid repository address for this backend");
+const embeddedAuth = () =>
+	new Error(
+		"restic: repository URI must not embed a password, URL user info, query or fragment; stage credentials instead",
+	);
+
+function endpoint(address: string, protocol: RegExp, allowSftpUser = false): URL {
+	const authority = /^[a-z]+:\/\/([^/]+)/.exec(address)?.[1];
+	if (!authority) throw badRepository();
+	if (authority.includes("@") && !(allowSftpUser && /^[a-zA-Z0-9_][\w.-]*@[^@]+$/.test(authority))) {
+		throw embeddedAuth();
+	}
+	const host = authority.slice(authority.lastIndexOf("@") + 1);
+	if (!/^(?:[a-zA-Z0-9][a-zA-Z0-9.-]*|\[[\da-fA-F:]+\])(?::\d{1,5})?$/.test(host)) throw badRepository();
+	let url: URL;
+	try {
+		url = new URL(address);
+	} catch {
+		throw badRepository();
+	}
+	if (!protocol.test(url.protocol) || !url.hostname || url.password || (!allowSftpUser && url.username)) {
+		throw badRepository();
+	}
+	return url;
+}
+
+/** A supported repository locator, without embedded credentials or backend overrides. */
 export function validateRepositoryUri(raw: string): string {
+	if (typeof raw !== "string" || !raw.isWellFormed()) throw badRepository();
+	if (hasControl(raw)) throw new Error("restic: repository URI must not contain control characters");
 	const uri = raw.trim();
 	if (!uri) throw new Error("restic: repository URI is empty");
 	if (uri.length > 2048) throw new Error("restic: repository URI is too long");
-	if (hasControl(uri) || /\s/.test(uri)) throw new Error("restic: repository URI must not contain whitespace");
 	if (uri.startsWith("-")) throw new Error("restic: repository URI must not start with a dash");
-	if (/:\/\/[^/@:]+:[^/@]+@/.test(uri)) {
-		throw new Error("restic: repository URI must not embed a password; stage credentials instead");
-	}
-	if (uri.startsWith("/")) return uri;
-	const scheme = REPOSITORY_SCHEMES.find((prefix) => uri.toLowerCase().startsWith(prefix));
-	if (!scheme) {
+	if (uri.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(uri)) return validateAbsolutePath(uri, "repository path");
+	if (/\s/.test(uri)) throw new Error("restic: repository URI must not contain whitespace");
+	const scheme = REPOSITORY_SCHEMES.find((prefix) => uri.startsWith(prefix));
+	if (!scheme)
 		throw new Error(`restic: repository must be an absolute path or start with ${REPOSITORY_SCHEMES.join(", ")}`);
+	const address = uri.slice(scheme.length);
+	if (!address || address.startsWith("-") || address.includes("\\")) throw badRepository();
+	if (/[?#]/.test(address)) throw embeddedAuth();
+	const location = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/;
+	switch (scheme) {
+		case "rest:":
+			endpoint(address, /^https?:$/);
+			break;
+		case "s3:": {
+			const url = endpoint(address.includes("://") ? address : `https://${address}`, /^https?:$/);
+			if (url.pathname === "/" || url.pathname.startsWith("//")) throw badRepository();
+			break;
+		}
+		case "sftp:":
+			if (address.startsWith("//")) {
+				const url = endpoint(`sftp:${address}`, /^sftp:$/, true);
+				if (!url.pathname) throw badRepository();
+			} else if (!/^(?:[a-zA-Z0-9_][\w.-]*@)?(?:[a-zA-Z0-9][\w.-]*|\[[\da-fA-F:]+\]):(?:\/)?[^:@]+$/.test(address)) {
+				throw badRepository();
+			}
+			break;
+		case "rclone:": // Only named remotes, no inline configuration or on-the-fly backend.
+		case "b2:":
+		case "azure:":
+		case "gs:": {
+			const colon = address.indexOf(":");
+			if (
+				colon < 1 ||
+				!location.test(address.slice(0, colon)) ||
+				/[:@]/.test(address.slice(colon + 1)) ||
+				address.slice(colon + 1).startsWith("//")
+			) {
+				throw badRepository();
+			}
+			break;
+		}
 	}
-	if (uri.length <= scheme.length) throw new Error("restic: repository URI names no repository");
 	return uri;
 }
 
 /** An absolute POSIX or Windows path to back up or restore into; the filesystem root is refused. */
 export function validateAbsolutePath(raw: string, what = "path"): string {
+	if (typeof raw !== "string" || hasControl(raw) || !raw.isWellFormed())
+		throw new Error(`restic: ${what} must be a valid path without control characters`);
 	const path = raw.trim();
 	if (!path) throw new Error(`restic: ${what} is empty`);
 	if (path.length > 4096) throw new Error(`restic: ${what} is too long`);
-	if (hasControl(path)) throw new Error(`restic: ${what} must not contain control characters`);
 	if (path.startsWith("-")) throw new Error(`restic: ${what} must not start with a dash`);
+	if (path.startsWith("//")) throw new Error(`restic: ${what} must not use an ambiguous root`);
 	const posix = path.startsWith("/");
 	const windows = /^[a-zA-Z]:[\\/]/.test(path);
 	if (!posix && !windows) throw new Error(`restic: ${what} must be an absolute path`);
-	if (path === "/" || /^[a-zA-Z]:[\\/]?$/.test(path)) {
+	const segments = (windows ? path.slice(2).split(/[\\/]+/) : path.split(/\/+/)).filter(Boolean);
+	if (segments.length === 0) {
 		throw new Error(`restic: ${what} must not be the filesystem root`);
 	}
+	if (segments.some((part) => part === "." || part === ".."))
+		throw new Error(`restic: ${what} must not contain dot segments`);
 	return path;
 }
 
 export function validateBackupPaths(raw: readonly string[]): string[] {
-	if (raw.length === 0) throw new Error("restic: at least one backup path is required");
+	if (!Array.isArray(raw) || raw.length === 0) throw new Error("restic: at least one backup path is required");
 	if (raw.length > 64) throw new Error("restic: at most 64 backup paths");
 	const paths = raw.map((path) => validateAbsolutePath(path, "backup path"));
 	return [...new Set(paths)];
 }
 
 export function validateRetention(retention: Retention): Retention {
-	for (const [key, value] of Object.entries(retention)) {
+	for (const key of ["keepLast", "keepDaily", "keepWeekly", "keepMonthly"] as const) {
+		const value = retention[key];
 		if (!Number.isInteger(value) || value < 0 || value > 10_000) {
 			throw new Error(`restic: retention ${key} must be an integer between 0 and 10000`);
 		}
@@ -129,15 +191,18 @@ export function validateCredential(input: {
 	readonly password: string;
 	readonly env?: Readonly<Record<string, string>>;
 }): Credential {
-	if (!input.password) throw new Error("restic: repository password is empty");
+	if (typeof input?.password !== "string" || !input.password) throw new Error("restic: repository password is empty");
 	if (input.password.length > 4096) throw new Error("restic: repository password is too long");
 	if (hasControl(input.password)) throw new Error("restic: repository password must not contain control characters");
+	if (input.env !== undefined && (input.env === null || typeof input.env !== "object" || Array.isArray(input.env))) {
+		throw new Error("restic: credential environment must be a record");
+	}
 	const env: Partial<Record<CredentialEnvKey, string>> = {};
 	for (const [key, value] of Object.entries(input.env ?? {})) {
 		if (!(CREDENTIAL_ENV_KEYS as readonly string[]).includes(key)) {
-			throw new Error(`restic: credential env key ${key} is not allowed`);
+			throw new Error("restic: a credential environment key is not allowed");
 		}
-		if (!value || value.length > 8192 || hasControl(value)) {
+		if (typeof value !== "string" || !value || value.length > 8192 || hasControl(value)) {
 			throw new Error(`restic: credential env value for ${key} is invalid`);
 		}
 		env[key as CredentialEnvKey] = value;
@@ -147,7 +212,7 @@ export function validateCredential(input: {
 
 /** Parses `KEY=value` lines from the make/settings form into a credential env record. */
 export function parseCredentialEnv(text: string): Record<string, string> {
-	const env: Record<string, string> = {};
+	const env: Record<string, string> = Object.create(null);
 	for (const line of text.split("\n")) {
 		const trimmed = line.trim();
 		if (!trimmed) continue;
@@ -155,14 +220,14 @@ export function parseCredentialEnv(text: string): Record<string, string> {
 		if (eq <= 0) throw new Error("restic: credential env lines must be KEY=value");
 		env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
 	}
-	return env;
+	return { ...env };
 }
 
 /** Replaces every secret value in `text` with a marker, for output that may be shown or stored. */
 export function redactSecrets(text: string, secrets: readonly string[]): string {
 	let out = text;
-	for (const secret of secrets) {
-		if (secret.length >= 4) out = out.split(secret).join("[redacted]");
+	for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
+		if (secret) out = out.split(secret).join("[redacted]");
 	}
 	return out;
 }

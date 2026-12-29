@@ -21,12 +21,54 @@ it("accepts backend URIs and local paths, refuses embedded passwords", () => {
 	assert.throws(() => validateRepositoryUri("s3:has space"), /whitespace/);
 });
 
+it("refuses malformed backends and embedded or inline credentials", () => {
+	for (const uri of [
+		"rest:https://user@host/repo",
+		"rest:https://@host/repo",
+		"rest:https:/host/repo",
+		"rest:ftp://host/repo",
+		"rest:https://host/repo?password=secret",
+		"rest:https://host/repo#secret",
+		"rest:https://host\\@evil/repo",
+		"s3:https:/host/bucket",
+		"s3:http://user:secret@host/bucket",
+		"s3:host/",
+		"s3:host//bucket",
+		"sftp:user:secret@host:/repo",
+		"sftp://user:secret@host/repo",
+		"sftp:-oProxyCommand@host:/repo",
+		"rclone::s3,secret_access_key=secret:repo",
+		"rclone:name,token=secret:repo",
+		"rclone:name",
+		"b2:bucket",
+		"azure:account:secret@container",
+		"gs:https://host/container",
+		"S3:host/bucket",
+		"//host/share",
+	]) {
+		assert.throws(() => validateRepositoryUri(uri), { message: /^restic:/ }, uri);
+	}
+	for (const uri of [
+		"s3:https://minio.example:9000/bucket/repo",
+		"rest:https://[::1]:8000/repo",
+		"rclone:backup:repo",
+		"sftp://user@host:2222/srv/repo",
+		"b2:bucket:repo",
+		"azure:container:/repo",
+		"gs:bucket:/repo",
+		"/srv/restic repo",
+	])
+		assert.equal(validateRepositoryUri(uri), uri);
+});
+
 it("validates backup and restore paths", () => {
 	assert.deepEqual(validateBackupPaths(["/home/user/docs", "/home/user/docs", "/etc"]), ["/home/user/docs", "/etc"]);
 	assert.throws(() => validateBackupPaths([]), /at least one/);
 	assert.throws(() => validateAbsolutePath("relative"), /absolute/);
 	assert.throws(() => validateAbsolutePath("/"), /root/);
 	assert.throws(() => validateAbsolutePath("-rf"), /dash/);
+	assert.throws(() => validateAbsolutePath("/srv/../data"), /dot segments/);
+	assert.throws(() => validateAbsolutePath("/srv/data\n"), /control characters/);
 });
 
 it("builds retention flags only for non-zero counts", () => {
@@ -52,6 +94,14 @@ it("allowlists credential env keys and redacts secret values", () => {
 	assert.equal(credential.env.AWS_ACCESS_KEY_ID, "AKIAEXAMPLE");
 	assert.throws(() => validateCredential({ password: "x", env: { LD_PRELOAD: "/tmp/evil.so" } }), /not allowed/);
 	assert.throws(() => validateCredential({ password: "" }), /empty/);
+	assert.throws(
+		() => validateCredential({ password: "x", env: parseCredentialEnv("__proto__=masked") }),
+		/not allowed/,
+	);
+	assert.throws(
+		() => validateCredential({ password: "x", env: { AWS_ACCESS_KEY_ID: 1 } as unknown as Record<string, string> }),
+		/invalid/,
+	);
 	assert.equal(redactSecrets("leaked shhh-secret here", ["shhh-secret"]), "leaked [redacted] here");
 	assert.deepEqual(parseCredentialEnv("AWS_ACCESS_KEY_ID=AKIA\n\nB2_ACCOUNT_ID=abc=def"), {
 		AWS_ACCESS_KEY_ID: "AKIA",

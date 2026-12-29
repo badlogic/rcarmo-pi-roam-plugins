@@ -74,7 +74,9 @@ export class CredentialStaging {
 		if (!entry) return;
 		clearTimeout(entry.timer);
 		this.#entries.delete(handle);
-		this.#byPerson.get(entry.person)?.delete(handle);
+		const handles = this.#byPerson.get(entry.person);
+		handles?.delete(handle);
+		if (!handles?.size) this.#byPerson.delete(entry.person);
 	}
 }
 
