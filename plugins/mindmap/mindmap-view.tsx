@@ -1144,7 +1144,7 @@ function MindmapValidCanvas({
 	const [previewLayout, setPreviewLayout] = useState<MindmapLayout>();
 	const [previewBranches, setPreviewBranches] = useState<ReadonlyMap<string, boolean>>(() => new Map());
 	const [history, setHistory] = useState<MindmapHistory>(EMPTY_MINDMAP_HISTORY);
-	const [selectedNodeId, setSelectedNodeIdState] = useState<string | null>(initialDoc.root.id);
+	const [requestedSelection, setSelectedNodeIdState] = useState<string | null>(initialDoc.root.id);
 	const selectedNodeIdRef = useRef<string | null>(initialDoc.root.id);
 	const setSelectedNodeId = useCallback((next: string | null) => {
 		selectedNodeIdRef.current = next;
@@ -1177,6 +1177,7 @@ function MindmapValidCanvas({
 	const viewportRef = useRef<HTMLDivElement>(null);
 	const editorRootRef = useRef<HTMLDivElement>(null);
 	const nodeElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+	const focusedTreeCard = useRef<HTMLElement | null>(null);
 	const inlineTextareaRef = useRef<HTMLTextAreaElement>(null);
 	const isComposingRef = useRef(false);
 	const undoBtnRef = useRef<HTMLButtonElement>(null);
@@ -1211,6 +1212,28 @@ function MindmapValidCanvas({
 		[doc, writable, previewLayout, previewBranches],
 	);
 	const layoutResult = useMemo(() => computeMindmapLayout(displayDoc), [displayDoc]);
+	// Derive the selection from the rendered tree before restoring write controls. A read-only
+	// projection can make a collapsed descendant visible, but it is not editable on the saved tree.
+	let visibleSelection = requestedSelection;
+	while (visibleSelection && !layoutResult.nodeById.has(visibleSelection))
+		visibleSelection = findParent(doc.root, visibleSelection)?.parent.id ?? null;
+	const selectedNodeId = visibleSelection ?? doc.root.id;
+	useEffect(() => {
+		function trackCard(event: Event) {
+			const el =
+				event.target instanceof HTMLElement
+					? event.target.closest<HTMLElement>('[role="treeitem"][data-node-id]')
+					: null;
+			focusedTreeCard.current = el && viewportRef.current?.contains(el) ? el : null;
+		}
+		document.addEventListener("focusin", trackCard);
+		document.addEventListener("pointerdown", trackCard);
+		return () => {
+			document.removeEventListener("focusin", trackCard);
+			document.removeEventListener("pointerdown", trackCard);
+		};
+	}, []);
+
 	useEffect(() => {
 		if (writable) {
 			setPreviewLayout(undefined);
@@ -1331,6 +1354,19 @@ function MindmapValidCanvas({
 	// Restore focus to a target node card (or enabled Undo/Redo toolbar button when the clicked one became disabled)
 	// AND pan the viewport if the focused node is clipped.
 	useLayoutEffect(() => {
+		if (requestedSelection !== selectedNodeId) {
+			const previousCard = focusedTreeCard.current;
+			if (
+				previousCard?.dataset.nodeId === requestedSelection &&
+				(document.activeElement === previousCard ||
+					(!previousCard.isConnected && document.activeElement === document.body))
+			)
+				pendingNodeFocusRef.current = selectedNodeId;
+			setSelectedNodeId(selectedNodeId);
+		}
+		if (pendingNodeFocusRef.current && !layoutResult.nodeById.has(pendingNodeFocusRef.current))
+			pendingNodeFocusRef.current = selectedNodeId;
+
 		const toolbarTarget = pendingToolbarFocusRef.current;
 		if (toolbarTarget !== null) {
 			pendingToolbarFocusRef.current = null;
@@ -1983,13 +2019,12 @@ function MindmapValidCanvas({
 	const handleDeleteSelected = useCallback(
 		(focusNext = true) => {
 			if (reloading || editingNodeId !== null) return;
-			const currentId = selectedNodeIdRef.current;
-			if (!currentId || currentId === doc.root.id) return;
-			const res = deleteNode(doc, currentId);
+			if (!layoutResult.nodeById.has(selectedNodeId) || selectedNodeId === doc.root.id) return;
+			const res = deleteNode(doc, selectedNodeId);
 			if (!res) return;
 			applyMutation(res.document, res.label, res.nextSelectedId, focusNext);
 		},
-		[applyMutation, doc, editingNodeId, reloading],
+		[applyMutation, doc, editingNodeId, reloading, layoutResult, selectedNodeId],
 	);
 
 	const handleExportSvg = useCallback(() => {
@@ -2041,8 +2076,8 @@ function MindmapValidCanvas({
 				return;
 			}
 
-			const focusedNodeId =
-				(event.currentTarget as HTMLElement | null)?.getAttribute?.("data-node-id") ?? selectedNodeId;
+			const eventNodeId = event.currentTarget.getAttribute("data-node-id");
+			const focusedNodeId = eventNodeId && layoutResult.nodeById.has(eventNodeId) ? eventNodeId : selectedNodeId;
 
 			if (event.ctrlKey || event.metaKey) {
 				if (event.key === "Enter" && writable) {

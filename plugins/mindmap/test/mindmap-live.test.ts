@@ -3,6 +3,7 @@ import fs, { mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promise
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as ctx,
@@ -29,7 +30,14 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { walkMindmapGuide } from "../agent-cursor.ts";
-import { MindmapFileEditorRole, MindmapRoom, MindmapService, MindmapToolsKind, parseMindmapYaml } from "../contract.ts";
+import {
+	MindmapFileEditorRole,
+	type MindmapGuide,
+	MindmapRoom,
+	MindmapService,
+	MindmapToolsKind,
+	parseMindmapYaml,
+} from "../contract.ts";
 import { stageMindmap } from "./stage.ts";
 
 it("uses live session grants for Mindmap multiplayer and attributes watcher changes without leaking presence", async (test) => {
@@ -179,12 +187,12 @@ it("uses live session grants for Mindmap multiplayer and attributes watcher chan
 					);
 					const parsed = parseMindmapYaml(initial);
 					assert.ok(parsed.ok);
-					const startWalk = () =>
+					const startWalk = (g: MindmapGuide = { ...guide, highlights: ["root", "leaf"] }) =>
 						worker((agent) =>
 							walkMindmapGuide({
 								...spot,
 								doc: parsed.document,
-								guide: { ...guide, highlights: ["root", "leaf"] },
+								guide: g,
 								ctx: agent,
 							}),
 						).then(
@@ -225,6 +233,104 @@ it("uses live session grants for Mindmap multiplayer and attributes watcher chan
 					assert.ok(preserved.some((row) => row.tab === "guide" && row.point === "leaf"));
 					assert.ok(preserved.every((row) => !row.tab.startsWith("guide-")));
 					await flip("guide", true);
+
+					const clearSeparately = () =>
+						worker(async (agent) =>
+							withTicks(await agent.get(MindmapRoom, spot), "worker")!.guide(
+								{ revision: "0".repeat(64), clear: true },
+								agent,
+							),
+						);
+					const noGuidance = (rows: Awaited<ReturnType<typeof staged>>) =>
+						rows.every((row) => row.tab !== "guide" && !row.tab.startsWith("guide-"));
+					for (const [gate, request] of [
+						[1, guide],
+						[2, guide],
+						[2, { revision: base.revision, point: null, highlights: [] }],
+					] as const) {
+						// Hold either staging's first authorization or the initial room inspection after
+						// staging. Clear via a separate RPC so no process-local cancellation can mask a relay bug.
+						const entered = Promise.withResolvers<void>();
+						const release = Promise.withResolvers<void>();
+						const original = fs.realpath;
+						let calls = 0;
+						const timeout = new AbortController();
+						try {
+							fs.realpath = (async (...args: Parameters<typeof original>) => {
+								const result = await original(...args);
+								if (args[0] === path && ++calls === gate) {
+									entered.resolve();
+									await release.promise;
+								}
+								return result;
+							}) as typeof original;
+							syncBuiltinESMExports();
+							const pending = startWalk({
+								...request,
+								highlights: [...("highlights" in request ? request.highlights : ["root"])],
+							});
+							await Promise.race([
+								entered.promise,
+								delay(4000, undefined, { signal: timeout.signal }).then(() =>
+									assert.fail(`Canonical path gate ${gate} was not reached`),
+								),
+							]);
+							await clearSeparately();
+							release.resolve();
+							assert.match(String((await pending).error), /replaced|cleared|expired/);
+							await until(shared.here, noGuidance, scoped(call));
+						} finally {
+							release.resolve();
+							timeout.abort();
+							fs.realpath = original;
+							syncBuiltinESMExports();
+						}
+					}
+					const events = new Map<string, ("move" | "clear")[]>();
+					const motion = await shared.motion.on(({ value }) => {
+						const list = events.get(value.tab) ?? [];
+						list.push(value.at ? "move" : "clear");
+						events.set(value.tab, list);
+					}, call);
+					try {
+						await worker(async (agent) => {
+							const rpc = withTicks(await agent.get(MindmapRoom, spot), "worker")!;
+							const look = async (tab: string) => {
+								await rpc.look(
+									{
+										tab,
+										revision: base.revision,
+										cursor: null,
+										viewport: null,
+										selectedNodeId: "leaf",
+										point: null,
+										highlights: [],
+									},
+									agent,
+								);
+								await rpc.point({ tab, revision: base.revision, at: { x: 1, y: 2, nodeId: "leaf" } }, agent);
+								await until(shared.here, (rows) => rows.some((row) => row.tab === tab), scoped(call));
+							};
+							const first = await rpc.stageGuide({ revision: base.revision }, agent);
+							await look(first);
+							const second = await rpc.stageGuide({ revision: base.revision }, agent);
+							await until(shared.here, (rows) => rows.every((row) => row.tab !== first), scoped(call));
+							await assert.rejects(rpc.guide({ ...guide, stage: first }, agent), /replaced|cleared|expired/);
+							await look(second);
+							await rpc.guide({ ...guide, stage: second }, agent);
+							assert.ok(
+								(
+									await until(shared.here, (rows) => rows.some((row) => row.tab === "guide"), scoped(call))
+								).every((row) => !row.tab.startsWith("guide-")),
+							);
+							assert.deepEqual(events.get(first), ["move", "clear"]);
+							assert.deepEqual(events.get(second), ["move", "clear"]);
+						});
+						await clearSeparately();
+						await until(shared.here, noGuidance, scoped(call));
+					} finally {
+						await motion.stop();
+					}
 
 					// Read remains bound to the requested alias and the current tool switch after bytes were opened.
 					const alias = join(folder, "alias.mindmap.yaml"),

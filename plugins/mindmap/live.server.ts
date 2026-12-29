@@ -11,14 +11,18 @@ import {
 	deny,
 	event,
 	type FacetHost,
+	int,
 	invalid,
 	isFullPath,
 	method,
 	nul,
+	num,
 	obj,
+	opt,
 	type PiRoamPrincipal,
 	pathBelow,
 	SessionId,
+	type Static,
 	str,
 	until,
 	uuidv7,
@@ -663,6 +667,8 @@ export class MindmapLiveCoordinator {
 }
 
 const identitySchema = { by: Caller, name: str({ max: 120 }) };
+const guideOrderSchema = obj({ seq: int({ min: 1 }), until: num({ min: 0 }) });
+type GuideOrder = Static<typeof guideOrderSchema>;
 const LiveRoom = mindmapPlugin.local("live-room", {
 	version: 1,
 	params: { workspace: WorkspaceId, machine: MachineId, path: str() },
@@ -674,13 +680,17 @@ const LiveRoom = mindmapPlugin.local("live-room", {
 		look: method(obj({ ...identitySchema, look: MindmapLookSchema }), nul()),
 		leave: method(obj({ ...identitySchema, tab: MindmapTabIdSchema }), nul()),
 		point: method(MindmapMotionSchema, nul()),
-		stageGuide: method(obj({ by: Caller, revision: str() }), MindmapTabIdSchema),
+		stageGuide: method(obj({ ...identitySchema, revision: str(), order: guideOrderSchema }), MindmapTabIdSchema),
 		abandonStage: method(obj({ ...identitySchema, tab: MindmapTabIdSchema }), nul()),
-		guide: method(obj({ ...identitySchema, guide: MindmapGuideSchema }), nul()),
+		guide: method(obj({ ...identitySchema, guide: MindmapGuideSchema, order: opt(guideOrderSchema) }), nul()),
 	},
 });
 
 export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator: MindmapLiveCoordinator): void {
+	// Number requests on entry, before asynchronously checking live permissions. Only an authorised
+	// request can advance its room/actor watermark, so a denied request cannot displace a guide.
+	let nextGuideSeq = 0;
+	const guideOrder = (): GuideOrder => ({ seq: ++nextGuideSeq, until: performance.now() + STAGE_TTL_MS });
 	host.serve(
 		LiveRoom,
 		({ workspace, machine, path }, self) => {
@@ -696,10 +706,21 @@ export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator:
 			// Do not rebroadcast arbitrary clears: only an emitted stream on that revision can be cleared.
 			const streams = new Map<string, string>();
 
-			const stages = new Map<string, { tab: string; revision: string; until: number }>();
+			const stages = new Map<string, { by: Caller; name: string; tab: string; revision: string; until: number }>();
+			const guideOrders = new Map<string, GuideOrder>();
+			function acceptGuideOrder(by: Caller, order: GuideOrder) {
+				const now = performance.now();
+				const key = callerKeyOf(by);
+				for (const [actor, prior] of guideOrders) if (prior.until <= now) guideOrders.delete(actor);
+				if (order.until <= now || order.seq <= (guideOrders.get(key)?.seq ?? 0))
+					throw invalid("args", "Mind map guidance was replaced, cleared or expired.");
+				if (guideOrders.size >= 128 && !guideOrders.has(key))
+					throw invalid("args", "Too many active guidance requests.");
+				guideOrders.set(key, order);
+			}
 			function checkStage(by: Caller, tab: string, revision: string) {
 				const pending = stages.get(callerKeyOf(by));
-				if (pending?.tab !== tab || pending.revision !== revision || pending.until <= Date.now())
+				if (pending?.tab !== tab || pending.revision !== revision || pending.until <= performance.now())
 					throw invalid("args", "Mind map guidance was replaced, cleared or expired.");
 			}
 			const stageStream = (by: Caller, tab: string) => JSON.stringify([callerKeyOf(by), tab]);
@@ -883,23 +904,29 @@ export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator:
 					}
 					return null;
 				},
-				stageGuide: async ({ by, revision }) => {
+				stageGuide: async ({ by, name, revision, order }) => {
 					validateReferences({ revision });
-					const now = Date.now();
-					for (const [key, value] of stages) if (value.until <= now) stages.delete(key);
+					acceptGuideOrder(by, order);
+					// Expired browsing rows also expire on their own timer. Only keep stage tokens
+					// while their actor's ordered request remains eligible to publish.
+					for (const value of stages.values())
+						if (value.until <= performance.now()) abandonStage(value.by, value.name, value.tab);
 					const key = callerKeyOf(by);
-					if (stages.size >= 128 && !stages.has(key)) throw invalid("args", "Too many active guidance requests.");
+					const prior = stages.get(key);
+					if (prior) abandonStage(by, name, prior.tab);
 					const tab = `${STAGE_PREFIX}${uuidv7()}`;
-					stages.set(key, { tab, revision, until: now + STAGE_TTL_MS });
+					stages.set(key, { by, name, tab, revision, until: order.until });
 					return tab;
 				},
 				abandonStage: async ({ by, name, tab }) => {
 					abandonStage(by, name, tab);
 					return null;
 				},
-				guide: async ({ by, name, guide }) => {
+				guide: async ({ by, name, guide, order }) => {
 					if (!guide.clear) validateReferences(guide);
 					if (guide.stage) checkStage(by, guide.stage, guide.revision);
+					else if (order) acceptGuideOrder(by, order);
+					else throw invalid("args", "Missing mind map guidance order.");
 					const prior = stages.get(callerKeyOf(by));
 					if (prior) abandonStage(by, name, prior.tab);
 					views.guide(by, name, guide, Date.now());
@@ -978,12 +1005,14 @@ export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator:
 					return live.point({ who: by, name, ...point }, ctx);
 				},
 				stageGuide: async ({ revision }, ctx) => {
+					const order = guideOrder();
 					await checkWorker(ctx, "guide");
-					return live.stageGuide({ by, revision }, ctx);
+					return live.stageGuide({ by, name, revision, order }, ctx);
 				},
 				guide: async (guide, ctx) => {
+					const order = guide.stage ? undefined : guideOrder();
 					await checkGuidance(ctx, guide.stage);
-					return live.guide({ by, name, guide }, ctx);
+					return live.guide({ by, name, guide, ...(order ? { order } : {}) }, ctx);
 				},
 			};
 		},

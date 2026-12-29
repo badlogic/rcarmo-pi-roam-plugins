@@ -181,7 +181,19 @@ async function sharedMindmap(t: TestContext, starter: string) {
 			(await c.get(MindmapService, {})).changeMap({ ...spot, expectedRevision: snap.revision, operations }, c),
 		);
 	};
-	return { browser, second, read, readRoom, firstPerson: first.as.person, path, spot, worker, personRole, change };
+	return {
+		browser,
+		second,
+		read,
+		readRoom,
+		firstPerson: first.as.person,
+		secondPerson: peer.person,
+		path,
+		spot,
+		worker,
+		personRole,
+		change,
+	};
 }
 
 const starter = "title: Plan\nchildren:\n  - title: Alpha\n  - title: Beta\n";
@@ -486,6 +498,64 @@ it("retains retry and overwrite through access loss before autosave and during a
 	await second.wait(`document.querySelector('[data-mindmap-overwrite-disk]:not(:disabled)')`);
 	await second.click("[data-mindmap-overwrite-disk]");
 	assert.match(await whenFile(path, (s) => s.includes("pending-overwrite")), /debounce-draft/);
+});
+
+it("reconciles a read-only exposed child before enabling edit controls, presence and Send", browserCase, async (t) => {
+	const raw = starter.replace(
+		"  - title: Alpha",
+		"  - id: alpha\n    title: Alpha\n    collapsed: true\n    children:\n      - id: child\n        title: Child",
+	);
+	const { browser, second, secondPerson, personRole, readRoom, path } = await sharedMindmap(t, raw);
+	await personRole("none");
+	await second.wait(`!document.querySelector('[data-mindmap-add-child]')`);
+	await second.evaluate(`document.querySelector(${JSON.stringify(card("Alpha"))}).focus()`);
+	await press(second, "Space");
+	await second.wait(`document.querySelector(${JSON.stringify(card("Child"))})`);
+	await second.evaluate(
+		`window.previousChild=document.querySelector(${JSON.stringify(card("Child"))});window.previousChild.focus()`,
+	);
+	await second.wait(
+		`document.activeElement?.getAttribute('data-node-id')==='child' && document.activeElement?.getAttribute('aria-selected')==='true'`,
+	);
+	await personRole("editor");
+	await second.wait(
+		`document.querySelector('[data-mindmap-delete-node]:not(:disabled)') && !document.querySelector('[data-node-id="child"]') && document.activeElement?.getAttribute('data-node-id')==='alpha'`,
+	);
+	assert.deepEqual(
+		await second.evaluate(
+			`Array.from(document.querySelectorAll('[role="treeitem"][aria-selected="true"], [role="treeitem"][tabindex="0"]')).map(el=>[el.dataset.nodeId,el.getAttribute('aria-selected'),el.tabIndex])`,
+		),
+		[["alpha", "true", 0]],
+	);
+	for (let i = 0; i < 30; i++) {
+		const peerViews = (await readRoom()).here.filter((v) => v.by.kind === "person" && v.by.person === secondPerson);
+		assert.ok(
+			peerViews.every((v) => v.selectedNodeId !== "child"),
+			"The restored room must not publish the hidden child",
+		);
+		if (peerViews.some((v) => v.selectedNodeId === "alpha")) break;
+		assert.ok(i < 29, "The restored room did not publish the visible ancestor");
+		await delay(120);
+	}
+	await second.click('[aria-label="Send to Agent"]');
+	await second.wait(
+		`document.querySelector('[data-pane-send-preview]')?.textContent.includes('Selected node (alpha): Alpha')`,
+	);
+	assert.doesNotMatch(
+		await second.evaluate<string>(`document.querySelector('[data-pane-send-preview]').textContent`),
+		/Child/,
+	);
+	await press(second, "Escape");
+	await second.evaluate(
+		`window.previousChild.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true}))`,
+	);
+	assert.equal(await readFile(path, "utf8"), raw);
+	// Delete acts on the selected, visible branch, not on its former hidden selection.
+	await second.click("[data-mindmap-delete-node]");
+	const after = await whenFile(path, (s) => s !== raw);
+	assert.doesNotMatch(after, /title: Alpha|title: Child/);
+	assert.match(after, /title: Beta/);
+	await browser.wait(`!document.querySelector('[data-node-id="alpha"]')`);
 });
 
 it(
