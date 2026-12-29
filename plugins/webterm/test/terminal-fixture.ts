@@ -77,6 +77,7 @@ export function terminalFixture(test: TestContext, access: "use" | "read", strea
 			assert.match(url.pathname, /^\/x\/rcarmo\.webterm\/pty\/fixture_\d+$/);
 			const socket = {
 				readyState: NativeSocket.OPEN as number,
+				bufferedAmount: 0,
 				onmessage: undefined as ((event: MessageEvent<string>) => void) | undefined,
 				send(text: string) {
 					const [kind, value] = JSON.parse(text) as [string, string];

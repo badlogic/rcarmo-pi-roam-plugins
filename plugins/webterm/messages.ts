@@ -49,6 +49,7 @@ export const messages = webtermPlugin.messages({
 		unavailableTerminals: "Terminals are not available in this session.",
 		connectingTerminal: "Connecting to terminal…",
 		connectionFailed: "Could not connect to the terminal.",
+		inputTooLarge: "Nothing was sent. Paste up to 256 KiB at a time.",
 		retryConnection: "Retry connection",
 		watchingOnly: "Watching only",
 		pausedBanner: "Terminal is active in another tab or window.",
@@ -72,6 +73,6 @@ export const messages = webtermPlugin.messages({
 		searchError: "Invalid search pattern",
 		searchNoMatches: "0 matches",
 		bellLabel: "Unread terminal bell — click to clear",
-		endedBadge: (code: number | null) => (code === null ? "Ended" : `Exited (${code})`),
+		endedBadge: (code: number | null) => (code === null ? "Connection lost — exit unconfirmed" : `Exited (${code})`),
 	},
 });

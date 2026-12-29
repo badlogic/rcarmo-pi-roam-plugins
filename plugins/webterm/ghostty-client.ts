@@ -18,6 +18,7 @@ import {
 	type WebtermFontSize,
 	type WebtermRenderer,
 } from "./contract.ts";
+import { MAX_INPUT_BYTES, MAX_INPUT_FRAME_BYTES } from "./flow.ts";
 
 export interface GhosttyRuntimeGlobal {
 	readonly Ghostty: typeof Ghostty;
@@ -78,6 +79,7 @@ export interface MountWebtermOptions {
 	readonly bidi: boolean;
 	readonly signal?: AbortSignal;
 	readonly onConnectionError?: () => void;
+	readonly onInputTooLarge?: (show: boolean) => void;
 	readonly onSearchResult?: (res: SearchResults) => void;
 	readonly onDriverGranted?: () => void;
 	readonly onRemoteTakenOver?: () => void;
@@ -424,15 +426,43 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 		}
 	};
 
-	terminal.onData((data) => {
-		if (signal?.aborted || access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return;
-		ws.send(JSON.stringify(["stdin", data]));
-	});
-
-	terminal.onResize(({ cols, rows }) => {
-		if (signal?.aborted || access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return;
-		ws.send(JSON.stringify(["resize", { width: cols, height: rows }]));
-	});
+	const encoder = new TextEncoder();
+	const sendControl = (frame: string, bytes = encoder.encode(frame).byteLength): boolean => {
+		if (signal?.aborted || access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return false;
+		if (ws.bufferedAmount + bytes > MAX_INPUT_FRAME_BYTES) {
+			fail();
+			ws.close();
+			return false;
+		}
+		try {
+			ws.send(frame);
+			return true;
+		} catch {
+			fail();
+			return false;
+		}
+	};
+	let refusedInput = false;
+	const sendInput = (text: string): boolean => {
+		if (signal?.aborted || access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return false;
+		const refuse = () => {
+			refusedInput = true;
+			opts.onInputTooLarge?.(true);
+			return false;
+		};
+		if (text.length > MAX_INPUT_BYTES || encoder.encode(text).byteLength > MAX_INPUT_BYTES) return refuse();
+		const frame = JSON.stringify(["stdin", text]);
+		const bytes = encoder.encode(frame).byteLength;
+		if (bytes > MAX_INPUT_FRAME_BYTES) return refuse();
+		const sent = sendControl(frame, bytes);
+		if (sent && refusedInput) {
+			refusedInput = false;
+			opts.onInputTooLarge?.(false);
+		}
+		return sent;
+	};
+	terminal.onData(sendInput);
+	terminal.onResize(({ cols, rows }) => void sendControl(JSON.stringify(["resize", { width: cols, height: rows }])));
 
 	const resizeObserver =
 		typeof ResizeObserver !== "undefined"
@@ -473,15 +503,7 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 			if (access !== "use") return;
 			terminal.paste(text);
 		},
-		sendRaw(text) {
-			if (signal?.aborted || access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return false;
-			try {
-				ws.send(JSON.stringify(["stdin", text]));
-				return true;
-			} catch {
-				return false;
-			}
-		},
+		sendRaw: sendInput,
 		setFontSize(size) {
 			terminal.options.fontSize = size;
 			terminal.remeasureFont();

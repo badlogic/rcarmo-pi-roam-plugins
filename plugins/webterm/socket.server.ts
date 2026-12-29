@@ -16,6 +16,8 @@ import { Gives, SessionAccess, type WebSocketHandle } from "@earendil-works/pi-r
 import { machineAccess } from "@earendil-works/pi-roam/v1/server/environments";
 import type { RetainedByteRing } from "./contract.ts";
 
+import { MAX_INPUT_BYTES, MAX_INPUT_FRAME_BYTES, MAX_SOCKET_OUTPUT_BYTES } from "./flow.ts";
+
 export interface AttachTicket {
 	readonly ticket: string;
 	readonly session: SessionId;
@@ -64,7 +66,15 @@ export async function attachTerminalSocket(
 		terminal.peers.delete(peer);
 		if (terminal.driver === peer) terminal.driver = null;
 		revoke();
-		if (socket.readyState === socket.OPEN) socket.close(code, reason);
+		if (socket.readyState === socket.OPEN) {
+			socket.close(code, reason);
+			if (code === 1013 && socket.readyState === socket.CLOSING) {
+				// A slow peer may never read the close frame behind its pending output.
+				const terminate = setTimeout(() => socket.terminate(), 1000);
+				terminate.unref?.();
+				socket.once("close", () => clearTimeout(terminate));
+			}
+		}
 	};
 	const forbidden = () => close(4003, "forbidden");
 	const peer: AttachedSocketPeer = { send, close };
@@ -107,36 +117,62 @@ export async function attachTerminalSocket(
 	}
 	function send(data: string | Uint8Array) {
 		if (!allowed()) return;
+		const bytes = typeof data === "string" ? Buffer.byteLength(data) : data.byteLength;
+		if (socket.bufferedAmount + bytes > MAX_SOCKET_OUTPUT_BYTES) {
+			close(1013, "terminal output backlog");
+			return;
+		}
 		try {
 			socket.send(data);
 		} catch {
 			revoke();
 		}
 	}
+	const write = (bytes: Uint8Array) => {
+		if (bytes.byteLength > MAX_INPUT_BYTES) return close(1009, "terminal input too large");
+		try {
+			terminal.write(bytes);
+		} catch {
+			close(1013, "terminal input unavailable");
+		}
+	};
 	const onMessage = (data: Buffer | ArrayBuffer | Buffer[], binary: boolean) => {
 		if (!allowed()) return;
 		const driving = access === "use" && terminal.driver === peer && terminal.running;
+		const limit = binary ? MAX_INPUT_BYTES : MAX_INPUT_FRAME_BYTES;
+		const bytes = Array.isArray(data) ? data.reduce((sum, part) => sum + part.byteLength, 0) : data.byteLength;
+		if (bytes > limit) return close(1009, "terminal input too large");
 		if (binary) {
-			if (driving) terminal.write(Array.isArray(data) ? Buffer.concat(data) : new Uint8Array(data));
+			if (driving) write(Array.isArray(data) ? Buffer.concat(data) : new Uint8Array(data));
 			return;
 		}
+		let parsed: unknown;
 		try {
-			const parsed = JSON.parse(String(data));
-			if (!Array.isArray(parsed)) return;
-			const [kind, payload] = parsed;
-			if (kind === "ping") send(JSON.stringify(["pong", payload]));
-			if (!driving) return;
-			if (kind === "stdin" && typeof payload === "string") {
-				terminal.write(new TextEncoder().encode(payload));
-			} else if (kind === "resize" && payload) {
-				const w = Number(payload.width);
-				const h = Number(payload.height);
-				if (Number.isInteger(w) && Number.isInteger(h) && w >= 2 && w <= 500 && h >= 1 && h <= 300) {
+			const raw = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data);
+			parsed = JSON.parse(raw.toString("utf8"));
+		} catch {
+			return;
+		}
+		if (!Array.isArray(parsed)) return;
+		const [kind, payload] = parsed;
+		// Only echo a small scalar; ping is not a second output stream.
+		if (kind === "ping" && (typeof payload === "number" || (typeof payload === "string" && payload.length <= 64))) {
+			send(JSON.stringify(["pong", payload]));
+		}
+		if (!driving) return;
+		if (kind === "stdin" && typeof payload === "string") {
+			if (Buffer.byteLength(payload) > MAX_INPUT_BYTES) return close(1009, "terminal input too large");
+			write(new TextEncoder().encode(payload));
+		} else if (kind === "resize" && payload) {
+			const w = payload.width;
+			const h = payload.height;
+			if (Number.isInteger(w) && Number.isInteger(h) && w >= 2 && w <= 500 && h >= 1 && h <= 300) {
+				try {
 					terminal.resize(w, h);
+				} catch {
+					close(1013, "terminal resize unavailable");
 				}
 			}
-		} catch {
-			// Ignore malformed client frames.
 		}
 	};
 	try {
@@ -182,6 +218,7 @@ export async function attachTerminalSocket(
 		if (replay.bytes.byteLength > 0) send(replay.bytes);
 		send(JSON.stringify(["ready", { offset: terminal.ring.endOffset }]));
 		if (!terminal.running) send(JSON.stringify(["exit", { code: terminal.exitCode }]));
+		if (!allowed()) return;
 		socket.on("message", onMessage);
 		await untilAborted(ctx);
 	} catch (error) {

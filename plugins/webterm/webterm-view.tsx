@@ -278,6 +278,11 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 						if (state === "ready" || state === "fallback") setAccessMode(ticket.access);
 					},
 					onConnectionError: () => fail(t("connectionFailed")),
+					onInputTooLarge: (show) => {
+						if (signal.aborted) return;
+						const message = t("inputTooLarge");
+						setErrorText((current) => (show ? message : current === message ? undefined : current));
+					},
 					onSearchResult: (res) => {
 						if (!signal.aborted) setSearchResult(res);
 					},

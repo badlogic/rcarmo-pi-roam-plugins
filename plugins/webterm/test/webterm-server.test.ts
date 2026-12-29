@@ -112,7 +112,7 @@ const RemoteMachine = fixture.thing("remote", {
 });
 
 // Register a real kind and connector with the native keeper, with test-only files and PTYs at the adapter boundary.
-function remoteMachines() {
+function remoteMachines(options?: { beforeOpen?: () => Promise<void>; close?: (id: string) => Promise<void> }) {
 	const hosts = new Map<MachineId, { home: FolderPath; pty: boolean }>();
 	const connects: MachineId[] = [];
 	const opens: {
@@ -137,18 +137,19 @@ function remoteMachines() {
 					const config = hosts.get(machine);
 					assert.ok(config, "no other machine may be reached");
 					const terminals: KeptTerminals = {
-						open: async (options) => {
+						open: async (spawn) => {
+							await options?.beforeOpen?.();
 							const kept = `kept-${opens.length + 1}`;
 							const exit = Promise.withResolvers<number>();
 							const input: string[] = [];
-							const row = { machine, options, kept, exit, input, detached: false };
+							const row = { machine, options: spawn, kept, exit, input, detached: false };
 							opens.push(row);
 							const handle = {
 								kept,
 								exited: exit.promise,
 								write: (bytes: Uint8Array) => {
 									input.push(new TextDecoder().decode(bytes));
-									options.onData?.(new TextEncoder().encode("mocked native PTY\n"), 0);
+									spawn.onData?.(new TextEncoder().encode("mocked native PTY\n"), 0);
 								},
 								resize: () => {},
 								detach: () => {
@@ -163,6 +164,7 @@ function remoteMachines() {
 						list: async () => [],
 						close: async (scope, id) => {
 							closes.push({ machine, scope, id });
+							await options?.close?.(id);
 						},
 					};
 					return {
@@ -500,18 +502,24 @@ it("evicts the oldest ended windows per session without closing an unconfirmed e
 				remotes.opens.at(-1)!.exit.resolve(0);
 			}
 			const remaining = (await list()).terminals;
-			assert.equal(remaining.filter((row) => !row.running).length, 12);
+			assert.equal(remaining.filter((row) => row.exitCode !== null).length, 12);
 			assert.deepEqual(
 				remaining.filter((row) => row.running).map((row) => row.id),
 				[running.id],
 			);
 			assert.equal(
-				remaining.some((row) => row.id === detached.id || row.id === oldest.id),
+				remaining.some((row) => row.id === detached.id),
+				true,
+				"uncertain exit remains addressable",
+			);
+			assert.equal(
+				remaining.some((row) => row.id === oldest.id),
 				false,
+				"confirmed cleanup removes the row",
 			);
 			assert.equal(remotes.opens[0]!.detached, false);
 			assert.equal(remotes.opens[1]!.detached, false);
-			assert.equal(remotes.opens[2]!.detached, true);
+			assert.equal(remotes.opens[2]!.detached, false);
 			assert.equal(oldestHandle.detached, true);
 			assert.deepEqual(remotes.closes, [{ machine, scope: "rcarmo.webterm", id: oldestHandle.kept }]);
 			assert.deepEqual(
@@ -551,5 +559,113 @@ it("evicts the oldest ended windows per session without closing an unconfirmed e
 	} finally {
 		await second.close(context);
 		await first.close(context);
+	}
+});
+
+it("reserves opens and numbers before connecting and retains a failed close for the exact retry", async (test) => {
+	const stageRoot = await mkdtemp(join(tmpdir(), "rcarmo-webterm-limits-"));
+	test.after(() => rm(stageRoot, { recursive: true, force: true }));
+	const stagedPlugin = await stagePlugin(stageRoot, "webterm");
+	const firstOpenGate = Promise.withResolvers<void>();
+	const allWaiting = Promise.withResolvers<void>();
+	const closing = Promise.withResolvers<void>();
+	const failClose = Promise.withResolvers<void>();
+	let waits = 0;
+	let refuseOpen = true;
+	let refuseClose = true;
+	const remotes = remoteMachines({
+		async beforeOpen() {
+			if (refuseOpen) {
+				refuseOpen = false;
+				throw new Error("Synthetic open refused");
+			}
+			if (++waits === 12) allWaiting.resolve();
+			await firstOpenGate.promise;
+		},
+		async close() {
+			closing.resolve();
+			if (refuseClose) {
+				await failClose.promise;
+				throw new Error("Synthetic close refused");
+			}
+			throw Object.assign(new Error("Synthetic terminal already absent"), { code: "ENOENT" });
+		},
+	});
+	const server = await testServer(
+		{ plugins: [stageRoot, TEST_MODEL_PROVIDER, TEST_PLACES], facets: [remotes.entry] },
+		context,
+	);
+	test.after(() => server.close(context));
+	const admin = await server.client(await owner(server, context), context);
+	const pi = await server.host.root(async (call) => (await call.get(Things, {})).pi({}, call), context);
+	const machine = await admin.root(async (call) => {
+		const root = await call.get(Workspace, { workspace: pi });
+		const { thing } = await root.makeThing!({ kind: RemoteMachine.name, name: "fixture machine", input: {} }, call);
+		return idOf(Machine, { thing, kind: RemoteMachine.name, implements: Machine.name })!;
+	}, context);
+	const folder = stageRoot as FolderPath;
+	remotes.hosts.set(machine, { home: folder, pty: true });
+	const harness = await testHarness(
+		server,
+		{ plugins: [stagedPlugin, TEST_PLACES], location: { machine, folder } },
+		context,
+	);
+	try {
+		await admin.root(async (call) => {
+			const { session } = harness;
+			const service = await call.get(WebtermService, { session });
+			const open = () => service.openTerminal({ session, machine }, call);
+			await assert.rejects(open(), /Synthetic open refused/);
+			const requests = Array.from({ length: 13 }, open);
+			const all = Promise.allSettled(requests);
+			try {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				try {
+					await Promise.race([
+						allWaiting.promise,
+						new Promise<never>((_, reject) => {
+							timer = setTimeout(() => reject(new Error("Concurrent opens did not reach the stand-in")), 5000);
+						}),
+					]);
+				} finally {
+					clearTimeout(timer);
+				}
+				assert.equal(remotes.opens.length, 0);
+			} finally {
+				firstOpenGate.resolve();
+			}
+			const results = await all;
+			const accepted = results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+			assert.equal(accepted.length, 12);
+			assert.equal(remotes.opens.length, 12);
+			assert.deepEqual(
+				accepted.map((row) => row.windowNumber).sort((a, b) => a - b),
+				[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+			);
+			assert.match(String(results.find((result) => result.status === "rejected")?.reason), /At most 12/);
+			const first = accepted.find((row) => row.windowNumber === 1)!;
+			const native = remotes.opens.find((row) => row.options.keep?.tag === `${session}:${first.id}`)!;
+			const close = () => service.closeTerminal({ session, terminal: first.id }, call);
+			const attempt = assert.rejects(close(), /remains listed/);
+			await closing.promise;
+			assert.equal(native.detached, false);
+			assert.ok((await service.listTerminals({ session }, call)).terminals.some((row) => row.id === first.id));
+			await assert.rejects(open(), /At most 12/);
+			failClose.resolve();
+			await attempt;
+			assert.equal(native.detached, false);
+			refuseClose = false;
+			assert.deepEqual(await close(), { closed: true });
+			assert.deepEqual(
+				remotes.closes.map((entry) => entry.id),
+				[native.kept, native.kept],
+			);
+			assert.ok(native.detached);
+			assert.equal((await open()).windowNumber, 1);
+		}, context);
+	} finally {
+		firstOpenGate.resolve();
+		failClose.resolve();
+		await harness.close(context);
 	}
 });

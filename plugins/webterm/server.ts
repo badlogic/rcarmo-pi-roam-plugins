@@ -73,6 +73,8 @@ import {
 	WebtermService,
 	type WebtermSummary,
 } from "./contract.ts";
+import { MAX_INPUT_BYTES, TerminalInputBudget } from "./flow.ts";
+import { closeKeptTerminal } from "./kept.server.ts";
 import { webtermPlugin } from "./plugin.ts";
 import { type AttachedSocketPeer, type AttachTicket, attachTerminalSocket } from "./socket.server.ts";
 import { saveWebtermUploads } from "./upload.server.ts";
@@ -94,7 +96,8 @@ interface ManagedTerminal {
 	readonly scanner: VtMetadataScanner;
 	readonly peers: Set<AttachedSocketPeer>;
 	driver: AttachedSocketPeer | null;
-	keptId: string | null;
+	readonly keptId: string | null;
+	closing: Promise<void> | null;
 	cols: number;
 	rows: number;
 	running: boolean;
@@ -226,6 +229,7 @@ export default defineFacet((host, self) => {
 
 	const sessions = new Map<SessionId, Map<string, ManagedTerminal>>();
 	const ended = new Map<SessionId, Set<ManagedTerminal>>();
+	const opening = new Map<SessionId, Set<number>>();
 	const terminalsOf = (session: SessionId) => Array.from(sessions.get(session)?.values() ?? []);
 	const tickets = new Map<string, AttachTicket>();
 	const summaryListeners = new Map<SessionId, Set<(rows: WebtermSummary[]) => void>>();
@@ -247,15 +251,29 @@ export default defineFacet((host, self) => {
 		}
 		terminal.dispose();
 	};
+	const closeAndRemove = (terminal: ManagedTerminal, close: () => Promise<void>): Promise<void> => {
+		if (terminal.closing) return terminal.closing;
+		terminal.closing = Promise.resolve()
+			.then(async () => {
+				await close();
+				removeTerminal(terminal);
+				publishSummaries(terminal.session);
+			})
+			.finally(() => {
+				terminal.closing = null;
+			});
+		return terminal.closing;
+	};
 	const retainEnded = (terminal: ManagedTerminal) => {
+		if (terminal.exitCode === null) return; // Attachment loss does not prove the PTY stopped.
 		const { session } = terminal;
 		const exited = ended.get(session) ?? new Set<ManagedTerminal>();
 		exited.add(terminal);
 		ended.set(session, exited);
-		if (exited.size > MAX_EXITED_PER_SESSION) {
-			const oldest = exited.values().next().value!;
-			removeTerminal(oldest);
-			void oldest.forgetExited().catch(() => {});
+		// Keep the newest confirmed exits. Older entries remain addressable until the connector confirms cleanup.
+		const older = [...exited].slice(0, Math.max(0, exited.size - MAX_EXITED_PER_SESSION));
+		for (const oldest of older) {
+			if (!oldest.closing) void closeAndRemove(oldest, () => oldest.forgetExited()).catch(() => {});
 		}
 	};
 	const publishSummaries = (session: SessionId) => {
@@ -272,12 +290,34 @@ export default defineFacet((host, self) => {
 		}
 	};
 
-	const lowestFreeWindowNumber = (session: SessionId): number => {
-		const used = new Set<number>();
-		for (const t of terminalsOf(session)) used.add(t.windowNumber);
-		let n = 1;
-		while (used.has(n)) n += 1;
-		return n;
+	const reserveWindow = (session: SessionId) => {
+		const pending = opening.get(session) ?? new Set<number>();
+		const existing = terminalsOf(session);
+		if (
+			existing.filter((terminal) => terminal.running || terminal.exitCode === null).length + pending.size >=
+			MAX_TERMINALS_PER_SESSION
+		) {
+			throw invalid(
+				"args",
+				`At most ${MAX_TERMINALS_PER_SESSION} active Webterm windows per session, including opens and unconfirmed exits.`,
+			);
+		}
+		if (existing.length + pending.size >= MAX_TERMINALS_PER_SESSION + MAX_EXITED_PER_SESSION) {
+			throw invalid("args", "Webterm has too many retained windows. End an existing window before opening another.");
+		}
+		const used = new Set([...pending, ...existing.map((terminal) => terminal.windowNumber)]);
+		let windowNumber = 1;
+		while (used.has(windowNumber)) windowNumber += 1;
+		pending.add(windowNumber);
+		opening.set(session, pending);
+		return {
+			windowNumber,
+			release: () => {
+				if (opening.get(session) !== pending) return;
+				pending.delete(windowNumber);
+				if (!pending.size) opening.delete(session);
+			},
+		};
 	};
 
 	host.serve(
@@ -327,150 +367,192 @@ export default defineFacet((host, self) => {
 					callCtx,
 				) => {
 					checkSession(session);
-					const sessionCount = terminalsOf(session).filter((t) => t.running).length;
-					if (sessionCount >= MAX_TERMINALS_PER_SESSION) {
-						throw invalid("args", `At most ${MAX_TERMINALS_PER_SESSION} active Webterm windows per session.`);
-					}
-
-					const machine = explicitMachine ?? (await resolveDefaultMachineInWorkspace(session, callCtx));
-					if (!machine) {
-						throw invalid("args", "rcarmo.webterm: no reachable machine found for this session.");
-					}
-					const answer = await machineAnswer(things, session, machine, caller, callCtx);
-					checkMachine(machine, caller, answer);
-
-					const machineHost = await reachMachine(things, keep.value, session, machine, callCtx);
-					if (!machineHost) {
-						throw invalid("args", `rcarmo.webterm: machine ${machine} cannot be reached.`);
-					}
-
-					const terminals = machineHost.terminals;
-					if (!terminals) {
-						throw invalid("args", `rcarmo.webterm: machine ${machine} does not provide kept terminals.`);
-					}
-					const resolvedCwd =
-						explicitMachine && explicitCwd === undefined
-							? machineHost.home
-							: await resolveSessionFolder(session, machine, explicitCwd, machineHost, callCtx);
-					const ghosttyResourcesDir = joinMachinePath(
-						scratchRootOf(machineHost),
-						"webterm-ghostty",
-						machineHost.platform,
-					);
-					await machineHost.env.createDir(ghosttyResourcesDir, { recursive: true }, callCtx).catch(() => {});
-
-					const initCols = cols ?? 100;
-					const initRows = rows ?? 30;
-					const spawnEnv = buildWebtermSpawnEnv(scheme ?? "dark", ghosttyResourcesDir);
-					const id = `wt_${uuidv7()}`;
-					const ring = new RetainedByteRing();
-					const scanner = new VtMetadataScanner();
-					const peers = new Set<AttachedSocketPeer>();
-
-					let disposed = false;
-					let notifyTimer: ReturnType<typeof setTimeout> | undefined;
-					const schedulePublish = () => {
-						if (notifyTimer !== undefined) return;
-						notifyTimer = setTimeout(() => {
-							notifyTimer = undefined;
-							publishSummaries(session);
-						}, 80);
-						notifyTimer.unref?.();
+					const reservation = reserveWindow(session);
+					let reserved = true;
+					const release = () => {
+						if (!reserved) return;
+						reserved = false;
+						reservation.release();
 					};
+					try {
+						const machine = explicitMachine ?? (await resolveDefaultMachineInWorkspace(session, callCtx));
+						if (!machine) {
+							throw invalid("args", "rcarmo.webterm: no reachable machine found for this session.");
+						}
+						const answer = await machineAnswer(things, session, machine, caller, callCtx);
+						checkMachine(machine, caller, answer);
 
-					const onOutputChunk = (chunk: Uint8Array) => {
-						if (disposed || chunk.byteLength === 0) return;
-						ring.append(chunk);
-						const metaChanged = scanner.feed(chunk);
-						for (const peer of peers) peer.send(chunk);
-						if (metaChanged) schedulePublish();
-					};
+						const machineHost = await reachMachine(things, keep.value, session, machine, callCtx);
+						if (!machineHost) {
+							throw invalid("args", `rcarmo.webterm: machine ${machine} cannot be reached.`);
+						}
 
-					const remoteHandle = await terminals.open({
-						cwd: resolvedCwd,
-						env: spawnEnv,
-						cols: initCols,
-						rows: initRows,
-						keep: { scope: WEBTERM_SCOPE, tag: `${session}:${id}` },
-						onData: onOutputChunk,
-					});
+						const terminals = machineHost.terminals;
+						if (!terminals) {
+							throw invalid("args", `rcarmo.webterm: machine ${machine} does not provide kept terminals.`);
+						}
+						const resolvedCwd =
+							explicitMachine && explicitCwd === undefined
+								? machineHost.home
+								: await resolveSessionFolder(session, machine, explicitCwd, machineHost, callCtx);
+						const ghosttyResourcesDir = joinMachinePath(
+							scratchRootOf(machineHost),
+							"webterm-ghostty",
+							machineHost.platform,
+						);
+						await machineHost.env.createDir(ghosttyResourcesDir, { recursive: true }, callCtx).catch(() => {});
 
-					const managed: ManagedTerminal = {
-						id,
-						session,
-						windowNumber: lowestFreeWindowNumber(session),
-						name: name?.trim() ?? "",
-						machine,
-						cwd: resolvedCwd,
-						opener: caller.kind === "agent" ? "agent" : "person",
-						createdAtMs: Date.now(),
-						ring,
-						scanner,
-						peers,
-						driver: null,
-						keptId: remoteHandle.kept ?? null,
-						cols: initCols,
-						rows: initRows,
-						running: true,
-						exitCode: null,
-						write(bytes: Uint8Array) {
-							if (!managed.running) return;
-							remoteHandle.write(bytes);
-						},
-						resize(nextCols: number, nextRows: number) {
-							if (!managed.running) return;
-							managed.cols = nextCols;
-							managed.rows = nextRows;
-							remoteHandle.resize(nextCols, nextRows);
-							schedulePublish();
-						},
-						dispose() {
-							disposed = true;
-							managed.running = false;
-							if (notifyTimer !== undefined) clearTimeout(notifyTimer);
-							try {
-								remoteHandle.detach();
-							} catch {}
-							for (const peer of peers) {
+						const initCols = cols ?? 100;
+						const initRows = rows ?? 30;
+						const spawnEnv = buildWebtermSpawnEnv(scheme ?? "dark", ghosttyResourcesDir);
+						const id = `wt_${uuidv7()}`;
+						const ring = new RetainedByteRing();
+						const scanner = new VtMetadataScanner();
+						const peers = new Set<AttachedSocketPeer>();
+						const inputBudget = new TerminalInputBudget();
+
+						let disposed = false;
+						let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+						const schedulePublish = () => {
+							if (notifyTimer !== undefined) return;
+							notifyTimer = setTimeout(() => {
+								notifyTimer = undefined;
+								publishSummaries(session);
+							}, 80);
+							notifyTimer.unref?.();
+						};
+
+						const onOutputChunk = (chunk: Uint8Array) => {
+							if (disposed || chunk.byteLength === 0) return;
+							ring.append(chunk);
+							const metaChanged = scanner.feed(chunk);
+							for (const peer of peers) peer.send(chunk);
+							if (metaChanged) schedulePublish();
+						};
+
+						checkMachine(machine, caller, await machineAnswer(things, session, machine, caller, callCtx));
+						callCtx.abortSignal?.throwIfAborted();
+						const remoteHandle = await terminals
+							.open({
+								cwd: resolvedCwd,
+								env: spawnEnv,
+								cols: initCols,
+								rows: initRows,
+								keep: { scope: WEBTERM_SCOPE, tag: `${session}:${id}` },
+								onData: onOutputChunk,
+							})
+							.catch((error) => {
+								disposed = true;
+								if (notifyTimer !== undefined) clearTimeout(notifyTimer);
+								throw error;
+							});
+
+						const managed: ManagedTerminal = {
+							id,
+							session,
+							windowNumber: reservation.windowNumber,
+							name: name?.trim() ?? "",
+							machine,
+							cwd: resolvedCwd,
+							opener: caller.kind === "agent" ? "agent" : "person",
+							createdAtMs: Date.now(),
+							ring,
+							scanner,
+							peers,
+							driver: null,
+							keptId: remoteHandle.kept ?? null,
+							closing: null,
+							cols: initCols,
+							rows: initRows,
+							running: true,
+							exitCode: null,
+							write(bytes: Uint8Array) {
+								if (!managed.running || !bytes.byteLength) return;
+								if (
+									managed.closing ||
+									bytes.byteLength > MAX_INPUT_BYTES ||
+									!inputBudget.take(bytes.byteLength)
+								)
+									throw invalid(
+										"args",
+										"Webterm input limit reached or the window is closing. Try again after it settles.",
+									);
+								remoteHandle.write(bytes);
+							},
+							resize(nextCols: number, nextRows: number) {
+								if (!managed.running || (managed.cols === nextCols && managed.rows === nextRows)) return;
+								if (managed.closing || !inputBudget.take(0))
+									throw invalid("args", "Webterm input limit reached or the window is closing.");
+								managed.cols = nextCols;
+								managed.rows = nextRows;
+								remoteHandle.resize(nextCols, nextRows);
+								schedulePublish();
+							},
+							dispose() {
+								disposed = true;
+								managed.running = false;
+								if (notifyTimer !== undefined) clearTimeout(notifyTimer);
 								try {
-									peer.close(1000, "closed");
+									remoteHandle.detach();
 								} catch {}
-							}
-							peers.clear();
-							managed.driver = null;
-						},
-						async forgetExited() {
-							// A failed attachment can leave its PTY running. Forget only a confirmed exit,
-							// by the exact kept ID on the connector that opened it (never by a workspace sweep).
-							if (managed.exitCode !== null && managed.keptId) {
-								await terminals.close(WEBTERM_SCOPE, managed.keptId);
-							}
-						},
-					};
+								for (const peer of peers) {
+									try {
+										peer.close(1000, "closed");
+									} catch {}
+								}
+								peers.clear();
+								managed.driver = null;
+							},
+							async forgetExited() {
+								// A failed attachment can leave its PTY running. Forget only a confirmed exit,
+								// by the exact kept ID on the connector that opened it (never by a workspace sweep).
+								if (managed.exitCode !== null && managed.keptId) {
+									await closeKeptTerminal(managed.keptId, () => terminals);
+								}
+							},
+						};
 
-					const markExited = (code: number | null) => {
-						if (!managed.running) return;
-						managed.running = false;
-						managed.exitCode = code;
-						const exitFrame = JSON.stringify(["exit", { code }]);
-						for (const peer of peers) peer.send(exitFrame);
-						retainEnded(managed);
+						const markExited = (code: number | null) => {
+							if (!managed.running) return;
+							managed.running = false;
+							managed.exitCode = code;
+							const exitFrame = JSON.stringify(["exit", { code }]);
+							for (const peer of peers) peer.send(exitFrame);
+							retainEnded(managed);
+							publishSummaries(session);
+						};
+
+						let tracked = false;
+						const track = () => {
+							if (tracked) return;
+							tracked = true;
+							const windows = sessions.get(session) ?? new Map<string, ManagedTerminal>();
+							windows.set(id, managed);
+							sessions.set(session, windows);
+							release();
+							void remoteHandle.exited.then(
+								(code) => markExited(code ?? null),
+								() => markExited(null),
+							);
+						};
+						try {
+							callCtx.abortSignal?.throwIfAborted();
+							checkMachine(machine, caller, await machineAnswer(things, session, machine, caller, callCtx));
+							callCtx.abortSignal?.throwIfAborted();
+							track();
+							if (command?.trim()) managed.write(new TextEncoder().encode(`${command}\n`));
+						} catch (error) {
+							track(); // A failed cleanup still leaves the exact terminal available for retry.
+							await closeAndRemove(managed, async () => {
+								if (managed.keptId) await closeKeptTerminal(managed.keptId, () => terminals);
+							}).catch(() => publishSummaries(session));
+							throw error;
+						}
 						publishSummaries(session);
-					};
-
-					void remoteHandle.exited.then(
-						(code) => markExited(code ?? null),
-						() => markExited(null),
-					);
-
-					const windows = sessions.get(session) ?? new Map<string, ManagedTerminal>();
-					windows.set(id, managed);
-					sessions.set(session, windows);
-					if (command?.trim()) {
-						managed.write(new TextEncoder().encode(`${command}\n`));
+						return summaryOf(managed);
+					} finally {
+						release();
 					}
-					publishSummaries(session);
-					return summaryOf(managed);
 				},
 
 				mintAttachTicket: async ({ session, terminal, takeover }, callCtx) => {
@@ -517,12 +599,12 @@ export default defineFacet((host, self) => {
 					const answer = await machineAnswer(things, session, managed.machine, caller, callCtx);
 					checkMachine(managed.machine, caller, answer);
 
-					if (text) {
-						managed.write(new TextEncoder().encode(text));
-					}
-					if (keys && keys.length > 0) {
-						managed.write(encodeWebtermKeys(keys));
-					}
+					callCtx.abortSignal?.throwIfAborted();
+					if (sessions.get(session)?.get(terminal) !== managed)
+						throw invalid("args", "The Webterm window has closed.");
+					const data = text ? new TextEncoder().encode(text) : new Uint8Array();
+					const keyData = keys?.length ? encodeWebtermKeys(keys) : new Uint8Array();
+					managed.write(Buffer.concat([data, keyData]));
 					return { sent: true as const, running: managed.running };
 				},
 
@@ -610,13 +692,23 @@ export default defineFacet((host, self) => {
 
 					callCtx.abortSignal?.throwIfAborted();
 					if (sessions.get(session)?.get(terminal) !== managed) return { closed: true as const };
-					removeTerminal(managed);
-					publishSummaries(session);
-					if (managed.keptId) {
-						const machineHost = await reachMachine(things, keep.value, session, managed.machine, callCtx).catch(
-							() => undefined,
+					try {
+						await closeAndRemove(managed, async () => {
+							if (!managed.keptId) return;
+							await closeKeptTerminal(managed.keptId, async () => {
+								const machineHost = await reachMachine(things, keep.value, session, managed.machine, callCtx);
+								if (!machineHost?.terminals) throw new Error("terminal connector unavailable");
+								const live = await machineAnswer(things, session, managed.machine, caller, callCtx);
+								checkMachine(managed.machine, caller, live);
+								callCtx.abortSignal?.throwIfAborted();
+								return machineHost.terminals;
+							});
+						});
+					} catch {
+						throw invalid(
+							"args",
+							"Webterm could not confirm the window closed. It remains listed; try End Ghostty terminal again.",
 						);
-						await machineHost?.terminals?.close(WEBTERM_SCOPE, managed.keptId).catch(() => {});
 					}
 					return { closed: true as const };
 				},
