@@ -905,6 +905,7 @@ test("replacing or turning off codes removes the old secret even when ending its
 		f.state().issued.some((row) => row.factor.startsWith("totp:")),
 		false,
 	);
+	assert.equal(f.sessions.size, 0);
 });
 
 test("deleting people removes every secret before forgetting the accounts, so a retry finishes the job", async () => {
