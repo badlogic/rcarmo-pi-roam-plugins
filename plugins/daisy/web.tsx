@@ -1,7 +1,7 @@
 // Web facet for `rcarmo.daisy`: the Daisy session side pane (machine picker, scan
 // controls, sunburst, largest entries), commands and personal preferences.
 
-import { Button, Field, Input, SegmentedControl, Stack } from "@earendil-works/elanor-react";
+import { Button, Field, IconButton, Input, Search, SegmentedControl, Stack } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
@@ -16,6 +16,7 @@ import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import {
 	CheckRow,
+	CloseSmallIcon,
 	type Command,
 	command,
 	ErrorLine,
@@ -49,7 +50,7 @@ import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { cursorColor } from "../../shared/presence-cursor/presence-cursor.tsx";
 import { type SendTarget, usePaneSend } from "../../shared/send-to-agent/send-to-agent.tsx";
-import { Sunburst, type SunburstNode } from "../../shared/sunburst/sunburst.tsx";
+import { resolveZoomPath, Sunburst, type SunburstNode } from "../../shared/sunburst/sunburst.tsx";
 import {
 	DaisyAdmin,
 	DaisyDepthPreference,
@@ -1026,11 +1027,15 @@ export function DaisyResultView({
 }) {
 	const { t } = useMessages(messages);
 	const side = useSessionSide();
-	const [copied, setCopied] = useState<string | null>(null);
-	const [shownState, setShownState] = useState({ key: "", value: 50 });
-	const shownKey = `${result.scanId}|${search}|${sort}`;
-	const shown = shownState.key === shownKey ? shownState.value : 50;
-	const tree = useMemo(() => flatToTree(result.nodes), [result]);
+	const [page, setPage] = useState({ scanId: result.scanId, search, sort, offset: 0 });
+	const pageMatches = page.scanId === result.scanId && page.search === search && page.sort === sort;
+	if (!pageMatches) setPage({ scanId: result.scanId, search, sort, offset: 0 });
+	const offset = pageMatches ? page.offset : 0;
+	const chart = useMemo(() => {
+		const tree = flatToTree(result.nodes);
+		return tree ? toSunburst(tree) : undefined;
+	}, [result.nodes]);
+	const largest = useMemo(() => largestEntries(result.nodes, 3), [result.nodes]);
 	const previous = useMemo(() => {
 		const map = new Map<string, number>();
 		for (const node of result.nodes) map.set(node.path, node.size);
@@ -1041,12 +1046,14 @@ export function DaisyResultView({
 	}, [result]);
 	const infos = useMemo(() => segmentInfos(result.nodes, previous), [result, previous]);
 	const segmentPage = useMemo(
-		() => listSegments(result.nodes, { query: search, sort, limit: shown }, previous),
-		[result, search, sort, shown, previous],
+		() => listSegments(result.nodes, { query: search, sort, offset, limit: SEGMENTS_PER_PAGE }, previous),
+		[result.nodes, search, sort, offset, previous],
 	);
 	const segments = segmentPage.segments;
-	if (!tree) return null;
-	const largest = largestEntries(result.nodes, 15);
+	if (!chart) return null;
+	const chartRoot = resolveZoomPath(chart, zoomPath).at(-1) ?? chart;
+	const partial = result.nodes[0]?.partial || (result.method === "du" && result.skipped > 0);
+	const hasNextPage = offset + segments.length < segmentPage.total;
 	const selected = selectedPath ? infos.get(selectedPath) : undefined;
 	const usedPercent =
 		result.capacityBytes && result.freeBytes !== null
@@ -1079,7 +1086,7 @@ export function DaisyResultView({
 		return undefined;
 	};
 	return (
-		<div data-daisy-result="">
+		<Stack className={styles.result} gap="small" data-daisy-result="">
 			<div className={styles.badges}>
 				<span className={styles.badge}>{result.method === "du" ? t("methodDu") : t("methodWalk")}</span>
 				<span className={styles.badge}>
@@ -1099,6 +1106,7 @@ export function DaisyResultView({
 						)}
 					</span>
 				) : null}
+				{partial ? <span className={styles.badge}>{t("partialLabel")}</span> : null}
 				{result.truncated ? <span className={styles.badge}>{t("truncatedLabel")}</span> : null}
 				{result.skipped > 0 ? <span className={styles.badge}>{t("skippedLabel", result.skipped)}</span> : null}
 			</div>
@@ -1118,7 +1126,7 @@ export function DaisyResultView({
 				<RowNote key={warning}>{warning}</RowNote>
 			))}
 			<Sunburst
-				root={toSunburst(tree)}
+				root={chart}
 				maxDepth={result.depth}
 				onHover={onHover}
 				zoomPath={zoomPath}
@@ -1134,15 +1142,18 @@ export function DaisyResultView({
 					summary: t(
 						"chartSummary",
 						formatBytes(result.totalBytes),
-						largest
-							.slice(0, 3)
-							.map((node) => `${node.name} ${formatBytes(node.size)}`)
-							.join(", "),
+						largest.map((node) => `${node.name} ${formatBytes(node.size)}`).join(", "),
 					),
 					root: result.root,
 					segment: (node, fraction) => {
 						const info = node.id ? infos.get(node.id) : undefined;
-						return `${t("segmentLabel", node.name, formatBytes(node.size), `${Math.round(fraction * 1000) / 10}%`)}${
+						return `${t(
+							"segmentLabel",
+							node.name,
+							formatBytes(node.size),
+							`${Math.round(fraction * 1000) / 10}%`,
+							chartRoot.id ?? chartRoot.name,
+						)}${
 							info?.deltaBytes
 								? `, ${t("deltaLabel", `${info.deltaBytes >= 0 ? "+" : "−"}${formatBytes(Math.abs(info.deltaBytes))}`)}`
 								: ""
@@ -1158,8 +1169,9 @@ export function DaisyResultView({
 						? t("selectedSegment", selected.path, selected.sizeLabel, `${selected.shareRootPercent}%`)
 						: ""}
 			</p>
-			{selected && showShare
-				? showShare(
+			{selected && (showShare || side) ? (
+				<div className={styles.segmentActions}>
+					{showShare?.(
 						t(
 							"askSegment",
 							selected.path,
@@ -1171,24 +1183,22 @@ export function DaisyResultView({
 							result.scanId,
 						),
 						selected.id,
-					)
-				: null}
-			{selected && side ? (
-				<Button density="compact" onClick={() => reveal(selected)}>
-					{t("openInFiles")}
-				</Button>
+					)}
+					{side ? (
+						<Button
+							aria-label={t("openSegmentInFiles", selected.path)}
+							density="compact"
+							hierarchy="secondary"
+							onClick={() => reveal(selected)}
+						>
+							{t("openInFiles")}
+						</Button>
+					) : null}
+				</div>
 			) : null}
-			<h3>{t("segmentsTitle")}</h3>
-			<div className={styles.row}>
-				<Field.Root className={styles.grow}>
-					<Field.Label>{t("searchSegmentsLabel")}</Field.Label>
-					<Input
-						data-daisy-search=""
-						placeholder={t("searchSegmentsPlaceholder")}
-						value={search}
-						onChange={(event) => onSearch?.(event.target.value)}
-					/>
-				</Field.Root>
+			<h2 className={styles.segmentsHeading}>{t("segmentsTitle")}</h2>
+			<div className={styles.segmentFilters}>
+				<DaisySegmentSearch value={search} onChange={onSearch} />
 				<Field.Root>
 					<Field.Label>{t("sortLabel")}</Field.Label>
 					<SegmentedControl.Root
@@ -1206,6 +1216,31 @@ export function DaisyResultView({
 				</Field.Root>
 			</div>
 			{segments.length === 0 ? <RowNote>{t("noSegments")}</RowNote> : null}
+			{segmentPage.total > SEGMENTS_PER_PAGE ? (
+				<div className={styles.segmentActions}>
+					<output className={styles.meta}>
+						{t("segmentPageLabel", offset + 1, offset + segments.length, segmentPage.total)}
+					</output>
+					<Button
+						density="compact"
+						hierarchy="secondary"
+						disabled={offset === 0}
+						focusableWhenDisabled
+						onClick={() => setPage({ ...page, offset: offset - SEGMENTS_PER_PAGE })}
+					>
+						{t("previousSegments")}
+					</Button>
+					<Button
+						density="compact"
+						hierarchy="secondary"
+						disabled={!hasNextPage}
+						focusableWhenDisabled
+						onClick={() => setPage({ ...page, offset: offset + SEGMENTS_PER_PAGE })}
+					>
+						{t("nextSegments")}
+					</Button>
+				</div>
+			) : null}
 			<ul className={styles.largest}>
 				{segments.map((segment) => (
 					<li key={segment.path} data-daisy-segment={segment.path}>
@@ -1226,28 +1261,94 @@ export function DaisyResultView({
 									: ""}
 							</span>
 						</button>
-						{side ? (
-							<Button density="compact" onClick={() => reveal(segment)}>
-								{t("openInFiles")}
-							</Button>
-						) : null}
-						<Button
-							density="compact"
-							onClick={() => {
-								void navigator.clipboard?.writeText(segment.path).catch(() => {});
-								setCopied(segment.path);
-							}}
-						>
-							{copied === segment.path ? t("copiedPath") : t("copyPath")}
-						</Button>
+						<div className={styles.segmentActions}>
+							{side ? (
+								<Button
+									aria-label={t("openSegmentInFiles", segment.path)}
+									density="compact"
+									hierarchy="tertiary"
+									onClick={() => reveal(segment)}
+								>
+									{t("openInFiles")}
+								</Button>
+							) : null}
+							<DaisyCopySegment key={result.scanId} path={segment.path} />
+						</div>
 					</li>
 				))}
 			</ul>
-			{segments.length < segmentPage.total ? (
-				<Button density="compact" onClick={() => setShownState({ key: shownKey, value: shown + 50 })}>
-					{t("showMoreSegments", segmentPage.total - segments.length)}
-				</Button>
-			) : null}
-		</div>
+		</Stack>
+	);
+}
+
+const SEGMENTS_PER_PAGE = 50;
+
+function DaisySegmentSearch({ value, onChange }: { value: string; onChange?: (value: string) => void }) {
+	const { t } = useMessages(messages);
+	const input = useRef<HTMLInputElement>(null);
+	const clear = () => {
+		onChange?.("");
+		input.current?.focus();
+	};
+	// Use Elanor Search directly: the host SearchField's query limit can clip a full path.
+	return (
+		<Field.Root className={styles.segmentSearch}>
+			<Field.Label>{t("searchSegmentsLabel")}</Field.Label>
+			<Search
+				aria-label={t("searchSegmentsLabel")}
+				data-daisy-search=""
+				endAdornment={
+					value ? (
+						<IconButton
+							aria-label={t("clearSegmentsSearch")}
+							density="compact"
+							hierarchy="tertiary"
+							onClick={clear}
+						>
+							<CloseSmallIcon />
+						</IconButton>
+					) : null
+				}
+				onKeyDown={(event) => {
+					if (event.key !== "Escape" || !value || event.nativeEvent.isComposing || event.defaultPrevented) return;
+					event.preventDefault();
+					event.stopPropagation();
+					clear();
+				}}
+				onValueChange={onChange}
+				placeholder={t("searchSegmentsPlaceholder")}
+				ref={input}
+				value={value}
+			/>
+		</Field.Root>
+	);
+}
+
+function DaisyCopySegment({ path }: { path: string }) {
+	const { t } = useMessages(messages);
+	const action = useAction();
+	const [copied, setCopied] = useState(false);
+	const copy = async () => {
+		const reply = await action.run(async () => {
+			setCopied(false);
+			if (!navigator.clipboard) throw new Error(t("copyPathFailed"));
+			await navigator.clipboard.writeText(path);
+		});
+		if (reply.kind === "done") setCopied(true);
+	};
+	return (
+		<>
+			<Button
+				aria-label={t("copySegmentPath", path)}
+				density="compact"
+				hierarchy="tertiary"
+				onClick={() => void copy()}
+				pending={action.pending}
+			>
+				{t("copyPath")}
+			</Button>
+			<output className={styles.copyStatus}>{copied ? t("copiedPath") : null}</output>
+			<ErrorLine text={action.error === undefined ? undefined : t("copyPathFailed")} />
+		</>
 	);
 }

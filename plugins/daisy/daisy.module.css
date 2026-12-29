@@ -41,7 +41,31 @@
 	flex: 1 1 12rem;
 }
 
+.result {
+	container: daisy-result / inline-size;
+	min-inline-size: 0;
+}
+
+.segmentsHeading {
+	margin: 0;
+	font: var(--semantic-typography-ui-primary);
+	font-weight: 600;
+}
+
+.segmentFilters {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: end;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.segmentSearch {
+	flex: 1 1 12rem;
+	min-inline-size: 0;
+}
+
 .meta {
+	margin: 0;
 	font: var(--semantic-typography-ui-secondary);
 	color: var(--semantic-color-text-secondary);
 	font-variant-numeric: tabular-nums;
@@ -55,7 +79,7 @@
 }
 
 .badge {
-	border: 1px solid var(--semantic-color-border-subtle, currentColor);
+	border: 1px solid var(--semantic-color-border-secondary);
 	border-radius: 999px;
 	padding: 1px 8px;
 	font: var(--semantic-typography-ui-secondary);
@@ -65,13 +89,13 @@
 .capacityBar {
 	block-size: 8px;
 	border-radius: 4px;
-	background: var(--semantic-color-background-hover, transparent);
+	background: var(--semantic-color-background-fill-secondary);
 	overflow: hidden;
 }
 
 .capacityUsed {
 	block-size: 100%;
-	background: var(--semantic-color-accent-primary, currentColor);
+	background: var(--semantic-color-background-fill-primary-information);
 }
 
 .largest {
@@ -84,24 +108,45 @@
 }
 
 .largest li {
-	display: flex;
-	justify-content: space-between;
-	gap: 12px;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: start;
+	gap: var(--semantic-dimension-space-gap-x-small);
 	font: var(--semantic-typography-ui-secondary);
 	font-variant-numeric: tabular-nums;
 }
 
+.segmentActions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.segmentActions > [role="alert"],
+.copyStatus {
+	flex-basis: 100%;
+	overflow-wrap: anywhere;
+}
+
+.copyStatus:empty {
+	position: absolute;
+}
+
 .largestPath {
+	flex: 1 1 12rem;
 	overflow-wrap: anywhere;
 	min-inline-size: 0;
 }
 
 .largestSize {
-	white-space: nowrap;
+	overflow-wrap: anywhere;
 	color: var(--semantic-color-text-secondary);
 }
 
 .hoverDetail {
+	margin: 0;
 	min-block-size: 1.2em;
 	font: var(--semantic-typography-ui-secondary);
 	color: var(--semantic-color-text-secondary);
@@ -119,18 +164,20 @@
 	text-align: start;
 	cursor: pointer;
 	display: flex;
-	justify-content: space-between;
-	gap: 12px;
-	flex: 1 1 auto;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-x-small) var(--semantic-dimension-space-gap-small);
 	min-inline-size: 0;
+	min-block-size: 2rem;
+	align-content: center;
 }
 
 .segmentRow:hover {
-	background: var(--semantic-color-background-hover, transparent);
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
 }
 
 .segmentRow:focus-visible {
-	outline: 2px solid var(--semantic-color-border-focus, currentColor);
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
 	outline-offset: 1px;
 }
 
@@ -142,9 +189,15 @@
 	.paneInner {
 		padding: var(--semantic-dimension-space-padding-small, 8px);
 	}
+}
+
+@container daisy-result (max-width: 32rem) {
+	.segmentSearch {
+		flex-basis: 100%;
+	}
 
 	.largest li {
-		flex-wrap: wrap;
+		grid-template-columns: minmax(0, 1fr);
 	}
 }
 
