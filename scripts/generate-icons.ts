@@ -459,6 +459,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("telegram"),
 	},
 	{
+		slug: "crm",
+		title: "CRM",
+		pluginName: "rcarmo.crm",
+		issueNumber: 360,
+		tier: "tier5",
+		tierLabel: "BRIDGE",
+		roamManifestIcon: "group",
+		subtitle: "Contacts & Email Archive",
+		summary: "Workspace-scoped contacts, organisations and pipelines with original MIME and bounded attachment downloads.",
+		...itemPaths("crm"),
+	},
+	{
 		slug: "mail",
 		title: "Mail",
 		pluginName: "rcarmo.mail",
@@ -1189,6 +1201,27 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 					[0, 1, "blue"],
 					[1, 0, "coral"],
 					[1, 1, "yellow"],
+				],
+			},
+		],
+	},
+	crm: {
+		wire: [
+			`<rect x="15" y="16" width="34" height="32" rx="4"/>`,
+			`<circle cx="25" cy="26" r="4"/>`,
+			`<path d="M19 36C19 31 22 29 25 29C28 29 31 31 31 36"/>`,
+			`<path d="M36 25H44M36 32H44M36 39H44"/>`,
+		],
+		groups: [
+			{
+				originX: 23.5,
+				originY: 44,
+				cellSize: 4,
+				cells: [
+					[0, 0, "coral"],
+					[0, 1, "blue"],
+					[0, 2, "yellow"],
+					[0, 3, "cyan"],
 				],
 			},
 		],

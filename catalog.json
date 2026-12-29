@@ -3,6 +3,45 @@
   "source": "git:github.com/rcarmo/pi-roam-plugins",
   "plugins": [
     {
+      "slug": "crm",
+      "pluginName": "rcarmo.crm",
+      "packageName": "@rcarmo/pi-roam-plugin-crm",
+      "title": "CRM",
+      "version": "0.1.3",
+      "description": "Track contacts, organisations and pipelines with a searchable archive of original email.",
+      "icon": "group",
+      "iconSvg": "plugins/crm/icon.svg",
+      "default": "off",
+      "path": "plugins/crm",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.harness",
+        "pi.transcript"
+      ],
+      "tags": [
+        "contacts",
+        "crm",
+        "email",
+        "pipelines"
+      ],
+      "compatibleVersions": "^1.12.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/crm/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.crm"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "drawio",
       "pluginName": "rcarmo.drawio",
       "packageName": "@rcarmo/pi-roam-plugin-drawio",

@@ -467,6 +467,20 @@
       "darkAssetPath": "assets/icons/dark/telegram.svg"
     },
     {
+      "slug": "crm",
+      "title": "CRM",
+      "pluginName": "rcarmo.crm",
+      "issueNumber": 360,
+      "tier": "tier5",
+      "tierLabel": "BRIDGE",
+      "roamManifestIcon": "group",
+      "subtitle": "Contacts & Email Archive",
+      "summary": "Workspace-scoped contacts, organisations and pipelines with original MIME and bounded attachment downloads.",
+      "assetPath": "assets/icons/crm.svg",
+      "lightAssetPath": "assets/icons/light/crm.svg",
+      "darkAssetPath": "assets/icons/dark/crm.svg"
+    },
+    {
       "slug": "mail",
       "title": "Mail",
       "pluginName": "rcarmo.mail",
