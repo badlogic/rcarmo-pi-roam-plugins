@@ -5,17 +5,20 @@ import {
 	type Ctx,
 	constant,
 	type PiRoamPrincipal,
-	RolePlaces,
 	type SessionId,
-	ThingsList,
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
 import { builtInKindOf, ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
-import { admitOwner, OneThing, ThingRecords, Things } from "@earendil-works/pi-roam/v1/server";
+import { Gives, OneThing, OwnerAccess, SessionAccess, ThingRecords, Things } from "@earendil-works/pi-roam/v1/server";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { fetchCodexSubscriptionUsage } from "../adapters.ts";
-import { type SubscriptionAccount, Subscriptions, SubscriptionsWorkerReader } from "../contract.ts";
-import facet, { resolveOwnerAccounts, resolveSessionAccounts } from "../server.ts";
+import {
+	type SubscriptionAccount,
+	type SubscriptionScope,
+	Subscriptions,
+	SubscriptionsWorkerReader,
+} from "../contract.ts";
+import facet, { resolveScopedAccounts } from "../server.ts";
 
 const direct = "direct" as ProviderId;
 const codex = "codex" as ProviderId;
@@ -128,16 +131,13 @@ function providers() {
 			throw new Error("Unexpected server contract");
 		},
 	} as unknown as Ctx<PiRoamPrincipal>;
-	const owner = {
-		...BACKGROUND_CONTEXT,
-		get: async (contract: unknown) => {
-			if (contract === Workspace) return { info: constant({ workspace: "root" }) };
-			if (contract === RolePlaces) return { list: constant({ rows: [] }) };
-			if (contract === ThingsList) return { list: constant({ rows }) };
-			throw new Error("Owner context cannot access credentials");
-		},
-	} as unknown as Ctx<PiRoamPrincipal>;
-	return { calls, server, owner, state, grants };
+	return { calls, server, state, grants };
+}
+
+async function resolveSessionAccounts(server: Ctx<PiRoamPrincipal>, workspace: SessionId, provider?: ProviderId) {
+	const scope = { workspace, agents: "own" } as const;
+	const models = await server.get(SessionModels, scope);
+	return resolveScopedAccounts(server, scope, models, (id) => models.providers.value.includes(id), provider);
 }
 
 it("classifies stored OAuth using both public fields before inspecting any OpenAI or Codex secret", async () => {
@@ -150,23 +150,27 @@ it("classifies stored OAuth using both public fields before inspecting any OpenA
 			{ method: "missing" },
 			{ method: "api_key" },
 		]) {
-			const { calls, owner, server, state } = providers();
+			const { calls, server, state, grants } = providers();
+			grants.set(work, [direct, codex]);
 			Object.assign(state, settings);
-			assert.deepEqual(await resolveOwnerAccounts(owner, server, id), []);
-			assert.deepEqual(calls, [`metadata:${id}`]);
+			assert.deepEqual(await resolveSessionAccounts(server, work, id), []);
+			assert.deepEqual(calls, ["scope:work:own", `kind:${id}`, `metadata:${id}`]);
 		}
 	}
 });
 
 it("returns direct OAuth status only; a targeted read never opens the vault or refreshes Codex", async () => {
-	const { calls, owner, server, state } = providers();
+	const { calls, server, state } = providers();
 	for (const status of ["signedIn", "signInAgain"]) {
 		state.status = status;
-		assert.deepEqual(await resolveOwnerAccounts(owner, server, direct), [
+		assert.deepEqual(await resolveSessionAccounts(server, work, direct), [
 			{ providerId: direct, thingKind: "pi.providers.openai", accountName: direct, provider: "openai", status },
 		]);
 	}
-	assert.deepEqual(calls, ["metadata:direct", "metadata:direct"]);
+	assert.deepEqual(
+		calls.filter((c) => !c.startsWith("scope:")),
+		["kind:direct", "metadata:direct", "kind:direct", "metadata:direct"],
+	);
 });
 
 it("uses only fresh persisted Codex auth and its matching account after refresh", async () => {
@@ -260,7 +264,6 @@ function workerReader(server: Ctx<PiRoamPrincipal>) {
 	let options!: Options;
 	const host = {
 		serve(contract: unknown, make: Factory, policy: Options) {
-			if (contract === Subscriptions) assert.equal(policy.admit, admitOwner);
 			if (contract === SubscriptionsWorkerReader) {
 				factory = make;
 				options = policy;
@@ -340,4 +343,170 @@ it("drops a ready status row when its Use grant is revoked during another provid
 		calls.filter((c) => c.startsWith("vault:")),
 		["vault:codex", "vault:codex"],
 	);
+});
+
+function ownerReader(server: Ctx<PiRoamPrincipal>) {
+	type Reader = {
+		list: (
+			args: { refresh?: boolean; providerId?: ProviderId },
+			ctx: unknown,
+		) => Promise<{ accounts: SubscriptionAccount[] }>;
+	};
+	type Factory = (scope: SubscriptionScope, principal: object, admitted: object, self: object) => Reader;
+	type Options = { admit: (scope: SubscriptionScope, principal: object, self: object) => { value: { kind: string } } };
+	let factory!: Factory;
+	let options!: Options;
+	facet.setup(
+		{
+			serve(contract: unknown, make: Factory, policy: Options) {
+				if (contract === Subscriptions) {
+					factory = make;
+					options = policy;
+				}
+			},
+		} as unknown as Parameters<typeof facet.setup>[0],
+		{
+			contribute: () => {},
+		} as unknown as Parameters<typeof facet.setup>[1],
+	);
+	const flags = { owner: true, sessionTicks: ["read"], present: true, canMake: true };
+	const self = {
+		get(contract: unknown, key: { workspace?: string; session?: string }) {
+			if (contract === OwnerAccess)
+				return {
+					owner: {
+						get value() {
+							return flags.owner;
+						},
+					},
+				};
+			if (contract === SessionAccess)
+				return {
+					answer: {
+						get value() {
+							return { ticks: flags.sessionTicks };
+						},
+					},
+				};
+			if (contract === Gives)
+				return {
+					answers: {
+						get value() {
+							return flags.present ? { [key.workspace!]: {} } : {};
+						},
+					},
+				};
+			throw new Error("Unexpected access contract");
+		},
+		derive(sources: { value: unknown }[], fn: (values: unknown[]) => unknown) {
+			return {
+				get value() {
+					return fn(sources.map((source) => source.value));
+				},
+			};
+		},
+	};
+	const person = { kind: "person", person: "viewer" };
+	return {
+		flags,
+		admit: (scope: SubscriptionScope, principal: object = person) => options.admit(scope, principal, self),
+		hold(scope: SubscriptionScope, principal: object = person) {
+			const admission = options.admit(scope, principal, self);
+			assert.equal(admission.value.kind, "allow");
+			const runtime = { host: { root: async (fn: (ctx: unknown) => Promise<unknown>) => fn(server) } };
+			const model = factory(scope, principal, {}, { registry: () => ({ value: runtime }) });
+			return async (providerId?: ProviderId) =>
+				(
+					await model.list(
+						{ refresh: true, providerId },
+						{
+							...BACKGROUND_CONTEXT,
+							get: async (contract: unknown) => {
+								assert.equal(contract === Workspace, true);
+								return {
+									makeWorkspace: () => {
+										throw new Error("read only");
+									},
+									makes: constant(flags.canMake ? ["pi.sessions.session"] : []),
+								};
+							},
+						},
+					)
+				).accounts;
+		},
+	};
+}
+
+it("requires a person who is owner and still has Read or workspace presence, according to the requested mode", () => {
+	const { server } = providers();
+	const reader = ownerReader(server);
+	const own = { workspace: work, agents: "own" } as const;
+	const start = { workspace: work, agents: "new" } as const;
+	for (const kind of ["server", "worker"]) assert.equal(reader.admit(own, { kind }).value.kind, "deny");
+	const sessionAdmission = reader.admit(own);
+	const startAdmission = reader.admit(start);
+	assert.equal(sessionAdmission.value.kind, "allow");
+	assert.equal(startAdmission.value.kind, "allow");
+	reader.flags.owner = false;
+	assert.equal(sessionAdmission.value.kind, "deny");
+	assert.equal(startAdmission.value.kind, "deny");
+	reader.flags.owner = true;
+	reader.flags.sessionTicks = ["use"];
+	assert.equal(sessionAdmission.value.kind, "deny");
+	assert.equal(startAdmission.value.kind, "allow", "start uses workspace presence, not the session's Read tick");
+	reader.flags.present = false;
+	assert.equal(startAdmission.value.kind, "deny");
+});
+
+it("scopes owner UI refreshes before credential reads and keeps a late result out of another scope and the worker cache", async (t) => {
+	const { server, calls, grants } = providers();
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const requests: string[] = [];
+	t.mock.method(globalThis, "fetch", async (url: string) => {
+		requests.push(url);
+		if (requests.length === 1) {
+			started.resolve();
+			await release.promise;
+		}
+		return Response.json({ plan_type: "pro" });
+	});
+	const reader = ownerReader(server);
+	const one = reader.hold({ workspace: work, agents: "own" });
+	const two = reader.hold({ workspace: home, agents: "new" });
+	assert.deepEqual(await one(codex), []);
+	assert.deepEqual(await two(direct), []);
+	assert.deepEqual(calls, ["scope:work:own", "scope:home:new"], "forged refreshes cannot touch metadata or secrets");
+	reader.flags.canMake = false;
+	assert.deepEqual(await two(), []);
+	assert.deepEqual(calls, ["scope:work:own", "scope:home:new"], "new mode cannot bypass Make");
+	reader.flags.canMake = true;
+	const late = two();
+	try {
+		await Promise.race([
+			started.promise,
+			late.then(() => {
+				throw new Error("No Codex request started");
+			}),
+		]);
+		assert.deepEqual(
+			(await one()).map((account) => account.providerId),
+			[direct],
+		);
+		// Use disappears while a provider responds. Do not publish it or let it prime either cache.
+		grants.set(home, []);
+	} finally {
+		release.resolve();
+	}
+	assert.deepEqual(await late, []);
+	assert.deepEqual(await two(), []);
+	assert.equal(requests.length, 1);
+	grants.set(home, [codex]);
+	assert.deepEqual(
+		(await two()).map((account) => [account.providerId, account.usage?.plan]),
+		[[codex, "pro"]],
+	);
+	assert.equal(requests.length, 2);
+	assert.equal((await workerReader(server)(home)()).length, 1);
+	assert.equal(requests.length, 3, "the worker cannot reuse richer owner UI responses");
 });
