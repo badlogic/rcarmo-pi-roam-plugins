@@ -37,13 +37,30 @@ type Config = {
 };
 type Offers = Record<
 	string,
-	{ offeredBy: Record<string, { label: string; receiveEncrypted?: boolean; remoteEncrypted?: boolean }> }
+	{
+		offeredBy: Record<
+			string,
+			{ time?: string; label: string; receiveEncrypted?: boolean; remoteEncrypted?: boolean }
+		>;
+	}
 >;
+type PendingDevices = Record<string, { time?: string; name: string }>;
+/** A pending request as Syncthing reports it, with its first-seen time for reminders. */
+export type PendingItem =
+	| { readonly kind: "device"; readonly device: string; readonly name: string; readonly time: string }
+	| {
+			readonly kind: "folder";
+			readonly device: string;
+			readonly folder: string;
+			readonly label: string;
+			readonly encrypted: boolean;
+			readonly time: string;
+	  };
 type Status = { state: string; needTotalItems: number; errors: number; error?: string };
 function revision(config: Config) {
 	return createHash("sha256").update(JSON.stringify(config)).digest("hex");
 }
-function contains(parent: string, path: string) {
+export function contains(parent: string, path: string) {
 	const d = relative(parent, path);
 	return !isAbsolute(d) && d !== ".." && !d.startsWith(`..${sep}`);
 }
@@ -152,9 +169,41 @@ export class Manager {
 				.sort(),
 		};
 	}
+	/** Pending device and folder requests, with Syncthing's time for each, for Inbox reminders. */
+	async pendingItems(): Promise<PendingItem[]> {
+		const [devices, folders] = await Promise.all([
+			this.rest<PendingDevices>("cluster/pending/devices"),
+			this.rest<Offers>("cluster/pending/folders"),
+		]);
+		return [
+			...Object.entries(devices).map(([device, d]) => ({
+				kind: "device" as const,
+				device,
+				name: (d.name || "").slice(0, 256),
+				time: d.time ?? "",
+			})),
+			...Object.entries(folders).flatMap(([folder, f]) =>
+				Object.entries(f.offeredBy).map(([device, d]) => ({
+					kind: "folder" as const,
+					device,
+					folder,
+					label: (d.label || "").slice(0, 256),
+					encrypted: !!(d.receiveEncrypted || d.remoteEncrypted),
+					time: d.time ?? "",
+				})),
+			),
+		];
+	}
+	/** The absolute path of a configured folder, checked against the sync root. */
+	async folderPath(id: string): Promise<string> {
+		const config = await this.rest<Config>("config");
+		const folder = config.folders.find((f) => f.id === id);
+		if (!folder || !contains(this.root, folder.path)) throw new Error("Folder not found.");
+		return folder.path;
+	}
 	private async requests() {
 		const [devices, folders] = await Promise.all([
-			this.rest<Record<string, { name: string }>>("cluster/pending/devices"),
+			this.rest<PendingDevices>("cluster/pending/devices"),
 			this.rest<Offers>("cluster/pending/folders"),
 		]);
 		const pending = Object.entries(devices).map(([id, d]) => ({ id, name: (d.name || "").slice(0, 256) }));
@@ -250,6 +299,67 @@ export class Manager {
 	// unexposed Syncthing settings and compare against the original draft.
 	apply(expected: string, change: Change) {
 		const result = this.tail.then(() => this.save(expected, change));
+		this.tail = result.catch(() => undefined);
+		return result;
+	}
+	/**
+	 * A fingerprint of only what a change depends on: its device or folder record, the
+	 * request it answers and, for a new folder, the destination's entries. An approval
+	 * stays valid while unrelated settings change, and goes stale when its target does.
+	 */
+	async fingerprint(c: Change): Promise<string> {
+		const config = await this.rest<Config>("config");
+		return this.scope(config, c);
+	}
+	private async scope(config: Config, c: Change): Promise<string> {
+		const { myID } = await this.rest<{ myID: string }>("system/status");
+		const device = (id: string) => config.devices.find((d) => d.deviceID === id) ?? null;
+		const folder = (id: string) => config.folders.find((f) => f.id === id) ?? null;
+		let subject: unknown;
+		switch (c.kind) {
+			case "settings":
+				subject = { options: config.options, name: device(myID)?.name };
+				break;
+			case "peer":
+				subject = {
+					device: device(c.peer.id),
+					pending: c.source === "pending" ? (await this.requests()).pending.some((d) => d.id === c.peer.id) : null,
+				};
+				break;
+			case "dismiss":
+				subject = (await this.pendingItems()).filter(
+					(item) =>
+						item.device === c.device && (c.folder ? item.kind === "folder" && item.folder === c.folder : true),
+				);
+				break;
+			case "control":
+				subject = c.target === "folder" ? folder(c.id) : device(c.id);
+				break;
+			case "folder": {
+				const offers = c.source === "offer" ? (await this.requests()).offers : [];
+				subject = {
+					folder: folder(c.folder.id),
+					peers: c.folder.peers.map(device),
+					offer: offers.find((o) => o.id === c.folder.id && o.device === c.from) ?? null,
+					entries: c.source === "edit" ? null : (await this.browse(c.folder.path)).entries,
+				};
+				break;
+			}
+		}
+		return createHash("sha256")
+			.update(JSON.stringify({ kind: c.kind, myID, subject }))
+			.digest("hex");
+	}
+	/**
+	 * Apply a reviewed change if what it depends on still matches the reviewed fingerprint.
+	 * Unrelated configuration changes since the review do not refuse it.
+	 */
+	applyReviewed(fingerprint: string, change: Change) {
+		const result = this.tail.then(async () => {
+			const config = await this.rest<Config>("config");
+			if ((await this.scope(config, change)) !== fingerprint) conflict();
+			await this.save(revision(config), change);
+		});
 		this.tail = result.catch(() => undefined);
 		return result;
 	}

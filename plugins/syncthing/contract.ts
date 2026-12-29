@@ -68,6 +68,8 @@ const snapshot = obj({
 	),
 });
 export type Snapshot = Static<typeof snapshot>;
+export const SnapshotSchema = snapshot;
+export const FolderSchema = folder;
 const change = union([
 	obj({ kind: lit("settings"), settings }),
 	obj({ kind: lit("peer"), peer, source: oneOf("manual", "pending", "edit") }),

@@ -21,6 +21,7 @@ import { type Change, type Folder, type Offer, type Snapshot, SyncService } from
 import { SyncthingPane } from "./contract.web.ts";
 import { type Client, type Edit, Editor } from "./forms.tsx";
 import { messages } from "./messages.ts";
+import { DaemonControls, WithOwner } from "./owner-controls.tsx";
 import styles from "./pane.module.css";
 
 const READ = [] as const;
@@ -33,7 +34,7 @@ export function Management(props: Props) {
 	if (hold.kind === "failed") return <ErrorLine text={hold.error} />;
 	return <Dashboard {...props} client={hold.held.plain} />;
 }
-function newFolder(snapshot: Snapshot, offer?: Offer): Edit {
+export function newFolder(snapshot: Snapshot, offer?: Offer): Edit {
 	const existing = snapshot.folders.find((d) => d.folder.id === offer?.id)?.folder;
 	const base: Folder = existing ?? {
 		id: offer?.id ?? crypto.getRandomValues(new Uint32Array(2)).join("-"),
@@ -122,6 +123,7 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 				<Button pending={pending} onClick={() => void refresh()}>
 					{t("retry")}
 				</Button>
+				<WithOwner>{(owner) => <DaemonControls owner={owner} onChange={() => void refresh()} />}</WithOwner>
 			</Stack>
 		) : (
 			<LoadingStatus label={t("loading")} />

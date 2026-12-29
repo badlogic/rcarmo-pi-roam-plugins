@@ -1,6 +1,7 @@
 import { contribute, defineFacet, event, lit, method, obj } from "@earendil-works/pi-roam/v1";
 import { admitBySessionAccess, chord, defineExtension } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, HarnessPlugins, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
+import { contributeAgentTools } from "./agents.worker.ts";
 import { SyncthingPaneClose, SyncthingPaneCloseEvent } from "./contract.ts";
 import { syncthingPlugin } from "./plugin.ts";
 
@@ -30,6 +31,7 @@ export function pacePaneRequest(now = () => performance.now()) {
 }
 
 export default defineFacet((host) => {
+	contributeAgentTools(host);
 	let sequence = 0;
 	// Each Syncthing worker serves one session. Never block a close because of a recent open, or vice versa.
 	const paceOpen = pacePaneRequest();

@@ -1020,7 +1020,7 @@
       "pluginName": "rcarmo.syncthing",
       "packageName": "@rcarmo/pi-roam-plugin-syncthing",
       "title": "Syncthing",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Pair devices, share local folders and keep earlier versions with a managed Syncthing daemon.",
       "icon": "folder",
       "iconSvg": "plugins/syncthing/icon.svg",
