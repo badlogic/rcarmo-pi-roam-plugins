@@ -1,13 +1,14 @@
 // Web facet for `rcarmo.daisy`: the Daisy session side pane (machine picker, scan
 // controls and sunburst), commands and personal preferences.
 
-import { Button, EmptyState, IconButton, Stack } from "@earendil-works/elanor-react";
+import { Button, EmptyState, Stack } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
 	callerKeyOf,
 	contribute,
 	defineFacet,
+	type PersonId,
 	type SessionId,
 	Translations,
 	uuidv7,
@@ -60,11 +61,15 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { FolderTerminalAction } from "../../shared/folder-terminal.web.ts";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { unprotectedSidePaneIds, usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { cursorColor } from "../../shared/presence-cursor/presence-cursor.tsx";
-import { type SendTarget, usePaneSend } from "../../shared/send-to-agent/send-to-agent.tsx";
+import { formatBinaryBytes } from "../../shared/resource-dashboard/byte-readings.ts";
+import { DashboardAction } from "../../shared/resource-dashboard/dashboard-action.tsx";
+import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
+import { MAX_PANE_SNAPSHOT, type SendTarget, usePaneSend } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { resolveZoomPath, Sunburst, type SunburstNode } from "../../shared/sunburst/sunburst.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import {
@@ -88,7 +93,7 @@ import {
 import { DaisyPane } from "./contract.web.ts";
 import styles from "./daisy.module.css";
 import { DaisyIcon } from "./icon.tsx";
-import { SCAN_WARNINGS } from "./model.ts";
+import { SCAN_WARNINGS, scanRootInput } from "./model.ts";
 import { daisyPlugin } from "./plugin.ts";
 import { DaisyScanSetup, DEPTH_OPTIONS, type TargetInput } from "./scan-setup.tsx";
 import { watchKey } from "./updates.ts";
@@ -271,6 +276,7 @@ export function DaisySidePane(props: Partial<SidePartProps<undefined>> & { reado
 		<DaisyPaneView
 			key={JSON.stringify([props.session, me.person])}
 			session={props.session}
+			viewer={me.person}
 			client={hold.held.plain}
 			progress={hold.held.data.progress}
 			shared={sessionHold.kind === "ready" ? sessionHold.held.data.shared : undefined}
@@ -347,7 +353,7 @@ const NO_ZOOM: readonly string[] = [];
 const DEFAULT_TARGET: TargetInput = { root: "~", ignoreDefaults: true, extraIgnores: "", oneFileSystem: false };
 function scanOptions(input: TargetInput, defaultDepth: number) {
 	return {
-		root: input.root.trim() || "~",
+		root: scanRootInput(input.root) || "~",
 		depth: input.depth ?? defaultDepth,
 		ignoreDefaults: input.ignoreDefaults,
 		extraIgnores: input.extraIgnores
@@ -361,6 +367,7 @@ function scanOptions(input: TargetInput, defaultDepth: number) {
 
 export function DaisyPaneView({
 	session,
+	viewer,
 	client,
 	progress,
 	shared,
@@ -368,6 +375,7 @@ export function DaisyPaneView({
 	sendTarget,
 }: {
 	readonly session: SessionId;
+	readonly viewer: PersonId;
 	readonly client: DaisyClient;
 	readonly progress: { readonly active: readonly { scanId: string; phase: string; entries: number }[] };
 	readonly shared?: DaisyShared | undefined;
@@ -803,11 +811,24 @@ export function DaisyPaneView({
 
 	const send = usePaneSend(sendTarget);
 	const resolvedRoot = result?.root;
+	const nodes = result?.nodes;
+	const inspectedId = useMemo(() => {
+		if (!nodes?.length) return resolvedRoot;
+		let parent = 0;
+		for (const id of zoomPath) {
+			const next = nodes.findIndex(
+				(node) => node.path === id && node.parent === parent && node.depth === nodes[parent]!.depth + 1,
+			);
+			if (next < 0) break;
+			parent = next;
+		}
+		return nodes[parent]!.path;
+	}, [nodes, resolvedRoot, zoomPath]);
 	// A newer snapshot from the same source can redraw the chart. The popup owns the
 	// reviewed text, note and retry ID; its captured guard still checks the exact opened ID.
 	const shareBinding = useMemo(
-		() => ({ source, sessionClient, resolvedRoot, selectedPath, key: uuidv7() }),
-		[source, sessionClient, resolvedRoot, selectedPath],
+		() => ({ source, sessionClient, resolvedRoot, inspectedId, key: uuidv7() }),
+		[source, sessionClient, resolvedRoot, inspectedId],
 	);
 	const currentShare = useRef<typeof shareBinding>(undefined);
 	useLayoutEffect(() => {
@@ -818,10 +839,11 @@ export function DaisyPaneView({
 	}, [shareBinding]);
 	const showShare: ShowShare = (text, segmentId) => {
 		if (!result || !source) return null;
+		if (segmentId !== undefined && text.length > MAX_PANE_SNAPSHOT) return <RowNote>{t("sharePathTooLong")}</RowNote>;
 		const stillCurrent = () =>
 			currentSource.current === source &&
 			currentShare.current === shareBinding &&
-			(segmentId === undefined || shareBinding.selectedPath === segmentId);
+			(segmentId === undefined || shareBinding.inspectedId === segmentId);
 		const authorize = async (ctx: Context) => {
 			if (!stillCurrent()) return false;
 			const target = segmentId ?? result.root;
@@ -847,18 +869,19 @@ export function DaisyPaneView({
 			<Fragment key={`${shareBinding.key}:${segmentId === undefined ? "summary" : "segment"}`}>
 				{send({
 					source: t("paneTitle"),
-					t,
+					t: segmentId === undefined ? t : (key) => (key === "paneSendTitle" ? t("sharePathLabel") : t(key)),
 					context: () => (stillCurrent() ? text : null),
 					captureOnPointerDown: false,
-					compact: true,
-					...(segmentId === undefined ? {} : { triggerLabel: t("askSegmentLabel") }),
+					compact: segmentId === undefined,
 					guard: { authorize, denied: t("shareUnavailable") },
 				})}
 			</Fragment>
 		);
 	};
 	const activeHere = progress.active.find((scan) => scan.scanId === scanning);
-	const peers = (shared?.here ?? []).filter((row) => row.tab !== tab);
+	const peers = (shared?.here ?? []).filter(
+		(row) => row.tab !== tab && (row.by.kind !== "person" || row.by.person !== viewer),
+	);
 	const peerSegments = peers
 		.filter((row) => source && row.selectedPath && row.machine === source.machine && row.root === rawRoot)
 		.map((row) => ({ id: row.selectedPath!, color: cursorColor(callerKeyOf(row.by)) }));
@@ -926,33 +949,6 @@ export function DaisyPaneView({
 			<ErrorLine text={cancelError} />
 		</>
 	);
-	const people =
-		peers.length > 0 ? (
-			<div className={styles.people} data-daisy-presence="">
-				<p className={styles.meta}>{t("viewersLabel", peers.length + 1)}</p>
-				<ul>
-					{peers.map((row) => (
-						<li key={row.tab}>
-							<span
-								aria-hidden="true"
-								className={styles.personDot}
-								style={{ backgroundColor: cursorColor(callerKeyOf(row.by)) }}
-							/>
-							{row.selectedPath && source && row.machine === source.machine && row.root === rawRoot
-								? t(
-										"viewerLookingAt",
-										row.name || t("viewerAnonymous"),
-										row.selectedPath.split("/").pop() ?? row.selectedPath,
-									)
-								: row.name || t("viewerAnonymous")}
-						</li>
-					))}
-				</ul>
-				{inSharedView && shared?.view?.byName ? (
-					<p className={styles.meta}>{t("presentingLabel", shared.view.byName)}</p>
-				) : null}
-			</div>
-		) : null;
 
 	return (
 		<section aria-label={t("paneTitle")} className={styles.pane} data-daisy-pane="ready">
@@ -971,21 +967,19 @@ export function DaisyPaneView({
 					}}
 				/>
 				<div className={styles.barTools}>
-					<IconButton
-						aria-label={scanLabel}
-						title={scanLabel}
-						data-daisy-scan=""
-						density="compact"
-						hierarchy="tertiary"
+					<DashboardAction
+						label={scanLabel}
 						aria-busy={Boolean(scanning) || undefined}
 						disabled={!canUse || presentAction.pending || Boolean(scanning)}
 						focusableWhenDisabled={canUse}
 						onClick={() => commitTarget(true)}
 					>
 						<RefreshIcon />
-					</IconButton>
+					</DashboardAction>
 					<DaisyScanSetup
 						popup={setup}
+						session={session}
+						machine={selected?.machine}
 						canUse={canUse}
 						fields={fields}
 						defaultDepth={defaultDepth}
@@ -1017,7 +1011,7 @@ export function DaisyPaneView({
 						onSelectSegment={selectSegment}
 						status={status}
 						freshness={freshnessLabel}
-						people={people}
+						session={session}
 					/>
 				) : (
 					<div className={styles.details}>
@@ -1025,7 +1019,6 @@ export function DaisyPaneView({
 						{canUse && !scanning && !error && !sharedUpdating && !sharedScanError ? (
 							<RowNote>{t("emptyResult")}</RowNote>
 						) : null}
-						{people}
 					</div>
 				)}
 			</div>
@@ -1045,7 +1038,7 @@ export function DaisyResultView({
 	onSelectSegment,
 	status,
 	freshness,
-	people,
+	session,
 }: {
 	readonly result: ScanResult;
 	readonly stale?: boolean;
@@ -1058,7 +1051,7 @@ export function DaisyResultView({
 	readonly onSelectSegment?: (path: string | null, zoomPath: readonly string[]) => void;
 	readonly status?: ReactNode;
 	readonly freshness?: string;
-	readonly people?: ReactNode;
+	readonly session?: SessionId;
 }) {
 	const { t } = useMessages(messages);
 	const side = useSessionSide();
@@ -1104,7 +1097,7 @@ export function DaisyResultView({
 	// opens its real parent folder, using scan ancestry instead of splitting paths.
 	const node = result.nodes.find(({ path }) => path === chartRoot.id);
 	const folder = (node?.kind === "dir" ? node.path : node && result.nodes[node.parent]?.path) ?? result.root;
-	const when = new Date(result.scannedAt);
+
 	const hasWarning = (warning: string) => result.warnings.includes(warning);
 	const warnPartial = partial && !hasWarning(SCAN_WARNINGS.duPartial);
 	const warnLimited =
@@ -1161,20 +1154,23 @@ export function DaisyResultView({
 								{t("openInFiles")}
 							</Button>
 						) : null}
-						{selected &&
-							showShare?.(
-								t(
-									"askSegment",
-									selected.path,
-									selected.sizeLabel,
-									`${selected.shareRootPercent}%`,
-									result.machineName,
-									result.machine,
-									result.root,
-									result.scanId,
-								),
-								selected.id,
-							)}
+						{side && session ? (
+							<FolderTerminalAction session={session} machine={result.machine as MachineId} folder={folder} />
+						) : null}
+						{showShare?.(
+							t(
+								"sharePath",
+								result.machineName,
+								JSON.stringify({
+									machine: result.machine,
+									path: node?.kind === "other" ? folder : (node?.path ?? result.root),
+									scanId: result.scanId,
+									segmentId: node?.path ?? result.root,
+								}),
+								node?.kind === "other",
+							),
+							node?.path ?? result.root,
+						)}
 					</div>
 					<p className={styles.hoverDetail} aria-live="polite" title={hover?.id ?? hover?.name}>
 						{hover && hover.id !== selectedPath
@@ -1198,11 +1194,7 @@ export function DaisyResultView({
 					</div>
 					{status}
 					<p className={styles.meta}>{t("totalLabel", formatBytes(result.totalBytes), result.root)}</p>
-					<p className={styles.meta}>
-						<time dateTime={result.scannedAt}>
-							{t("scannedAtLabel", when.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))}
-						</time>
-					</p>
+					<Freshness at={Date.parse(result.scannedAt)} label={(age) => t("scannedAtLabel", age)} />
 					<p className={styles.meta}>
 						{result.method === "du" ? t("methodDu") : t("methodWalk")} ·{" "}
 						{t(
@@ -1217,7 +1209,11 @@ export function DaisyResultView({
 					{usedPercent !== null && result.capacityBytes && result.freeBytes !== null ? (
 						<div className={styles.capacity}>
 							<p className={styles.meta}>
-								{t("capacityLabel", formatBytes(result.freeBytes), formatBytes(result.capacityBytes))}
+								{t(
+									"capacityLabel",
+									formatBinaryBytes(result.freeBytes),
+									formatBinaryBytes(result.capacityBytes),
+								)}
 							</p>
 							<div className={styles.capacityBar} aria-hidden="true">
 								<div className={styles.capacityUsed} style={{ inlineSize: `${usedPercent}%` }} />
@@ -1242,7 +1238,6 @@ export function DaisyResultView({
 						</ul>
 					) : null}
 				</section>
-				{people}
 			</aside>
 		</div>
 	);
