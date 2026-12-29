@@ -3,7 +3,7 @@
 ## [0.1.20] - 2026-12-29
 
 - Make the generic session token card collapsible and aligned with subscription accounts while preserving compact status.
-- Show the pacing legend only when a visible allowance has an ahead or behind gap.
+- Show the pacing legend only when the active account displays an ahead or behind gap.
 - Use session token descriptions without an explicit time limit.
 
 ## [0.1.19] - 2026-12-28

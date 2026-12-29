@@ -141,11 +141,10 @@ export function useModelUsageLabel(usage: ModelUsage | undefined): string | unde
 
 export function ModelUsageChart({ usage, initiallyOpen = true }: { usage: ModelUsage; initiallyOpen?: boolean }) {
 	const { t } = useMessages(messages);
-	const label = useModelUsageLabel(usage);
 	const histogram = usage.kind === "ready" ? usage.stretch.histogram : null;
 	const [open, setOpen] = useState<boolean | undefined>(undefined);
 	const expanded = open ?? initiallyOpen;
-	const compactLabel = (() => {
+	const status = (() => {
 		if (usage.kind !== "ready") {
 			return usage.kind === "loading" ? t("modelUsageLoading") : t("modelUsageUnavailable");
 		}
@@ -160,40 +159,38 @@ export function ModelUsageChart({ usage, initiallyOpen = true }: { usage: ModelU
 			data-subscriptions-model-usage={usage.kind}
 			open={expanded}
 			onToggle={(event) => {
-				if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
+				const details = event.currentTarget;
+				if (event.target === details && details.open !== expanded) setOpen(details.open);
 			}}
 		>
 			<summary>
 				<DisclosureChevron />
-				<span className="subscription-name">
-					<b>{t("modelUsageTitle")}</b> <small>· {usage.model}</small>
-				</span>
-				{!expanded ? (
-					<span className="subscription-indicators" data-subscriptions-model-status="">
-						<small>{compactLabel}</small>
+				<span className="subscriptions-model-heading">
+					<span className="subscription-name" title={usage.model}>
+						{t("modelUsageTitle")} <small>· {usage.model}</small>
 					</span>
-				) : null}
+					{!expanded ? (
+						<small className="subscriptions-model-status" data-subscriptions-model-status="">
+							{status}
+						</small>
+					) : null}
+				</span>
 			</summary>
 			{expanded ? (
 				<div className="subscription-account-body subscriptions-model-body">
 					{usage.kind === "ready" && histogram ? (
 						<>
 							<TokenHistory key={usage.model} histogram={histogram} />
-							<small className="subscriptions-model-total">
-								{t(
-									usage.stretch.partial ? "modelUsageRecordedAtLeast" : "modelUsageRecorded",
-									t("modelUsageBinTotal", modelTokenTotal(histogram.total), histogram.total === 1),
-								)}
-							</small>
+							<small className="subscriptions-model-total">{status}</small>
 							<div className="subscriptions-model-legend">
 								<span data-part="cached">{t("modelUsageCacheReads")}</span>
 								<span data-part="other">{t("modelUsageOtherTokens")}</span>
 							</div>
 						</>
 					) : usage.kind === "loading" ? (
-						<LoadingStatus label={label} />
+						<LoadingStatus label={status} />
 					) : (
-						<small>{label}</small>
+						<small>{status}</small>
 					)}
 				</div>
 			) : null}

@@ -303,29 +303,62 @@ it(
 	},
 );
 
-it("keeps compact status visible when the generic model disclosure is collapsed", async () => {
-	const page = await appearancePage();
-	page.render(<Chart initiallyOpen={false} />);
+it("keeps the generic disclosure readable and keyboard-operable in a narrow rail", async () => {
+	const page = await appearancePage(PHONE, "dark");
 	const { screen, user } = page;
-	const graph = await waitFor(() => {
-		const element = document.querySelector<HTMLDetailsElement>("[data-subscriptions-model-usage]");
-		assert.ok(element);
-		return element;
-	});
-	assert.equal(graph.open, false);
-	assert.equal(graph.querySelector("[data-subscriptions-model-status]")?.textContent?.trim(), "1.2M tokens recorded");
-	assert.ok(graph.querySelector("input[type='range']") === null);
-
-	await user.click(graph.querySelector("summary")!);
-	await waitFor(() => assert.equal(graph.open, true));
-	assert.ok(await screen.findByRole<HTMLInputElement>("slider"));
-	await user.click(graph.querySelector("summary")!);
-	await waitFor(() => {
-		assert.equal(graph.open, false);
-		assert.equal(
-			graph.querySelector("[data-subscriptions-model-status]")?.textContent?.trim(),
-			"1.2M tokens recorded",
+	const model = "VeryLongModelIdentifierWithoutBreaks";
+	const render = (usage: Parameters<typeof ModelUsageChart>[0]["usage"]) => {
+		page.render(
+			<div
+				className="subscriptions-root subscriptions-rail-pane"
+				style={{ inlineSize: "clamp(170px, 42vw, 36rem)" }}
+			>
+				<ModelUsageChart initiallyOpen={false} usage={usage} />
+			</div>,
 		);
-	});
+	};
+	render({ kind: "loading", model });
+	const summary = (await screen.findByText("Checking session token usage…")).closest("summary")!;
+	const graph = summary.closest("details")!;
+	const assertStatus = (expected: string) => {
+		assert.equal(graph.open, false);
+		assert.equal(summary.querySelector("[data-subscriptions-model-status]")?.textContent, expected);
+		assert.equal(Boolean(screen.queryByRole("slider")), false);
+		const words = document.createRange();
+		words.selectNodeContents(summary.querySelector("[data-subscriptions-model-status]")!);
+		const bounds = rect(summary);
+		for (const line of words.getClientRects()) {
+			assert.ok(line.left >= bounds.left - 1 && line.right <= bounds.right + 1, "status fits in summary");
+		}
+	};
+	assertStatus("Checking session token usage…");
+	summary.focus();
+	render({ kind: "unavailable", model });
+	await waitFor(() => assertStatus("Session token usage unavailable."));
+	const partial = { histogram, partial: true, refreshAfterMs: null };
+	render({ kind: "ready", model, stretch: { ...partial, histogram: null } });
+	await waitFor(() => assertStatus("No observed session tokens in the available history."));
+	render({ kind: "ready", model, stretch: partial });
+	await waitFor(() => assertStatus("At least 1.2M tokens recorded"));
+
+	for (const [viewport, scheme] of [
+		[PHONE, "light"],
+		[DESKTOP, "light"],
+		[DESKTOP, "dark"],
+	] as const) {
+		await page.behavior.setViewport(viewport, scheme);
+		assertStatus("At least 1.2M tokens recorded");
+		assert.equal(document.activeElement === summary, true);
+	}
+	await user.keyboard("{Enter}");
+	await waitFor(() => assert.equal(graph.open, true));
+	const slider = await screen.findByRole<HTMLInputElement>("slider");
+	await user.tab();
+	assert.equal(document.activeElement === slider, true, "Tab enters the expanded chart");
+	await user.keyboard("{Shift>}{Tab}{/Shift}");
+	assert.equal(document.activeElement === summary, true);
+	await user.keyboard("[Space]");
+	await waitFor(() => assertStatus("At least 1.2M tokens recorded"));
+	assert.equal(document.activeElement === summary, true);
 	assert.deepEqual(page.errors, []);
 });

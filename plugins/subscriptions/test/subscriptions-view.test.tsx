@@ -281,27 +281,55 @@ it("separates Codex monthly amounts, banked expiries and a zero-use Vibe allowan
 	assert.deepEqual(page.errors, []);
 });
 
-it("shows the pacing legend only when a visible window has an ahead or behind gap", async (t) => {
-	const activePage = await startPage(t, [RADIUS_ACCOUNT]);
-	await waitFor(() => assert.ok(document.querySelector("[data-subscriptions-refresh]")));
-	await waitFor(() => assert.ok(document.querySelector("[data-subscriptions-legend]") === null));
-	const withoutTiming = {
+it("shows the pacing legend only for gaps displayed by the active account", async (t) => {
+	const baseWindow = { ...COPILOT_ACCOUNT.usage!.windows[0]!, resetsAt: null };
+	const untimed = Array.from({ length: 3 }, (_, i) => ({ ...baseWindow, limitName: `Untimed ${i + 1}` }));
+	const account = {
 		...COPILOT_ACCOUNT,
-		usage: {
-			...COPILOT_ACCOUNT.usage!,
-			windows: [{ ...COPILOT_ACCOUNT.usage!.windows[0]!, resetsAt: null }],
-		},
+		usage: { ...COPILOT_ACCOUNT.usage!, windows: untimed },
 	};
-	activePage.setAccounts([withoutTiming]);
-	await activePage.user.click(document.querySelector<HTMLElement>("[data-subscriptions-refresh]")!);
-	await waitFor(() => {
-		assert.ok(document.querySelector('[data-subscription-provider="github-copilot"]'));
-		assert.ok(document.querySelector("[data-subscriptions-legend]") === null);
+	const page = await startPage(t, [account]);
+	const card = await waitFor(() => {
+		const details = document.querySelector<HTMLDetailsElement>(
+			"[data-subscriptions-rail] [data-subscription-active]",
+		);
+		assert.ok(details);
+		return details;
 	});
-	activePage.setAccounts([COPILOT_ACCOUNT]);
-	await activePage.user.click(document.querySelector<HTMLElement>("[data-subscriptions-refresh]")!);
-	await waitFor(() => assert.ok(document.querySelector("[data-subscriptions-legend]")));
-	assert.deepEqual(activePage.errors, []);
+	const rail = card.closest<HTMLElement>("[data-subscriptions-rail]")!;
+	const legend = rail.querySelector<HTMLElement>("[data-subscriptions-legend]")!;
+	assert.equal(legend.checkVisibility(), false, "untimed windows do not draw a gap");
+	const summary = card.querySelector("summary")!;
+	await page.user.click(summary);
+	await waitFor(() => assert.equal(card.open, false));
+
+	// The fourth window has a coloured gap even when its pace text says “On pace”.
+	const shortWindow = {
+		...baseWindow,
+		limitName: "Short window",
+		durationSeconds: 60,
+		resetsAt: new Date(Date.now() + 55_000).toISOString(),
+		usedPercent: 75,
+	};
+	page.setAccounts([{ ...account, usage: { ...account.usage, windows: [...untimed, shortWindow] } }]);
+	await page.user.click(rail.querySelector<HTMLElement>("[data-subscriptions-refresh]")!);
+	await waitFor(() => {
+		const window = card.querySelector('[data-subscription-window="Short window"]');
+		assert.match(window?.textContent ?? "", /On pace/);
+		assert.equal(legend.checkVisibility(), false, "the fourth window is not shown in the collapsed summary");
+	});
+	await page.user.click(summary);
+	await waitFor(() => assert.equal(legend.checkVisibility(), true));
+	rail.style.inlineSize = "160px";
+	await waitFor(() => {
+		const lastLabel = legend.querySelector(".subscription-behind")!;
+		const labelBox = lastLabel.getBoundingClientRect();
+		const legendBox = legend.getBoundingClientRect();
+		assert.ok(labelBox.right <= legendBox.right && labelBox.bottom <= legendBox.bottom, "the legend wraps");
+	});
+	await page.user.click(summary);
+	await waitFor(() => assert.equal(legend.checkVisibility(), false));
+	assert.deepEqual(page.errors, []);
 });
 
 it("hides the sidebar dock, footer gauge, and pacing legend when no supported provider is connected", async (t) => {
@@ -326,8 +354,8 @@ it("docks at the bottom of the sidebar, mounts a permanent rich-popover gauge be
 		assert.ok(rail !== null, "renders fixed bottom sidebar pane");
 		assert.equal(rail.querySelectorAll("[data-subscription-account]").length, 2, "renders both connected providers");
 		assert.ok(
-			rail.querySelector("[data-subscriptions-legend]") !== null,
-			"renders legend when window provider connected",
+			rail.querySelector("[data-subscriptions-legend]")?.checkVisibility() === false,
+			"an inactive account's pacing ring does not trigger the legend",
 		);
 	});
 
@@ -378,6 +406,7 @@ it("docks at the bottom of the sidebar, mounts a permanent rich-popover gauge be
 	assert.equal(cards[0] === copilot && cards[1] === radius, true, "moves the same cards");
 	assert.equal(copilot.open, false, "switching providers keeps the new featured card collapsed");
 	assert.equal(radius.open, false, "keeps the previous featured card collapsed");
+	assert.ok(dock.querySelector("[data-subscriptions-legend]")?.checkVisibility(), "active ring has a gap");
 
 	await activePage.user.click(copilot.querySelector("summary")!);
 	assert.equal(copilot.open, true);
@@ -387,6 +416,7 @@ it("docks at the bottom of the sidebar, mounts a permanent rich-popover gauge be
 		assert.equal(radius.hasAttribute("data-subscription-active"), true);
 		assert.equal(radius.open, false, "returning to this provider does not reopen it");
 		assert.equal(copilot.open, true, "a manually opened card stays open when inactive");
+		assert.ok(dock.querySelector("[data-subscriptions-legend]")?.checkVisibility() === false);
 	});
 	providerLabel.textContent = "(GitHub Copilot)";
 	await waitFor(() => assert.equal(copilot.hasAttribute("data-subscription-active"), true));
@@ -892,9 +922,10 @@ it("keeps the compact generic-model status in the footer and collapsible rail ca
 		thinking: "off",
 	} as const;
 	const revision = standInValue<number>(0);
-	const activePage = await startPage(t, [], "/", DESKTOP, {
+	const model = standInValue<ModelChoice | null>(choice);
+	const activePage = await startPage(t, [COPILOT_ACCOUNT], "/", DESKTOP, {
 		session,
-		model: standInValue<ModelChoice | null>(choice),
+		model,
 		usage: {
 			revision,
 			stretch: async () => ({
@@ -919,15 +950,28 @@ it("keeps the compact generic-model status in the footer and collapsible rail ca
 		return element;
 	});
 	assert.equal(graph.open, false, "compact rail starts with the fallback card collapsed");
+	const rail = graph.closest("[data-subscriptions-rail]")!;
+	assert.ok(rail.querySelector("[data-subscription-account]"), "other accounts remain available");
+	assert.ok(rail.querySelector("[data-subscriptions-legend]") === null, "an unmatched model has no active meter");
 	await waitFor(() => {
 		assert.match(graph.querySelector("[data-subscriptions-model-status]")?.textContent ?? "", /90 tokens recorded/);
 		const gauge = document.querySelector<HTMLElement>("[data-subscriptions-foot-gauge]");
 		assert.ok(gauge);
 		assert.match(gauge.getAttribute("aria-label") ?? "", /90 tokens for Small model/);
+		assert.ok(gauge.querySelector("[data-subscriptions-foot-bars]"));
 	});
 	await activePage.user.click(graph.querySelector("summary")!);
 	await waitFor(() => assert.equal(graph.open, true));
 	await waitFor(() => assert.ok(graph.querySelector("input[type='range']")));
+	model.set({ ...choice, model: "Different model" as ModelId });
+	await waitFor(() => {
+		assert.match(graph.querySelector("summary")?.textContent ?? "", /Different model/);
+		assert.equal(graph.open, true, "changing the unmatched model keeps the disclosure open");
+		assert.match(
+			document.querySelector("[data-subscriptions-foot-gauge]")?.getAttribute("aria-label") ?? "",
+			/90 tokens for Different model/,
+		);
+	});
 	assert.deepEqual(activePage.errors, []);
 });
 

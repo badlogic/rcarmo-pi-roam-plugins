@@ -208,6 +208,7 @@ function buildWindowView(w: UsageWindow, now: number) {
 		style,
 		used,
 		reference,
+		hasGap: used !== reference,
 		elapsed,
 		diff,
 		resetText,
@@ -1180,14 +1181,6 @@ function SubscriptionsPanelContent({
 		}
 	}, [activeAccountId, compactRail, hasAccounts, railDefault, setRailDefault]);
 	const defaultOpenId = railDefault === undefined ? activeAccountId : railDefault;
-	// The legend explains coloured pacing gaps, so require a visible window that
-	// actually renders the ahead/behind state rather than an unknown or on-pace reading.
-	const showLegend = ordered.some((account) =>
-		shownWindows(account.usage?.windows ?? []).some((window) => {
-			const diff = buildWindowView(window, state.now).diff;
-			return diff !== null && Math.abs(diff) >= 60;
-		}),
-	);
 
 	// Limit the snapshot to the active provider's summary rings. Adapter-provided text,
 	// account identifiers, and credit/billing details must not follow the snapshot.
@@ -1255,9 +1248,7 @@ function SubscriptionsPanelContent({
 				<LoadingStatus className="subscriptions-empty" label={t("checkingAccounts")} />
 			) : null}
 			<div aria-busy={state.loading} className="subscriptions-stack" data-subscriptions-stack="">
-				{modelUsage ? (
-					<ModelUsageChart key={modelUsage.model} initiallyOpen={!compactRail} usage={modelUsage} />
-				) : null}
+				{modelUsage ? <ModelUsageChart initiallyOpen={!compactRail} usage={modelUsage} /> : null}
 				{ordered.map((account) => (
 					<SubscriptionAccountCard
 						account={account}
@@ -1273,7 +1264,7 @@ function SubscriptionsPanelContent({
 				) : null}
 			</div>
 
-			{showLegend ? (
+			{activeAccountId ? (
 				<div className="subscriptions-legend" data-subscriptions-legend="">
 					{t("legendPrefix")} <span className="subscription-ahead">{t("legendAhead")}</span> ·{" "}
 					<span className="subscription-behind">{t("legendBehind")}</span>
@@ -1368,7 +1359,14 @@ function FactList({ entries }: { readonly entries: readonly FactPair[] }) {
 
 function RingGauge({ view }: { readonly view: ReturnType<typeof buildWindowView> }) {
 	return (
-		<span aria-label={view.tooltip} className="subscription-ring" role="img" style={view.style} title={view.tooltip}>
+		<span
+			aria-label={view.tooltip}
+			className="subscription-ring"
+			data-subscription-pace-gap={view.hasGap ? "" : undefined}
+			role="img"
+			style={view.style}
+			title={view.tooltip}
+		>
 			{view.short}
 		</span>
 	);
@@ -1404,7 +1402,11 @@ function WindowDetailView({
 				: "subscription-behind";
 
 	return (
-		<div className="subscription-window" data-subscription-window={w.limitName}>
+		<div
+			className="subscription-window"
+			data-subscription-pace-gap={detail.hasGap ? "" : undefined}
+			data-subscription-window={w.limitName}
+		>
 			<div className="subscription-window-title">
 				<b>{detail.label}</b>
 				<span>{fmtPercent(w.usedPercent)} used</span>
