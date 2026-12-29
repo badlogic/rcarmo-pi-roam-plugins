@@ -202,7 +202,7 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 						);
 						knownSecrets.push(...secretsOf(auth as RequestAuth));
 						const routerModelDef = (freshRouterDef as Model<never> | undefined) ?? routerDef;
-						const provider = await upstreamProvider(providerType, routerDef.api);
+						const provider = await upstreamProvider(providerType, routerModelDef.api);
 						if (!provider) throw new Error("router provider unavailable");
 						const prompt = classifierPrompt({ tiers, features, heuristic: assessment });
 						const signal = options?.signal
@@ -210,7 +210,11 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 							: AbortSignal.timeout(ROUTER_TIMEOUT_MS);
 						const reply = await provider
 							.streamSimple(
-								{ ...routerDef, provider: providerType, baseUrl: auth.auth.baseUrl ?? routerDef.baseUrl },
+								{
+									...routerModelDef,
+									provider: providerType,
+									baseUrl: auth.auth.baseUrl ?? routerModelDef.baseUrl,
+								},
 								normalizeContext({
 									systemPrompt: prompt.system,
 									messages: [{ role: "user", content: prompt.user, timestamp: Date.now() }],
