@@ -62,7 +62,7 @@ export function blockText(value: unknown): string {
 
 export type ArgumentString = { readonly kind: "key" | "value"; readonly text: string };
 
-/** A tool call's JSON is data the tool must receive exactly, so refuse unsafe strings rather than editing them. */
+/** A tool call's JSON must reach the tool unchanged. Refuse unsafe literals rather than editing them. */
 export function toolArguments(
 	value: unknown,
 	forbidden?: (text: string) => boolean,
@@ -92,12 +92,14 @@ export function toolArguments(
 	};
 	const visit = (item: unknown, depth: number): JsonValue => {
 		if (++nodes > MAX_JSON_NODES || depth > MAX_JSON_DEPTH) throw invalidWire();
-		if (item === null || typeof item === "boolean") return item;
 		if (typeof item === "string") {
 			addText(item, "value");
 			return item;
 		}
-		if (typeof item === "number" && Number.isFinite(item)) return item;
+		if (item === null || typeof item === "boolean" || (typeof item === "number" && Number.isFinite(item))) {
+			addText(JSON.stringify(item), "value");
+			return item;
+		}
 		if (Array.isArray(item)) {
 			if (item.length > MAX_JSON_NODES) throw invalidWire();
 			return Array.from(item, (child: unknown) => visit(child, depth + 1));

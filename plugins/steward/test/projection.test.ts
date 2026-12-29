@@ -234,6 +234,13 @@ test("refuses split literal credentials in ordered tool argument values, keys, a
 	}
 });
 
+test("refuses credential literals reflected as numeric arguments, including split values", () => {
+	const receive = (args: Record<string, unknown>) => toolArguments(args, (value) => value.includes("123456789"));
+	assert.throws(() => receive({ value: 123456789 }), /could not safely read/);
+	assert.throws(() => receive({ value: [123, "456", 789] }), /could not safely read/);
+	assert.deepEqual(receive({ value: [123, true, null, 789] }), { value: [123, true, null, 789] });
+});
+
 test("streams safe blocks immediately and releases a disambiguated prefix without waiting for done", () => {
 	const projection = projector();
 	projection.accept({ type: "start" });
