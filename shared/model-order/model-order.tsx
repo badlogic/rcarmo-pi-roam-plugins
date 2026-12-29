@@ -153,7 +153,12 @@ export function ModelOrder({ items, onChange, labels, disabled = false, readOnly
 							className={styles.row}
 							data-first={index === 0 || undefined}
 							data-dragging={drag?.id === item.id || undefined}
-							data-drop-target={(drag !== undefined && drag.over === index && drag.from !== index) || undefined}
+							data-drop-target={
+								(drag !== undefined &&
+									(drag.over === index || (drag.over === rows.length && index === rows.length - 1)) &&
+									drag.from !== index) ||
+								undefined
+							}
 							data-model-order-id={item.id}
 						>
 							<span aria-hidden="true" className={styles.rank}>
@@ -172,6 +177,7 @@ export function ModelOrder({ items, onChange, labels, disabled = false, readOnly
 									onPointerMove={onHandlePointerMove}
 									onPointerUp={onHandlePointerUp}
 									onPointerCancel={() => setDrag(undefined)}
+									onLostPointerCapture={() => setDrag(undefined)}
 								>
 									<span aria-hidden="true" className={styles.grip}>
 										<i />

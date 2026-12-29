@@ -135,7 +135,7 @@ function statusOf(config: StewardConfig, snap: Snapshot) {
 		return { state: "unsupported" as const, exposed: 0, masked: 0, unavailable: config.whitelist.length };
 	if (snap.missing)
 		return { state: "upstreamMissing" as const, exposed: 0, masked: 0, unavailable: config.whitelist.length };
-	const masking = maskingOf(config, snap.models);
+	const masking = maskingOf(config, snap.upstream === config.upstream ? snap.models : undefined);
 	return {
 		state: config.whitelist.length === 0 ? ("empty" as const) : ("ready" as const),
 		exposed: masking.exposed.length,
@@ -240,6 +240,7 @@ function checkUsable(config: StewardConfig, model: ModelId, purpose: "request" |
 	if (config.upstreamKind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
 	if (!supportedUpstreamKind(config.upstreamKind)) throw refused(messages.message("refusedUnsupported"));
 	if (purpose === "router") {
+		if (config.whitelist.length === 0) throw refused(messages.message("refusedEmpty"));
 		if (!config.routerEnabled || !config.routerModel || model !== config.routerModel)
 			throw refused(messages.message("refusedNotWhitelisted", model));
 		return;
@@ -328,7 +329,10 @@ function maskingEntries(): MaskingEntry[] {
 	return [...registry.values()].map((entry) => {
 		const config = entry.config();
 		const snap = entry.snapshot();
-		const masking = maskingOf(config, snap.missing || !config.upstream ? undefined : snap.models);
+		const masking = maskingOf(
+			config,
+			snap.missing || !config.upstream || snap.upstream !== config.upstream ? undefined : snap.models,
+		);
 		return {
 			meta: entry.thing,
 			workspace: entry.workspace ?? ("" as WorkspaceId),
@@ -377,7 +381,9 @@ export default defineFacet((host, self) => {
 					await serverHost.root(async (root) => {
 						const wanted = new Set([
 							...config.whitelist.map((i) => i.model),
-							...(config.routerEnabled && config.routerModel ? [config.routerModel as ModelId] : []),
+							...(config.routerEnabled && config.routerModel && config.whitelist.length > 0
+								? [config.routerModel as ModelId]
+								: []),
 						]);
 						for (const model of wanted) {
 							const def = await upstreamDefinition(config, model, root);
@@ -387,21 +393,38 @@ export default defineFacet((host, self) => {
 				}
 				return {
 					config: config as StewardConfigWire,
-					models: exposedModels(config, snap.models),
+					models: exposedModels(config, snap.upstream === config.upstream ? snap.models : []),
 					definitions: defs,
 				};
 			},
-			authorize: async ({ model, purpose }, ctx) => {
+			authorize: async ({ model, purpose, expectedRevision, expectedUpstream }, ctx) => {
 				const entry = registry.get(meta);
 				if (!entry) throw refused(messages.message("refusedMissing"));
 				const config = entry.config();
+				if (
+					(expectedRevision !== undefined && expectedRevision !== config.revision) ||
+					(expectedUpstream !== undefined && expectedUpstream !== config.upstream)
+				)
+					throw refused(messages.message("refusedChanged"));
 				checkUsable(config, model, purpose);
 				if (!serverHost) throw refused(messages.message("refusedMissing"));
-				return serverHost.root((root) => delegateAuthorize(config, model, root), ctx);
+				return serverHost.root(async (root) => {
+					const auth = await delegateAuthorize(config, model, root);
+					// Definition fetched with the auth, so credentials never pair
+					// with a stale plan-time endpoint.
+					const definition = await upstreamDefinition(config, model, root);
+					return { auth, ...(definition !== undefined ? { definition } : {}) };
+				}, ctx);
 			},
 			recordDecision: async ({ decision }, ctx) => {
 				const entry = registry.get(meta);
 				if (!entry) return { recorded: false };
+				const config = entry.config();
+				const valid =
+					["least", "standard", "most"].includes(decision.tier) &&
+					config.whitelist.some((item) => item.model === decision.chosen) &&
+					decision.at <= Date.now() + 60_000;
+				if (!valid) return { recorded: false };
 				await entry.recordDecision(decision, ctx);
 				return { recorded: true };
 			},
@@ -582,7 +605,16 @@ export default defineFacet((host, self) => {
 				promptCache: promptCache.value,
 				setPromptCache: (change, ctx) => setPromptCache(promptCache, change, ctx),
 				setUpstream: async ({ upstream }, ctx) => {
-					if (!upstream) return save({ ...EMPTY_CONFIG }, ctx);
+					if (!upstream) {
+						const cleared = await save({ ...EMPTY_CONFIG }, ctx);
+						await decisionValue
+							.update(
+								() => ({ at: 0 as never, chosen: "", routerModel: "", tier: "", reason: "", fallback: false }),
+								ctx as never,
+							)
+							.catch(() => {});
+						return cleared;
+					}
 					if (upstream === thing) throw refused(messages.message("refusedLoop"));
 					const found = await candidates(ctx as Ctx<PiRoamPrincipal>);
 					const kind = found.kinds.find((k) => k.provider === upstream)?.kind ?? "";

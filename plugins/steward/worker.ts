@@ -130,8 +130,20 @@ async function reportRouterUsage(
 	}).catch(() => {});
 }
 
+function redactSecrets(text: string, secrets: readonly string[]): string {
+	let out = text;
+	for (const secret of secrets) if (secret.length >= 4) out = out.split(secret).join("[redacted]");
+	return out;
+}
+function secretsOf(auth: RequestAuth): string[] {
+	return [auth.auth.apiKey, ...Object.values(auth.auth.headers ?? {}), ...Object.values(auth.env ?? {})].filter(
+		(value): value is string => typeof value === "string" && value.length >= 4,
+	);
+}
+
 function streamMeta(model: Model<never>, context: TranscriptContext, options?: SimpleStreamOptions) {
 	const stream = createAssistantMessageEventStream();
+	const knownSecrets: string[] = [];
 	void (async () => {
 		const env = { ...(options?.env ?? {}) };
 		const meta = env[STEWARD_THING_ENV] ?? "";
@@ -177,12 +189,19 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 					try {
 						const routerDef = plan.definitions[config.routerModel] as Model<never> | undefined;
 						if (!routerDef) throw new Error("router model unavailable");
-						const auth: RequestAuth = await server(async (ctx) =>
+						const { auth, definition: freshRouterDef } = await server(async (ctx) =>
 							(await ctx.get(StewardAuth, { meta })).authorize(
-								{ model: config.routerModel as ModelId, purpose: "router" },
+								{
+									model: config.routerModel as ModelId,
+									purpose: "router",
+									expectedRevision: config.revision,
+									expectedUpstream: config.upstream,
+								},
 								ctx,
 							),
 						);
+						knownSecrets.push(...secretsOf(auth as RequestAuth));
+						const routerModelDef = (freshRouterDef as Model<never> | undefined) ?? routerDef;
 						const provider = await upstreamProvider(providerType, routerDef.api);
 						if (!provider) throw new Error("router provider unavailable");
 						const prompt = classifierPrompt({ tiers, features, heuristic: assessment });
@@ -222,6 +241,7 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 						classifierReply = null;
 					}
 				}
+				if (options?.signal?.aborted) throw new Error("Steward: request aborted");
 				const sessionKey = sessionKeyEarly;
 				const choice = decideRoute({
 					tiers,
@@ -246,11 +266,22 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 			} else {
 				chosen = model.id as ModelId;
 			}
-			const definition = plan.definitions[chosen] as Model<never> | undefined;
-			if (!definition) throw new Error(`Steward: model ${chosen} is not whitelisted or not offered upstream`);
-			const auth: RequestAuth = await server(async (ctx) =>
-				(await ctx.get(StewardAuth, { meta })).authorize({ model: chosen, purpose: "request" }, ctx),
+			if (options?.signal?.aborted) throw new Error("Steward: request aborted");
+			const planned = plan.definitions[chosen] as Model<never> | undefined;
+			if (!planned) throw new Error(`Steward: model ${chosen} is not whitelisted or not offered upstream`);
+			const { auth, definition: freshDef } = await server(async (ctx) =>
+				(await ctx.get(StewardAuth, { meta })).authorize(
+					{
+						model: chosen,
+						purpose: "request",
+						expectedRevision: config.revision,
+						expectedUpstream: config.upstream,
+					},
+					ctx,
+				),
 			);
+			knownSecrets.push(...secretsOf(auth as RequestAuth));
+			const definition = (freshDef as Model<never> | undefined) ?? planned;
 			const provider = await upstreamProvider(providerType, definition.api);
 			if (!provider) throw new Error(`Steward: no request code for upstream API ${definition.api}`);
 			const sent: Model<never> = {
@@ -265,14 +296,12 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 				headers: auth.auth.headers,
 				env: { ...env, ...(auth.env ?? {}) },
 			});
-			const secrets = [auth.auth.apiKey, ...Object.values(auth.auth.headers ?? {})].filter(
-				(value): value is string => typeof value === "string" && value.length >= 8,
-			);
 			for await (const event of inner) {
 				if (event.type === "error" && event.error.errorMessage) {
-					let message = event.error.errorMessage;
-					for (const secret of secrets) message = message.split(secret).join("[redacted]");
-					stream.push({ ...event, error: { ...event.error, errorMessage: message } });
+					stream.push({
+						...event,
+						error: { ...event.error, errorMessage: redactSecrets(event.error.errorMessage, knownSecrets) },
+					});
 				} else stream.push(event);
 			}
 			stream.end();
@@ -292,7 +321,7 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 				},
 				stopReason: options?.signal?.aborted ? "aborted" : "error",
-				errorMessage: error instanceof Error ? error.message : String(error),
+				errorMessage: redactSecrets(error instanceof Error ? error.message : String(error), knownSecrets),
 				timestamp: Date.now(),
 			};
 			stream.push({ type: "error", reason: output.stopReason === "aborted" ? "aborted" : "error", error: output });

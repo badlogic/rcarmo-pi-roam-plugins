@@ -62,7 +62,7 @@ test("the drop index follows the pointer past row midpoints", () => {
 	expect(dropIndexForPointer(midpoints, 10)).toBe(0);
 	expect(dropIndexForPointer(midpoints, 11)).toBe(1);
 	expect(dropIndexForPointer(midpoints, 49)).toBe(2);
-	expect(dropIndexForPointer(midpoints, 500)).toBe(2);
+	expect(dropIndexForPointer(midpoints, 500)).toBe(3);
 	expect(dropIndexForPointer([], 10)).toBe(0);
 	expect(dropIndexForPointer(midpoints, Number.NaN)).toBe(0);
 });
@@ -84,4 +84,6 @@ test("drag composition: insertion index converts to final index without overshoo
 	expect(drag(0, 51)).toEqual(["b", "c", "a", "d"]);
 	expect(drag(3, 29)).toEqual(["a", "d", "b", "c"]);
 	expect(drag(1, 31)).toEqual(four);
+	expect(drag(0, 500)).toEqual(["b", "c", "d", "a"]);
+	expect(drag(2, 500)).toEqual(["a", "b", "d", "c"]);
 });

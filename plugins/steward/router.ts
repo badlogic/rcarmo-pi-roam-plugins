@@ -82,11 +82,15 @@ export function indexForTier(tier: RouterTier, count: number): number {
  * id itself is never a tier, even if it somehow reaches the whitelist.
  */
 export function tierOrdering(input: TierOrderingInput): TierModel[] {
-	const offeredById = new Map((input.offered ?? []).map((info) => [info.model as string, info]));
+	const offeredById = new Map(
+		(input.offered ?? [])
+			.filter((info) => info && typeof info.model === "string")
+			.map((info) => [info.model as string, info]),
+	);
 	const names = new Map<string, string>();
 	const whitelisted: string[] = [];
 	for (const entry of input.whitelist) {
-		const id = typeof entry === "string" ? entry : entry.model;
+		const id = typeof entry === "string" ? entry : entry?.model;
 		if (!id || isAutoModelId(id) || names.has(id)) continue;
 		names.set(id, (typeof entry === "string" ? undefined : entry.modelName) ?? id);
 		whitelisted.push(id);
@@ -159,14 +163,20 @@ export function fallbackFor(tiers: readonly TierModel[], fallbackModel?: string 
 
 /** Input + output price per million tokens, the comparison the suggestion uses. */
 export function blendedCost(cost: ModelPricing): number {
-	return cost.input + cost.output;
+	const blended = cost.input + cost.output;
+	return Number.isFinite(blended) ? blended : Number.MAX_VALUE;
 }
 
-function isPriced(cost: ModelPricing): boolean {
+function isPriced(cost: ModelPricing | undefined): boolean {
 	// All-zero pricing is how an unknown price is reported (offline rows use
 	// zero cost), so it cannot be told apart from a genuinely free model and
-	// is treated as unknown rather than cheapest.
-	return cost.input + cost.output + cost.cacheRead + cost.cacheWrite > 0;
+	// is treated as unknown rather than cheapest. Malformed upstream pricing
+	// (missing, negative, NaN, infinite, cache-only) is likewise unknown:
+	// it must never win "cheapest" or render as a price.
+	if (!cost) return false;
+	const fields = [cost.input, cost.output, cost.cacheRead, cost.cacheWrite];
+	if (!fields.every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)) return false;
+	return cost.input + cost.output > 0;
 }
 
 function cheaper(a: ModelPricing, b: ModelPricing): number {
@@ -207,7 +217,7 @@ function trimPrice(value: number): string {
 
 /** A short price hint for the order list, e.g. "$0.3 / $1.2 per 1M"; undefined when pricing is unknown. */
 export function priceHintFor(cost: ModelPricing | undefined): string | undefined {
-	if (!cost || !isPriced(cost) || !Number.isFinite(cost.input) || !Number.isFinite(cost.output)) return undefined;
+	if (!cost || !isPriced(cost)) return undefined;
 	return `${trimPrice(cost.input)} / ${trimPrice(cost.output)} per 1M`;
 }
 
@@ -218,11 +228,13 @@ export function capabilityHintFor(
 	if (!info) return undefined;
 	const parts: string[] = [];
 	if (info.reasoning) parts.push("Reasoning");
-	if (info.contextWindow > 0) {
+	if (Number.isFinite(info.contextWindow) && info.contextWindow > 0) {
 		const context =
 			info.contextWindow >= 1_000_000
 				? `${Math.round(info.contextWindow / 100_000) / 10}M`
-				: `${Math.round(info.contextWindow / 1_000)}k`;
+				: info.contextWindow >= 1_000
+					? `${Math.round(info.contextWindow / 1_000)}k`
+					: `${Math.trunc(info.contextWindow)}`;
 		parts.push(`${context} context`);
 	}
 	return parts.length > 0 ? parts.join(" · ") : undefined;
@@ -340,7 +352,13 @@ export function assessComplexity(features: TaskFeatures): ComplexityAssessment {
 		score -= 0.12;
 		reasons.push("trivial-task");
 	}
-	if (/^\s*(hi|hello|hey|thanks|thank you|ok|yes|no)[!. ]*$/i.test(inspected)) {
+	if (
+		/^\s*(hi|hello|hey|thanks|thank you|ok|yes|no)[!. ]*$/i.test(inspected) &&
+		(features.messageCount ?? 0) <= 6 &&
+		(features.toolCount ?? 0) === 0 &&
+		(features.attachmentCount ?? 0) === 0 &&
+		(features.estimatedTokens ?? 0) <= 500
+	) {
 		score = Math.min(score, 0.02);
 		reasons.push("greeting-or-ack");
 	}
@@ -394,19 +412,23 @@ export function classifierPrompt(input: {
 	const lines: string[] = [];
 	if (input.tiers && input.tiers.length > 0) {
 		const flat = (name: string) =>
-			name
-				.replace(/[\s;]+/g, " ")
+			String(name ?? "")
+				.replace(/[<>{};\s]+/g, " ")
 				.trim()
 				.slice(0, 64);
+		// Only tier representatives: a 512-model whitelist must not bloat the prompt.
+		const reps = [...new Map(input.tiers.map((tier) => [tier.tier, tier])).values()];
 		lines.push(
-			`Available tiers, least to most powerful: ${input.tiers.map((tier) => `${tier.index}: ${flat(tier.name)} (${tier.tier})`).join("; ")}`,
+			`Available tiers, least to most powerful: ${reps.map((tier) => `${tier.index}: ${flat(tier.name)} (${tier.tier})`).join("; ")}`,
 		);
 	}
 	const features = input.features ?? {};
+	const count = (value: number | undefined, label: string) =>
+		value !== undefined && Number.isFinite(value) && value >= 0 ? `${Math.trunc(value)} ${label}` : undefined;
 	const counts = [
-		features.messageCount !== undefined ? `${features.messageCount} messages` : undefined,
-		features.toolCount !== undefined ? `${features.toolCount} tools` : undefined,
-		features.attachmentCount !== undefined ? `${features.attachmentCount} attachments` : undefined,
+		count(features.messageCount, "messages"),
+		count(features.toolCount, "tools"),
+		count(features.attachmentCount, "attachments"),
 	].filter(Boolean);
 	if (counts.length > 0) lines.push(`Context: ${counts.join(", ")}.`);
 	lines.push(
@@ -443,16 +465,20 @@ export function parseClassifierReply(
 
 	const fromIndex = (index: number): ClassifierVerdict | undefined => {
 		if (!Number.isInteger(index) || index < 0) return undefined;
-		if (tierCount !== undefined && index >= tierCount) return undefined;
+		if (tierCount !== undefined && (!Number.isInteger(tierCount) || tierCount <= 0 || index >= tierCount))
+			return undefined;
 		return { tier: tierForIndex(index, tierCount ?? index + 2), index };
 	};
 	const fromWord = (word: string): ClassifierVerdict | undefined =>
 		(ROUTER_TIERS as readonly string[]).includes(word) ? { tier: word as RouterTier } : undefined;
 
-	const json = text.match(/\{[^{}]*\}/);
-	if (json) {
+	const unfenced = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+	if (unfenced.includes("{") || unfenced.includes("}")) {
+		// JSON must be the whole reply: embedded/conflicting objects fall back.
+		if ((unfenced.match(/"(?:tier|index)"\s*:/g) ?? []).length > 1) return undefined;
 		try {
-			const parsed = JSON.parse(json[0]) as Record<string, unknown>;
+			const parsed = JSON.parse(unfenced) as Record<string, unknown>;
+			if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
 			if (parsed.tier !== undefined && parsed.index !== undefined) return undefined;
 			const value = parsed.tier ?? parsed.index;
 			if (typeof value === "string") {
@@ -501,12 +527,15 @@ export function routeSessionKey(parts: {
 		parts.tiers?.map((tier) => tier.model) ?? parts.order ?? [],
 		parts.revision ?? 0,
 	]);
-	let hash = 0x811c9dc5;
+	let hashA = 0x811c9dc5;
+	let hashB = 0x01000193;
 	for (let i = 0; i < material.length; i++) {
-		hash ^= material.charCodeAt(i);
-		hash = Math.imul(hash, 0x01000193);
+		hashA ^= material.charCodeAt(i);
+		hashA = Math.imul(hashA, 0x01000193);
+		hashB = Math.imul(hashB ^ material.charCodeAt(i), 0x85ebca6b);
+		hashB ^= hashB >>> 13;
 	}
-	return `auto:${(hash >>> 0).toString(16).padStart(8, "0")}`;
+	return `auto:${(hashA >>> 0).toString(16).padStart(8, "0")}${(hashB >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 export type RouteSource = "classifier" | "heuristic" | "fallback" | "session" | "only";
@@ -655,7 +684,7 @@ export function routeDecisionRecord(
 	options: { readonly at: number; readonly routerModel?: string | undefined },
 ): RouteDecisionRecord {
 	return {
-		at: Math.max(0, Math.trunc(options.at)) as RouteDecisionRecord["at"],
+		at: (Number.isFinite(options.at) ? Math.max(0, Math.trunc(options.at)) : 0) as RouteDecisionRecord["at"],
 		chosen: choice.chosen ?? "",
 		routerModel: (options.routerModel ?? "").slice(0, 256),
 		tier: choice.tier,

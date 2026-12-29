@@ -121,7 +121,7 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 	);
 	const tiers = useMemo(() => tierOrderingForConfig(config, offered), [config, offered]);
 	const suggested: { model: string; name: string } | undefined =
-		suggestedRouterModel(tiers) ?? cheapestOfferedModel(offered);
+		cheapestOfferedModel(offered) ?? suggestedRouterModel(tiers);
 	const saveWhitelist = async (models: readonly ListedModel[], add: boolean) => {
 		if (!configure?.setWhitelist) return false;
 		const ids = new Set(models.map((m) => m.info.model as string));
@@ -154,18 +154,33 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 			),
 		);
 	};
+	const upstreamMissingFromCandidates =
+		Boolean(config.upstream) && candidatesReady && !candidates?.rows.some((row) => row.provider === config.upstream);
 	const upstreamOptions = [
 		{ value: "", label: t("upstreamNone") },
+		...(upstreamMissingFromCandidates
+			? [
+					{
+						value: config.upstream as string,
+						label: `${config.upstreamName || config.upstream} (${t("unavailableBadge")})`,
+					},
+				]
+			: []),
 		...(candidates?.rows ?? [])
 			.filter((row) => supportedUpstreamKind(candidates?.kinds.find((k) => k.provider === row.provider)?.kind ?? ""))
 			.map((row) => ({ value: row.provider as string, label: `${row.name} (${row.providerName})` })),
 	];
 	const routerOptions = [
 		{ value: "", label: t("routerModelNone") },
-		...offered.map((m) => ({
-			value: m.model as string,
-			label: `${m.name}${priceHintFor(m.cost) ? ` · ${priceHintFor(m.cost)}` : ""}`,
-		})),
+		...(config.routerModel && !offered.some((m) => m.model === config.routerModel)
+			? [{ value: config.routerModel, label: `${config.routerModel} (${t("unavailableBadge")})` }]
+			: []),
+		...offered
+			.filter((m) => m.model !== "auto")
+			.map((m) => ({
+				value: m.model as string,
+				label: `${m.name} (${m.model})${priceHintFor(m.cost) ? ` · ${priceHintFor(m.cost)}` : ""}`,
+			})),
 	];
 	const fallbackOptions = [
 		{ value: "", label: t("fallbackLeast") },
@@ -194,8 +209,23 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 				<ValueRow label={t("maskingHeading")} value={t("maskedCount", status.masked, status.exposed)} />
 			</RowList>
 			<RowNote>{t("hideNote")}</RowNote>
+			<RowNote>{t("upstreamSwitchNote")}</RowNote>
+			{upstreamMissingFromCandidates ? <RowNote>{t("upstreamHiddenNote")}</RowNote> : null}
 			{configure && !candidatesReady ? (
-				<RowNote>{candidatesError ? t("candidatesFailed") : t("candidatesLoading")}</RowNote>
+				<RowNote>
+					{candidatesError ? t("candidatesFailed") : t("candidatesLoading")}{" "}
+					{candidatesError ? (
+						<Button
+							onClick={() =>
+								void loadCandidates((ctx) => configure.candidates({}, ctx)).then((result) => {
+									if (result.kind === "done") setCandidates(result.value as never);
+								})
+							}
+						>
+							{t("candidatesRetry")}
+						</Button>
+					) : null}
+				</RowNote>
 			) : null}
 
 			<RowHeading>{t("whitelistHeading")}</RowHeading>
@@ -206,7 +236,15 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 					title: t("availableTitle"),
 					badge: String(partition.totalAvailable),
 					search: t("availableSearch"),
-					empty: t("availableEmpty"),
+					empty: !config.upstream
+						? t("availableUnconfigured")
+						: !candidatesReady
+							? candidatesError
+								? t("candidatesFailed")
+								: t("candidatesLoading")
+							: partition.totalAvailable === 0 && partition.totalAllowed > 0
+								? t("availableAllWhitelisted")
+								: t("availableEmpty"),
 				}}
 				allowed={{
 					...transferSide(partition.allowedRows),
@@ -281,11 +319,13 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 						priceHint: priceHintFor(tier.cost),
 						capabilityHint: capabilityHintFor(infoFor),
 						badge:
-							config.routerEnabled && config.routerModel === tier.model
-								? t("routerBadge")
-								: candidatesReady && !infoFor
-									? t("unavailableBadge")
-									: undefined,
+							[
+								config.routerEnabled && config.routerModel === tier.model ? t("routerBadge") : undefined,
+								config.fallbackModel === tier.model ? t("fallbackChip") : undefined,
+								candidatesReady && !infoFor ? t("unavailableBadge") : undefined,
+							]
+								.filter(Boolean)
+								.join(" · ") || undefined,
 					};
 				})}
 				onChange={(ids) => saveRouter({ order: ids })}

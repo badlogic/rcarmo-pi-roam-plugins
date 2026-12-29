@@ -68,25 +68,34 @@ export const EMPTY_CONFIG: StewardConfig = {
 };
 
 function label(value: unknown): string {
-	return typeof value === "string" ? value.trim().slice(0, MAX_MODEL_LABEL_LENGTH) : "";
+	if (typeof value !== "string") return "";
+	const trimmed = value.trim();
+	// Slice on code points so a cap never splits a surrogate pair.
+	return [...trimmed].slice(0, MAX_MODEL_LABEL_LENGTH).join("");
 }
 
 /** Normalizes stored/input config: bounded, deduped whitelist (PowerToys caps), trimmed labels. */
 export function normalizeStewardConfig(input: unknown): StewardConfig {
-	if (input === null || typeof input !== "object") return EMPTY_CONFIG;
+	if (input === null || typeof input !== "object") return { ...EMPTY_CONFIG, whitelist: [], order: [] };
 	const rec = input as Record<string, unknown>;
 	const upstream = typeof rec.upstream === "string" ? (rec.upstream.trim() as ProviderId) : ("" as ProviderId);
 	// Reuse the shared allowlist normalizer for caps/dedupe/labels, keyed by the upstream pair.
 	const items = Array.isArray(rec.whitelist)
-		? rec.whitelist.map((raw) => {
-				const entry = raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-				return {
-					provider: upstream,
-					model: entry.model,
-					modelName: entry.modelName,
-					providerLabel: rec.upstreamName,
-				};
-			})
+		? rec.whitelist
+				.filter((raw) => {
+					const model =
+						raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>).model : undefined;
+					return !(typeof model === "string" && model.trim() === AUTO_MODEL_ID);
+				})
+				.map((raw) => {
+					const entry = raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+					return {
+						provider: upstream,
+						model: entry.model,
+						modelName: entry.modelName,
+						providerLabel: rec.upstreamName,
+					};
+				})
 		: [];
 	const normalized = normalizeModelAllowlistConfig({ enabled: true, models: items });
 	const whitelist: WhitelistItem[] = upstream
@@ -100,8 +109,10 @@ export function normalizeStewardConfig(input: unknown): StewardConfig {
 	const orderRaw = Array.isArray(rec.order) ? rec.order : [];
 	const allowed = new Set(whitelist.map((i) => i.model as string));
 	const order: ModelId[] = [];
-	for (const id of orderRaw)
-		if (typeof id === "string" && allowed.has(id) && !order.includes(id as ModelId)) order.push(id as ModelId);
+	for (const rawId of orderRaw) {
+		const id = typeof rawId === "string" ? rawId.trim() : "";
+		if (id && allowed.has(id) && !order.includes(id as ModelId)) order.push(id as ModelId);
+	}
 	for (const item of whitelist) if (!order.includes(item.model)) order.push(item.model);
 	return {
 		upstream,
@@ -115,9 +126,12 @@ export function normalizeStewardConfig(input: unknown): StewardConfig {
 			typeof rec.routerModel === "string" && rec.routerModel.trim() !== AUTO_MODEL_ID
 				? rec.routerModel.trim().slice(0, 256)
 				: "",
-		fallbackModel: typeof rec.fallbackModel === "string" && allowed.has(rec.fallbackModel) ? rec.fallbackModel : "",
+		fallbackModel:
+			typeof rec.fallbackModel === "string" && allowed.has(rec.fallbackModel.trim()) ? rec.fallbackModel.trim() : "",
 		revision:
-			typeof rec.revision === "number" && Number.isFinite(rec.revision) ? Math.max(0, Math.trunc(rec.revision)) : 0,
+			typeof rec.revision === "number" && Number.isFinite(rec.revision)
+				? Math.min(2_147_483_646, Math.max(0, Math.trunc(rec.revision)))
+				: 0,
 		updatedAt: typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? Math.max(0, rec.updatedAt) : 0,
 	};
 }

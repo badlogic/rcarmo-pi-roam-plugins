@@ -77,3 +77,15 @@ test("auto id is reserved and non-provider kinds are unsupported", () => {
 	assert.equal(supportedUpstreamKind("pi.providers.anthropic.evil"), false);
 	assert.equal(supportedUpstreamKind("pi.radius.models"), true);
 });
+
+test("pass2: auto does not consume cap, order/fallback trimmed, defaults unshared", () => {
+	const many = [{ model: "auto" }, ...Array.from({ length: 512 }, (_, i) => ({ model: `m${i}` }))];
+	const cfg2 = normalizeStewardConfig({ upstream: "u", whitelist: many, order: [" m0 "], fallbackModel: " m1 " });
+	assert.equal(cfg2.whitelist.length, 512);
+	assert.equal(cfg2.order[0], "m0");
+	assert.equal(cfg2.fallbackModel, "m1");
+	const empty1 = normalizeStewardConfig(null);
+	empty1.whitelist.push({ model: "x" as never });
+	assert.equal(normalizeStewardConfig(null).whitelist.length, 0);
+	assert.equal(normalizeStewardConfig({ upstream: "u", revision: 1e21 }).revision, 2_147_483_646);
+});

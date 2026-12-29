@@ -71,5 +71,13 @@ export const messages = stewardPlugin.messages({
 		lastDecision: "Last routing decision",
 		noDecision: "No Auto request yet.",
 		refusedLoop: "Steward: a steward cannot wrap itself or another steward.",
+		refusedChanged: "Steward: configuration changed during the request; retry.",
+		upstreamSwitchNote:
+			"Choosing a different upstream (or None) clears the whitelist, order, router and fallback for this steward.",
+		upstreamHiddenNote:
+			"The configured upstream is not in the list — it may be hidden in this place. Unhide it to edit the whitelist, or choose another upstream.",
+		candidatesRetry: "Retry loading providers",
+		availableAllWhitelisted: "Every offered model is already whitelisted.",
+		availableUnconfigured: "Choose an upstream provider first.",
 	},
 });

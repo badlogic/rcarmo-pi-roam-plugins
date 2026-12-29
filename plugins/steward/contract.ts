@@ -141,7 +141,16 @@ export const StewardAuth = stewardPlugin.remote("auth", {
 	admission: obj({}),
 	methods: {
 		plan: method(obj({}), obj({ config: StewardConfig, models: arr(ModelInfo), definitions: map(unknown()) })),
-		authorize: method(obj({ model: ModelId, purpose: oneOf("request", "router") }), RequestAuth),
+		authorize: method(
+			obj({
+				model: ModelId,
+				purpose: oneOf("request", "router"),
+				/** Plan-time config revision/upstream; mismatch refuses (no stale pairing). */
+				expectedRevision: opt(int({ min: 0 })),
+				expectedUpstream: opt(str({ max: 200 })),
+			}),
+			obj({ auth: RequestAuth, definition: opt(unknown()) }),
+		),
 		recordDecision: method(obj({ decision: RouteDecision }), obj({ recorded: bool() })),
 	},
 });

@@ -100,7 +100,8 @@ export function dropIndexForPointer(midpoints: readonly number[], pointerY: numb
 	for (const midpoint of midpoints) {
 		if (pointerY > midpoint) index += 1;
 	}
-	return Math.min(midpoints.length - 1, index);
+	// Insertion index: may equal midpoints.length (below every row = last place).
+	return Math.min(midpoints.length, index);
 }
 
 /** Whether two orders name the same ids in the same rank. */
