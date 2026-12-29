@@ -975,7 +975,7 @@
       "pluginName": "rcarmo.steward",
       "packageName": "@rcarmo/pi-roam-plugin-steward",
       "title": "Steward",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "Expose a folder-scoped whitelist and a separate Auto routing pool from an existing chat model provider.",
       "icon": "visibility_off",
       "iconSvg": "plugins/steward/icon.svg",
