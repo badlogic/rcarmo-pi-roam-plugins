@@ -72,6 +72,27 @@
         "@earendil-works/pi-roam": "^1.10.0",
       },
     },
+    "plugins/flint": {
+      "name": "@rcarmo/pi-roam-plugin-flint",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codemirror/autocomplete": "^6.20.4",
+        "@codemirror/commands": "^6.11.2",
+        "@codemirror/lang-markdown": "^6.5.3",
+        "@codemirror/language": "^6.13.1",
+        "@codemirror/search": "^6.6.0",
+        "@codemirror/state": "^6.7.6",
+        "@codemirror/view": "^6.44.3",
+        "@lezer/highlight": "^1.2.5",
+        "@replit/codemirror-vim": "^6.4.0",
+      },
+      "devDependencies": {
+        "@earendil-works/pi-roam": "^1.12.0",
+      },
+      "peerDependencies": {
+        "@earendil-works/pi-roam": "^1.10.0",
+      },
+    },
     "plugins/gitea": {
       "name": "@rcarmo/pi-roam-plugin-gitea",
       "version": "0.2.11",
@@ -610,6 +631,8 @@
     "@rcarmo/pi-roam-plugin-dream": ["@rcarmo/pi-roam-plugin-dream@workspace:plugins/dream"],
 
     "@rcarmo/pi-roam-plugin-editor": ["@rcarmo/pi-roam-plugin-editor@workspace:plugins/editor"],
+
+    "@rcarmo/pi-roam-plugin-flint": ["@rcarmo/pi-roam-plugin-flint@workspace:plugins/flint"],
 
     "@rcarmo/pi-roam-plugin-gitea": ["@rcarmo/pi-roam-plugin-gitea@workspace:plugins/gitea"],
 
