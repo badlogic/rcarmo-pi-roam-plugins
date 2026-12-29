@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.0] - 2026-12-29
+
+- Version milestone for Markdown boards and revision-checked card edits. File format and behaviour are unchanged.
+
 ## [0.1.0] - 2026-12-29
 
 - Add the **Kanban** session side-pane (`rcarmo.kanban`) for `.kanban.md` workspace boards while keeping plain `.md` files in **Files**.

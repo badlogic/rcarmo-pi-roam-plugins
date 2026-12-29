@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.0] - 2026-12-29
+
+- Mark the workspace file editor and its revision-checked local and remote saves as the 1.0 release.
+
 ## [0.6.5] - 2026-12-29
 
 - Refresh the read-only state from the filesystem when opening a file. Removing or restoring write permission no longer leaves Editor stuck in the previous state.

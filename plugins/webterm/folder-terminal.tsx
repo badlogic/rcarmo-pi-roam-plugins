@@ -1,9 +1,9 @@
-import { Button } from "@earendil-works/elanor-react";
 import { ErrorLine, TerminalIcon, useAction, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
 import { useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ComponentProps, useLayoutEffect, useRef } from "react";
 import type { FolderTerminalAction } from "../../shared/folder-terminal.web.ts";
+import { DashboardAction } from "../../shared/resource-dashboard/dashboard-action.tsx";
 import { WebtermService } from "./contract.ts";
 import { WebtermPane } from "./contract.web.ts";
 import { isDarkTerminal } from "./ghostty-client.ts";
@@ -41,16 +41,15 @@ function OpenFolderButton({ session, machine, folder }: ComponentProps<typeof Fo
 			live.current = false;
 		};
 	}, []);
+	const error =
+		action.error ?? (hold.kind === "failed" ? hold.error : hold.kind === "unavailable" ? hold.why : undefined);
 	return (
 		<>
-			<Button
-				aria-label={t("openFolderInTerminal", folder)}
-				title={t("openFolderInGhostty")}
-				density="compact"
-				hierarchy="tertiary"
-				iconStart={<TerminalIcon />}
-				disabled={!service}
-				pending={action.pending}
+			<DashboardAction
+				label={t("openFolderInTerminal", folder)}
+				disabled={!service || action.pending}
+				focusableWhenDisabled={action.pending}
+				aria-busy={action.pending || undefined}
 				onClick={async (event) => {
 					if (!service || !side || pressed.current) return;
 					pressed.current = true;
@@ -65,14 +64,13 @@ function OpenFolderButton({ session, machine, folder }: ComponentProps<typeof Fo
 					}
 				}}
 			>
-				{t("openInTerminal")}
-			</Button>
-			<ErrorLine
-				text={
-					action.error ??
-					(hold.kind === "failed" ? hold.error : hold.kind === "unavailable" ? hold.why : undefined)
-				}
-			/>
+				<TerminalIcon />
+			</DashboardAction>
+			{error ? (
+				<div className="rcarmo-webterm-folder-error">
+					<ErrorLine text={error} />
+				</div>
+			) : null}
 		</>
 	);
 }
