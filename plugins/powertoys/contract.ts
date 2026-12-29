@@ -20,13 +20,13 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { ModelId, ProviderId, ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { messages } from "./messages.ts";
 import {
 	DEFAULT_MODEL_ALLOWLIST_CONFIG,
 	MAX_MODEL_ALLOWLIST_ITEMS,
 	MAX_MODEL_LABEL_LENGTH,
 	type ModelAllowlistConfig,
 } from "../../shared/model-allowlist/model-allowlist.ts";
+import { messages } from "./messages.ts";
 import { powertoysPlugin } from "./plugin.ts";
 import { MAX_TERMINAL_UPLOAD_BASE64_LENGTH, MAX_TERMINAL_UPLOAD_FILES } from "./terminal-upload.ts";
 
