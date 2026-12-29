@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.0] - 2026-12-29
+
+- Version milestone for document previews and structured Office file tools. File support and behaviour are unchanged.
+
 ## [0.1.12] - 2026-12-27
 
 - Release old Office code after plugin updates. Word and PowerPoint previews now load their rendering libraries only when needed, outside the main page.

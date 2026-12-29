@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.0] - 2026-12-29
+
+- Version milestone for workspace mind maps and revision-checked editing. File format and behaviour are unchanged.
+
 ## [0.2.0] - 2026-12-29
 
 - Refresh clean panes on disk changes and retain private drafts when a save conflicts. Follow viewers, inspect recent saved changes and see revision-bound cursors, highlights and callouts in the active session.

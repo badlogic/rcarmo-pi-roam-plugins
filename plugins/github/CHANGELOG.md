@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.0] - 2026-12-29
+
+- Mark the repository activity, issue and pull request dashboard as the 1.0 release.
+
 ## [0.1.7] - 2026-12-28
 
 - Recover from an invalid local cache and preserve the original file for inspection.

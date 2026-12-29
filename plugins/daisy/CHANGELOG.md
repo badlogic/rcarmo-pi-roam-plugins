@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.0] - 2026-12-29
+
+- Mark the cross-machine storage scan, sunburst and folder picker as the 1.0 release.
+
 ## [0.1.4] - 2026-12-29
 
 - Use the shared workspace typeahead for **Folder to scan**. Matches stay on the selected machine; picking a folder does not start a scan.
