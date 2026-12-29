@@ -29,7 +29,7 @@ import { WebhooksIcon } from "./icon.tsx";
 import { LIMITS_READ, LimitsSettings, PiLimits } from "./limits-settings.tsx";
 import { messages } from "./messages.ts";
 import { webhooksPlugin } from "./plugin.ts";
-import { WEBHOOK_READ, WebhookScreen, WebhookSettingsPart } from "./webhook-view.tsx";
+import { WEBHOOK_READ, WEBHOOK_SETTINGS_READ, WebhookScreen, WebhookSettingsPart } from "./webhook-view.tsx";
 import { WebhooksSidePane } from "./webhooks-pane.tsx";
 
 export { WebhooksIcon } from "./icon.tsx";
@@ -89,7 +89,7 @@ export default defineFacet((host, self) => {
 			},
 		],
 		configuration: true,
-		settings: { component: WebhookSettingsPart, read: WEBHOOK_READ },
+		settings: { component: WebhookSettingsPart, read: WEBHOOK_SETTINGS_READ },
 	});
 	thingPage(self, WebhookLimitsKind, {
 		title: messages.message("limitsTitle"),

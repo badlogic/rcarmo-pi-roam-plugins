@@ -14,18 +14,18 @@ New webhooks accept `POST` only and use the session's own model and folder. On t
 - enforce a model the session offers, and a working folder;
 - set its own rate limit, in requests per minute. Only people can change this; `0` applies only the Pi-wide limit.
 
-The model and folder are set on the session's main conversation before each delivery and stay set afterwards. Deliveries to one conversation run one at a time. A prompt that arrives while the agent is busy waits as a follow-up.
+Webhooks apply the chosen folder and model to the main conversation before submitting a prompt. Other webhook deliveries to that conversation cannot interleave these changes. The settings persist, even if a later step fails. A busy agent queues the prompt as a follow-up; queued prompts share the conversation's settings.
 
 ## Copy the address and token
 
 **Address** lists the webhook's URL once for this page's address and once for each host name in **Public address**. **Copy URL** copies an address without the token. With Edit on the webhook you also get:
 
 - **Copy URL with token** adds `?token=` for clients that cannot set headers.
-- **Copy bookmarklet** copies a bookmarklet that sends the current page's address, title and selection. Paste it as a new bookmark's URL.
+- **Copy bookmarklet** copies a bookmarklet that sends the current page's address, title and selection. If the webhook only accepts `GET`, it sends the address and title. Paste it as a new bookmark's URL.
 - **Copy token** copies the key alone. Send it as `Authorization: Bearer <token>`.
 - **Rotate token** issues a new token after you confirm. The old token, URLs and bookmarklets stop working at once.
 
-The token is kept in Pi's vault. Anyone with it can invoke the webhook, so treat it as a password. Prefer the Bearer header: a token in a query string can appear in browser history and proxy logs. Copying needs the page to be open over `https` or on `localhost`; elsewhere the page says it could not copy.
+Pi stores the token in its vault. Anyone with it can send prompts to the session, so share it only with trusted senders. Use a session with only the permissions the automation needs. Prefer the Bearer header: a token in a query string can appear in browser history and proxy logs. Clipboard access requires a secure browser context, such as HTTPS or localhost.
 
 ## Requests
 
@@ -37,12 +37,12 @@ Send `GET` or `POST` to `/x/rcarmo.webhooks/<webhook id>`. Responses are JSON.
 | `202` | The script returned no prompt. Nothing was sent. |
 | `401` | No token, a wrong token, or no such webhook. These look the same. |
 | `403` | The webhook is off. |
-| `405` | The webhook doesn't accept this method. |
+| `405` | This webhook does not accept the requested `GET` or `POST`. |
 | `413` | The body is larger than the Pi-wide maximum. |
 | `429` | A rate limit was reached. `Retry-After` gives the seconds to wait. |
 | `502` | The script failed or the session could not take the prompt. |
 
-A request without the right token never runs the script, reaches a model or enters the history. One client gets `429` after 30 refused tokens in a minute. Behind a reverse proxy, every client shares the proxy's address. Send `x-pi-delivery-id` or `Idempotency-Key` to make retries safe.
+Requests without a valid token cannot run the script, reach a model or enter the history. After 30 refused token attempts from one peer in a minute, requests that supply a token receive `429`. Pi counts by the connection's peer address; clients behind the same reverse proxy can share that limit. Send `x-pi-delivery-id` or `Idempotency-Key` to recognise retries of a completed delivery while it is in history.
 
 ## Scripts
 
@@ -64,7 +64,7 @@ Return `{ prompt, ...data }` to send `prompt` with the other keys attached as JS
 
 **Your preferences → Webhooks** shows the Pi-wide limits: the largest request body (64 KiB by default, 1 KiB to 1 MiB) and requests per minute across all webhooks (60 by default). People at Admin of Pi can change them. Agents cannot.
 
-The webhook's page lists its last 50 invocations from the past 30 days. The history keeps a short preview of each request body, so viewers of the webhook can read what senders send. It never holds tokens. It is removed with the webhook.
+The webhook's page lists up to 50 invocations from the past 30 days. Pi keeps the history in `webhooks/invocations.sqlite` under its data directory. Each row has a status and up to 280 characters from the POST body or GET query, with the webhook token removed. Webhook viewers can read these previews, so keep other secrets out of the request. Deleting the webhook removes its history and retires its vault token.
 
 ## How it works
 
@@ -77,19 +77,16 @@ config:
     curve: step
 ---
 flowchart LR
-  Sender["Sender or bookmarklet"] --> Route["Webhook address"]
+  Sender["Request"] --> Check
   subgraph Server["Pi server"]
-    Route --> Token["Token check against vault"]
-    Token --> Limits["Method, size and rate limits"]
-    History["Invocation history"]
+    Check["`**Admit request**
+Token and limits`"]
   end
   subgraph Worker["Session worker"]
-    Script["Script in sandbox"]
-    Submit["Model, folder and prompt"]
+    Script["`**Prepare prompt**
+Optional script`"] --> Submit["Submit prompt"]
   end
-  Limits --> Script
-  Script --> Submit
-  Submit --> History
+  Check --> Script
 ```
 
 ## Who may do what

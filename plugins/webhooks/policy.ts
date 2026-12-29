@@ -129,20 +129,25 @@ export function decideScriptValue(value: unknown): ScriptDecision {
 }
 
 /** A single-line preview of a request for the history. */
-export function payloadPreview(method: WebhookMethod, body: string, query: Record<string, string>): string {
-	const collapsed = body.replace(/\s+/g, " ").trim();
+export function payloadPreview(
+	method: WebhookMethod,
+	body: string,
+	query: Record<string, string>,
+	clean = (text: string) => text,
+): string {
+	const collapsed = clean(body).replace(/\s+/g, " ").trim();
 	if (collapsed !== "") return truncate(collapsed, WEBHOOK_PREVIEW_MAX_CHARS);
 	if (method === "GET") {
 		const search = new URLSearchParams(query).toString();
-		return truncate(search, WEBHOOK_PREVIEW_MAX_CHARS);
+		return truncate(clean(search), WEBHOOK_PREVIEW_MAX_CHARS);
 	}
 	return "";
 }
 
-/** A delivery's idempotency key from its headers, trimmed and bounded. */
-export function deliveryId(headers: Headers): string | undefined {
+/** A delivery's idempotency key from its headers, trimmed and bounded. Never reuse the credential as its ID. */
+export function deliveryId(headers: Headers, token: string): string | undefined {
 	const value = (headers.get("x-pi-delivery-id") ?? headers.get("idempotency-key"))?.trim();
-	return value ? value.slice(0, 200) : undefined;
+	return value && !value.includes(token) ? value.slice(0, 200) : undefined;
 }
 
 /** A sliding one-minute window per key: `take` answers whether one more request fits under `perMinute`. */
@@ -156,15 +161,8 @@ export class MinuteWindow {
 
 	take(key: string, perMinute: number): boolean {
 		if (perMinute <= 0) return true;
-		const now = this.#now();
-		const kept = (this.#hits.get(key) ?? []).filter((at) => now - at < 60_000);
-		if (kept.length >= perMinute) {
-			this.#hits.set(key, kept);
-			return false;
-		}
-		kept.push(now);
-		this.#hits.set(key, kept);
-		this.#sweep(now);
+		if (this.full(key, perMinute)) return false;
+		this.note(key);
 		return true;
 	}
 
@@ -187,22 +185,25 @@ export class MinuteWindow {
 		const now = this.#now();
 		const kept = (this.#hits.get(key) ?? []).filter((at) => now - at < 60_000);
 		kept.push(now);
+		this.#hits.delete(key);
 		this.#hits.set(key, kept);
-		this.#sweep(now);
+		this.#sweep();
 	}
 
 	forget(key: string): void {
 		this.#hits.delete(key);
 	}
 
-	/** Keys seen at most `MAX_KEYS` at a time: past it, keys with no request in the last minute go. */
-	#sweep(now: number): void {
-		if (this.#hits.size <= MAX_KEYS) return;
-		for (const [key, hits] of this.#hits) if (hits.every((at) => now - at >= 60_000)) this.#hits.delete(key);
+	/** Evict the oldest buckets when the number of clients exceeds the in-memory budget. */
+	#sweep(): void {
+		while (this.#hits.size > MAX_KEYS) {
+			const oldest = this.#hits.keys().next();
+			if (oldest.done) break;
+			this.#hits.delete(oldest.value);
+		}
 	}
 }
 
-/** How many keys a window keeps before it sweeps stale ones. */
 const MAX_KEYS = 10_000;
 
 /** Runs work one at a time per key, in arrival order; a failure doesn't stop the next. */

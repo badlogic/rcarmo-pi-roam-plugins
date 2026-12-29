@@ -27,7 +27,8 @@ test("tokens come from a Bearer header or the token query parameter, and compare
 	assert.equal(requestToken(new Headers(), new URLSearchParams({ token })), token);
 	assert.equal(requestToken(new Headers({ authorization: "Basic abc" }), new URLSearchParams()), undefined);
 	assert.equal(requestToken(new Headers(), new URLSearchParams()), undefined);
-	assert.equal(deliveryId(new Headers({ "idempotency-key": "  abc " })), "abc");
+	assert.equal(deliveryId(new Headers({ "idempotency-key": "  abc " }), token), "abc");
+	assert.equal(deliveryId(new Headers({ "idempotency-key": `${"x".repeat(195)}${token}` }), token), undefined);
 });
 
 test("the request a script sees leaves the token and credentials out", () => {
@@ -50,6 +51,12 @@ test("the request a script sees leaves the token and credentials out", () => {
 	assert.match(prompt, /\{"ok":true\}/);
 	assert.doesNotMatch(prompt, /secret/);
 	assert.equal(payloadPreview("GET", "", { a: "1" }), "a=1");
+	assert.equal(
+		payloadPreview("POST", `body ${"x".repeat(263)}token-here`, {}, (text) =>
+			text.replaceAll("token-here", "[redacted]"),
+		),
+		`body ${"x".repeat(263)}[redacted]`,
+	);
 });
 
 test("a script's value decides the prompt", () => {
@@ -84,6 +91,15 @@ test("a minute window admits at most its limit per key", () => {
 	window.note("d");
 	assert.equal(window.full("d", 1), true);
 	assert.equal(window.full("d", 2), false);
+});
+
+test("a minute window bounds its client buckets by evicting the oldest", () => {
+	const window = new MinuteWindow(() => 0);
+	window.note("old");
+	for (let index = 0; index < 10_000; index++) window.note(`peer-${index}`);
+	assert.equal(window.full("old", 1), false);
+	assert.equal(window.full("peer-0", 1), true);
+	assert.equal(window.full("peer-9999", 1), true);
 });
 
 test("bookmarklets post the page or fall back to a GET beacon", () => {

@@ -33,7 +33,9 @@ import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/ha
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import {
 	Http,
+	type HttpRequest,
 	type HttpResponse,
+	type HttpRoute,
 	OneThing,
 	ServerRuntime,
 	Things,
@@ -83,17 +85,20 @@ const GLOBAL_WINDOW = "*";
 const THING_ID = /^[0-9a-f-]{8,64}$/;
 /** Refused authentications a client may make per minute before it gets 429 without any lookup. */
 const FAILED_AUTH_PER_MINUTE = 30;
+// GET can enqueue work too. Don't cache responses or let a query token become a referrer.
+const RESPONSE_HEADERS = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
+
 /** 429 with the seconds until a retry fits. */
 function tooMany(seconds: number): HttpResponse {
 	return {
 		kind: "json",
 		status: 429,
 		value: { ok: false, error: "Too many requests.", retryAfter: seconds },
-		headers: { "retry-after": String(seconds) },
+		headers: { ...RESPONSE_HEADERS, "retry-after": String(seconds) },
 	};
 }
 
-const UNAUTHORIZED: HttpResponse = { kind: "json", status: 401, value: { ok: false, error: "Unauthorized." } };
+const UNAUTHORIZED = json(401, { ok: false, error: "Unauthorized." });
 
 /** A webhook's settings, rate limit and vault handle: values of its thing. */
 const Settings = webhooksPlugin.thingValue(WebhookKind, "webhook-settings", {
@@ -119,11 +124,11 @@ const Limits = webhooksPlugin.thingValue(WebhookLimitsKind, "pi-limits", {
 });
 
 function json(status: number, value: JsonValue): HttpResponse {
-	return { kind: "json", status, value };
+	return { kind: "json", status, value, headers: RESPONSE_HEADERS };
 }
 
-function errorText(error: unknown): string {
-	return (error instanceof Error ? error.message : String(error)).slice(0, 2_000);
+function errorText(error: unknown, clean = (text: string) => text): string {
+	return clean(error instanceof Error ? error.message : String(error)).slice(0, 2_000);
 }
 
 function refuse(message: string, key: "notInSession" | "modelNotOffered" | "tokenUnavailable"): never {
@@ -198,12 +203,12 @@ async function placeOf(root: Ctx<PiRoamPrincipal>, thing: ThingId): Promise<Work
 /** Refuses `model` unless the session offers it to its own agents. */
 async function checkModel(root: Ctx<PiRoamPrincipal>, session: SessionId, model: ModelChoice | null): Promise<void> {
 	if (model === null) return;
-	const offered = await listOffers(
-		await root.get(SessionModels, { workspace: session as unknown as WorkspaceId, agents: "own" }),
-		model,
-		root,
-	);
-	if (!offered) refuse("the session doesn't offer that model", "modelNotOffered");
+	const models = await root.get(SessionModels, { workspace: session as unknown as WorkspaceId, agents: "own" });
+	try {
+		if (!(await listOffers(models, model, root))) refuse("the session doesn't offer that model", "modelNotOffered");
+	} finally {
+		models.release();
+	}
 }
 
 /** The session's main conversation, from its agent thing. */
@@ -254,18 +259,8 @@ function testRequest(sample: WebhookTestRequest, webhook: { id: string; name: st
 	});
 }
 
-type HookRequest = {
-	readonly method: string;
-	readonly path: string;
-	readonly remoteAddress: string | undefined;
-	readonly params: Readonly<Record<string, string>>;
-	readonly query: URLSearchParams;
-	readonly headers: Headers;
-	body(limit?: number): AsyncIterable<Uint8Array>;
-};
-
 async function readBody(
-	request: HookRequest,
+	request: HttpRequest,
 	limit: number,
 ): Promise<{ ok: true; body: string } | { ok: false; status: number }> {
 	if (request.method === "GET") return { ok: true, body: "" };
@@ -363,6 +358,7 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>) => {
 			await Settings.start(thing, settings, ctx);
 		},
 		deleted: async (thing) => {
+			// Pi's Things store retires vault values bound to this Thing. Only history and rate state are ours to drop.
 			windows.forget(thing);
 			if (runtime !== undefined) openLog(runtime.dataDir).forget(thing);
 			changed(thing);
@@ -504,7 +500,7 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>) => {
 		}
 	};
 
-	const handleHook = async (request: HookRequest, ctx: Ctx<PiRoamPrincipal>): Promise<HttpResponse> => {
+	const handleHook = async (request: HttpRequest, ctx: Ctx<PiRoamPrincipal>): Promise<HttpResponse> => {
 		const server = runtime;
 		if (server === undefined) return json(503, { ok: false, error: "Webhooks are not ready." });
 		const method: WebhookMethod = request.method === "GET" ? "GET" : "POST";
@@ -583,8 +579,10 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>) => {
 				webhook: { id: thing, name },
 				receivedAtMs: Date.now(),
 			});
-			const preview = payloadPreview(method, body.body, shaped.query);
-			const given = deliveryId(request.headers);
+			// Also keep the credential out of our log if a sender echoed it in another field.
+			const redact = (text: string) => text.replaceAll(provided, "[redacted]");
+			const preview = payloadPreview(method, body.body, shaped.query, redact);
+			const given = deliveryId(request.headers, provided);
 			const requestId = given ?? `webhook-${uuidv7()}`;
 			const note = (status: InvocationStatus, error: string | null) =>
 				record(thing, { method, requestId, status, error, payloadPreview: preview });
@@ -623,14 +621,16 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>) => {
 				const done = note(status, null);
 				return json(sent ? 200 : 202, { ok: true, duplicate: false, sent, invocationId: done.id, requestId });
 			} catch (error) {
-				const failed = note("failed", errorText(error));
-				return json(502, { ok: false, error: errorText(error), invocationId: failed.id, requestId });
+				const message = errorText(error, redact);
+				const failed = note("failed", message);
+				return json(502, { ok: false, error: message, invocationId: failed.id, requestId });
 			}
 		}, ctx);
 	};
 
 	contribute(host, webhooksPlugin.id("routes"), (routeSelf) => {
-		const route = (request: unknown, ctx: unknown) => handleHook(request as HookRequest, ctx as Ctx<PiRoamPrincipal>);
+		const route: HttpRoute = (request, ctx) => handleHook(request, ctx as Ctx<PiRoamPrincipal>);
+		// Bookmarklets send a cross-site, credential-in-URL request without a Pi sign-in. No CORS headers are sent.
 		routeSelf.contribute(Http, {
 			routes: {
 				[`GET ${webhooksPlugin.route(":thing")}`]: { crossSite: true, handler: route },

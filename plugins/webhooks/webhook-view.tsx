@@ -12,6 +12,7 @@ import {
 	ErrorLine,
 	RowList,
 	RowNote,
+	type ThingSettingsProps,
 	type ThingViewProps,
 	useAction,
 	useHeld,
@@ -40,10 +41,12 @@ import { SCRIPT_EXAMPLE, scriptSource } from "./script-source.ts";
 import styles from "./webhooks.module.css";
 
 /** What the view reads. */
-export const WEBHOOK_READ = ["settings", "rateLimit", "address", "history"] as const;
+export const WEBHOOK_SETTINGS_READ = ["settings", "rateLimit", "address"] as const;
+export const WEBHOOK_READ = [...WEBHOOK_SETTINGS_READ, "history"] as const;
 
 type Props = ThingViewProps<typeof WebhookKind, typeof WEBHOOK_READ>;
-type Held = Props["held"];
+type SettingsProps = ThingSettingsProps<typeof WebhookKind, typeof WEBHOOK_SETTINGS_READ>;
+type Held = SettingsProps["held"];
 type Edit = NonNullable<Held["can"]["edit"]>;
 type Limit = NonNullable<Held["can"]["limit"]>;
 
@@ -65,22 +68,27 @@ async function copy(text: string): Promise<void> {
 export function WebhookScreen({ held, workspace, thing }: Props) {
 	return (
 		<div className={styles.screen} data-webhook-view="">
-			<WebhookBody held={held} workspace={workspace} thing={thing} history />
+			<WebhookBody held={held} workspace={workspace} thing={thing}>
+				<HistorySection held={held} />
+			</WebhookBody>
 		</div>
 	);
 }
 
-export function WebhookSettingsPart({ held, workspace, thing, readOnly }: Props & { readonly readOnly?: boolean }) {
-	return <WebhookBody held={held} workspace={workspace} thing={thing} history={false} readOnly={readOnly ?? false} />;
+export function WebhookSettingsPart({ held, workspace, thing, readOnly }: SettingsProps) {
+	return <WebhookBody held={held} workspace={workspace} thing={thing} readOnly={readOnly} />;
 }
 
 function WebhookBody({
 	held,
 	workspace,
 	thing,
-	history,
+	children,
 	readOnly = false,
-}: Pick<Props, "held" | "workspace" | "thing"> & { readonly history: boolean; readonly readOnly?: boolean }) {
+}: Pick<SettingsProps, "held" | "workspace" | "thing"> & {
+	readonly children?: React.ReactNode;
+	readonly readOnly?: boolean;
+}) {
 	const { t } = useMessages(messages);
 	const edit = readOnly ? undefined : held.can.edit;
 	const limit = readOnly ? undefined : held.can.limit;
@@ -94,7 +102,7 @@ function WebhookBody({
 			<DeliverySection held={held} workspace={workspace} edit={edit} limit={limit} />
 			<ScriptSection held={held} edit={edit} draft={draft} setDraft={setDraft} />
 			{edit !== undefined ? <TestSection held={held} edit={edit} draft={draft} /> : null}
-			{history ? <HistorySection held={held} /> : null}
+			{children}
 		</div>
 	);
 }
@@ -611,7 +619,7 @@ export function statusClass(status: InvocationStatus): string | undefined {
 	return status === "delivered" ? styles.statusOk : status === "failed" ? styles.statusErr : styles.statusWarn;
 }
 
-function HistorySection({ held }: { readonly held: Held }) {
+function HistorySection({ held }: { readonly held: Props["held"] }) {
 	const { t } = useMessages(messages);
 	const { history } = held.data;
 	return (

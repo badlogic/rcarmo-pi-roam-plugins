@@ -256,6 +256,23 @@ test(
 				"!!document.querySelector('[data-webhook-test-outcome]')",
 				"[data-webhook-view]",
 			);
+			// A live scheme change keeps the editor's focus and selection in the same document.
+			const editor = `document.querySelector('[data-webhook-script-editor]')?.shadowRoot`;
+			await page.browser.evaluate(`(${editor}).querySelector('.cm-content').focus()`);
+			await page.browser.call("Input.dispatchKeyEvent", {
+				type: "keyDown",
+				key: "ArrowLeft",
+				code: "ArrowLeft",
+				modifiers: 8,
+			});
+			await page.browser.call("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowLeft", code: "ArrowLeft" });
+			const selected = await page.browser.evaluate(`(${editor}).getSelection().toString()`);
+			assert.notEqual(selected, "", "the editor had a selection before changing scheme");
+			await page.browser.colorScheme("light");
+			await page.browser.wait("matchMedia('(prefers-color-scheme: light)').matches");
+			assert.ok(await page.browser.evaluate(`(${editor}).activeElement?.classList.contains('cm-content')`));
+			assert.equal(await page.browser.evaluate(`(${editor}).getSelection().toString()`), selected);
+
 			// Theme and size changes keep the draft, the unsaved state and the result.
 			assert.equal(
 				await page.browser.evaluate(
@@ -294,6 +311,31 @@ test(
 				"webhooks-preferences",
 				"!!document.querySelector('[data-webhook-limit]')",
 				"[data-webhook-limits]",
+			);
+
+			// An actual phone tab switch keeps a dirty webhook view mounted, even with Chat in front.
+			await page.browser.size(PHONE);
+			await page.open(
+				targetPath(
+					[pi, session],
+					{ kind: "workspace", workspace: session },
+					{ kind: "app", app: "pi.coding.app" as ViewId },
+					["~thing", webhook],
+				),
+			);
+			await waitFor(page.browser, `(${editor})?.querySelector('.cm-content')`);
+			await page.browser.evaluate(`(${editor}).querySelector('.cm-content').focus()`);
+			await page.browser.call("Input.insertText", { text: "// Keep this draft\n" });
+			await waitFor(page.browser, "document.querySelector('[data-webhook-script-save]')?.disabled === false");
+			await page.browser.click('[data-coding-chip="transcript"] [role="tab"]');
+			const tab = `thing:${webhook}`;
+			await waitFor(page.browser, `document.querySelector('[data-coding-strip-kept="${tab}"] [data-webhook-view]')`);
+			await page.browser.click(`[data-coding-chip="${tab}"] [role="tab"]`);
+			await waitFor(page.browser, `document.querySelector('[data-coding-strip-body="${tab}"] [data-webhook-view]')`);
+			assert.equal(await page.browser.evaluate(`(${editor}).textContent.includes('Keep this draft')`), true);
+			assert.equal(
+				await page.browser.evaluate("document.querySelector('[data-webhook-script-save]').disabled"),
+				false,
 			);
 		} finally {
 			if (harness) await harness.close(context);

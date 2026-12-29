@@ -115,17 +115,21 @@ test(
 			const post = (headers: Record<string, string>, body = '{"ok":true}', target = url) =>
 				fetch(target, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
 
-			// Without the token nothing runs: 401, and nothing is recorded.
-			assert.equal((await post({})).status, 401);
-			assert.equal((await post({ authorization: "Bearer wrong" })).status, 401);
-			assert.equal((await fetch(`${url}?token=wrong`)).status, 401);
-			// An unknown id answers as a wrong token does: the address tells nothing about which ids are webhooks.
-			const unknown = await post(
-				{ authorization: `Bearer ${token}` },
-				"{}",
-				`http://127.0.0.1:${server.port}/x/rcarmo.webhooks/nope`,
-			);
-			assert.equal(unknown.status, 401);
+			// Bookmarklet requests are admitted by the host, but still need the same token as API callers.
+			const crossSite = { origin: "https://sender.example", "sec-fetch-site": "cross-site" };
+			const missing = await post(crossSite);
+			assert.equal(missing.status, 401);
+			const unauthorized = await missing.json();
+			for (const refused of [
+				await post({ authorization: "Bearer wrong" }),
+				await fetch(`${url}?token=wrong`),
+				await post({ authorization: `Bearer ${token}` }, "{}", url.replace(webhook, "nope")),
+				await post({ authorization: `Bearer ${token}` }, "{}", url.replace(webhook, crypto.randomUUID())),
+			]) {
+				assert.equal(refused.status, 401);
+				assert.deepEqual(await refused.json(), unauthorized);
+			}
+			assert.equal((await hold((ref, call) => until(ref.history!, () => true, call))).total, 0);
 
 			// With the Bearer token it delivers, enforcing the model and the folder.
 			const delivered = await post({ authorization: `Bearer ${token}`, "x-pi-delivery-id": "d1" });
@@ -156,13 +160,27 @@ test(
 			);
 			const viaQuery = await fetch(`${url}?token=${encodeURIComponent(token)}&ref=main`);
 			assert.equal(viaQuery.status, 200);
-			const ignored = await fetch(`${url}?token=${encodeURIComponent(token)}&skip=1`);
+			const ignored = await fetch(`${url}?token=${encodeURIComponent(token)}&skip=1&echo=${token}`, {
+				headers: { ...crossSite, "x-pi-delivery-id": `echo-${token}` },
+			});
 			assert.equal(ignored.status, 202);
-			assert.equal((await ignored.json()).sent, false);
+			assert.equal(ignored.headers.get("cache-control"), "no-store");
+			assert.equal(ignored.headers.get("access-control-allow-origin"), null);
+			const ignoredResult = await ignored.json();
+			assert.equal(ignoredResult.sent, false);
+			assert.ok(!ignoredResult.requestId.includes(token));
 
-			// A test runs the script without sending.
-			const tested = await hold((ref, call) => ref.test!({ request: { method: "GET", query: "ref=dev" } }, call));
+			// Test can run either the saved script or a draft, without saving it or adding history.
+			const request = { method: "GET", query: "ref=dev" } as const;
+			const totalBeforeTest = (await hold((ref, call) => until(ref.history!, () => true, call))).total;
+			const tested = await hold((ref, call) => ref.test!({ request }, call));
 			assert.deepEqual([tested.ok, tested.prompt], [true, "Ref dev"]);
+			const draft = await hold((ref, call) => ref.test!({ request, script: 'return { prompt: "Draft" };' }, call));
+			assert.deepEqual([draft.ok, draft.prompt], [true, "Draft"]);
+			const empty = await hold((ref, call) => ref.test!({ request, script: "" }, call));
+			assert.match(empty.prompt ?? "", /^Webhook "Deploy notices" received a GET request\./);
+			assert.equal((await hold((ref, call) => ref.test!({ request }, call))).prompt, "Ref dev");
+			assert.equal((await hold((ref, call) => until(ref.history!, () => true, call))).total, totalBeforeTest);
 
 			// A disabled webhook refuses; the Pi-wide body cap and the webhook's own rate limit apply.
 			await hold((ref, call) => ref.configure!({ enabled: false, script: "" }, call));
@@ -189,6 +207,7 @@ test(
 					ref.release();
 				}
 			}, context);
+			assert.equal((await post({}, "x".repeat(2_048))).status, 401);
 			assert.equal((await post({ authorization: `Bearer ${token}` }, "x".repeat(2_048))).status, 413);
 			await hold((ref, call) => ref.setRateLimit!({ perMinute: 1 }, call));
 			assert.equal((await post({ authorization: `Bearer ${token}` })).status, 200);
@@ -223,6 +242,8 @@ test(
 				history.rows.map((row) => row.status),
 				["throttled", "throttled", "delivered", "ignored", "delivered", "duplicate", "delivered"],
 			);
+			assert.ok(history.rows.find((row) => row.status === "ignored")?.payloadPreview.includes("redacted"));
+			assert.ok(!JSON.stringify(history).includes(token));
 
 			// Too many refused tokens from one client: 429 before any lookup, for any id.
 			let refusedStatus = 0;

@@ -29,7 +29,7 @@ There is no close tool for a webhook's own tab.
 
 ## Handling tokens
 
-A token lets anyone invoke the webhook. Do not write it to files, messages, commits or transcripts. Give it to the sender directly, or ask a person to copy it from the webhook's page. Rotate it if it leaks.
+A token lets anyone invoke the webhook. Prefer asking a person to copy it from the webhook's page for their sender. If you use `token` or `rotate_token`, do not print the value in tool output or include it in files, messages or commits. Rotate it if it leaks.
 
 ## Scripts
 
@@ -37,4 +37,4 @@ A script is an async function body. It receives `request` and the `crypto.*` hel
 
 ## Requests
 
-`GET` and `POST` go to `/x/rcarmo.webhooks/<webhook id>` with `Authorization: Bearer <token>` or `?token=`. Responses are JSON with `ok`, `sent`, `duplicate`, `invocationId` and `requestId`. Every missing or wrong token, and every unknown id, gets the same `401`. Rate limits answer `429` with `Retry-After` and `retryAfter`. Other errors use `403`, `405`, `413` or `502`.
+`GET` and `POST` go to `/x/rcarmo.webhooks/<webhook id>` with `Authorization: Bearer <token>` or `?token=`. Successful responses include `ok`, `sent`, `duplicate`, `invocationId` and `requestId`. Every missing or wrong token, and every unknown id, gets the same `401` unless the peer reached the failed-token limit. Rate limits answer `429` with `Retry-After` and `retryAfter`. See the [request status table](../README.md#requests) for other responses.
