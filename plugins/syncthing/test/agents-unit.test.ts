@@ -477,8 +477,10 @@ it("checks authorisation inside the writer, just before a reviewed write", async
 		options: {},
 		defaults: {},
 	};
+	const deletes: string[] = [];
 	const rest = (async (endpoint: string, method?: string, body?: unknown) => {
 		if (endpoint === "config" && method === "PUT") return void writes.push(body);
+		if (method === "DELETE") return void deletes.push(endpoint);
 		if (endpoint === "config") return structuredClone(config);
 		if (endpoint === "system/status") return { myID: "ME" };
 		throw new Error(`Unexpected ${endpoint}`);
@@ -498,4 +500,14 @@ it("checks authorisation inside the writer, just before a reviewed write", async
 	assert.deepEqual(writes, []);
 	await manager.applyReviewed(reviewed, change, async () => {});
 	assert.equal(writes.length, 1);
+	// Direct changes and pending-request dismissals stop at the same boundary.
+	const refuse = async () => {
+		throw new Error("revoked");
+	};
+	await assert.rejects(manager.applyDirect(change, undefined, refuse), /revoked/);
+	assert.equal(writes.length, 1, "no direct PUT after the check failed");
+	await assert.rejects(manager.applyDirect({ kind: "dismiss", device: "PEER" }, undefined, refuse), /revoked/);
+	assert.deepEqual(deletes, [], "no DELETE after the check failed");
+	await manager.applyDirect({ kind: "dismiss", device: "PEER" }, undefined, async () => {});
+	assert.deepEqual(deletes, ["cluster/pending/devices?device=PEER"]);
 });

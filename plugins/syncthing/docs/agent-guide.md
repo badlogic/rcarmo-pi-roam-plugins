@@ -23,7 +23,7 @@ None of these read file contents.
 
 ## Change
 
-Changes return `{ applied: true }` when they run at once, or `{ applied: false, operation }` when they wait for review. A review expires after 15 minutes and lists every detail in full; a proposal too large to show in full is refused, so split it. When the owner approves, the server checks the target again. If the device, folder, offer, destination or affected shares changed, the status is `stale`: inspect again and propose a fresh change if it still makes sense. If the owner revoked or replaced your grant meanwhile, the status is `refused`.
+Changes return `{ applied: true }` when they run at once, or `{ applied: false, operation }` when they wait for review. The owner has 15 minutes to answer a review; an approval given in time runs once, even if it waits briefly behind another change. A review lists every detail in full; a proposal too large to show in full is refused, so split it. When the owner approves, the server checks the target again. If the device, folder, offer, destination or affected shares changed, the status is `stale`: inspect again and propose a fresh change if it still makes sense. If the owner revoked or replaced your grant meanwhile, the status is `refused`.
 
 - `rcarmo__syncthing__devices__change({ change })`
   - `pair` (full device ID) and `accept` (a pending request): review. Pairing shares no folders.
