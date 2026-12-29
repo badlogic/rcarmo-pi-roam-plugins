@@ -6,7 +6,7 @@ Open **Daisy** in a session to see what is using storage on This device or any o
 
 ## Scan a machine
 
-Choose **+ → Daisy** in a session or run **Open Daisy pane** from `Cmd+K` / `Ctrl+K`. Select a machine, enter a folder (`~` for the machine account's home, or an absolute path), and choose **Scan**. Folder and scan option edits stay local until you apply them with **Scan**, Enter in a text field or a folder preset. Use **Scan options** to show the advanced controls.
+Choose **+ → Daisy** in a session or run **Open Daisy pane** from `Cmd+K` / `Ctrl+K`. Select a machine, enter a folder (`~` for the machine account's home, or an absolute path), and choose **Scan**. Folder and scan option edits stay local until you apply them with **Scan**, Enter in a text field or a folder preset. Use **Advanced scan options** to show the advanced controls.
 
 Click a sunburst segment or focus it and press Enter or Space to zoom in. Use the breadcrumb or press Escape in the chart to go back one level. Hover or focus a segment for its path and size. Search, sort and page through segments under the chart. From there you can copy a path or open it in Files.
 
@@ -24,7 +24,7 @@ When GNU `du` can return NUL-delimited paths, Daisy measures allocated disk usag
 
 By default Daisy skips build and cache folders — `node_modules`, `.git`, `.svn`, `dist`, `__pycache__` and similar, the default ignore list from the original [daisy](https://github.com/rcarmo/daisy) — and Pi Roam's own hidden data folders. Add your own names or patterns (`*.iso`, `backups`) in the pane, or turn the defaults off. Depth and the one-filesystem option (`du -x`) are in the pane; the live-update toggle and remote rescan interval are in **Your preferences → Daisy**.
 
-Scans are bounded: depth at most 12, at most 20,000 retained entries (small folders fold into `(other)`), capped output and a ten-minute wait limit for a scan. Cancellation of commands and directory reads depends on the machine connection. A **Partial scan** badge warns when the measured total may be incomplete. **Truncated detail** means some detailed entries are omitted.
+Scans are bounded: depth at most 12, at most 20,000 retained entries (small folders fold into `(other)`), capped output and a ten-minute wait limit for a scan. Cancellation of commands and directory reads depends on the machine connection. A **Partial scan** badge warns when the measured total may be incomplete. **Scan limited** means some detailed entries are omitted.
 
 ## Ask the agent
 

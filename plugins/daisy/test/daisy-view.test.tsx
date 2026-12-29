@@ -1,12 +1,16 @@
 // Daisy pane in Chromium, with fixture machines and scan results.
 // catalogue-test: preferences
 
+// roam-test: server shared/test/scheme.node.ts
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
-import { allow, constant, BACKGROUND_CONTEXT as context, type Static } from "@earendil-works/pi-roam/v1";
+import { allow, constant, BACKGROUND_CONTEXT as context, deny, type Static } from "@earendil-works/pi-roam/v1";
 import { Machine, type MachineRow, Machines } from "@earendil-works/pi-roam/v1/environments";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import type { Send } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
+import { useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { fixturePage, standInValue } from "../../../shared/test/component.ts";
@@ -136,6 +140,7 @@ async function mountDaisy(
 	t: TestContext,
 	options: {
 		readonly live?: boolean;
+		readonly machineList?: "empty" | "unavailable" | "failed";
 		readonly scan?: (args: ScanArgs) => ScanResult | Promise<ScanResult>;
 		readonly beforePresent?: (args: PresentedView) => Promise<void>;
 		readonly cancel?: () => Promise<boolean>;
@@ -143,7 +148,7 @@ async function mountDaisy(
 		readonly send?: Parameters<typeof sendStandIn>[1];
 	} = {},
 ) {
-	const machines = standInValue({ rows, moreAfter: false });
+	const machines = standInValue({ rows: options.machineList === "empty" ? [] : rows, moreAfter: false });
 	const scans: ScanArgs[] = [];
 	const reads: string[] = [];
 	const presented: PresentedView[] = [];
@@ -250,7 +255,12 @@ async function mountDaisy(
 							(_params, _principal, _admitted, self) => ({
 								machines: machines.watch(self),
 							}),
-							{ admit: () => constant(allow({})) },
+							{
+								admit: () =>
+									constant(
+										options.machineList === "unavailable" ? deny("Machine list not granted") : allow({}),
+									),
+							},
 						);
 						host.serve(
 							DaisyAdmin,
@@ -262,8 +272,8 @@ async function mountDaisy(
 										rows.map((row) => ({
 											machine: row.machine,
 											name: row.name,
-											kind: "pi.environments.this-device",
-											kindLabel: "This device",
+											kind: row.machine === thisDevice ? "pi.environments.this-device" : "pi.ssh.host",
+											kindLabel: "Fixture server label",
 											access: row.access,
 											agentsWork: row.agentsWork,
 											status: row.status,
@@ -360,6 +370,7 @@ async function mountDaisy(
 		context,
 	);
 	t.after(() => page.close(context));
+	if (options.machineList === "failed") page.calls.refuseHolds(Machines, "Machine list failed");
 	page.render(<DaisySidePane session={session} conversation={ROOT_CONVERSATION} />);
 	return {
 		...page,
@@ -402,12 +413,153 @@ it("scans the selected machine and draws the sunburst with largest entries", asy
 });
 
 it("disables scanning for a read-only machine and says why", async (t) => {
-	const { screen } = await mountDaisy(t);
-	const picker = await screen.findByLabelText("Machine");
-	fireEvent.change(picker, { target: { value: watchHost } });
+	const { screen, user } = await mountDaisy(t);
+	const picker = await screen.findByRole("combobox", { name: "Machine" });
+	await screen.findByText("This device");
+	picker.focus();
+	await user.keyboard("{Enter}");
+	await screen.findByRole("option", { name: "This device", selected: true });
+	await screen.findByRole("option", { name: "Watch host · SSH host" });
+	await user.keyboard("{ArrowDown}{Enter}");
 	await screen.findByText(/Read only/);
-	const scan = screen.getByRole("button", { name: "Scan" }) as HTMLButtonElement;
-	assert.equal(scan.disabled, true);
+	await waitFor(() => assert.ok(document.activeElement === picker, "keyboard selection returns focus to the picker"));
+	assert.ok(screen.getByRole<HTMLButtonElement>("button", { name: "Scan" }).disabled);
+	assert.ok(!screen.queryByRole("button", { name: "Advanced scan options" }));
+	assert.ok(!screen.queryByText(/Scan this folder to see/));
+	assert.equal(picker.textContent, "Watch host · SSH host");
+	assert.ok(!screen.queryByText(/A scan will try to connect again/));
+});
+
+for (const [machineList, words] of [
+	["unavailable", "Not available"],
+	["failed", "Machine list failed"],
+	["empty", "No machines are available in this workspace."],
+] as const) {
+	it(`shows a distinct state for a machine list that is ${machineList}`, async (t) => {
+		const { screen, errors } = await mountDaisy(t, { machineList });
+		await screen.findByText(words);
+		assert.equal(document.querySelector("[data-daisy-pane]")?.getAttribute("data-daisy-pane"), machineList);
+		assert.equal(Boolean(screen.queryByRole("alert")), machineList === "failed");
+		assert.ok(!screen.queryByRole("combobox", { name: "Machine" }));
+		assert.deepEqual(errors, []);
+	});
+}
+
+it("distinguishes scanning and failure from idle, keeping the previous result on a failed rescan", async (t) => {
+	const attempt = Promise.withResolvers<void>();
+	t.after(() => attempt.resolve());
+	let call = 0;
+	const { screen, user, scans } = await mountDaisy(t, {
+		scan: async (args) => {
+			call++;
+			if (call === 2) await attempt.promise;
+			if (call !== 1) throw new Error("Scan refused by fixture");
+			return resultFor(args.scanId, args.root, args.machine);
+		},
+	});
+	const idle = "Scan this folder to see what’s using space.";
+	await screen.findByText(idle);
+	await user.click(screen.getByRole("button", { name: "Scan" }));
+	await screen.findByText(/100 MiB in/);
+	const rescan = screen.getByRole("button", { name: "Rescan" });
+	await user.click(rescan);
+	await screen.findByText("Scanning ~…");
+	assert.equal(rescan.getAttribute("aria-busy"), "true");
+	assert.ok(screen.queryByRole("button", { name: "Cancel scan" }));
+	assert.ok(screen.queryByText(/100 MiB in/));
+	assert.ok(!screen.queryByText(idle));
+	await user.click(rescan);
+	assert.equal(scans.length, 2);
+	attempt.resolve();
+	assert.match((await screen.findByRole("alert")).textContent ?? "", /Scan refused by fixture/);
+	await screen.findByText("Last completed scan; it may be out of date.");
+	assert.ok(screen.queryByText(/100 MiB in/));
+	assert.ok(!screen.queryByText("Scanning ~…"));
+	assert.ok(!screen.queryByText(idle));
+
+	fireEvent.change(screen.getByLabelText("Folder to scan"), { target: { value: "/fixture/new" } });
+	await screen.findByText(idle);
+	await user.click(screen.getByRole("button", { name: "Scan" }));
+	await screen.findByRole("alert");
+	assert.ok(!screen.queryByText(idle));
+	assert.ok(!screen.queryByText(/100 MiB in/));
+});
+
+it("keeps Follow visible and preserves focused options through width and scheme changes", async (t) => {
+	const { screen, user, behavior } = await mountDaisy(t);
+	const phone = { width: 320, height: 740, phone: true };
+	const desktop = { width: 1040, height: 840, phone: false };
+	await behavior.setViewport(phone, "light");
+	const advanced = await screen.findByRole("button", { name: "Advanced scan options", expanded: false });
+	await screen.findByRole("checkbox", { name: "Follow shared view" });
+	assert.ok(!screen.queryByLabelText("Extra folders to skip"));
+	advanced.focus();
+	await user.keyboard("{Enter}");
+	const input = await screen.findByLabelText<HTMLInputElement>("Extra folders to skip");
+	await user.type(input, "cache");
+	const pane = document.querySelector<HTMLElement>('[data-daisy-pane="ready"]')!;
+	for (const viewport of [phone, desktop]) {
+		for (const scheme of ["dark", "light"] as const) {
+			await behavior.setViewport(viewport, scheme);
+			assert.equal(input.value, "cache");
+			assert.ok(document.activeElement === input, "focused input survives theme and size changes");
+			assert.equal(advanced.getAttribute("aria-expanded"), "true");
+			assert.ok(pane.scrollWidth <= pane.clientWidth, "header and disclosure fit without horizontal overflow");
+		}
+	}
+	advanced.focus();
+	await user.keyboard("{Enter}");
+	await waitFor(() => assert.ok(!screen.queryByLabelText("Extra folders to skip")));
+	assert.ok(document.activeElement === advanced);
+});
+
+function DaisySettings() {
+	const Section = useRegistry(PreferenceSections)?.find(({ name }) => name === "daisy")?.component;
+	return Section === undefined ? null : <Section onPiece={() => {}} piece={[]} />;
+}
+
+it("commits the chosen preferences and blocks a second pick while saving", async (t) => {
+	const page = await fixturePage(
+		{
+			builtIns: ["things", "chrome", "preferences", "transcript"],
+			facets: [{ name: "rcarmo.daisy", facet: daisyWeb }],
+			preferences: [
+				[DaisyDepthPreference, 6],
+				[DaisyPollPreference, 0],
+			],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	page.render(<DaisySettings />);
+	const { screen, user, frames } = page;
+	const poll = await screen.findByRole("combobox", { name: "Remote rescan interval Off" });
+	const depth = await screen.findByRole("combobox", { name: "Default scan depth 6" });
+	frames.gate('"value":60');
+	try {
+		await user.click(poll);
+		await user.click(await screen.findByRole("option", { name: "1 minute" }));
+		await waitFor(() => {
+			assert.equal(poll.getAttribute("aria-readonly"), "true");
+			assert.equal(depth.getAttribute("aria-readonly"), "true");
+			assert.equal(frames.held().filter(({ kind }) => kind === "call").length, 1);
+		});
+		depth.focus();
+		await user.keyboard("{Enter}{ArrowDown}{Enter}");
+		assert.ok(!screen.queryByRole("listbox"));
+		assert.equal(
+			page.log.calls.filter(({ contract, method }) => contract === MyPreferences.name && method === "set").length,
+			1,
+		);
+	} finally {
+		frames.release();
+	}
+	await screen.findByRole("combobox", { name: "Remote rescan interval 1 minute" });
+	await user.click(depth);
+	await user.click(await screen.findByRole("option", { name: "12" }));
+	await screen.findByRole("combobox", { name: "Default scan depth 12" });
+	assert.equal((await page.readPreference(DaisyPollPreference))?.value, 60);
+	assert.equal((await page.readPreference(DaisyDepthPreference))?.value, 12);
 });
 
 it("adopts only snapshots for the independent pane's exact raw root and options", async (t) => {
@@ -438,12 +590,13 @@ it("drops a late scan and revokes an open preview even with another target avail
 			return resultFor(args.scanId, args.machine === thisDevice ? "/fixture/old" : "/fixture/current", args.machine);
 		},
 	});
-	const picker = await screen.findByLabelText("Machine");
+	const picker = await screen.findByRole("combobox", { name: "Machine" });
 	machines.set({ rows: [rows[0]!, { ...rows[1]!, access: "use" }], moreAfter: false });
 	fireEvent.change(await screen.findByLabelText("Folder to scan"), { target: { value: "/fixture/old" } });
 	await user.click(await screen.findByRole("button", { name: "Scan" }));
 	await screen.findByRole("button", { name: "Cancel scan" });
-	fireEvent.change(picker, { target: { value: watchHost } });
+	await user.click(picker);
+	await user.click(await screen.findByRole("option", { name: "Watch host · SSH host" }));
 	fireEvent.change(await screen.findByLabelText("Folder to scan"), { target: { value: "/fixture/current" } });
 	await user.click(await screen.findByRole("button", { name: "Scan" }));
 	await screen.findByText(/100 MiB in \/fixture\/current/);
@@ -462,7 +615,8 @@ it("drops a late scan and revokes an open preview even with another target avail
 	assert.equal(sent.length, 0);
 	machines.set({ rows: [rows[0]!], moreAfter: false });
 	await screen.findByText("Choose a machine");
-	assert.equal((picker as HTMLSelectElement).value, "");
+	assert.equal(picker.textContent, "Choose a machine");
+	assert.ok(screen.getByRole<HTMLButtonElement>("button", { name: "Scan" }).disabled);
 	assert.ok(!screen.queryByRole("button", { name: summaryTitle }));
 });
 
@@ -557,7 +711,8 @@ it("keeps target drafts out of live activity and peer adoption, then submits loc
 	await screen.findByText(/100 MiB in \/home\/example/);
 	assert.equal(scans.length, 1);
 	const folder = screen.getByLabelText<HTMLInputElement>("Folder to scan");
-	const ignores = screen.getByLabelText<HTMLInputElement>("Extra folders to skip");
+	await user.click(screen.getByRole("button", { name: "Advanced scan options" }));
+	const ignores = await screen.findByLabelText<HTMLInputElement>("Extra folders to skip");
 	fireEvent.change(folder, { target: { value: "/fiction/draft" } });
 	fireEvent.change(ignores, { target: { value: "fictional-cache" } });
 	await user.click(screen.getByText("Stay on one filesystem"));

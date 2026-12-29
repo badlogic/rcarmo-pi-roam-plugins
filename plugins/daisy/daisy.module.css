@@ -23,18 +23,42 @@
 	gap: var(--semantic-dimension-space-gap-small, 8px);
 }
 
+:where(.controls) .grow {
+	min-inline-size: 0;
+}
+
+:where(.controls) .meta {
+	margin: 0;
+}
+
+.scanGroup {
+	min-inline-size: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.targetRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+}
+
+.follow {
+	flex: 1 1 15rem;
+	min-inline-size: 0;
+}
+
+.advancedTrigger[data-panel-open] svg {
+	transform: rotate(90deg);
+}
+
 .row {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: end;
 	gap: var(--semantic-dimension-space-gap-small, 8px);
-}
-
-.field {
-	display: flex;
-	flex-direction: column;
-	gap: 4px;
-	min-inline-size: 0;
 }
 
 .grow {
