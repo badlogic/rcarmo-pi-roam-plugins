@@ -28,6 +28,8 @@ const MAX_ACCOUNTS = 128;
 const MAX_SESSIONS = 128;
 const encode = new TextEncoder();
 const decode = new TextDecoder();
+// Stored contract (issued[].factor in state.ts): changing either format revokes every session
+// issued under the old one when sign-ins reconcile. Do not change without a migration story.
 const totpFactor = (revision: string) => `totp:${revision}`;
 const passkeyFactor = (id: string) => `key:${id}`;
 const userHandle = (subject: string) => Buffer.from(subject, "base64url");
@@ -145,13 +147,37 @@ export class LocalAuth {
 	#rpId(key: Passkey) {
 		return key.rpId ?? this.#config.legacyRpId;
 	}
+	// Only a key with a stored, currently admitted RP ID counts as a usable factor. A legacy
+	// `rpId: null` key may still sign in at the PI_TURNSTILE_ORIGIN host and adopt that RP ID on
+	// first use (#usedKey), but until it has proved itself there it must not satisfy a last-factor
+	// guard: a wrong PI_TURNSTILE_ORIGIN would otherwise let the other methods be removed and lock
+	// the person out.
 	#usableKeys(account: Account | undefined) {
 		if (!account?.keys.length) return [];
 		const admitted = this.#config.admittedRpIds();
-		return account.keys.filter((key) => {
-			const rpId = this.#rpId(key);
-			return rpId !== null && admitted.has(rpId);
-		});
+		return account.keys.filter((key) => key.rpId !== null && admitted.has(key.rpId));
+	}
+	// Remove every named vault secret, even when some removals fail, then report the failures
+	// together. Callers have already committed the document without these tokens, so stopping at
+	// the first failure would orphan the remaining ciphertext with no record of its token.
+	async #removeSecrets(tokens: readonly string[], ctx: Context) {
+		const thing = this.#bridge.anchor();
+		let failures = 0;
+		for (const token of tokens) {
+			if (!thing) {
+				failures++;
+				continue;
+			}
+			try {
+				await this.#bridge.remove(thing, token, ctx);
+			} catch {
+				failures++;
+			}
+		}
+		if (failures > 0)
+			throw new Error(
+				`Could not remove ${failures} authenticator secret${failures === 1 ? "" : "s"} from the vault`,
+			);
 	}
 	#account(person: PersonId) {
 		return this.#bridge.read().accounts.find((a) => a.person === person);
@@ -349,7 +375,7 @@ export class LocalAuth {
 			}
 			if (previous) {
 				await this.#revokeFactor(account, totpFactor(previous.revision), BACKGROUND_CONTEXT);
-				await this.#bridge.remove(thing, previous.secretToken, BACKGROUND_CONTEXT);
+				await this.#removeSecrets([previous.secretToken], BACKGROUND_CONTEXT);
 			}
 			return this.read(actor, BACKGROUND_CONTEXT);
 		});
@@ -491,10 +517,10 @@ export class LocalAuth {
 			if (this.#usableKeys(account).length === 0)
 				reject("Add a passkey at a registered direct address before turning off codes.");
 			if (account.totp) {
-				const thing = this.#anchor();
+				this.#anchor();
 				await this.#update({ ...account, totp: null }, BACKGROUND_CONTEXT, account);
 				await this.#revokeFactor(account, totpFactor(account.totp.revision), BACKGROUND_CONTEXT);
-				await this.#bridge.remove(thing, account.totp.secretToken, BACKGROUND_CONTEXT);
+				await this.#removeSecrets([account.totp.secretToken], BACKGROUND_CONTEXT);
 			}
 			return this.read(actor, BACKGROUND_CONTEXT);
 		});
@@ -587,12 +613,14 @@ export class LocalAuth {
 			this.#approvals.deleteWhere((p) => gone.has(p));
 			this.#grants.deleteWhere((a) => gone.has(a.person));
 			this.#setups.deleteWhere((a) => gone.has(a.actor.person));
-			const thing = this.#bridge.anchor();
-			// Do not sweep the entire vault at boot or apply; remove only known secrets belonging to deleted accounts.
-			if (thing)
-				for (const account of old.accounts)
-					if (gone.has(account.person) && account.totp)
-						await this.#bridge.remove(thing, account.totp.secretToken, ctx);
+			// Do not sweep the entire vault at boot or apply; remove only known secrets belonging to
+			// deleted accounts. Every removal is attempted; failures are reported together.
+			await this.#removeSecrets(
+				old.accounts.flatMap((account) =>
+					gone.has(account.person) && account.totp ? [account.totp.secretToken] : [],
+				),
+				ctx,
+			);
 		});
 	}
 	#rate(browser: Browser, phase: string, label?: string) {

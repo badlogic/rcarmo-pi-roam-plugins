@@ -27,7 +27,7 @@ import { turnstilePlugin } from "./plugin.ts";
 import { turnstilePage } from "./public-page.ts";
 import { type Actor, LocalAuth, provider } from "./service.ts";
 import { AVAILABILITY_HEADER, signedOutLink } from "./signed-out.ts";
-import { Data, VaultAnchor } from "./state.ts";
+import { applySavedState, Data, VaultAnchor } from "./state.ts";
 
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const refusal = (status = 403): HttpResponse => ({
@@ -177,13 +177,7 @@ export default defineFacet((host, facet) => {
 			{
 				read: () => data.value,
 				save: async (state, ctx) => {
-					await data.change((draft) => {
-						if (draft.revision !== state.revision) throw new Error("Credential state changed; retry");
-						draft.revision += 1;
-						draft.accounts = [...state.accounts];
-						draft.issued = [...state.issued];
-						draft.paused = state.paused;
-					}, ctx);
+					await data.change((draft) => applySavedState(draft, state), ctx);
 				},
 				owner: async (ctx) => (await owners.owner({}, ctx)).person,
 				exists: async (person, ctx) => (await owners.named({ person }, ctx)) !== null,

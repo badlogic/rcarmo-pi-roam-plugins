@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT as ctx, type PersonId, type SignInId, type ThingId }
 import { generateSync } from "otplib";
 import { accountLabel, Budget, Expiring, readConfig } from "../guards.ts";
 import { type Actor, LocalAuth } from "../service.ts";
-import { migrateCredentials, type State } from "../state.ts";
+import { applySavedState, migrateCredentials, type State } from "../state.ts";
 
 const person = (text: string) => text as PersonId;
 const sid = (text: string) => text as SignInId;
@@ -13,7 +13,7 @@ const second = "https://other.example.test:8443";
 const ownerActor: Actor = { person: person("owner"), signIn: sid("owner-proof"), origin, displayName: "Owner" };
 const sam: Actor = { person: person("person"), signIn: sid("person-proof"), origin, displayName: "Second" };
 
-function fixture(singleOwner = false) {
+function fixture(singleOwner = false, legacyOrigin?: string) {
 	const hosts = new Set(["pi.example.test", "other.example.test:8443"]);
 	let data: State = { accounts: [], issued: [], paused: false, revision: 0 };
 	const names = new Set([ownerActor.person, sam.person]);
@@ -27,6 +27,8 @@ function fixture(singleOwner = false) {
 	let failedIdentityList = false;
 	let pauseWrite: (() => Promise<void>) | undefined;
 	let ownerRead: (() => Promise<void>) | undefined;
+	const failRemovals = new Set<string>();
+	let anchorMissing = false;
 	let wrongPerson = false,
 		changeOnIssue = false,
 		changeOnRead = false;
@@ -81,7 +83,7 @@ function fixture(singleOwner = false) {
 				revoked.add(signIn);
 			}
 		},
-		anchor: () => "fixture-anchor" as ThingId,
+		anchor: () => (anchorMissing ? undefined : ("fixture-anchor" as ThingId)),
 		put: async (_thing, bytes) => {
 			const id = `seed-${++seq}`;
 			secrets.set(id, Uint8Array.from(bytes));
@@ -101,13 +103,17 @@ function fixture(singleOwner = false) {
 			return Uint8Array.from(value);
 		},
 		remove: async (_thing, id) => {
+			if (failRemovals.has(id)) throw Error("vault unavailable");
 			secrets.delete(id);
 		},
 	};
 	const restart = () =>
 		new LocalAuth(
 			bridge,
-			readConfig({ PI_TURNSTILE_SINGLE_OWNER: singleOwner ? "1" : undefined }, () => hosts),
+			readConfig(
+				{ PI_TURNSTILE_SINGLE_OWNER: singleOwner ? "1" : undefined, PI_TURNSTILE_ORIGIN: legacyOrigin },
+				() => hosts,
+			),
 		);
 	function subject(actor: Actor) {
 		const account = data.accounts.find((row) => row.person === actor.person);
@@ -174,6 +180,10 @@ function fixture(singleOwner = false) {
 		},
 		failIssuance: () => {
 			fail = true;
+		},
+		failRemoval: (token: string) => failRemovals.add(token),
+		loseAnchor: () => {
+			anchorMissing = true;
 		},
 		state: () => data,
 	};
@@ -652,4 +662,130 @@ test("v1 credentials migrate without assigning a relying party from the current 
 	assert.deepEqual(migrated.issued, saved.issued);
 	assert.equal(migrated.revision, 7);
 	assert.throws(() => migrateCredentials(saved, 3));
+});
+
+test("v1 migration drops unknown fields but still fails closed on missing or wrong-typed known fields", () => {
+	const saved = {
+		accounts: [
+			{
+				person: ownerActor.person,
+				subject: "legacy-subject",
+				label: "owner",
+				pilotNote: "written by an older pilot build",
+				totp: { revision: "seed-v1", secretToken: "vault-ref", step: 123, digits: 6 },
+				keys: [
+					{
+						id: "key-one",
+						name: "Old key",
+						publicKey: "fixture-key",
+						counter: 4,
+						createdAt: 1,
+						lastUsedAt: null,
+						transports: ["internal"],
+					},
+				],
+			},
+		],
+		issued: [{ person: ownerActor.person, id: sid("legacy-session"), factor: "totp:seed-v1", at: 10, via: "pilot" }],
+		paused: true,
+		revision: 7,
+		futureField: { anything: true },
+	};
+	const migrated = migrateCredentials(saved, 1);
+	assert.deepEqual(migrated, {
+		accounts: [
+			{
+				person: ownerActor.person,
+				subject: "legacy-subject",
+				label: "owner",
+				totp: { revision: "seed-v1", secretToken: "vault-ref", step: 123 },
+				keys: [
+					{
+						id: "key-one",
+						name: "Old key",
+						publicKey: "fixture-key",
+						counter: 4,
+						createdAt: 1,
+						lastUsedAt: null,
+						rpId: null,
+					},
+				],
+			},
+		],
+		issued: [{ person: ownerActor.person, id: sid("legacy-session"), factor: "totp:seed-v1", at: 10 }],
+		paused: true,
+		revision: 7,
+	});
+	const broken: unknown[] = [
+		null,
+		[],
+		{ ...saved, paused: "yes" },
+		{ ...saved, revision: 1.5 },
+		{ ...saved, accounts: [{ ...saved.accounts[0], subject: undefined }] },
+		{ ...saved, accounts: [{ ...saved.accounts[0], totp: { revision: "seed-v1", step: 1 } }] },
+		{ ...saved, accounts: [{ ...saved.accounts[0], keys: [{ id: "key-one" }] }] },
+		{ ...saved, issued: [{ person: ownerActor.person, factor: "key:key-one", at: 10 }] },
+	];
+	for (const value of broken) assert.throws(() => migrateCredentials(value, 1), /Unrecognised/);
+	assert.throws(() => migrateCredentials(saved, 0), /Unrecognised/);
+	assert.throws(() => migrateCredentials(saved, 2), /Unrecognised/);
+});
+
+test("saving copies the whole state, so a future field cannot vanish on its first write", () => {
+	const draft = { accounts: [], issued: [], paused: false, revision: 3, futureField: "kept" } as State;
+	const state = {
+		accounts: [],
+		issued: [],
+		paused: true,
+		revision: 3,
+		anotherFutureField: ["copied"],
+	} as unknown as State;
+	applySavedState(draft, state);
+	assert.equal(draft.paused, true);
+	assert.equal(draft.revision, 4);
+	assert.equal((draft as Record<string, unknown>).futureField, "kept");
+	assert.deepEqual((draft as Record<string, unknown>).anotherFutureField, ["copied"]);
+	assert.throws(() => applySavedState(draft, state), /changed; retry/);
+});
+
+test("a legacy key that has not proved its relying party cannot satisfy the last-factor guards", async () => {
+	// PI_TURNSTILE_ORIGIN names this host, so the legacy key could sign in here and adopt it —
+	// but until it does, it must not be the reason codes or the proven key may be removed.
+	const f = fixture(false, origin);
+	await totp(f.auth, ownerActor);
+	f.fixtureKey(ownerActor, "legacy", null);
+	await assert.rejects(f.auth.disableTotp(ownerActor, ctx), /Add a passkey at a registered direct address/);
+	assert(f.state().accounts[0].totp);
+	f.fixtureKey(ownerActor, "proven", "pi.example.test");
+	await f.auth.disableTotp(ownerActor, ctx);
+	assert.equal(f.state().accounts[0].totp, null);
+	await assert.rejects(f.auth.removePasskey(ownerActor, "proven", ctx), /Enable authenticator codes/);
+	// The legacy key itself can still be removed, and adopting an RP ID makes it count.
+	await f.auth.removePasskey(ownerActor, "legacy", ctx);
+	f.fixtureKey(ownerActor, "adopted", "pi.example.test");
+	await f.auth.removePasskey(ownerActor, "proven", ctx);
+});
+
+test("deleting people attempts every secret removal and reports the failures together", async () => {
+	const f = fixture();
+	await totp(f.auth, ownerActor);
+	const approval = await f.auth.makeApproval(ownerActor, sam.person, ctx);
+	await f.auth.approve(sam, approval.code, ctx);
+	await totp(f.auth, sam);
+	const tokens = f.state().accounts.map((a) => a.totp?.secretToken);
+	assert(tokens.every(Boolean));
+	f.failRemoval(tokens[0] as string);
+	await assert.rejects(f.auth.deletePeople([ownerActor.person, sam.person], ctx), /Could not remove 1 authenticator/);
+	assert.equal(f.state().accounts.length, 0);
+	// The other secret was still removed; only the failed one remains, and it is named in the error count.
+	assert.deepEqual([...f.secrets.keys()], [tokens[0]]);
+});
+
+test("deleting people without a vault anchor reports the unremoved secrets instead of orphaning silently", async () => {
+	const f = fixture();
+	await totp(f.auth, ownerActor);
+	f.loseAnchor();
+	await assert.rejects(f.auth.deletePeople([ownerActor.person], ctx), /Could not remove 1 authenticator/);
+	assert.equal(f.state().accounts.length, 0);
+	assert.equal(f.secrets.size, 1);
 });
