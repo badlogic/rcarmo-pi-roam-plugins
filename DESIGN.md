@@ -205,6 +205,7 @@ When implementing `plugins/<slug>/`:
 | #25 | `keepass` | `rcarmo.keepass` | `INFRA` | `assets/icons/{light,dark}/keepass.svg` | `"key"` |
 | #14 | `browser` | `rcarmo.browser` | `INFRA` | `assets/icons/{light,dark}/browser.svg` | `"public"` |
 | #15 | `telegram` | `rcarmo.telegram` | `BRIDGE` | `assets/icons/{light,dark}/telegram.svg` | `"forum"` |
+| #360 | `crm` | `rcarmo.crm` | `BRIDGE` | `assets/icons/{light,dark}/crm.svg` | `"group"` |
 | #16 | `mail` | `rcarmo.mail` | `BRIDGE` | `assets/icons/{light,dark}/mail.svg` | `"inbox"` |
 | #17 | `astgrep` | `rcarmo.astgrep` | `DEV` | `assets/icons/{light,dark}/astgrep.svg` | `"search"` |
 | #18 | `autoresearch` | `rcarmo.autoresearch` | `LAB` | `assets/icons/{light,dark}/autoresearch.svg` | `"auto_awesome"` |
