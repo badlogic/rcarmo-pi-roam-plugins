@@ -6,6 +6,14 @@
 // © Rui Carmo) at 011ae038cccc00defc0875079e435082452267f1 (`src/utils.ts`
 // `DEFAULT_IGNORE`/`shouldIgnore`, `docs/IGNORE.md`), plus `.svn`.
 
+// Result diagnostics shared with the pane so each condition is shown only once.
+export const SCAN_WARNINGS = {
+	duPartial: "du reported errors; unreadable folders are missing or partial.",
+	duLimited: "The scan hit its entry limit; some segments were omitted.",
+	walkSkipped: "Some entries were skipped (ignored, hidden or unreadable).",
+	walkLimited: "The walk hit its scan limits; some entries or sizes may be missing.",
+} as const;
+
 export const DEFAULT_IGNORES: readonly string[] = [
 	"node_modules",
 	".git",

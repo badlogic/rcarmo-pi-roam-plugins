@@ -46,7 +46,7 @@
       "pluginName": "rcarmo.daisy",
       "packageName": "@rcarmo/pi-roam-plugin-daisy",
       "title": "Daisy",
-      "version": "0.1.0",
+      "version": "0.1.2",
       "description": "Storage sunburst for This device and every machine Pi Roam can connect to: scan a folder with du or a bounded walk and see what is using the space.",
       "icon": "folder_open",
       "iconSvg": "plugins/daisy/icon.svg",
@@ -841,6 +841,49 @@
       "contributors": []
     },
     {
+      "slug": "restic",
+      "pluginName": "rcarmo.restic",
+      "packageName": "@rcarmo/pi-roam-plugin-restic",
+      "title": "Restic",
+      "version": "0.3.0",
+      "description": "Manual and scheduled file backups to encrypted Restic repositories. Browse and compare snapshots, check integrity, and review pruning or selected-path restores. Credentials stay sealed in pi.secrets.",
+      "icon": "archive",
+      "iconSvg": "plugins/restic/icon.svg",
+      "default": "off",
+      "path": "plugins/restic",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.environments",
+        "pi.secrets",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "tags": [
+        "backup",
+        "encryption",
+        "infra",
+        "restic",
+        "restore",
+        "snapshots"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/restic/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.restic"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "sample",
       "pluginName": "rcarmo.sample",
       "packageName": "@rcarmo/pi-roam-plugin-sample",
@@ -972,7 +1015,7 @@
       "pluginName": "rcarmo.subscriptions",
       "packageName": "@rcarmo/pi-roam-plugin-subscriptions",
       "title": "Subscriptions",
-      "version": "0.1.20",
+      "version": "0.1.21",
       "description": "Provider subscription window, pacing, and prepaid credit meters for Pi Roam with a sidebar dock, footer gauge, and session split pane.",
       "icon": "dock_to_right",
       "iconSvg": "plugins/subscriptions/icon.svg",

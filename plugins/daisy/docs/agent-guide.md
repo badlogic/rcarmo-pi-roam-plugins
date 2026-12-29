@@ -2,6 +2,8 @@
 
 When someone asks what is using space on a machine, scan it with Daisy and report the total, the method, and the largest entries. Daisy is read-only: it never deletes, moves or changes files.
 
+In the pane, people use **Scan setup** to change the folder, scan options and Follow. The chart stays in place during local drill-down; scan status and warnings sit beside or below it.
+
 ## Find a target, then scan
 
 Inspect `api("rcarmo__daisy")` in Code Mode. Call `rcarmo__daisy__storage__targets({})` first: it lists every machine in the session's workspace that implements the machine interface — This device, SSH hosts, Radius and Hydra machines, and future kinds — with access and last-seen status. Then call `rcarmo__daisy__storage__scan({ machine, root })` with a machine id from that list. `root` defaults to `~`, the machine account's home; pass an absolute path for anything else. Optional `depth` (1–12, default 6), `ignoreDefaults`, `extraIgnores` and `oneFileSystem` mirror the pane's controls.
@@ -18,4 +20,4 @@ Report `totalLabel`, `method`, `scannedAt` and the `scanId` with the largest ent
 
 ## Pane and UI-only steps
 
-`rcarmo__daisy__pane__open({})` shows the sunburst pane to everyone viewing the session; `rcarmo__daisy__pane__close({})` requests closure and returns `requested: true` without promising a tab closed. Choosing a machine and folder in the pane, following or presenting the shared view, reviewing a **Send to Agent** summary, and changing Daisy preferences are person-only steps in the UI. A person needs **Use** access to view storage data, scan or change the shared view. **Read** can see machine status, not storage paths, sizes or snapshots. Live updates are off by default. An opted-in visible pane can watch eligible roots on This device or poll the machine; agents cannot start or stop that schedule.
+`rcarmo__daisy__pane__open({})` shows the sunburst pane to everyone viewing the session; `rcarmo__daisy__pane__close({})` requests closure and returns `requested: true` without promising a tab closed. Close requests leave a pane with uncommitted scan options or a pending shared edit open. Choosing a machine and folder in the pane, following or presenting the shared view, reviewing a **Send to Agent** summary, opening the current folder in native Files, and changing Daisy preferences are person-only steps in the UI. The segment listing is an agent tool, not a second file browser in the pane. Draft scan options do not affect live updates or presence until the person applies them. Sending a reviewed result rechecks the exact snapshot, even after a live refresh. A person needs **Use** access to view storage data, scan or change the shared view. **Read** can see machine status, not storage paths, sizes or snapshots. Live updates are off by default. An opted-in visible pane can watch eligible roots on This device or poll the machine; agents cannot start or stop that schedule.

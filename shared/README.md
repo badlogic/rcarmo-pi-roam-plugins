@@ -41,6 +41,7 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 - [Personal dashboard layout](resource-dashboard/README.md#save-a-persons-layout): section disclosure and pinned-first cards in Proxmox and Portainer.
 - [Dashboard byte readings](resource-dashboard/README.md#format-byte-readings): choose a unit for each RAM, storage or transfer reading in Proxmox and Portainer.
 - [Compact Markdown](compact-markdown/README.md): render short read-only Markdown in Dream, Notify and Gitea Tracker.
+- [Cron and time zones](cron/README.md): pure calendar calculation for Scheduler and Restic.
 - [DOM change filter](dom-observer/README.md): check added and removed subtrees before rescanning the page in PowerToys and Subscriptions.
 - [File revision guard](file-revision/README.md): bounded `noFollow` UTF-8 snapshots, path-bound SHA-256 revisions and per-target save serialisation.
 - [Markdown source](markdown-source/README.md): edit a local draft with undo, save shortcuts and Markdown colours in Plan and Editor.

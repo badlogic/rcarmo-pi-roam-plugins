@@ -1266,7 +1266,7 @@ function SubscriptionsPanelContent({
 
 			{activeAccountId ? (
 				<div className="subscriptions-legend" data-subscriptions-legend="">
-					{t("legendPrefix")} <span className="subscription-ahead">{t("legendAhead")}</span> ·{" "}
+					<span className="subscription-ahead">{t("legendAhead")}</span> ·{" "}
 					<span className="subscription-behind">{t("legendBehind")}</span>
 				</div>
 			) : null}

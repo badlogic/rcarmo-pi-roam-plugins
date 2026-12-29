@@ -320,6 +320,7 @@ it("shows the pacing legend only for gaps displayed by the active account", asyn
 	});
 	await page.user.click(summary);
 	await waitFor(() => assert.equal(legend.checkVisibility(), true));
+	assert.equal(legend.textContent?.trim(), "ahead of pace · behind pace");
 	rail.style.inlineSize = "160px";
 	await waitFor(() => {
 		const lastLabel = legend.querySelector(".subscription-behind")!;
@@ -914,6 +915,16 @@ it("selects a visible subagent by conversation key in both layout forms", () => 
 	assert.equal(readFocusedSubagent(session), undefined);
 });
 
+function assertTokenPlotAlignment(graph: Element) {
+	const plot = graph.querySelector(".subscriptions-token-plot");
+	const label = graph.querySelector("summary .subscription-name");
+	assert.ok(plot && label);
+	const start = getComputedStyle(label).direction === "rtl" ? "right" : "left";
+	const box = plot.getBoundingClientRect();
+	assert.ok(box.width > 0);
+	assert.ok(Math.abs(box[start] - label.getBoundingClientRect()[start]) < 0.75, "plot aligns with its label");
+}
+
 it("keeps the compact generic-model status in the footer and collapsible rail card", async (t) => {
 	const session = ids.session("unmetered-footer-fixture");
 	const choice = {
@@ -950,7 +961,7 @@ it("keeps the compact generic-model status in the footer and collapsible rail ca
 		return element;
 	});
 	assert.equal(graph.open, false, "compact rail starts with the fallback card collapsed");
-	const rail = graph.closest("[data-subscriptions-rail]")!;
+	const rail = graph.closest<HTMLElement>("[data-subscriptions-rail]")!;
 	assert.ok(rail.querySelector("[data-subscription-account]"), "other accounts remain available");
 	assert.ok(rail.querySelector("[data-subscriptions-legend]") === null, "an unmatched model has no active meter");
 	await waitFor(() => {
@@ -962,7 +973,11 @@ it("keeps the compact generic-model status in the footer and collapsible rail ca
 	});
 	await activePage.user.click(graph.querySelector("summary")!);
 	await waitFor(() => assert.equal(graph.open, true));
-	await waitFor(() => assert.ok(graph.querySelector("input[type='range']")));
+	await waitFor(() => assertTokenPlotAlignment(graph));
+	rail.dir = "rtl";
+	rail.style.inlineSize = "160px";
+	await waitFor(() => assertTokenPlotAlignment(graph));
+	assert.ok(rail.querySelector("[data-subscriptions-legend]") === null);
 	model.set({ ...choice, model: "Different model" as ModelId });
 	await waitFor(() => {
 		assert.match(graph.querySelector("summary")?.textContent ?? "", /Different model/);
@@ -971,6 +986,13 @@ it("keeps the compact generic-model status in the footer and collapsible rail ca
 			document.querySelector("[data-subscriptions-foot-gauge]")?.getAttribute("aria-label") ?? "",
 			/90 tokens for Different model/,
 		);
+	});
+	const footer = document.querySelector<HTMLElement>("[data-subscriptions-foot-gauge]")!;
+	await activePage.user.click(footer);
+	await waitFor(() => {
+		const popup = document.querySelector("[data-subscriptions-popover] [data-subscriptions-model-usage]");
+		assert.ok(popup);
+		assertTokenPlotAlignment(popup);
 	});
 	assert.deepEqual(activePage.errors, []);
 });
@@ -1054,6 +1076,8 @@ it(
 			await activePage.loaded();
 			assert.ok(!screen.queryByText("42 tokens recorded"));
 			assert.ok(!screen.queryByText("Small model"));
+			assert.ok(first.querySelector("[data-subscriptions-legend]") === null);
+			assertTokenPlotAlignment(graph()!);
 			const bars = graph()?.querySelectorAll("[data-token-bin]");
 			assert.equal(bars?.length, 2, "the empty time interval stays blank");
 			assert.ok(
@@ -1076,6 +1100,7 @@ it(
 			const drawing = graph();
 			await activePage.behavior.setViewport(DESKTOP, "light");
 			assert.equal(graph() === drawing, true);
+			assertTokenPlotAlignment(drawing!);
 			assert.ok(screen.getByText("90 tokens recorded"));
 			total = 120;
 			revision.set(1);
