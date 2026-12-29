@@ -419,13 +419,18 @@ it("drops a late scan and revokes an open preview even with another target avail
 
 it("checks the exact segment at submit, cancels a late guard and safely retries", async (t) => {
 	const allow = Promise.withResolvers<boolean>();
-	t.after(() => allow.resolve(false));
+	const refuse = Promise.withResolvers<boolean>();
+	t.after(() => {
+		allow.resolve(false);
+		refuse.resolve(false);
+	});
 	let attempt = 0;
 	const { screen, user, guards, scans, sent } = await mountDaisy(t, {
 		authorize: async () => {
 			attempt++;
 			if (attempt === 1) return allow.promise;
-			return attempt >= 3;
+			if (attempt === 2) return refuse.promise;
+			return true;
 		},
 	});
 	await user.click(await screen.findByRole("button", { name: "Scan" }));
@@ -441,17 +446,41 @@ it("checks the exact segment at submit, cancels a late guard and safely retries"
 	allow.resolve(true);
 
 	await user.click(screen.getByRole("button", { name: askTitle }));
-	await screen.findByRole("dialog", { name: summaryTitle });
+	const dialog = await screen.findByRole("dialog", { name: summaryTitle });
 	const text = document.querySelector("[data-pane-send-preview]")?.textContent;
 	assert.ok(text?.includes(JSON.stringify({ machine: thisDevice, scanId: scans[0]?.scanId, segmentId })));
 	const note = await screen.findByLabelText<HTMLTextAreaElement>("Optional note");
 	assert.equal(note.value, "");
 	await user.type(note, "Review the folder size");
 	await user.click(screen.getByRole("button", { name: "Send" }));
-	await screen.findByRole("alert");
+	await waitFor(() => {
+		assert.equal(guards.length, 2);
+		assert.equal(note.readOnly, true);
+	});
+	assert.equal(sent.length, 0);
+	refuse.resolve(false);
+	const alert = await screen.findByRole("alert");
+	assert.match(alert.textContent ?? "", /This scan is no longer available to share/);
 	assert.equal(sent.length, 0);
 	assert.equal(note.value, "Review the folder size");
-	await user.click(screen.getByRole("button", { name: "Send" }));
+	const retry = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+	// The refusal adds a row before the Popover repositions. Its presence does not mean the retry is ready to click.
+	const retryPosition = () => {
+		assert.ok(dialog.isConnected && retry.isConnected && !retry.disabled);
+		assert.notEqual(retry.getAttribute("aria-disabled"), "true");
+		const popup = dialog.getBoundingClientRect();
+		const { x, y, width, height } = retry.getBoundingClientRect();
+		assert.ok(retry.contains(document.elementFromPoint(x + width / 2, y + height / 2)));
+		return [popup.x, popup.y, popup.width, popup.height, x, y, width, height].join(",");
+	};
+	await waitFor(async () => {
+		const position = retryPosition();
+		for (let frame = 0; frame < 2; frame++) {
+			await new Promise(requestAnimationFrame);
+			assert.equal(retryPosition(), position, "retry button and popover must be stable across frames");
+		}
+	});
+	await user.click(retry);
 	await waitFor(() => assert.equal(sent.length, 1));
 	assert.deepEqual(
 		guards,
