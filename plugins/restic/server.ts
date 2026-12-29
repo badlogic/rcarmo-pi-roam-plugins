@@ -43,6 +43,8 @@ import { Secrets, valueUnavailable, withSecret } from "@earendil-works/pi-roam/v
 import {
 	type PrunePreview,
 	RepositoryKind,
+	type RepositorySummary,
+	type RepositorySummaryV1,
 	ResticDraft,
 	type RestoreSelection,
 	RetentionSchema,
@@ -153,6 +155,14 @@ function toSummary(stored: StoredRecord, active: ActiveRun | null = null) {
 	};
 }
 
+/** v1 has neither backup options nor the transient inspect kinds. */
+function toV1Summary(current: RepositorySummary): RepositorySummaryV1 {
+	const { excludes: _excludes, tags: _tags, running, progress, ...summary } = current;
+	return running === "browse" || running === "diff"
+		? { ...summary, running: null, progress: null }
+		: { ...summary, running, progress };
+}
+
 async function putSecretWithRetry(
 	secrets: Reference<typeof Secrets>,
 	thing: ThingId,
@@ -241,6 +251,19 @@ export default defineFacet((host, self) => {
 	thingServer(host, RepositoryKind, {
 		policy: { restrict: {} },
 		values: [RepositoryRecord],
+		accepts: {
+			1: {
+				state: { summary: toV1Summary },
+				methods: {
+					// An old restore is a whole-snapshot restore. An old edit omits excludes and tags,
+					// so setRepository retains their stored values rather than resetting them.
+					restore: { args: (old) => old },
+					setRepository: { args: (old) => old, result: toV1Summary },
+					setCredential: { result: toV1Summary },
+					clearCredential: { result: toV1Summary },
+				},
+			},
+		},
 		making: async ({ thing, workspace, input, by }, ctx) => {
 			let repository: string;
 			let paths: string[];
@@ -519,13 +542,11 @@ export default defineFacet((host, self) => {
 					}
 				});
 
-			const resultOf = (outcome: RunOutcome) => ({
-				kind: outcome.kind,
-				ok: outcome.ok,
-				exitCode: outcome.exitCode,
-				summary: outcome.summary,
-				...(outcome.snapshotId ? { snapshotId: outcome.snapshotId } : {}),
-			});
+			const resultOf = (outcome: RunOutcome) => {
+				const { kind, ok, exitCode, summary, snapshotId } = outcome;
+				if (kind === "browse" || kind === "diff") throw new Error("Inspection uses a separate result schema");
+				return { kind, ok, exitCode, summary, ...(snapshotId ? { snapshotId } : {}) };
+			};
 
 			return {
 				summary: () =>
