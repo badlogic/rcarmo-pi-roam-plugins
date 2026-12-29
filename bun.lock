@@ -290,6 +290,16 @@
         "@earendil-works/pi-roam": "^1.10.0",
       },
     },
+    "plugins/steward": {
+      "name": "@rcarmo/pi-roam-plugin-steward",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@earendil-works/pi-roam": "^1.11.0",
+      },
+      "peerDependencies": {
+        "@earendil-works/pi-roam": "^1.10.0",
+      },
+    },
     "plugins/subscriptions": {
       "name": "@rcarmo/pi-roam-plugin-subscriptions",
       "version": "1.0.0",
@@ -711,6 +721,8 @@
     "@rcarmo/pi-roam-plugin-sample": ["@rcarmo/pi-roam-plugin-sample@workspace:plugins/sample"],
 
     "@rcarmo/pi-roam-plugin-scheduler": ["@rcarmo/pi-roam-plugin-scheduler@workspace:plugins/scheduler"],
+
+    "@rcarmo/pi-roam-plugin-steward": ["@rcarmo/pi-roam-plugin-steward@workspace:plugins/steward"],
 
     "@rcarmo/pi-roam-plugin-subscriptions": ["@rcarmo/pi-roam-plugin-subscriptions@workspace:plugins/subscriptions"],
 
