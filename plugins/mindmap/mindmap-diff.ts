@@ -177,13 +177,16 @@ export function applyMindmapOperations(
 
 	let current = cloneMindmapDocument(sourceDoc);
 	const createdIds: string[] = [];
-	const touchedSet = new Set<string>();
-	const removedSet = new Set<string>();
 	const steps: MindmapOperationStep[] = [];
 
 	for (let i = 0; i < operations.length; i += 1) {
 		const op = operations[i]!;
 		const stepLabel = `operations[${i}] (${op.op})`;
+		// Reject malformed strings even if a later operation would remove them again.
+		for (const [field, value] of Object.entries(op)) {
+			if (typeof value === "string" && (!value.isWellFormed() || value.includes("\0")))
+				throw new Error(`${stepLabel}: ${field} must be a valid UTF-8 string without NUL bytes.`);
+		}
 
 		switch (op.op) {
 			case "addNode": {
@@ -254,8 +257,6 @@ export function applyMindmapOperations(
 
 				current = { ...current, root: nextRoot, reservedIds: reserved };
 				createdIds.push(nodeId);
-				touchedSet.add(nodeId);
-				removedSet.delete(nodeId);
 				steps.push({ targetNodeId: nodeId });
 				break;
 			}
@@ -306,7 +307,6 @@ export function applyMindmapOperations(
 				});
 
 				current = { ...current, root: nextRoot, reservedIds: allReservedIds(current) };
-				touchedSet.add(op.id);
 				steps.push({ targetNodeId: op.id });
 				break;
 			}
@@ -315,7 +315,6 @@ export function applyMindmapOperations(
 				const moved = reparentNode(current, op.id, op.newParentId, op.index);
 				if (!moved.ok) {
 					if (moved.reason === "unchanged" && op.side === undefined) {
-						touchedSet.add(op.id);
 						steps.push({ targetNodeId: op.id });
 						break;
 					}
@@ -329,12 +328,13 @@ export function applyMindmapOperations(
 					const nextRoot = mapTreeNodes(current.root, (n) => (n.id === op.id ? { ...n, side: op.side } : n));
 					current = { ...current, root: nextRoot };
 				}
-				touchedSet.add(op.id);
 				steps.push({ targetNodeId: op.id });
 				break;
 			}
 
 			case "reorderNode": {
+				if ((op.index === undefined) === (op.delta === undefined))
+					throw new Error(`${stepLabel}: supply exactly one of delta (-1 | 1) or index.`);
 				if (op.id === current.root.id) {
 					throw new Error(`${stepLabel}: cannot reorder root node.`);
 				}
@@ -363,7 +363,6 @@ export function applyMindmapOperations(
 				} else {
 					throw new Error(`${stepLabel}: supply either delta (-1 | 1) or index.`);
 				}
-				touchedSet.add(op.id);
 				steps.push({ targetNodeId: op.id });
 				break;
 			}
@@ -374,7 +373,6 @@ export function applyMindmapOperations(
 					throw new Error(`${stepLabel}: cannot promote "${op.id}" (${promoted.reason}).`);
 				}
 				current = promoted.document;
-				touchedSet.add(op.id);
 				steps.push({ targetNodeId: op.id });
 				break;
 			}
@@ -407,9 +405,6 @@ export function applyMindmapOperations(
 
 					const reserved = allReservedIds(current, [op.id]);
 					current = { ...current, root: nextRoot, links: nextLinks, reservedIds: reserved };
-					touchedSet.delete(op.id);
-					removedSet.add(op.id);
-					for (const child of promotedChildren) touchedSet.add(child.id);
 					steps.push({ removedNodeId: op.id, targetNodeId: located.parent.id });
 				} else {
 					const subtreeIds = collectNodeIds(target);
@@ -421,10 +416,7 @@ export function applyMindmapOperations(
 
 					const reserved = allReservedIds(current, subtreeIds);
 					current = { ...current, root: nextRoot, links: nextLinks, reservedIds: reserved };
-					for (const goneId of subtreeIds) {
-						touchedSet.delete(goneId);
-						removedSet.add(goneId);
-					}
+
 					steps.push({ removedNodeId: op.id, targetNodeId: located.parent.id });
 				}
 				break;
@@ -529,8 +521,8 @@ export function applyMindmapOperations(
 		persistedDocument: persisted,
 		yaml,
 		createdIds: createdIds.filter((id) => mapped.has(id)).map(remap),
-		touchedNodeIds: [...touchedSet].map(remap),
-		removedNodeIds: [...removedSet].filter((id) => !createdIds.includes(id)),
+		touchedNodeIds: [...new Set([...diff.addedNodeIds, ...diff.updatedNodeIds, ...diff.movedNodeIds])].map(remap),
+		removedNodeIds: diff.deletedNodes.map((node) => node.id),
 		touchedLinks: [
 			...[...diff.addedLinks, ...diff.updatedLinks].map(({ from, to }) => ({ from: remap(from), to: remap(to) })),
 			...diff.removedLinks,
@@ -680,7 +672,7 @@ export function diffMindmapDocuments(prev: MindmapDocument | null, next: Mindmap
 		const contentChanged =
 			a.text !== b.text ||
 			(a.image ?? undefined) !== (b.image ?? undefined) ||
-			Boolean(a.collapsed) !== Boolean(b.collapsed) ||
+			a.collapsed !== b.collapsed ||
 			!samePos(a.position, b.position) ||
 			(prevEntry.parentId === nextEntry.parentId && (a.side ?? undefined) !== (b.side ?? undefined));
 		if (contentChanged) {

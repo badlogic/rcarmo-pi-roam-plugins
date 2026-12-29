@@ -84,6 +84,7 @@ const OFFLINE_ROOM: StandIn = {
 				look: async () => null,
 				leave: async () => null,
 				point: async () => null,
+				stageGuide: async () => "unused",
 				guide: async () => null,
 				inspect: async () => ({ here: [], activity: [] }),
 			}),

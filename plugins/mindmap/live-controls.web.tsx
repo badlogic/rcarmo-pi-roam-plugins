@@ -18,6 +18,7 @@ export function MindmapLiveControls({
 	canInspect,
 	onHighlight,
 	guide,
+	describeTarget,
 	onDismissGuide,
 }: {
 	readonly people: readonly MindmapViewer[];
@@ -29,6 +30,7 @@ export function MindmapLiveControls({
 	readonly onHighlight: (change: MindmapChangeRecord | null) => void;
 	readonly guide: MindmapViewer | undefined;
 	readonly onDismissGuide: () => void;
+	readonly describeTarget: (id: string) => string;
 }) {
 	const { t } = useMessages(messages);
 	const participants = usePopup();
@@ -133,12 +135,74 @@ export function MindmapLiveControls({
 					</Popover.Positioner>
 				</Popover.Portal>
 			</Popover.Root>
+			{guide?.callouts?.length ? (
+				<MindmapCallouts callouts={guide.callouts} describeTarget={describeTarget} />
+			) : null}
+
 			{guide ? (
 				<Button density="compact" hierarchy="secondary" onClick={onDismissGuide}>
 					{t("dismissGuidance")}
 				</Button>
 			) : null}
 		</div>
+	);
+}
+
+function MindmapCallouts({
+	callouts,
+	describeTarget,
+}: {
+	readonly callouts: NonNullable<MindmapViewer["callouts"]>;
+	readonly describeTarget: (id: string) => string;
+}) {
+	const { t } = useMessages(messages);
+	const popup = usePopup();
+	return (
+		<Popover.Root popup={popup}>
+			<Popover.Trigger render={<Button density="compact" hierarchy="secondary" data-mindmap-guide-trigger="" />}>
+				{t("guideCalloutCount", callouts.length)}
+			</Popover.Trigger>
+			<Popover.Portal>
+				<Popover.Positioner align="start" side="bottom" sideOffset={4}>
+					<Popover.Popup
+						aria-label={t("guideCalloutHeading")}
+						className={styles.guidePanel}
+						data-mindmap-guide-panel=""
+					>
+						<h4 className={styles.popoverHeading}>{t("guideCalloutHeading")}</h4>
+						{/* biome-ignore lint/a11y/noNoninteractiveTabindex: Long, selectable callouts need a keyboard scroll target. */}
+						<ul className={styles.guideList} aria-label={t("guideCalloutHeading")} tabIndex={0}>
+							{callouts.map((item, index) => (
+								<li
+									className={styles.guideEntry}
+									data-mindmap-guide-callout=""
+									data-tone={item.tone ?? "info"}
+									key={`${item.nodeId}:${index}`}
+								>
+									<RowNote>
+										{t(
+											"guideCalloutTarget",
+											describeTarget(item.nodeId),
+											t(
+												item.tone === "warning"
+													? "guideToneWarning"
+													: item.tone === "danger"
+														? "guideToneDanger"
+														: item.tone === "ok"
+															? "guideToneSuccess"
+															: "guideToneInfo",
+											),
+										)}
+									</RowNote>
+									<strong>{item.label}</strong>
+									{item.detail ? <span>{item.detail}</span> : null}
+								</li>
+							))}
+						</ul>
+					</Popover.Popup>
+				</Popover.Positioner>
+			</Popover.Portal>
+		</Popover.Root>
 	);
 }
 
@@ -198,22 +262,6 @@ export function MindmapLiveOverlay({
 					<span className={styles.guidePoint} data-mindmap-guide-point="" style={position(anchored)} />
 				) : null}
 			</div>
-			{guide?.callouts?.map((callout, i) => {
-				const node = layout.nodeById.get(callout.nodeId);
-				if (!node) return null;
-				return (
-					<div
-						className={styles.liveCallout}
-						data-mindmap-guide-callout=""
-						data-tone={callout.tone}
-						key={`${callout.nodeId}:${i}`}
-						style={position({ x: node.x, y: node.y + node.height / 2 })}
-					>
-						<strong>{callout.label}</strong>
-						{callout.detail ? <span>{callout.detail}</span> : null}
-					</div>
-				);
-			})}
 		</div>
 	);
 }

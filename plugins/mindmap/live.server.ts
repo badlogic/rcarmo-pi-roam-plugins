@@ -74,6 +74,8 @@ export const ROOM_LINGER_MS = 5 * 60_000;
 export const MOTION_PER_SECOND = 60;
 export const MAX_ROOM_ACTIVITY = 40;
 const GUIDE_TAB = "guide";
+const STAGE_PREFIX = "guide-";
+const STAGE_TTL_MS = 30_000;
 
 function createMotionBudget(): (who: Caller) => boolean {
 	const spent = new Map<string, { second: number; count: number }>();
@@ -670,8 +672,10 @@ const LiveRoom = mindmapPlugin.local("live-room", {
 		activity: arr(MindmapChangeRecordSchema),
 		motion: event(MindmapMotionSchema),
 		look: method(obj({ ...identitySchema, look: MindmapLookSchema }), nul()),
-		leave: method(obj({ by: Caller, tab: MindmapTabIdSchema }), nul()),
+		leave: method(obj({ ...identitySchema, tab: MindmapTabIdSchema }), nul()),
 		point: method(MindmapMotionSchema, nul()),
+		stageGuide: method(obj({ by: Caller, revision: str() }), MindmapTabIdSchema),
+		abandonStage: method(obj({ ...identitySchema, tab: MindmapTabIdSchema }), nul()),
 		guide: method(obj({ ...identitySchema, guide: MindmapGuideSchema }), nul()),
 	},
 });
@@ -691,6 +695,25 @@ export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator:
 			const budget = createMotionBudget();
 			// Do not rebroadcast arbitrary clears: only an emitted stream on that revision can be cleared.
 			const streams = new Map<string, string>();
+
+			const stages = new Map<string, { tab: string; revision: string; until: number }>();
+			function checkStage(by: Caller, tab: string, revision: string) {
+				const pending = stages.get(callerKeyOf(by));
+				if (pending?.tab !== tab || pending.revision !== revision || pending.until <= Date.now())
+					throw invalid("args", "Mind map guidance was replaced, cleared or expired.");
+			}
+			const stageStream = (by: Caller, tab: string) => JSON.stringify([callerKeyOf(by), tab]);
+
+			function abandonStage(by: Caller, name: string, tab: string) {
+				const key = callerKeyOf(by);
+				const staged = stages.get(key);
+				if (staged?.tab !== tab) return;
+				stages.delete(key);
+				views.leave(by, tab);
+				if (streams.delete(stageStream(by, tab)))
+					motionEvents.emit({ who: by, name, tab, revision: staged.revision, at: null });
+				publishViews();
+			}
 
 			let changeSeq = 0;
 			let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -823,22 +846,27 @@ export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator:
 				activity: self.derive([activityState], ([items]) => [...items]),
 				motion: motionEvents,
 				look: async ({ by, name, look }) => {
+					if (look.tab.startsWith(STAGE_PREFIX)) checkStage(by, look.tab, look.revision);
 					validateReferences(look);
 					views.look(by, name, look, Date.now());
 					flushTimer ??= setTimeout(publishViews, 80);
 					return null;
 				},
-				leave: async ({ by, tab }) => {
+				leave: async ({ by, name, tab }) => {
+					if (tab === GUIDE_TAB)
+						throw invalid("args", "The guidance tab is reserved; use the guide method to clear guidance.");
+					if (tab.startsWith(STAGE_PREFIX)) abandonStage(by, name, tab);
 					if (views.leave(by, tab)) publishViews();
 					return null;
 				},
 				point: async (value) => {
+					if (value.at && value.tab.startsWith(STAGE_PREFIX)) checkStage(value.who, value.tab, value.revision);
 					if (value.at && (!snapshotState.value?.valid || value.revision !== snapshotState.value.revision))
 						throw invalid("args", "Mind map revision changed; refusing stale cursor motion.");
 					if (value.at?.nodeId && !nodeIds.has(value.at.nodeId)) {
 						throw invalid("args", "The cursor node no longer exists on this mind map.");
 					}
-					const stream = JSON.stringify([callerKeyOf(value.who), value.tab]);
+					const stream = stageStream(value.who, value.tab);
 					if (value.at === null) {
 						if (streams.get(stream) === value.revision) {
 							streams.delete(stream);
@@ -855,8 +883,25 @@ export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator:
 					}
 					return null;
 				},
+				stageGuide: async ({ by, revision }) => {
+					validateReferences({ revision });
+					const now = Date.now();
+					for (const [key, value] of stages) if (value.until <= now) stages.delete(key);
+					const key = callerKeyOf(by);
+					if (stages.size >= 128 && !stages.has(key)) throw invalid("args", "Too many active guidance requests.");
+					const tab = `${STAGE_PREFIX}${uuidv7()}`;
+					stages.set(key, { tab, revision, until: now + STAGE_TTL_MS });
+					return tab;
+				},
+				abandonStage: async ({ by, name, tab }) => {
+					abandonStage(by, name, tab);
+					return null;
+				},
 				guide: async ({ by, name, guide }) => {
 					if (!guide.clear) validateReferences(guide);
+					if (guide.stage) checkStage(by, guide.stage, guide.revision);
+					const prior = stages.get(callerKeyOf(by));
+					if (prior) abandonStage(by, name, prior.tab);
 					views.guide(by, name, guide, Date.now());
 					publishViews();
 					return null;
@@ -896,6 +941,19 @@ export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator:
 				ctx.abortSignal?.throwIfAborted();
 			}
 			const name = principal.kind === "person" ? principal.name.slice(0, 120) || "Viewer" : "Agent";
+			const checkGuidance = async (ctx: Ctx<PiRoamPrincipal>, tab?: string) => {
+				if (principal.kind !== "worker") return;
+				try {
+					await checkWorker(ctx, "guide");
+				} catch (err) {
+					if (tab?.startsWith(STAGE_PREFIX))
+						await live
+							.abandonStage({ by, name, tab }, withAbortSignal(AbortSignal.timeout(2_000), BACKGROUND_CONTEXT))
+							.catch(() => null);
+					throw err;
+				}
+			};
+
 			return {
 				snapshot: () => live.snapshot,
 				here: () => live.here,
@@ -911,16 +969,20 @@ export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator:
 					return { here, activity };
 				},
 				look: async (look, ctx) => {
-					if (principal.kind === "worker") await checkWorker(ctx, "guide");
+					await checkGuidance(ctx, look.tab);
 					return live.look({ by, name, look }, ctx);
 				},
-				leave: async ({ tab }, ctx) => live.leave({ by, tab }, ctx),
+				leave: async ({ tab }, ctx) => live.leave({ by, name, tab }, ctx),
 				point: async (point, ctx) => {
-					if (principal.kind === "worker") await checkWorker(ctx, "guide");
+					await checkGuidance(ctx, point.tab);
 					return live.point({ who: by, name, ...point }, ctx);
 				},
+				stageGuide: async ({ revision }, ctx) => {
+					await checkWorker(ctx, "guide");
+					return live.stageGuide({ by, revision }, ctx);
+				},
 				guide: async (guide, ctx) => {
-					if (principal.kind === "worker") await checkWorker(ctx, "guide");
+					await checkGuidance(ctx, guide.stage);
 					return live.guide({ by, name, guide }, ctx);
 				},
 			};

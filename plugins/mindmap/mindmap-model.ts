@@ -192,6 +192,34 @@ export function createUniqueNodeId(doc: MindmapDocument, prefix = "node", extraR
 	return `${prefix}-${index}`;
 }
 
+/** Keep IDs already written to disk, including in an older undo/redo snapshot of the same node. */
+export function preserveCommittedIds(
+	doc: MindmapDocument,
+	committed: Pick<ReadonlySet<symbol>, "has">,
+): MindmapDocument {
+	const root = mapTree(doc.root, (node) =>
+		node.instanceToken && committed.has(node.instanceToken) && !node.sourceExplicitId
+			? { ...node, sourceExplicitId: true }
+			: node,
+	);
+	return root === doc.root ? doc : { ...doc, root };
+}
+
+/** A read-only view projection never enters history or the save queue. */
+export function previewMindmap(
+	doc: MindmapDocument,
+	layout: MindmapLayout | undefined,
+	branches: ReadonlyMap<string, boolean>,
+): MindmapDocument {
+	const root = branches.size
+		? mapTree(doc.root, (node) => {
+				const collapsed = branches.get(node.id);
+				return collapsed === undefined ? node : { ...node, collapsed };
+			})
+		: doc.root;
+	return root === doc.root && !layout ? doc : { ...doc, root, layout: layout ?? doc.layout };
+}
+
 function mapTree(node: MindmapNode, fn: (current: MindmapNode) => MindmapNode): MindmapNode {
 	const updatedChildren = node.children.map((child) => mapTree(child, fn));
 	const withChildren = updatedChildren.every((c, i) => c === node.children[i])

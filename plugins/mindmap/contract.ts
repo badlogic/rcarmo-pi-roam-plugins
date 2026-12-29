@@ -313,6 +313,7 @@ export const MindmapGuideSchema = obj({
 	highlightedLinks: opt(arr(obj({ from: nodeIdSchema, to: nodeIdSchema }), { max: 32 })),
 	callouts: opt(arr(MindmapCalloutSchema, { max: 8 })),
 	clear: opt(bool()),
+	stage: opt(MindmapTabIdSchema),
 });
 export type MindmapGuide = Static<typeof MindmapGuideSchema>;
 
@@ -401,6 +402,7 @@ export const MindmapRoom = mindmapPlugin.remote("room", {
 		leave: method(obj({ tab: MindmapTabIdSchema }), nul()),
 		point: method(MindmapPointInputSchema, nul()),
 		inspect: method(obj({}), obj({ here: arr(MindmapViewerSchema), activity: arr(MindmapChangeRecordSchema) })),
+		stageGuide: method(obj({ revision: revisionSchema }), MindmapTabIdSchema),
 		guide: method(MindmapGuideSchema, nul()),
 	},
 	ticks: {
@@ -412,7 +414,7 @@ export const MindmapRoom = mindmapPlugin.remote("room", {
 		},
 		// Workers cannot subscribe to state; read/guide permissions are checked on each RPC.
 		worker: {
-			gives: ["inspect", "look", "leave", "point", "guide"],
+			gives: ["inspect", "look", "leave", "point", "guide", "stageGuide"],
 		},
 	},
 });

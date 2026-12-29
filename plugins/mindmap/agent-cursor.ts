@@ -272,9 +272,6 @@ export async function walkMindmapGuide(options: {
 		const seen = new Set<string>();
 		const pushNodeId = (id: string | null | undefined) => {
 			if (!id || seen.has(id)) return;
-			if (!layout.nodeById.has(id)) {
-				throw new Error(`Unknown or hidden node id "${id}" in mind map.`);
-			}
 			seen.add(id);
 			orderedIds.push(id);
 		};
@@ -303,11 +300,11 @@ export async function walkMindmapGuide(options: {
 			return;
 		}
 
-		const tab = `agent-${uuidv7()}`;
+		const tab = await editable.stageGuide({ revision: guide.revision }, ctx);
 		const viewport = enclosingCursorRegion(targets, 56);
 
-		await editable
-			.look(
+		try {
+			await editable.look(
 				{
 					tab,
 					revision: guide.revision,
@@ -318,10 +315,8 @@ export async function walkMindmapGuide(options: {
 					highlights: [],
 				},
 				ctx,
-			)
-			.catch(() => null);
+			);
 
-		try {
 			const end = await walkCursorTargets({
 				targets,
 				from: cursorMemory.get(roomKey),
@@ -330,28 +325,26 @@ export async function walkMindmapGuide(options: {
 					editable.point({ tab, revision: guide.revision, at: { x: pt.x, y: pt.y } }, ctx).catch(() => null),
 				onTarget: (target) => {
 					if (!target.data) return null;
-					return editable
-						.point(
-							{
-								tab,
-								revision: guide.revision,
-								at: {
-									x: target.x,
-									y: target.y,
-									nodeId: target.data.nodeId,
-									offsetX: target.data.offsetX,
-									offsetY: target.data.offsetY,
-								},
-								pulse: nextPulse(),
+					return editable.point(
+						{
+							tab,
+							revision: guide.revision,
+							at: {
+								x: target.x,
+								y: target.y,
+								nodeId: target.data.nodeId,
+								offsetX: target.data.offsetX,
+								offsetY: target.data.offsetY,
 							},
-							ctx,
-						)
-						.catch(() => null);
+							pulse: nextPulse(),
+						},
+						ctx,
+					);
 				},
 			});
 			if (end) cursorMemory.set(roomKey, end);
 			ctx.abortSignal?.throwIfAborted();
-			await editable.guide(guide, ctx);
+			await editable.guide({ ...guide, stage: tab }, ctx);
 		} finally {
 			const cleanCtx = withAbortSignal(AbortSignal.timeout(2_000), BACKGROUND_CONTEXT);
 			await editable.leave({ tab }, cleanCtx).catch(() => null);

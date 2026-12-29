@@ -28,7 +28,8 @@ import {
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
-import { MindmapFileEditorRole, MindmapRoom, MindmapService, MindmapToolsKind } from "../contract.ts";
+import { walkMindmapGuide } from "../agent-cursor.ts";
+import { MindmapFileEditorRole, MindmapRoom, MindmapService, MindmapToolsKind, parseMindmapYaml } from "../contract.ts";
 import { stageMindmap } from "./stage.ts";
 
 it("uses live session grants for Mindmap multiplayer and attributes watcher changes without leaking presence", async (test) => {
@@ -176,6 +177,55 @@ it("uses live session grants for Mindmap multiplayer and attributes watcher chan
 						(rows) => rows.some((row) => row.tab === "guide" && row.point === "leaf"),
 						scoped(call),
 					);
+					const parsed = parseMindmapYaml(initial);
+					assert.ok(parsed.ok);
+					const startWalk = () =>
+						worker((agent) =>
+							walkMindmapGuide({
+								...spot,
+								doc: parsed.document,
+								guide: { ...guide, highlights: ["root", "leaf"] },
+								ctx: agent,
+							}),
+						).then(
+							() => ({ error: null }),
+							(error) => ({ error }),
+						);
+					const staged = () =>
+						until(shared.here, (rows) => rows.some((row) => row.tab.startsWith("guide-")), scoped(call));
+					const cleared = startWalk();
+					await staged();
+					await worker((agent) =>
+						walkMindmapGuide({
+							...spot,
+							doc: null,
+							guide: { revision: "0".repeat(64), clear: true },
+							ctx: agent,
+						}),
+					);
+					assert.match(String((await cleared).error), /replaced|cleared|expired/);
+					assert.ok(
+						(await until(shared.here, () => true, scoped(call))).every(
+							(row) => row.tab !== "guide" && !row.tab.startsWith("guide-"),
+						),
+					);
+					await worker(async (agent) =>
+						withTicks(await agent.get(MindmapRoom, spot), "worker")!.guide(guide, agent),
+					);
+					const revoked = startWalk();
+					await staged();
+					await flip("guide", false);
+					await worker(async (agent) => {
+						const rpc = withTicks(await agent.get(MindmapRoom, spot), "worker")!;
+						await assert.rejects(rpc.guide({ revision: base.revision, clear: true }, agent), /switched off/);
+						await assert.rejects(rpc.leave({ tab: "guide" }, agent), /reserved/);
+					});
+					assert.match(String((await revoked).error), /switched off/);
+					const preserved = await until(shared.here, () => true, scoped(call));
+					assert.ok(preserved.some((row) => row.tab === "guide" && row.point === "leaf"));
+					assert.ok(preserved.every((row) => !row.tab.startsWith("guide-")));
+					await flip("guide", true);
+
 					// Read remains bound to the requested alias and the current tool switch after bytes were opened.
 					const alias = join(folder, "alias.mindmap.yaml"),
 						destination = join(folder, "other.mindmap.yaml");
@@ -226,6 +276,35 @@ it("uses live session grants for Mindmap multiplayer and attributes watcher chan
 						worker(async (agent) => (await agent.get(MindmapService, {})).changeMap(change, agent));
 					await assert.rejects(directChange(), /switched off/);
 					await flip("change", true);
+					await worker(async (agent) => {
+						const svc = await agent.get(MindmapService, {});
+						await assert.rejects(
+							svc.changeMap(
+								{
+									...change,
+									operations: [...change.operations, { op: "reorderNode", id: "leaf", index: 0, delta: 1 }],
+								},
+								agent,
+							),
+							/exactly one/,
+						);
+						await assert.rejects(
+							svc.changeMap(
+								{
+									...change,
+									operations: [...change.operations, { op: "addNode", parentId: "root", text: "\ud800" }],
+								},
+								agent,
+							),
+							/valid UTF-8/,
+						);
+						assert.equal(await readFile(path, "utf8"), initial);
+						assert.deepEqual(
+							(await withTicks(await agent.get(MindmapRoom, spot), "worker")!.inspect({}, agent)).activity,
+							[],
+						);
+					});
+
 					const realpath = fs.realpath;
 					let pathChecks = 0;
 					try {
@@ -298,6 +377,27 @@ it("uses live session grants for Mindmap multiplayer and attributes watcher chan
 						["agent", "external", "external"],
 					);
 					assert.equal(restored.at(-1)?.revision, own?.revision);
+					await worker(async (agent) => {
+						const svc = await agent.get(MindmapService, {});
+						const result = await svc.changeMap(
+							{
+								...spot,
+								expectedRevision: own!.revision,
+								operations: [
+									{ op: "updateNode", id: "leaf", text: "Temporary" },
+									{ op: "updateNode", id: "leaf", text: "Edited by agent" },
+									{ op: "updateNode", id: "root", text: "Updated root" },
+								],
+							},
+							agent,
+						);
+						assert.ok(result.ok);
+						assert.deepEqual(result.touchedNodeIds, ["root"]);
+						assert.deepEqual(
+							(await until(shared.activity, (rows) => rows.length === 4, scoped(call))).at(-1)?.updatedNodeIds,
+							["root"],
+						);
+					});
 				}, ctx);
 				assert.deepEqual(server.errors, []);
 			} finally {

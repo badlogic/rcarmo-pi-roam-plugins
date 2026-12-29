@@ -1132,6 +1132,16 @@ export function validateMindmapDocument(doc: MindmapDocument): readonly MindmapD
 				path: pathLabel,
 			});
 		}
+		for (const field of ["id", "text", "image"] as const) {
+			const value = node[field];
+			if (typeof value === "string" && (!value.isWellFormed() || value.includes("\0")))
+				diagnostics.push({
+					severity: "error",
+					message: `Node ${field} at ${pathLabel} must be valid UTF-8 without NUL bytes.`,
+					path: pathLabel,
+				});
+		}
+
 		if (node.position) {
 			if (!Number.isFinite(node.position.x) || !Number.isFinite(node.position.y)) {
 				diagnostics.push({
@@ -1166,6 +1176,13 @@ export function validateMindmapDocument(doc: MindmapDocument): readonly MindmapD
 	const seenEdges = new Set<string>();
 	for (let i = 0; i < doc.links.length; i += 1) {
 		const link = doc.links[i]!;
+		if (link.label !== undefined && (!link.label.isWellFormed() || link.label.includes("\0")))
+			diagnostics.push({
+				severity: "error",
+				message: `Cross-reference label at links[${i}] must be valid UTF-8 without NUL bytes.`,
+				path: `links[${i}].label`,
+			});
+
 		if (!ids.has(link.from)) {
 			diagnostics.push({
 				severity: "error",

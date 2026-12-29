@@ -543,7 +543,48 @@
 }
 
 .liveCursor,
-.liveCallout,
+.guidePanel {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+	padding: var(--semantic-dimension-space-padding-medium, 12px);
+	inline-size: min(22rem, 85vw);
+	max-inline-size: var(--available-width, 85vw);
+	max-block-size: min(70vh, var(--available-height, 70vh));
+}
+
+.guideList {
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+	list-style: none;
+	padding: 2px;
+	margin: 0;
+	min-block-size: 0;
+	overflow: auto;
+}
+
+.guideEntry {
+	display: grid;
+	gap: 4px;
+	padding: var(--semantic-dimension-space-padding-small, 8px);
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+	border-inline-start: 2px solid var(--semantic-color-border-default, currentColor);
+}
+
+.guideEntry[data-tone="warning"] {
+	border-inline-start-color: var(--semantic-color-border-warning, currentColor);
+}
+
+.guideEntry[data-tone="danger"] {
+	border-inline-start-color: var(--semantic-color-text-negative, currentColor);
+}
+
+.guideEntry[data-tone="ok"] {
+	border-inline-start-color: var(--semantic-color-text-positive, currentColor);
+}
+
 .guidePoint {
 	position: absolute;
 }
@@ -579,6 +620,7 @@
 }
 
 .guidePoint {
+	position: absolute;
 	inline-size: 16px;
 	block-size: 16px;
 	border: 2px solid var(--mm-focus-ring);

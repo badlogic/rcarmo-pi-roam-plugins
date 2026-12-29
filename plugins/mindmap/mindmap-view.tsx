@@ -105,6 +105,8 @@ import {
 	type MindmapHistory,
 	moveNodePosition,
 	pasteSubtree,
+	preserveCommittedIds,
+	previewMindmap,
 	promoteNode,
 	recordHistory,
 	redoHistory,
@@ -1127,6 +1129,7 @@ function MindmapValidCanvas({
 	const savedYamlRef = useRef(initialSerializedYaml);
 	const savedDocument = useRef(initialDoc);
 	const rawSavedYaml = useRef(snapshot.content);
+	const committedIds = useRef(new WeakSet<symbol>());
 	const latestDocument = useRef(initialDoc);
 	const [ids, setIds] = useState(() => wireIdentity(initialDoc, initialDoc));
 	const [stableSource, setStableSource] = useState(initialSerializedYaml === snapshot.content);
@@ -1138,6 +1141,8 @@ function MindmapValidCanvas({
 	const autosaveTimerRef = useRef<number | null>(null);
 
 	const [doc, setDoc] = useState<MindmapDocument>(initialDoc);
+	const [previewLayout, setPreviewLayout] = useState<MindmapLayout>();
+	const [previewBranches, setPreviewBranches] = useState<ReadonlyMap<string, boolean>>(() => new Map());
 	const [history, setHistory] = useState<MindmapHistory>(EMPTY_MINDMAP_HISTORY);
 	const [selectedNodeId, setSelectedNodeIdState] = useState<string | null>(initialDoc.root.id);
 	const selectedNodeIdRef = useRef<string | null>(initialDoc.root.id);
@@ -1179,13 +1184,6 @@ function MindmapValidCanvas({
 	const pendingNodeFocusRef = useRef<string | null>(null);
 	const pendingToolbarFocusRef = useRef<"undo" | "redo" | null>(null);
 
-	const layoutResult = useMemo(() => computeMindmapLayout(doc), [doc]);
-
-	const [transform, setTransform] = useState<MindmapViewportTransform>(() =>
-		computeFitTransform(layoutResult, 760, 480),
-	);
-	const hasFittedInitialRef = useRef(false);
-
 	// Drag preview state (does not mutate `doc` until `pointerup`; `pointercancel` aborts cleanly)
 	const dragRef = useRef<ActiveDragState | null>(null);
 	const [dragOverlay, setDragOverlay] = useState<{
@@ -1208,6 +1206,23 @@ function MindmapValidCanvas({
 		(room.canEdit ?? (!previouslyAdmitted.current && snapshotWritable));
 	const writableRef = useRef(writable);
 	writableRef.current = writable;
+	const displayDoc = useMemo(
+		() => (writable ? doc : previewMindmap(doc, previewLayout, previewBranches)),
+		[doc, writable, previewLayout, previewBranches],
+	);
+	const layoutResult = useMemo(() => computeMindmapLayout(displayDoc), [displayDoc]);
+	useEffect(() => {
+		if (writable) {
+			setPreviewLayout(undefined);
+			setPreviewBranches((old) => (old.size ? new Map() : old));
+		}
+	}, [writable]);
+
+	const [transform, setTransform] = useState<MindmapViewportTransform>(() =>
+		computeFitTransform(layoutResult, 760, 480),
+	);
+	const hasFittedInitialRef = useRef(false);
+
 	// Retain close protection for any unfinished new or existing link label draft even if the Popover closes.
 	const hasPendingLinkDraft =
 		Object.values(pendingNewLinkDrafts).some((entry) => entry.label.trim().length > 0) ||
@@ -1356,7 +1371,16 @@ function MindmapValidCanvas({
 	const runSaveLoop = useCallback(
 		async (overrideExpectedRevision?: string) => {
 			clearAutosaveTimer();
-			if (!writableRef.current || reloading || unmountedRef.current || saveInFlightRef.current) return;
+			if (reloading || unmountedRef.current || saveInFlightRef.current) return;
+			if (!writableRef.current) {
+				if (!conflictRef.current && latestYamlRef.current !== savedYamlRef.current) {
+					const msg = tRef.current("liveWriteAccessLost");
+					saveErrorRef.current = msg;
+					setSaveError(msg);
+					setSaveStatus("refused");
+				}
+				return;
+			}
 
 			const frozen = frozenTargetRef.current;
 			if (
@@ -1382,8 +1406,15 @@ function MindmapValidCanvas({
 			try {
 				while (!unmountedRef.current && writableRef.current) {
 					clearAutosaveTimer();
+					const docToSave = preserveCommittedIds(latestDocument.current, committedIds.current);
+					if (docToSave !== latestDocument.current) {
+						const normalized = trySerializeValidDocument(docToSave);
+						if (!normalized.ok) throw new Error(normalized.message);
+						latestDocument.current = docToSave;
+						latestYamlRef.current = normalized.yaml;
+						setDoc(docToSave);
+					}
 					const yamlToSave = latestYamlRef.current;
-					const docToSave = latestDocument.current;
 					if (pendingOverride === undefined && yamlToSave === savedYamlRef.current) {
 						setSaveStatus("saved");
 						break;
@@ -1424,6 +1455,20 @@ function MindmapValidCanvas({
 					const persisted = parseMindmapYaml(yamlToSave);
 					if (!persisted.ok) throw new Error("Saved mind map could not be reopened.");
 					const remaps = wireIdentity(docToSave, persisted.document);
+					const wireExplicit = new Set(
+						flattenAllNodes(persisted.document.root)
+							.map((entry) => entry.node)
+							.filter((node) => node.sourceExplicitId)
+							.map((node) => node.id),
+					);
+					for (const { node } of flattenAllNodes(docToSave.root)) {
+						if (
+							node.instanceToken &&
+							!node.sourceExplicitId &&
+							wireExplicit.has(remaps.toWire.get(node.id) ?? "")
+						)
+							committedIds.current.add(node.instanceToken);
+					}
 					baseRevisionRef.current = result.revision;
 					savedDocument.current = persisted.document;
 					rawSavedYaml.current = yamlToSave;
@@ -1434,13 +1479,17 @@ function MindmapValidCanvas({
 					saveErrorRef.current = undefined;
 					setSaveError(undefined);
 
-					if (latestYamlRef.current === savedYamlRef.current) {
+					const latest = latestDocument.current;
+					if (latest === docToSave) {
+						const promoted = preserveCommittedIds(latest, committedIds.current);
+						if (promoted !== latest) {
+							latestDocument.current = promoted;
+							setDoc(promoted);
+						}
 						setSaveStatus("saved");
 						break;
 					}
-					// `latestYamlRef.current` changed (for example, a second edit or Undo back to V0)
-					// while `saveFile` was awaiting; loop immediately under the same `saveInFlightRef` guard.
-					setSaveStatus("saving");
+					// A queued edit or Undo is normalised on the next pass before comparing bytes.
 				}
 				if (!unmountedRef.current && latestYamlRef.current !== savedYamlRef.current && !writableRef.current) {
 					const msg = tRef.current("liveWriteAccessLost");
@@ -1454,7 +1503,7 @@ function MindmapValidCanvas({
 					const msg = err instanceof Error ? err.message : String(err);
 					saveErrorRef.current = msg;
 					setSaveError(msg);
-					setSaveStatus("refused");
+					setSaveStatus(conflictRef.current ? "conflict" : "refused");
 				}
 			} finally {
 				saveInFlightRef.current = false;
@@ -1465,6 +1514,16 @@ function MindmapValidCanvas({
 		},
 		[clearAutosaveTimer, client, reloading, snapshot.machine, snapshot.path, target.workspace],
 	);
+
+	useEffect(() => {
+		if (
+			!writable &&
+			!saveInFlightRef.current &&
+			!conflictRef.current &&
+			latestYamlRef.current !== savedYamlRef.current
+		)
+			void runSaveLoop();
+	}, [writable, runSaveLoop]);
 
 	const enqueueSerializedSave = useCallback(
 		(nextYaml: string, nextDoc: MindmapDocument) => {
@@ -1506,8 +1565,9 @@ function MindmapValidCanvas({
 	);
 
 	const applyMutation = useCallback(
-		(nextDoc: MindmapDocument, label: string, nextSelected?: string | null, focusNode = false): boolean => {
-			if (!writable || reloading) return false;
+		(candidate: MindmapDocument, label: string, nextSelected?: string | null, focusNode = false): boolean => {
+			if (!writableRef.current || reloading) return false;
+			const nextDoc = preserveCommittedIds(candidate, committedIds.current);
 			const checked = trySerializeValidDocument(nextDoc);
 			if (!checked.ok) {
 				setMutationError(checked.message);
@@ -1528,7 +1588,7 @@ function MindmapValidCanvas({
 			enqueueSerializedSave(checked.yaml, nextDoc);
 			return true;
 		},
-		[doc, editingNodeId, enqueueSerializedSave, reloading, writable, setSelectedNodeId],
+		[doc, editingNodeId, enqueueSerializedSave, reloading, setSelectedNodeId],
 	);
 
 	const resolveVisibleSelection = useCallback(
@@ -1630,13 +1690,18 @@ function MindmapValidCanvas({
 					const activity = room.activity.findLast(
 						(entry) => entry.revision === next.revision && entry.previousRevision === baseRevisionRef.current,
 					);
-					const explicit = wire && findNode(savedDocument.current.root, wire)?.sourceExplicitId;
+					const remap = wire ? activity?.idRemaps?.find((row) => row.from === wire) : undefined;
+					const removed = wire && activity?.deletedNodes.some((node) => node.id === wire);
+					const reused =
+						wire &&
+						!remap &&
+						(activity?.idRemaps?.some((row) => row.to === wire) || activity?.addedNodeIds.includes(wire));
+					const explicit =
+						wire &&
+						findNode(savedDocument.current.root, wire)?.sourceExplicitId &&
+						findNode(current.root, wire)?.sourceExplicitId;
 					const related =
-						wire && activity?.idRemaps && !activity.deletedNodes.some((node) => node.id === wire)
-							? (activity.idRemaps.find((remap) => remap.from === wire)?.to ?? wire)
-							: explicit
-								? wire
-								: undefined;
+						!removed && !reused ? (remap?.to ?? (activity?.idRemaps || explicit ? wire : undefined)) : undefined;
 					const selected = resolveVisibleSelection(current, current, related ?? null);
 					const focused = document.activeElement?.closest("[data-node-id]");
 					if (
@@ -1652,6 +1717,9 @@ function MindmapValidCanvas({
 					savedDocument.current = current;
 					rawSavedYaml.current = next.content;
 					latestDocument.current = current;
+					committedIds.current = new WeakSet();
+					setPreviewLayout(undefined);
+					setPreviewBranches(new Map());
 					setIds(wireIdentity(current, current));
 					setStableSource(serialized.yaml === next.content);
 					setActiveChange(null);
@@ -1703,22 +1771,23 @@ function MindmapValidCanvas({
 		const focusWasUndoBtn = activeEl !== null && activeEl === undoBtnRef.current;
 		const res = undoHistory(history, doc);
 		if (!res.restored) return;
-		const checked = trySerializeValidDocument(res.restored);
+		const restored = preserveCommittedIds(res.restored, committedIds.current);
+		const checked = trySerializeValidDocument(restored);
 		if (!checked.ok) {
 			setMutationError(checked.message);
 			return;
 		}
 		setMutationError(undefined);
 		setHistory(res.history);
-		setDoc(res.restored);
-		const keepSel = resolveVisibleSelection(doc, res.restored, selectedNodeId);
+		setDoc(restored);
+		const keepSel = resolveVisibleSelection(doc, restored, selectedNodeId);
 		setSelectedNodeId(keepSel);
 		if (focusWasTreeItem) {
 			pendingNodeFocusRef.current = keepSel;
 		} else if (focusWasUndoBtn && res.history.undoStack.length === 0 && res.history.redoStack.length > 0) {
 			pendingToolbarFocusRef.current = "redo";
 		}
-		enqueueSerializedSave(checked.yaml, res.restored);
+		enqueueSerializedSave(checked.yaml, restored);
 	}, [
 		doc,
 		editingNodeId,
@@ -1738,22 +1807,23 @@ function MindmapValidCanvas({
 		const focusWasRedoBtn = activeEl !== null && activeEl === redoBtnRef.current;
 		const res = redoHistory(history, doc);
 		if (!res.restored) return;
-		const checked = trySerializeValidDocument(res.restored);
+		const restored = preserveCommittedIds(res.restored, committedIds.current);
+		const checked = trySerializeValidDocument(restored);
 		if (!checked.ok) {
 			setMutationError(checked.message);
 			return;
 		}
 		setMutationError(undefined);
 		setHistory(res.history);
-		setDoc(res.restored);
-		const keepSel = resolveVisibleSelection(doc, res.restored, selectedNodeId);
+		setDoc(restored);
+		const keepSel = resolveVisibleSelection(doc, restored, selectedNodeId);
 		setSelectedNodeId(keepSel);
 		if (focusWasTreeItem) {
 			pendingNodeFocusRef.current = keepSel;
 		} else if (focusWasRedoBtn && res.history.redoStack.length === 0 && res.history.undoStack.length > 0) {
 			pendingToolbarFocusRef.current = "undo";
 		}
-		enqueueSerializedSave(checked.yaml, res.restored);
+		enqueueSerializedSave(checked.yaml, restored);
 	}, [
 		doc,
 		editingNodeId,
@@ -1857,38 +1927,34 @@ function MindmapValidCanvas({
 
 	const handleLayoutSwitch = useCallback(
 		(nextLayout: MindmapLayout) => {
-			if (reloading || editingNodeId !== null || doc.layout === nextLayout) return;
+			if (reloading || editingNodeId !== null || displayDoc.layout === nextLayout) return;
 			if (!writable) {
-				const preview = switchMindmapLayout(doc, nextLayout);
-				if (preview) {
-					setDoc(preview.document);
-					handleFit(computeMindmapLayout(preview.document));
-				}
+				setPreviewLayout(nextLayout);
+				handleFit(computeMindmapLayout({ ...displayDoc, layout: nextLayout }));
 				return;
 			}
 			const switched = switchMindmapLayout(doc, nextLayout);
-			if (!switched) return;
-			if (applyMutation(switched.document, switched.label)) {
+			if (switched && applyMutation(switched.document, switched.label))
 				handleFit(computeMindmapLayout(switched.document));
-			}
 		},
-		[applyMutation, doc, editingNodeId, handleFit, reloading, writable],
+		[reloading, editingNodeId, displayDoc, writable, doc, applyMutation, handleFit],
 	);
 
 	const handleToggleCollapsed = useCallback(
 		(nodeId: string, focusNode = true) => {
 			if (reloading || editingNodeId !== null) return;
-			const toggled = toggleNodeCollapsed(doc, nodeId);
-			if (!toggled) return;
 			if (!writable) {
-				setDoc(toggled.document);
+				const node = findNode(displayDoc.root, nodeId);
+				if (!node || node === displayDoc.root || !node.children.length) return;
+				setPreviewBranches((prev) => new Map(prev).set(nodeId, !node.collapsed));
 				setSelectedNodeId(nodeId);
 				if (focusNode) pendingNodeFocusRef.current = nodeId;
 				return;
 			}
-			applyMutation(toggled.document, toggled.label, nodeId, focusNode);
+			const toggled = toggleNodeCollapsed(doc, nodeId);
+			if (toggled) applyMutation(toggled.document, toggled.label, nodeId, focusNode);
 		},
-		[applyMutation, doc, editingNodeId, reloading, writable, setSelectedNodeId],
+		[reloading, editingNodeId, writable, displayDoc, doc, applyMutation, setSelectedNodeId],
 	);
 
 	const handleAddChild = useCallback(
@@ -1929,7 +1995,7 @@ function MindmapValidCanvas({
 	const handleExportSvg = useCallback(() => {
 		setExportError(undefined);
 		try {
-			const exported = renderMindmapExportSvg(doc, layoutResult, {
+			const exported = renderMindmapExportSvg(displayDoc, layoutResult, {
 				scheme,
 				selectedNodeId,
 			});
@@ -1939,12 +2005,12 @@ function MindmapValidCanvas({
 		} catch (err) {
 			setExportError(err instanceof Error ? err.message : t("exportFailed"));
 		}
-	}, [doc, exportPopup, layoutResult, scheme, selectedNodeId, snapshot.path, t]);
+	}, [displayDoc, exportPopup, layoutResult, scheme, selectedNodeId, snapshot.path, t]);
 
 	const handleExportPng = useCallback(async () => {
 		setExportError(undefined);
 		try {
-			const exported = renderMindmapExportSvg(doc, layoutResult, {
+			const exported = renderMindmapExportSvg(displayDoc, layoutResult, {
 				scheme,
 				selectedNodeId,
 			});
@@ -1954,7 +2020,7 @@ function MindmapValidCanvas({
 		} catch (err) {
 			setExportError(err instanceof Error ? err.message : t("exportFailed"));
 		}
-	}, [doc, exportPopup, layoutResult, scheme, selectedNodeId, snapshot.path, t]);
+	}, [displayDoc, exportPopup, layoutResult, scheme, selectedNodeId, snapshot.path, t]);
 
 	const cancelActiveDrag = useCallback(() => {
 		if (!dragRef.current) return;
@@ -2069,7 +2135,7 @@ function MindmapValidCanvas({
 								: event.key === "ArrowLeft"
 									? "left"
 									: "right";
-					const nextId = navigateMindmapNode(doc, layoutResult, focusedNodeId, dir);
+					const nextId = navigateMindmapNode(displayDoc, layoutResult, focusedNodeId, dir);
 					setSelectedNodeId(nextId);
 					pendingNodeFocusRef.current = nextId;
 					break;
@@ -2121,6 +2187,7 @@ function MindmapValidCanvas({
 			cancelActiveDrag,
 			clipboardSubtree,
 			doc,
+			displayDoc,
 			editingNodeId,
 			handleRedo,
 			handleToggleCollapsed,
@@ -2554,11 +2621,12 @@ function MindmapValidCanvas({
 			...entry.updatedNodeIds,
 			...entry.movedNodeIds,
 			...entry.deletedNodes.flatMap(({ parentId }) => (parentId === null ? [] : [parentId])),
-			...[...entry.addedLinks, ...entry.updatedLinks, ...entry.removedLinks].flatMap(({ from, to }) => [from, to]),
+			...[...entry.addedLinks, ...entry.updatedLinks].flatMap(({ from, to }) => [from, to]),
 		]);
 	const highlightedNodes = new Set([
 		...(active ? affectedIds(active) : []),
 		...(guide?.highlights ?? []),
+		...(guide?.callouts?.map(({ nodeId }) => nodeId) ?? []),
 		...(guide?.selectedNodeId ? [guide.selectedNodeId] : []),
 		...(guide?.point ? [guide.point] : []),
 	]);
@@ -2613,7 +2681,7 @@ function MindmapValidCanvas({
 			aria-busy={reloading || undefined}
 			className={styles.editorRoot}
 			data-mindmap-editor=""
-			data-mindmap-layout={doc.layout}
+			data-mindmap-layout={displayDoc.layout}
 			data-mindmap-reloading={reloading ? "true" : undefined}
 			data-mindmap-scheme={scheme}
 			data-mindmap-status={effectiveStatus}
@@ -2627,7 +2695,7 @@ function MindmapValidCanvas({
 					onValueChange={([val]) => {
 						if (val) handleLayoutSwitch(val);
 					}}
-					value={[doc.layout]}
+					value={[displayDoc.layout]}
 				>
 					<SegmentedControl.Item data-mindmap-layout-option="horizontal-tree" value="horizontal-tree">
 						{t("layoutHorizontal")}
@@ -3036,6 +3104,10 @@ function MindmapValidCanvas({
 						}
 						onHighlight={inspectChange}
 						guide={guide}
+						describeTarget={(id) => {
+							const node = findNode(doc.root, id);
+							return node ? describeNodeTitle(node) : id;
+						}}
 						onDismissGuide={() => setDismissedGuide(guideKey)}
 					/>
 				) : null}
@@ -3169,6 +3241,7 @@ function MindmapValidCanvas({
 										? t("conflictUpdatedBy", remoteChange.actor.name)
 										: t("conflictBanner")}
 					</span>
+					{!writable || saveError ? <RowNote>{saveError ?? t("liveWriteAccessLost")}</RowNote> : null}
 					<div className={styles.bannerActions}>
 						<ReloadDiskControl
 							confirmLabel={t("reloadConfirm")}
@@ -3184,15 +3257,9 @@ function MindmapValidCanvas({
 							<Button
 								density="compact"
 								data-mindmap-overwrite-disk=""
-								disabled={reloading}
+								disabled={!writable || reloading}
 								hierarchy="secondary"
-								onClick={() => {
-									if (reloading) return;
-									const nextExpected = conflict.remoteRevision!;
-									conflictRef.current = null;
-									setConflict(null);
-									void runSaveLoop(nextExpected);
-								}}
+								onClick={() => void runSaveLoop(conflict.remoteRevision)}
 								pending={isSaving}
 							>
 								{t("overwriteDisk")}
@@ -3201,14 +3268,9 @@ function MindmapValidCanvas({
 							<Button
 								density="compact"
 								data-mindmap-retry-save=""
-								disabled={reloading}
+								disabled={!writable || reloading}
 								hierarchy="secondary"
-								onClick={() => {
-									if (reloading) return;
-									conflictRef.current = null;
-									setConflict(null);
-									void runSaveLoop();
-								}}
+								onClick={() => void runSaveLoop()}
 								pending={isSaving}
 							>
 								{t("retrySave")}
@@ -3223,7 +3285,7 @@ function MindmapValidCanvas({
 				</div>
 			) : null}
 
-			{saveError ? (
+			{saveError && !conflict ? (
 				<div className={styles.banner} data-mindmap-save-refused="" role="alert">
 					<span>
 						{t("saveRefused")} ({saveError})
@@ -3232,7 +3294,7 @@ function MindmapValidCanvas({
 						<Button
 							density="compact"
 							data-mindmap-retry-save=""
-							disabled={reloading}
+							disabled={!writable || reloading}
 							onClick={() => void runSaveLoop()}
 							pending={isSaving}
 						>
