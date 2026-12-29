@@ -18,6 +18,8 @@ export interface MindmapNode {
 	readonly collapsed?: boolean | undefined;
 	readonly image?: string | undefined;
 	readonly position?: MindmapPosition | undefined;
+	readonly textKey?: "text" | "title" | undefined;
+	readonly explicitEmptyChildren?: boolean | undefined;
 }
 
 export interface MindmapLink {
@@ -32,6 +34,11 @@ export interface MindmapSourceFormat {
 	readonly bom: boolean;
 	readonly lineEnding: "\n" | "\r\n";
 	readonly explicitIds: boolean;
+	readonly hasVersion?: boolean | undefined;
+	readonly hasLayout?: boolean | undefined;
+	readonly hasEmptyLinks?: boolean | undefined;
+	readonly docStart?: boolean | undefined;
+	readonly docEnd?: boolean | undefined;
 }
 
 export interface MindmapDocument {
@@ -65,6 +72,8 @@ export const MINDMAP_MAX_NODES = 2000;
 export const MINDMAP_MAX_LINKS = 2000;
 export const MINDMAP_MAX_DEPTH = 64;
 export const MINDMAP_MAX_ID_LENGTH = 256;
+export const MINDMAP_MAX_COORD = 100_000;
+const MAX_AST_VISITS = 500_000;
 
 const DOCUMENT_KEYS = new Set(["version", "layout", "root", "links"]);
 const SHORTHAND_ROOT_KEYS = new Set([
@@ -136,82 +145,145 @@ function isLayout(value: unknown): value is MindmapLayout {
 	return typeof value === "string" && (MINDMAP_LAYOUTS as readonly string[]).includes(value);
 }
 
-function collectExplicitIds(astNode: unknown, out: Set<string>, depth = 0): void {
-	if (depth > MINDMAP_MAX_DEPTH || !isMap(astNode)) return;
-	const idEntry = mapEntryAst(astNode, "id");
-	if (idEntry && isScalar(idEntry.valueNode) && typeof idEntry.valueNode.value === "string") {
-		const trimmed = idEntry.valueNode.value.trim();
-		if (trimmed) out.add(trimmed);
-	}
-	const childrenEntry = mapEntryAst(astNode, "children");
-	if (childrenEntry && isSeq(childrenEntry.valueNode)) {
-		for (const item of childrenEntry.valueNode.items) {
-			collectExplicitIds(item, out, depth + 1);
+/**
+ * Iteratively collect all explicitly declared node IDs across the entire node tree
+ * without a recursion depth cutoff.
+ */
+function collectExplicitIds(rootAst: unknown, out: Set<string>): void {
+	const stack: unknown[] = [rootAst];
+	const visited = new Set<object>();
+	let visits = 0;
+
+	while (stack.length > 0 && visits < MAX_AST_VISITS) {
+		const current = stack.pop();
+		if (!current || typeof current !== "object" || !isMap(current)) continue;
+		if (visited.has(current)) continue;
+		visited.add(current);
+		visits += 1;
+
+		const idEntry = mapEntryAst(current, "id");
+		if (idEntry && isScalar(idEntry.valueNode) && typeof idEntry.valueNode.value === "string") {
+			if (idEntry.valueNode.value.length > 0) {
+				out.add(idEntry.valueNode.value);
+			}
+		}
+		const childrenEntry = mapEntryAst(current, "children");
+		if (childrenEntry && isSeq(childrenEntry.valueNode)) {
+			for (let i = childrenEntry.valueNode.items.length - 1; i >= 0; i -= 1) {
+				stack.push(childrenEntry.valueNode.items[i]);
+			}
 		}
 	}
 }
 
 /**
- * Inspect the YAML AST for constructs (`#` comments, `&` anchors, `*` aliases, explicit `!tags`)
- * that would be lost if re-serialized from the mind map model. Surfacing diagnostics keeps those
- * files safely read-only with raw source access instead of silently stripping user metadata.
+ * Iteratively inspect EVERY reachable YAML AST structure (`#` comments, `&` anchors,
+ * `*` aliases, explicit `!tags`) regardless of nesting depth. Surfacing diagnostics keeps
+ * those files safely read-only with raw source access instead of silently stripping metadata.
  */
 function collectLossyYamlAstDiagnostics(
-	astNode: unknown,
+	rootAst: unknown,
 	lineCounter: LineCounter,
 	diagnostics: MindmapDiagnostic[],
-	depth = 0,
 ): void {
-	if (!astNode || typeof astNode !== "object" || depth > MINDMAP_MAX_DEPTH + 8) return;
+	const stack: unknown[] = [rootAst];
+	const visited = new Set<object>();
+	let visits = 0;
 
-	const meta = astNode as {
-		commentBefore?: string | null;
-		comment?: string | null;
-		anchor?: string | null;
-		tag?: string | null;
-	};
-	const offset = nodeOffset(astNode);
+	while (stack.length > 0) {
+		const astNode = stack.pop();
+		if (!astNode || typeof astNode !== "object") continue;
+		if (visited.has(astNode)) continue;
+		visited.add(astNode);
 
-	if (meta.commentBefore != null || meta.comment != null) {
-		diagnostics.push({
-			severity: "error",
-			message: "YAML comments cannot be preserved when saving a mind map; edit in Files.",
-			...posOf(lineCounter, offset),
-		});
-	}
-	if (typeof meta.anchor === "string" && meta.anchor.length > 0) {
-		diagnostics.push({
-			severity: "error",
-			message: `YAML anchor "&${meta.anchor}" cannot be preserved when saving a mind map; edit in Files.`,
-			...posOf(lineCounter, offset),
-		});
-	}
-	if (isAlias(astNode)) {
-		diagnostics.push({
-			severity: "error",
-			message: `YAML alias "*${astNode.source}" cannot be preserved when saving a mind map; edit in Files.`,
-			...posOf(lineCounter, offset),
-		});
-		return;
-	}
-	if (typeof meta.tag === "string" && meta.tag.length > 0) {
-		diagnostics.push({
-			severity: "error",
-			message: `Explicit YAML tag "${meta.tag}" cannot be preserved when saving a mind map; edit in Files.`,
-			...posOf(lineCounter, offset),
-		});
-	}
+		visits += 1;
+		if (visits > MAX_AST_VISITS) {
+			diagnostics.push({
+				severity: "error",
+				message: `YAML document exceeds the ${MAX_AST_VISITS}-node AST complexity limit; edit in Files.`,
+				...posOf(lineCounter, nodeOffset(astNode)),
+			});
+			return;
+		}
 
-	if (isPair(astNode)) {
-		collectLossyYamlAstDiagnostics(astNode.key, lineCounter, diagnostics, depth + 1);
-		collectLossyYamlAstDiagnostics(astNode.value, lineCounter, diagnostics, depth + 1);
-		return;
-	}
-	if (isMap(astNode) || isSeq(astNode)) {
-		for (const item of astNode.items) {
-			collectLossyYamlAstDiagnostics(item, lineCounter, diagnostics, depth + 1);
+		const meta = astNode as {
+			commentBefore?: string | null;
+			comment?: string | null;
+			anchor?: string | null;
+			tag?: string | null;
+		};
+		const offset = nodeOffset(astNode);
+
+		if (meta.commentBefore != null || meta.comment != null) {
+			diagnostics.push({
+				severity: "error",
+				message: "YAML comments cannot be preserved when saving a mind map; edit in Files.",
+				...posOf(lineCounter, offset),
+			});
+		}
+		if (typeof meta.anchor === "string" && meta.anchor.length > 0) {
+			diagnostics.push({
+				severity: "error",
+				message: `YAML anchor "&${meta.anchor}" cannot be preserved when saving a mind map; edit in Files.`,
+				...posOf(lineCounter, offset),
+			});
+		}
+		if (isAlias(astNode)) {
+			diagnostics.push({
+				severity: "error",
+				message: `YAML alias "*${astNode.source}" cannot be preserved when saving a mind map; edit in Files.`,
+				...posOf(lineCounter, offset),
+			});
+			continue;
+		}
+		if (typeof meta.tag === "string" && meta.tag.length > 0) {
+			diagnostics.push({
+				severity: "error",
+				message: `Explicit YAML tag "${meta.tag}" cannot be preserved when saving a mind map; edit in Files.`,
+				...posOf(lineCounter, offset),
+			});
+		}
+
+		if (isPair(astNode)) {
+			stack.push(astNode.value);
+			stack.push(astNode.key);
+			continue;
+		}
+		if (isMap(astNode) || isSeq(astNode)) {
+			for (let i = astNode.items.length - 1; i >= 0; i -= 1) {
+				stack.push(astNode.items[i]);
+			}
 		}
 	}
+}
+
+function hasOuterWhitespace(value: string): boolean {
+	return value.trim() !== value;
+}
+
+function normalizeDecimalToken(raw: string): string | null {
+	const trimmed = raw.trim();
+	const m = /^([+-])?0*(\d+)(?:\.(\d*?))?0*$/.exec(trimmed);
+	if (!m) return null;
+	const intPart = m[2]!.replace(/^0+(?=\d)/, "") || "0";
+	const fracPart = (m[3] ?? "").replace(/0+$/, "");
+	if (intPart === "0" && fracPart === "") return "0";
+	const sign = m[1] === "-" ? "-" : "";
+	return fracPart ? `${sign}${intPart}.${fracPart}` : `${sign}${intPart}`;
+}
+
+function hasNumericPrecisionLoss(astScalar: unknown, value: number): boolean {
+	if (!Number.isFinite(value)) return true;
+	if (Number.isInteger(value) && !Number.isSafeInteger(value)) return true;
+	if (!astScalar || typeof astScalar !== "object" || !("source" in astScalar)) return false;
+	const rawSource = (astScalar as { source?: unknown }).source;
+	if (typeof rawSource !== "string" || !rawSource.trim()) return false;
+	const normSource = normalizeDecimalToken(rawSource);
+	const normValue = normalizeDecimalToken(String(value));
+	if (!normSource || !normValue) {
+		return Number(rawSource) !== value || String(value) !== rawSource.trim();
+	}
+	return normSource !== normValue;
 }
 
 /**
@@ -219,11 +291,12 @@ function collectLossyYamlAstDiagnostics(
  *
  * Accepts both:
  * 1. Canonical document envelopes (`version: 1`, `layout`, `root`, `links`) with `root.id: "root"` and `text`
- * 2. Shorthand root-node files (`title`/`text`, `children`, optional `layout` & `links`)
+ * 2. Shorthand root-node files (`title`/`text`, `children`, optional `version`, `layout` & `links`)
  *
  * Malformed YAML, non-mindmap mappings, lossy YAML features (comments, directives, anchors/aliases,
- * explicit tags, warnings), duplicate IDs, and undeclared or self-referential cross-links produce
- * structured diagnostics instead of silently overwriting user data.
+ * explicit tags, warnings), padded IDs, root ID collisions, undeclared or self-referential cross-links,
+ * and inputs whose serialized YAML exceeds 2 MiB produce structured diagnostics instead of crashing or
+ * silently altering source properties.
  */
 export function parseMindmapYaml(rawText: string): MindmapParseResult {
 	const bom = rawText.startsWith("\uFEFF");
@@ -311,10 +384,13 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 		return { ok: false, diagnostics };
 	}
 
+	const contentStart = nodeOffset(yamlDoc.contents) ?? source.length;
+	const preContentHeader = source.slice(0, contentStart);
+	const hasExplicitDirectiveLine = /^[ \t]*%(?:YAML|TAG)\b/m.test(preContentHeader);
 	const hasCustomTagDirective = Object.entries(yamlDoc.directives.tags).some(([handle, prefix]) =>
 		handle === "!" ? prefix !== "!" : handle === "!!" ? prefix !== "tag:yaml.org,2002:" : true,
 	);
-	if (yamlDoc.directives.yaml.explicit === true || hasCustomTagDirective) {
+	if (hasExplicitDirectiveLine || yamlDoc.directives.yaml.explicit === true || hasCustomTagDirective) {
 		diagnostics.push({
 			severity: "error",
 			message: "YAML directives (%YAML / %TAG) cannot be preserved when saving a mind map; edit in Files.",
@@ -383,6 +459,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 
 	let layout: MindmapLayout = "horizontal-tree";
 	const versionEntry = mapEntryAst(contents, "version");
+	const hasVersion = versionEntry !== undefined;
 	if (versionEntry !== undefined) {
 		const rawVersion = isScalar(versionEntry.valueNode) ? versionEntry.valueNode.value : undefined;
 		if (rawVersion !== 1) {
@@ -396,6 +473,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 	}
 
 	const layoutEntry = mapEntryAst(contents, "layout");
+	const hasLayout = layoutEntry !== undefined;
 	if (layoutEntry !== undefined) {
 		const rawLayout = isScalar(layoutEntry.valueNode) ? layoutEntry.valueNode.value : undefined;
 		if (!isLayout(rawLayout)) {
@@ -425,7 +503,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 	collectExplicitIds(rootAst, reservedIds);
 
 	const seenIds = new Set<string>();
-	// Cross-references may target only explicitly declared node IDs (plus implicit `root` when undeclared on the root node).
+	// Cross-references may target only explicitly declared node IDs (plus implicit `root` on the root node).
 	const declaredLinkableIds = new Set<string>();
 	let nodeCount = 0;
 	let rootUsedTitle = false;
@@ -490,7 +568,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 		const idEntry = mapEntryAst(nodeMap, "id");
 		if (idEntry !== undefined) {
 			const rawId = isScalar(idEntry.valueNode) ? idEntry.valueNode.value : undefined;
-			if (typeof rawId !== "string" || !rawId.trim()) {
+			if (typeof rawId !== "string" || rawId.length === 0 || !rawId.trim()) {
 				diagnostics.push({
 					severity: "error",
 					message: `Node id at ${pathLabel} must be a non-empty string.`,
@@ -498,7 +576,15 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 					...posOf(lineCounter, nodeOffset(idEntry.valueNode)),
 				});
 				id = allocateFallbackId(idHint);
-			} else if (rawId.trim().length > MINDMAP_MAX_ID_LENGTH) {
+			} else if (hasOuterWhitespace(rawId)) {
+				diagnostics.push({
+					severity: "error",
+					message: `Node id "${rawId}" at ${pathLabel} must not have leading or trailing whitespace.`,
+					path: `${pathLabel}.id`,
+					...posOf(lineCounter, nodeOffset(idEntry.valueNode)),
+				});
+				id = allocateFallbackId(idHint);
+			} else if (rawId.length > MINDMAP_MAX_ID_LENGTH) {
 				diagnostics.push({
 					severity: "error",
 					message: `Node id at ${pathLabel} exceeds ${MINDMAP_MAX_ID_LENGTH} characters.`,
@@ -507,45 +593,48 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 				});
 				id = allocateFallbackId(idHint);
 			} else {
-				const trimmedId = rawId.trim();
-				if (isRoot && dialect === "document" && trimmedId !== "root") {
+				if (isRoot && dialect === "document" && rawId !== "root") {
 					diagnostics.push({
 						severity: "error",
-						message: `Canonical mind map root id must be "root" (got "${trimmedId}").`,
+						message: `Canonical mind map root id must be "root" (got "${rawId}").`,
 						path: `${pathLabel}.id`,
 						...posOf(lineCounter, nodeOffset(idEntry.valueNode)),
 					});
 				}
-				if (seenIds.has(trimmedId)) {
+				if (seenIds.has(rawId)) {
 					diagnostics.push({
 						severity: "error",
-						message: `Duplicate node id "${trimmedId}" at ${pathLabel}.`,
+						message: `Duplicate node id "${rawId}" at ${pathLabel}.`,
 						path: `${pathLabel}.id`,
 						...posOf(lineCounter, nodeOffset(idEntry.valueNode)),
 					});
 					id = allocateFallbackId(idHint);
 				} else {
-					seenIds.add(trimmedId);
-					declaredLinkableIds.add(trimmedId);
+					seenIds.add(rawId);
+					declaredLinkableIds.add(rawId);
 					explicitIdCount += 1;
-					id = trimmedId;
+					id = rawId;
 				}
 			}
+		} else if (isRoot) {
+			// Always reserve `"root"` for an undeclared root node so no child can claim `"root"` and collide.
+			seenIds.add("root");
+			declaredLinkableIds.add("root");
+			id = "root";
 		} else {
 			id = allocateFallbackId(idHint);
-			if (isRoot && id === "root") {
-				declaredLinkableIds.add("root");
-			}
 		}
 
 		const textEntry = mapEntryAst(nodeMap, "text");
 		const titleEntry = mapEntryAst(nodeMap, "title");
 		let text = "";
+		let nodeTextKey: "text" | "title" | undefined;
 		if (textEntry !== undefined && titleEntry !== undefined) {
 			const tv = isScalar(textEntry.valueNode) ? textEntry.valueNode.value : undefined;
 			const lv = isScalar(titleEntry.valueNode) ? titleEntry.valueNode.value : undefined;
 			if (typeof tv === "string" && typeof lv === "string" && tv === lv) {
 				text = tv;
+				nodeTextKey = "text";
 			} else {
 				diagnostics.push({
 					severity: "error",
@@ -565,6 +654,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 				});
 			} else {
 				text = raw;
+				nodeTextKey = "text";
 			}
 		} else if (titleEntry !== undefined) {
 			const raw = isScalar(titleEntry.valueNode) ? titleEntry.valueNode.value : undefined;
@@ -577,6 +667,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 				});
 			} else {
 				text = raw;
+				nodeTextKey = "title";
 				if (isRoot) rootUsedTitle = true;
 			}
 		} else {
@@ -615,8 +706,8 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 					path: `${pathLabel}.collapsed`,
 					...posOf(lineCounter, nodeOffset(collapsedEntry.valueNode)),
 				});
-			} else if (rawCollapsed) {
-				collapsed = true;
+			} else {
+				collapsed = rawCollapsed;
 			}
 		}
 
@@ -631,8 +722,8 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 					path: `${pathLabel}.image`,
 					...posOf(lineCounter, nodeOffset(imageEntry.valueNode)),
 				});
-			} else if (rawImage.trim()) {
-				image = rawImage.trim();
+			} else {
+				image = rawImage;
 			}
 		}
 
@@ -674,6 +765,20 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 						path: `${pathLabel}.position`,
 						...posOf(lineCounter, nodeOffset(positionEntry.valueNode)),
 					});
+				} else if (hasNumericPrecisionLoss(xNode, xVal) || hasNumericPrecisionLoss(yNode, yVal)) {
+					diagnostics.push({
+						severity: "error",
+						message: `Node 'position' coordinates at ${pathLabel} lose numeric precision in IEEE-754; edit in Files.`,
+						path: `${pathLabel}.position`,
+						...posOf(lineCounter, nodeOffset(positionEntry.valueNode)),
+					});
+				} else if (Math.abs(xVal) > MINDMAP_MAX_COORD || Math.abs(yVal) > MINDMAP_MAX_COORD) {
+					diagnostics.push({
+						severity: "error",
+						message: `Node 'position' coordinates at ${pathLabel} must be within ±${MINDMAP_MAX_COORD}.`,
+						path: `${pathLabel}.position`,
+						...posOf(lineCounter, nodeOffset(positionEntry.valueNode)),
+					});
 				} else {
 					position = { x: xVal, y: yVal };
 				}
@@ -681,6 +786,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 		}
 
 		const children: MindmapNode[] = [];
+		let explicitEmptyChildren = false;
 		const childrenEntry = mapEntryAst(nodeMap, "children");
 		if (
 			childrenEntry !== undefined &&
@@ -693,6 +799,8 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 					path: `${pathLabel}.children`,
 					...posOf(lineCounter, nodeOffset(childrenEntry.valueNode)),
 				});
+			} else if (childrenEntry.valueNode.items.length === 0) {
+				explicitEmptyChildren = true;
 			} else {
 				for (let index = 0; index < childrenEntry.valueNode.items.length; index += 1) {
 					const childAst = childrenEntry.valueNode.items[index];
@@ -717,15 +825,18 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 			text,
 			children,
 			...(side ? { side } : {}),
-			...(collapsed ? { collapsed: true } : {}),
-			...(image ? { image } : {}),
+			...(collapsed !== undefined ? { collapsed } : {}),
+			...(image !== undefined ? { image } : {}),
 			...(position ? { position } : {}),
+			...(nodeTextKey ? { textKey: nodeTextKey } : {}),
+			...(explicitEmptyChildren ? { explicitEmptyChildren: true } : {}),
 		};
 	}
 
 	const root = parseNode(rootAst, "root", "root", 0, true);
 
 	const links: MindmapLink[] = [];
+	let hasEmptyLinks = false;
 	const linksEntry = mapEntryAst(contents, "links");
 	if (linksEntry !== undefined && !(isScalar(linksEntry.valueNode) && linksEntry.valueNode.value === null)) {
 		if (!isSeq(linksEntry.valueNode)) {
@@ -742,6 +853,8 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 				path: "links",
 				...posOf(lineCounter, nodeOffset(linksEntry.valueNode)),
 			});
+		} else if (linksEntry.valueNode.items.length === 0) {
+			hasEmptyLinks = true;
 		} else {
 			const seenEdges = new Set<string>();
 			for (let i = 0; i < linksEntry.valueNode.items.length; i += 1) {
@@ -783,6 +896,15 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 					});
 					continue;
 				}
+				if (hasOuterWhitespace(fromVal)) {
+					diagnostics.push({
+						severity: "error",
+						message: `Cross-reference 'from' "${fromVal}" at ${linkPath} must not have leading or trailing whitespace.`,
+						path: `${linkPath}.from`,
+						...posOf(lineCounter, nodeOffset(fromEntry?.valueNode ?? linkAst)),
+					});
+					continue;
+				}
 				if (typeof toVal !== "string" || !toVal.trim()) {
 					diagnostics.push({
 						severity: "error",
@@ -792,9 +914,18 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 					});
 					continue;
 				}
+				if (hasOuterWhitespace(toVal)) {
+					diagnostics.push({
+						severity: "error",
+						message: `Cross-reference 'to' "${toVal}" at ${linkPath} must not have leading or trailing whitespace.`,
+						path: `${linkPath}.to`,
+						...posOf(lineCounter, nodeOffset(toEntry?.valueNode ?? linkAst)),
+					});
+					continue;
+				}
 
-				const from = fromVal.trim();
-				const to = toVal.trim();
+				const from = fromVal;
+				const to = toVal;
 
 				if (!declaredLinkableIds.has(from)) {
 					diagnostics.push({
@@ -860,24 +991,49 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 		return { ok: false, diagnostics };
 	}
 
-	// Canonical `document` envelopes always keep `text` (and root id `root`); only `shorthand` files keep `title` when root used `title`.
 	const textKey: "text" | "title" = dialect === "shorthand" && rootUsedTitle ? "title" : "text";
+	const candidateDocument: MindmapDocument = {
+		version: 1,
+		layout,
+		root,
+		links,
+		format: {
+			dialect,
+			textKey,
+			bom,
+			lineEnding,
+			explicitIds: explicitIdCount > 0,
+			hasVersion,
+			hasLayout,
+			hasEmptyLinks,
+			...(yamlDoc.directives.docStart === true ? { docStart: true } : {}),
+			...(yamlDoc.directives.docEnd === true ? { docEnd: true } : {}),
+		},
+	};
+
+	const structuralProblems = validateMindmapDocument(candidateDocument);
+	if (structuralProblems.length > 0) {
+		return { ok: false, diagnostics: structuralProblems };
+	}
+
+	// Verify serialized YAML stays within the 2 MiB limit so near-limit flow YAML cannot crash first render.
+	try {
+		serializeMindmapYaml(candidateDocument);
+	} catch (err) {
+		return {
+			ok: false,
+			diagnostics: [
+				{
+					severity: "error",
+					message: err instanceof Error ? err.message : String(err),
+				},
+			],
+		};
+	}
 
 	return {
 		ok: true,
-		document: {
-			version: 1,
-			layout,
-			root,
-			links,
-			format: {
-				dialect,
-				textKey,
-				bom,
-				lineEnding,
-				explicitIds: explicitIdCount > 0,
-			},
-		},
+		document: candidateDocument,
 	};
 }
 
@@ -923,6 +1079,12 @@ export function validateMindmapDocument(doc: MindmapDocument): readonly MindmapD
 		}
 		if (!node.id.trim()) {
 			diagnostics.push({ severity: "error", message: `Empty node id at ${pathLabel}.`, path: pathLabel });
+		} else if (hasOuterWhitespace(node.id)) {
+			diagnostics.push({
+				severity: "error",
+				message: `Node id "${node.id}" at ${pathLabel} must not have leading or trailing whitespace.`,
+				path: pathLabel,
+			});
 		} else if (node.id.length > MINDMAP_MAX_ID_LENGTH) {
 			diagnostics.push({
 				severity: "error",
@@ -945,12 +1107,20 @@ export function validateMindmapDocument(doc: MindmapDocument): readonly MindmapD
 				path: pathLabel,
 			});
 		}
-		if (node.position && (!Number.isFinite(node.position.x) || !Number.isFinite(node.position.y))) {
-			diagnostics.push({
-				severity: "error",
-				message: `Invalid node coordinates at ${pathLabel}.`,
-				path: `${pathLabel}.position`,
-			});
+		if (node.position) {
+			if (!Number.isFinite(node.position.x) || !Number.isFinite(node.position.y)) {
+				diagnostics.push({
+					severity: "error",
+					message: `Invalid node coordinates at ${pathLabel}.`,
+					path: `${pathLabel}.position`,
+				});
+			} else if (Math.abs(node.position.x) > MINDMAP_MAX_COORD || Math.abs(node.position.y) > MINDMAP_MAX_COORD) {
+				diagnostics.push({
+					severity: "error",
+					message: `Node 'position' coordinates at ${pathLabel} must be within ±${MINDMAP_MAX_COORD}.`,
+					path: `${pathLabel}.position`,
+				});
+			}
 		}
 		for (let i = 0; i < node.children.length; i += 1) {
 			walk(node.children[i]!, `${pathLabel}.children[${i}]`, depth + 1);
@@ -1008,7 +1178,8 @@ export function validateMindmapDocument(doc: MindmapDocument): readonly MindmapD
 
 /**
  * Serialize a valid `MindmapDocument` back to YAML while preserving its dialect,
- * exact source coordinates (without rounding), BOM, and line-ending style (`\n` vs `\r\n`).
+ * exact node properties (`collapsed: false`, `image`, per-node `text`/`title` in shorthand),
+ * exact source coordinates, document markers (`---` / `...`), BOM, and line endings.
  */
 export function serializeMindmapYaml(doc: MindmapDocument): string {
 	const problems = validateMindmapDocument(doc);
@@ -1018,7 +1189,7 @@ export function serializeMindmapYaml(doc: MindmapDocument): string {
 
 	const format = doc.format;
 	const dialect = format?.dialect ?? "document";
-	const textKey: "text" | "title" = dialect === "shorthand" ? (format?.textKey ?? "title") : "text";
+	const defaultTextKey: "text" | "title" = dialect === "shorthand" ? (format?.textKey ?? "title") : "text";
 	const referencedIds = new Set<string>();
 	for (const link of doc.links) {
 		referencedIds.add(link.from);
@@ -1032,10 +1203,13 @@ export function serializeMindmapYaml(doc: MindmapDocument): string {
 		if (includeAllIds || referencedIds.has(node.id)) {
 			out.id = node.id;
 		}
-		out[textKey] = node.text;
+		// Canonical `document` dialect always writes `text` for PiClaw compatibility;
+		// `shorthand` preserves per-node `title` vs `text`.
+		const keyForText = dialect === "document" ? "text" : (node.textKey ?? defaultTextKey);
+		out[keyForText] = node.text;
 		if (node.side) out.side = node.side;
-		if (node.collapsed) out.collapsed = true;
-		if (node.image) out.image = node.image;
+		if (node.collapsed !== undefined) out.collapsed = node.collapsed;
+		if (node.image !== undefined) out.image = node.image;
 		if (node.position) {
 			out.position = {
 				x: node.position.x,
@@ -1044,7 +1218,7 @@ export function serializeMindmapYaml(doc: MindmapDocument): string {
 		}
 		if (node.children.length > 0) {
 			out.children = node.children.map((child) => serializeNode(child, false));
-		} else if (isRoot && dialect === "document") {
+		} else if ((isRoot && dialect === "document") || node.explicitEmptyChildren) {
 			out.children = [];
 		}
 		return out;
@@ -1056,19 +1230,22 @@ export function serializeMindmapYaml(doc: MindmapDocument): string {
 		...(link.label ? { label: link.label } : {}),
 	}));
 
+	const emitLinks = serializedLinks.length > 0 || Boolean(format?.hasEmptyLinks);
+
 	let payload: Record<string, unknown>;
 	if (dialect === "shorthand") {
 		payload = {
-			...(doc.layout !== "horizontal-tree" ? { layout: doc.layout } : {}),
+			...(format?.hasVersion ? { version: 1 } : {}),
+			...(doc.layout !== "horizontal-tree" || format?.hasLayout ? { layout: doc.layout } : {}),
 			...serializeNode(doc.root, true),
-			...(serializedLinks.length > 0 ? { links: serializedLinks } : {}),
+			...(emitLinks ? { links: serializedLinks } : {}),
 		};
 	} else {
 		payload = {
-			version: 1,
-			layout: doc.layout,
+			...(format?.hasVersion !== false ? { version: 1 } : {}),
+			...(format?.hasLayout !== false || doc.layout !== "horizontal-tree" ? { layout: doc.layout } : {}),
 			root: serializeNode(doc.root, true),
-			...(serializedLinks.length > 0 ? { links: serializedLinks } : {}),
+			...(emitLinks ? { links: serializedLinks } : {}),
 		};
 	}
 
@@ -1077,6 +1254,12 @@ export function serializeMindmapYaml(doc: MindmapDocument): string {
 		lineWidth: 0,
 	});
 
+	if (format?.docStart) {
+		yamlText = `---\n${yamlText}`;
+	}
+	if (format?.docEnd) {
+		yamlText = `${yamlText}...\n`;
+	}
 	if (format?.lineEnding === "\r\n") {
 		yamlText = yamlText.replace(/\r?\n/g, "\r\n");
 	}

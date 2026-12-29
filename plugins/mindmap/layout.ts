@@ -72,9 +72,8 @@ const VERTICAL_GAP = 64;
 const SIBLING_GAP = 24;
 const COUSIN_GAP = 36;
 
-export const MIN_ZOOM = 0.02;
-export const MAX_ZOOM = 3;
-const FIT_MIN_ZOOM = 0.005;
+export const MIN_ZOOM = 0.001;
+export const MAX_ZOOM = 4;
 
 /** Strip Markdown inline formatting so width and SVG fallback text reflect visible characters. */
 export function stripInlineMarkdown(raw: string): string {
@@ -757,13 +756,13 @@ export function computeFitTransform(
 	const safeW = Math.max(120, viewportWidth);
 	const safeH = Math.max(100, viewportHeight);
 	const { bounds } = layoutResult;
-	const effectivePadX = Math.min(padding, Math.floor(safeW * 0.15));
-	const effectivePadY = Math.min(padding, Math.floor(safeH * 0.15));
+	const effectivePadX = Math.min(padding, Math.floor(safeW * 0.12));
+	const effectivePadY = Math.min(padding, Math.floor(safeH * 0.12));
 	const availW = Math.max(48, safeW - effectivePadX * 2);
 	const availH = Math.max(48, safeH - effectivePadY * 2);
 	const rawScale = Math.min(availW / bounds.width, availH / bounds.height, 1.35);
-	const flooredScale = Math.floor(rawScale * 10000) / 10000;
-	const zoom = Math.max(FIT_MIN_ZOOM, Math.min(MAX_ZOOM, flooredScale));
+	const flooredScale = Math.floor(rawScale * 1_000_000) / 1_000_000;
+	const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, flooredScale));
 	const centerX = (bounds.minX + bounds.maxX) / 2;
 	const centerY = (bounds.minY + bounds.maxY) / 2;
 	return {

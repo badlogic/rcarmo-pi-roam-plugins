@@ -227,9 +227,127 @@ describe("mindmap YAML codec and suffix matching", () => {
 			].join("\n"),
 		);
 		assert.equal(legitimateWithDocStartAndMdHash.ok, true);
-		// Canonical document envelope requires root id to be "root"
+		// Canonical document envelope requires root id to be "root", and rejects child `id: root` collision even when root omits `id`!
 		const customRootId = parseMindmapYaml("version: 1\nroot:\n  id: custom-id\n  text: Root\n");
 		assert.equal(customRootId.ok, false);
+
+		const implicitRootCollisionDoc = parseMindmapYaml(
+			"root:\n  text: Parent\n  children:\n    - id: root\n      text: Leaf\n",
+		);
+		assert.equal(implicitRootCollisionDoc.ok, false);
+		if (!implicitRootCollisionDoc.ok) {
+			assert.ok(implicitRootCollisionDoc.diagnostics.some((d) => /Duplicate node id "root"/.test(d.message)));
+		}
+
+		const implicitRootCollisionShorthand = parseMindmapYaml(
+			"title: Parent\nchildren:\n  - id: root\n    title: Leaf\n",
+		);
+		assert.equal(implicitRootCollisionShorthand.ok, false);
+
+		// Deep AST lossy-construct checks at BOTH depth 24 AND depth 64 (comments, anchors, explicit tags)
+		function buildDeepLossyYaml(targetDepth: number, leafLine: string): string {
+			const lines = ["title: Root"];
+			for (let d = 1; d < targetDepth; d += 1) {
+				const indent = "    ".repeat(d - 1);
+				lines.push(`${indent}children:`);
+				lines.push(`${indent}  - title: Level ${d}`);
+			}
+			const leafIndent = "    ".repeat(targetDepth - 1);
+			lines.push(`${leafIndent}children:`);
+			lines.push(`${leafIndent}  - ${leafLine}`);
+			return `${lines.join("\n")}\n`;
+		}
+
+		for (const depth of [24, 64]) {
+			// Legitimate plain node at depth 24 and depth 64 remains valid and editable!
+			const cleanDeep = parseMindmapYaml(buildDeepLossyYaml(depth, "title: Clean Leaf"));
+			assert.equal(cleanDeep.ok, true, `Expected clean node at depth ${depth} to parse valid`);
+
+			for (const leafSpec of [
+				"title: Leaf # preserve deep comment",
+				"title: &metadata Leaf",
+				"title: !!str Leaf",
+				"title: !important Leaf",
+			]) {
+				const deepParsed = parseMindmapYaml(buildDeepLossyYaml(depth, leafSpec));
+				assert.equal(deepParsed.ok, false, `Expected diagnostic at depth ${depth} for ${leafSpec}`);
+				if (!deepParsed.ok) {
+					assert.match(deepParsed.diagnostics[0]!.message, /comment|anchor|tag/i);
+				}
+			}
+		}
+
+		// Explicit default `%TAG ! !` and `%TAG !! tag:yaml.org,2002:` directives are rejected safely
+		for (const directiveYaml of [
+			"%TAG ! !\n---\ntitle: Topic\n",
+			"%TAG !! tag:yaml.org,2002:\n---\ntitle: Topic\n",
+		]) {
+			assert.equal(parseMindmapYaml(directiveYaml).ok, false);
+		}
+
+		// Precision-losing and out-of-bounds coordinates are rejected safely
+		for (const badCoordYaml of [
+			"title: Precision\nposition:\n  x: 9007199254740993\n  y: 1\n",
+			"title: Fractional\nposition:\n  x: 1.1234567890123456789\n  y: 1\n",
+			"title: TooFar\nposition:\n  x: 120000\n  y: 0\n",
+		]) {
+			assert.equal(parseMindmapYaml(badCoordYaml).ok, false, `Expected coordinate diagnostic:\n${badCoordYaml}`);
+		}
+
+		// Padded IDs and padded link endpoints are rejected rather than silently normalized
+		assert.equal(parseMindmapYaml('title: Root\nchildren:\n  - id: " padded "\n    title: Leaf\n').ok, false);
+		assert.equal(
+			parseMindmapYaml(
+				'title: Root\nchildren:\n  - id: leaf\n    title: Leaf\nlinks:\n  - from: root\n    to: " leaf "\n',
+			).ok,
+			false,
+		);
+
+		// Preserves verbatim `image` (" a.svg " and ""), `collapsed: false`, `children: []`, `links: []`, shorthand `version` & `layout`, and `---` / `...`
+		const richShorthand = [
+			"---",
+			"version: 1",
+			"layout: horizontal-tree",
+			"title: Keep Metadata",
+			'image: " a.svg "',
+			"collapsed: false",
+			"children:",
+			"  - title: Empty leaf",
+			'    image: ""',
+			"    collapsed: false",
+			"    children: []",
+			"links: []",
+			"...",
+			"",
+		].join("\n");
+		const parsedRich = parseMindmapYaml(richShorthand);
+		assert.equal(parsedRich.ok, true);
+		if (parsedRich.ok) {
+			const renamedRoot = updateNodeText(parsedRich.document, parsedRich.document.root.id, "Renamed Metadata");
+			assert.ok(renamedRoot);
+			const outRich = serializeMindmapYaml(renamedRoot.document);
+			assert.ok(outRich.startsWith("---\n"));
+			assert.ok(outRich.trimEnd().endsWith("..."));
+			assert.match(outRich, /version: 1/);
+			assert.match(outRich, /layout: horizontal-tree/);
+			assert.match(outRich, /image: " a\.svg "/);
+			assert.match(outRich, /image: ""/);
+			assert.match(outRich, /collapsed: false/);
+			assert.match(outRich, /children: \[\]/);
+			assert.match(outRich, /links: \[\]/);
+		}
+
+		// Near-2MiB compact flow YAML whose block serialization exceeds 2 MiB returns a diagnostic instead of throwing!
+		const compactNearLimit = `root: {text: ${"a".repeat(2_097_132)}}\n`;
+		assert.ok(new TextEncoder().encode(compactNearLimit).byteLength <= 2 * 1024 * 1024);
+		const nearRes = parseMindmapYaml(compactNearLimit);
+		assert.equal(nearRes.ok, false);
+
+		const jsonHead = '{"version":1,"root":{"id":"root","text":"';
+		const jsonTail = '"}}';
+		const exact2MiBJsonFlow = jsonHead + "x".repeat(2 * 1024 * 1024 - jsonHead.length - jsonTail.length) + jsonTail;
+		assert.equal(new TextEncoder().encode(exact2MiBJsonFlow).byteLength, 2 * 1024 * 1024);
+		assert.equal(parseMindmapYaml(exact2MiBJsonFlow).ok, false);
 	});
 
 	it("reports diagnostics for malformed YAML, unrelated YAML, duplicate IDs, and inconsistent cross-references", () => {
@@ -463,6 +581,58 @@ describe("mindmap editing model, cycle-safe reparenting, history, layouts, and S
 		assert.equal(pastedSubA?.collapsed, true);
 		assert.ok(doc.links.some((l) => l.label === "Internal"));
 		assert.ok(doc.links.some((l) => l.label === "External"));
+
+		// Bidirectional internal links (`A -> B` AND `B -> A`) survive paste, AND a deleted external
+		// endpoint is NEVER retargeted onto a newly created/pasted node!
+		const biDocParsed = parseMindmapYaml(
+			[
+				"version: 1",
+				"root:",
+				"  id: root",
+				"  text: Root",
+				"  children:",
+				"    - id: branch-a",
+				"      text: Branch A",
+				"      children:",
+				"        - id: child-b",
+				"          text: Child B",
+				"    - id: node-3",
+				"      text: External Three",
+				"    - id: host",
+				"      text: Host",
+				"links:",
+				"  - from: branch-a",
+				"    to: child-b",
+				"    label: Forward",
+				"  - from: child-b",
+				"    to: branch-a",
+				"    label: Reverse",
+				"  - from: branch-a",
+				"    to: node-3",
+				"    label: ToExternal",
+			].join("\n"),
+		);
+		assert.equal(biDocParsed.ok, true);
+		if (biDocParsed.ok) {
+			let bDoc = biDocParsed.document;
+			const clipBi = captureSubtreeClipboard(bDoc, "branch-a", true)!;
+			bDoc = deleteNode(bDoc, "branch-a")!.document;
+			// Delete external `node-3` AND add a brand-new unrelated node before pasting!
+			bDoc = deleteNode(bDoc, "node-3")!.document;
+			const unrelated = addChildNode(bDoc, "host", "Unrelated");
+			assert.ok(unrelated);
+			bDoc = unrelated.document;
+
+			const pastedBi = pasteSubtree(bDoc, "host", clipBi)!;
+			bDoc = pastedBi.document;
+			assert.ok(bDoc.links.some((l) => l.label === "Forward"));
+			assert.ok(bDoc.links.some((l) => l.label === "Reverse"));
+			assert.equal(
+				bDoc.links.some((l) => l.label === "ToExternal"),
+				false,
+				"Deleted external link must not retarget onto newly created or pasted nodes",
+			);
+		}
 	});
 
 	it("computes finite, non-overlapping layouts across all four modes and rasterizes light & dark SVG exports", async () => {
@@ -499,10 +669,10 @@ describe("mindmap editing model, cycle-safe reparenting, history, layouts, and S
 			}
 
 			const fit = computeFitTransform(layoutResult, 900, 600);
-			assert.ok(fit.zoom >= 0.005 && fit.zoom <= 3);
+			assert.ok(fit.zoom >= 0.001 && fit.zoom <= 4);
 			assert.ok(Number.isFinite(fit.panX) && Number.isFinite(fit.panY));
 
-			// Wide maps fit completely inside a narrow 360px viewport without clipping
+			// Wide maps (including ±100,000 max coordinate span) fit inside a narrow 360px/374px viewport without clipping
 			const narrowFit = computeFitTransform(layoutResult, 360, 640);
 			assert.ok(layoutResult.bounds.width * narrowFit.zoom <= 360);
 			assert.ok(layoutResult.bounds.height * narrowFit.zoom <= 640);

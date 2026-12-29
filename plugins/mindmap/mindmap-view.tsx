@@ -220,6 +220,13 @@ function findHitNode(
 	return best;
 }
 
+function formatZoomPercent(zoom: number): string {
+	const pct = zoom * 100;
+	if (pct < 1) return `${pct.toFixed(1)}%`;
+	if (pct < 10 && Math.abs(pct - Math.round(pct)) >= 0.05) return `${pct.toFixed(1)}%`;
+	return `${Math.round(pct)}%`;
+}
+
 function trySerializeValidDocument(
 	doc: MindmapDocument,
 ): { readonly ok: true; readonly yaml: string } | { readonly ok: false; readonly message: string } {
@@ -737,13 +744,26 @@ function MindmapEditorSurface({
 	const svgMarkerId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
 
 	const initialParsed = useMemo(() => parseMindmapYaml(snapshot.content), [snapshot.content]);
+	const initialSerialized = useMemo(
+		() => (initialParsed.ok ? trySerializeValidDocument(initialParsed.document) : undefined),
+		[initialParsed],
+	);
 
 	const openInFiles = useCallback(() => {
 		side?.open(FilePane, { machine: snapshot.machine, path: snapshot.path });
 	}, [side, snapshot.machine, snapshot.path]);
 
-	if (!snapshot.valid || !initialParsed.ok) {
-		const diagnostics = !initialParsed.ok ? initialParsed.diagnostics : snapshot.diagnostics;
+	if (!snapshot.valid || !initialParsed.ok || !initialSerialized?.ok) {
+		const diagnostics = !initialParsed.ok
+			? initialParsed.diagnostics
+			: snapshot.diagnostics.length > 0
+				? snapshot.diagnostics
+				: [
+						{
+							severity: "error" as const,
+							message: initialSerialized?.ok === false ? initialSerialized.message : t("diagnosticsLead"),
+						},
+					];
 		return (
 			<section
 				aria-label={t("diagnosticsHeading")}
@@ -794,6 +814,7 @@ function MindmapEditorSurface({
 			client={client}
 			closeKey={closeKey}
 			initialDoc={initialParsed.document}
+			initialSerializedYaml={initialSerialized.yaml}
 			onOpenInFiles={side ? openInFiles : undefined}
 			onReloadDisk={onReloadDisk}
 			onUnsavedChange={onUnsavedChange}
@@ -881,6 +902,7 @@ function MindmapValidCanvas({
 	target,
 	snapshot,
 	initialDoc,
+	initialSerializedYaml,
 	scheme,
 	svgMarkerId,
 	closeKey,
@@ -893,6 +915,7 @@ function MindmapValidCanvas({
 	readonly target: FrozenTarget;
 	readonly snapshot: MindmapFileSnapshot;
 	readonly initialDoc: MindmapDocument;
+	readonly initialSerializedYaml: string;
 	readonly scheme: MindmapColorScheme;
 	readonly svgMarkerId: string;
 	readonly closeKey: string;
@@ -908,10 +931,9 @@ function MindmapValidCanvas({
 		machine: snapshot.machine,
 		path: snapshot.path,
 	});
-	const initialSerialized = useMemo(() => serializeMindmapYaml(initialDoc), [initialDoc]);
 	const baseRevisionRef = useRef(snapshot.revision);
-	const savedYamlRef = useRef(initialSerialized);
-	const latestYamlRef = useRef(initialSerialized);
+	const savedYamlRef = useRef(initialSerializedYaml);
+	const latestYamlRef = useRef(initialSerializedYaml);
 	const conflictRef = useRef<ConflictRecord | null>(null);
 	const saveErrorRef = useRef<string | undefined>(undefined);
 	const unmountedRef = useRef(false);
@@ -970,8 +992,8 @@ function MindmapValidCanvas({
 	} | null>(null);
 
 	const writable = snapshot.writable;
-	const hasPendingLinkDraft =
-		(linksPopup.open && linkLabelInput.trim().length > 0) || Object.keys(editingLinkLabels).length > 0;
+	// Retain close protection for any unfinished new or existing link label draft even if the Popover closes.
+	const hasPendingLinkDraft = linkLabelInput.trim().length > 0 || Object.keys(editingLinkLabels).length > 0;
 	// Protect the tab whenever a write is in flight, even if Undo temporarily matches prior saved text.
 	const isUnsaved =
 		isSaving ||
@@ -1003,12 +1025,23 @@ function MindmapValidCanvas({
 		};
 	}, [clearAutosaveTimer]);
 
-	// Reconcile `editingNodeId` if the edited node was removed by Delete, Undo, or Redo.
+	// Reconcile `editingNodeId` whenever the edited node is removed OR hidden behind a collapsed ancestor.
 	useLayoutEffect(() => {
-		if (editingNodeId !== null && !findNode(doc.root, editingNodeId)) {
+		if (editingNodeId !== null && !layoutResult.nodeById.has(editingNodeId)) {
 			setEditingNodeId(null);
 		}
-	}, [doc.root, editingNodeId]);
+	}, [editingNodeId, layoutResult]);
+
+	// Cancel active drags and close action popovers when a disk reload starts.
+	useEffect(() => {
+		if (!reloading) return;
+		if (dragRef.current) {
+			dragRef.current = null;
+			setDragOverlay(null);
+		}
+		movePopup.onOpenChange(false);
+		linksPopup.onOpenChange(false);
+	}, [linksPopup, movePopup, reloading]);
 
 	// Fit once when real viewport dimensions become measurable.
 	useLayoutEffect(() => {
@@ -1055,7 +1088,7 @@ function MindmapValidCanvas({
 	const runSaveLoop = useCallback(
 		async (overrideExpectedRevision?: string) => {
 			clearAutosaveTimer();
-			if (!writable || unmountedRef.current || saveInFlightRef.current) return;
+			if (!writable || reloading || unmountedRef.current || saveInFlightRef.current) return;
 
 			const frozen = frozenTargetRef.current;
 			if (
@@ -1140,12 +1173,12 @@ function MindmapValidCanvas({
 				}
 			}
 		},
-		[clearAutosaveTimer, client, snapshot.machine, snapshot.path, t, target.workspace, writable],
+		[clearAutosaveTimer, client, reloading, snapshot.machine, snapshot.path, t, target.workspace, writable],
 	);
 
 	const enqueueSerializedSave = useCallback(
 		(nextYaml: string) => {
-			if (!writable) return;
+			if (!writable || reloading) return;
 			latestYamlRef.current = nextYaml;
 			clearAutosaveTimer();
 
@@ -1177,12 +1210,12 @@ function MindmapValidCanvas({
 				void runSaveLoop();
 			}, AUTOSAVE_DEBOUNCE_MS);
 		},
-		[clearAutosaveTimer, runSaveLoop, writable],
+		[clearAutosaveTimer, reloading, runSaveLoop, writable],
 	);
 
 	const applyMutation = useCallback(
 		(nextDoc: MindmapDocument, label: string, nextSelected?: string | null, focusNode = false): boolean => {
-			if (!writable) return false;
+			if (!writable || reloading) return false;
 			const checked = trySerializeValidDocument(nextDoc);
 			if (!checked.ok) {
 				setMutationError(checked.message);
@@ -1203,11 +1236,11 @@ function MindmapValidCanvas({
 			enqueueSerializedSave(checked.yaml);
 			return true;
 		},
-		[doc, editingNodeId, enqueueSerializedSave, writable, setSelectedNodeId],
+		[doc, editingNodeId, enqueueSerializedSave, reloading, writable, setSelectedNodeId],
 	);
 
 	const handleUndo = useCallback(() => {
-		if (!writable) return;
+		if (!writable || reloading || editingNodeId !== null) return;
 		const res = undoHistory(history, doc);
 		if (!res.restored) return;
 		const checked = trySerializeValidDocument(res.restored);
@@ -1216,17 +1249,16 @@ function MindmapValidCanvas({
 			return;
 		}
 		setMutationError(undefined);
-		setEditingNodeId(null);
 		setHistory(res.history);
 		setDoc(res.restored);
 		const keepSel =
 			selectedNodeId && findNode(res.restored.root, selectedNodeId) ? selectedNodeId : res.restored.root.id;
 		setSelectedNodeId(keepSel);
 		enqueueSerializedSave(checked.yaml);
-	}, [doc, enqueueSerializedSave, history, selectedNodeId, writable, setSelectedNodeId]);
+	}, [doc, editingNodeId, enqueueSerializedSave, history, reloading, selectedNodeId, writable, setSelectedNodeId]);
 
 	const handleRedo = useCallback(() => {
-		if (!writable) return;
+		if (!writable || reloading || editingNodeId !== null) return;
 		const res = redoHistory(history, doc);
 		if (!res.restored) return;
 		const checked = trySerializeValidDocument(res.restored);
@@ -1235,60 +1267,73 @@ function MindmapValidCanvas({
 			return;
 		}
 		setMutationError(undefined);
-		setEditingNodeId(null);
 		setHistory(res.history);
 		setDoc(res.restored);
 		const keepSel =
 			selectedNodeId && findNode(res.restored.root, selectedNodeId) ? selectedNodeId : res.restored.root.id;
 		setSelectedNodeId(keepSel);
 		enqueueSerializedSave(checked.yaml);
-	}, [doc, enqueueSerializedSave, history, selectedNodeId, writable, setSelectedNodeId]);
+	}, [doc, editingNodeId, enqueueSerializedSave, history, reloading, selectedNodeId, writable, setSelectedNodeId]);
 
 	const startEditing = useCallback(
 		(nodeId: string) => {
-			if (!writable) return;
+			if (!writable || reloading || editingNodeId !== null) return;
 			const targetNode = findNode(doc.root, nodeId);
 			if (!targetNode) return;
+			setMutationError(undefined);
 			setSelectedNodeId(nodeId);
 			setEditingNodeId(nodeId);
 			setEditingDraft(targetNode.text);
 		},
-		[doc.root, writable, setSelectedNodeId],
+		[doc.root, editingNodeId, reloading, writable, setSelectedNodeId],
 	);
 
-	const commitInlineEdit = useCallback(() => {
-		if (!editingNodeId) return;
+	const commitInlineEdit = useCallback((): boolean => {
+		if (!editingNodeId) return true;
+		if (reloading) return false;
 		const targetId = editingNodeId;
+		const updated = updateNodeText(doc, targetId, editingDraft);
+		if (!updated) {
+			setMutationError(undefined);
+			setEditingNodeId(null);
+			pendingNodeFocusRef.current = targetId;
+			return true;
+		}
+		const committed = applyMutation(updated.document, updated.label, targetId, true);
+		if (!committed) {
+			inlineTextareaRef.current?.focus();
+			return false;
+		}
 		setEditingNodeId(null);
 		pendingNodeFocusRef.current = targetId;
-		const updated = updateNodeText(doc, targetId, editingDraft);
-		if (updated) {
-			applyMutation(updated.document, updated.label, targetId, true);
-		}
-	}, [applyMutation, doc, editingDraft, editingNodeId]);
+		return true;
+	}, [applyMutation, doc, editingDraft, editingNodeId, reloading]);
 
 	const cancelInlineEdit = useCallback(() => {
-		if (!editingNodeId) return;
+		if (!editingNodeId || reloading) return;
 		const targetId = editingNodeId;
+		setMutationError(undefined);
 		setEditingNodeId(null);
 		pendingNodeFocusRef.current = targetId;
-	}, [editingNodeId]);
+	}, [editingNodeId, reloading]);
 
 	const commitPendingLinkLabel = useCallback(
-		(fromId: string, toId: string) => {
+		(fromId: string, toId: string): boolean => {
+			if (reloading) return false;
 			const edgeKey = `${fromId}->${toId}`;
 			const rawDraft = editingLinkLabels[edgeKey];
-			if (rawDraft === undefined) return;
+			if (rawDraft === undefined) return true;
+			const updated = updateCrossLinkLabel(doc, fromId, toId, rawDraft);
+			if (updated && !applyMutation(updated.document, updated.label)) {
+				return false;
+			}
 			setEditingLinkLabels((prev) => {
 				const { [edgeKey]: _removed, ...rest } = prev;
 				return rest;
 			});
-			const updated = updateCrossLinkLabel(doc, fromId, toId, rawDraft);
-			if (updated) {
-				applyMutation(updated.document, updated.label);
-			}
+			return true;
 		},
-		[applyMutation, doc, editingLinkLabels],
+		[applyMutation, doc, editingLinkLabels, reloading],
 	);
 
 	const handleFit = useCallback(
@@ -1306,7 +1351,10 @@ function MindmapValidCanvas({
 		const cx = rect && rect.width > 0 ? rect.width / 2 : 380;
 		const cy = rect && rect.height > 0 ? rect.height / 2 : 240;
 		setTransform((prev) => {
-			const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(prev.zoom * factor * 1000) / 1000));
+			const nextZoom = Math.max(
+				MIN_ZOOM,
+				Math.min(MAX_ZOOM, Math.round(prev.zoom * factor * 1_000_000) / 1_000_000),
+			);
 			const ratio = nextZoom / prev.zoom;
 			return {
 				zoom: nextZoom,
@@ -1318,7 +1366,7 @@ function MindmapValidCanvas({
 
 	const handleLayoutSwitch = useCallback(
 		(nextLayout: MindmapLayout) => {
-			if (doc.layout === nextLayout) return;
+			if (reloading || editingNodeId !== null || doc.layout === nextLayout) return;
 			if (!writable) {
 				const preview = switchMindmapLayout(doc, nextLayout);
 				if (preview) {
@@ -1333,15 +1381,15 @@ function MindmapValidCanvas({
 				handleFit(computeMindmapLayout(switched.document));
 			}
 		},
-		[applyMutation, doc, handleFit, writable],
+		[applyMutation, doc, editingNodeId, handleFit, reloading, writable],
 	);
 
 	const handleToggleCollapsed = useCallback(
 		(nodeId: string, focusNode = true) => {
+			if (reloading || editingNodeId !== null) return;
 			const toggled = toggleNodeCollapsed(doc, nodeId);
 			if (!toggled) return;
 			if (!writable) {
-				// Read-only maps allow local branch expansion/collapse without saving or marking dirty.
 				setDoc(toggled.document);
 				setSelectedNodeId(nodeId);
 				if (focusNode) pendingNodeFocusRef.current = nodeId;
@@ -1349,42 +1397,42 @@ function MindmapValidCanvas({
 			}
 			applyMutation(toggled.document, toggled.label, nodeId, focusNode);
 		},
-		[applyMutation, doc, writable, setSelectedNodeId],
+		[applyMutation, doc, editingNodeId, reloading, writable, setSelectedNodeId],
 	);
 
 	const handleAddChild = useCallback(
 		(focusCreated = true) => {
-			if (editingNodeId) setEditingNodeId(null);
+			if (reloading || editingNodeId !== null) return;
 			const targetId = selectedNodeIdRef.current ?? doc.root.id;
 			const res = addChildNode(doc, targetId);
 			if (!res) return;
 			applyMutation(res.document, res.label, res.createdId, focusCreated);
 		},
-		[applyMutation, doc, editingNodeId],
+		[applyMutation, doc, editingNodeId, reloading],
 	);
 
 	const handleAddSibling = useCallback(
 		(focusCreated = true) => {
+			if (reloading || editingNodeId !== null) return;
 			const currentId = selectedNodeIdRef.current;
 			if (!currentId || currentId === doc.root.id) return;
-			if (editingNodeId) setEditingNodeId(null);
 			const res = addSiblingNode(doc, currentId);
 			if (!res) return;
 			applyMutation(res.document, res.label, res.createdId, focusCreated);
 		},
-		[applyMutation, doc, editingNodeId],
+		[applyMutation, doc, editingNodeId, reloading],
 	);
 
 	const handleDeleteSelected = useCallback(
 		(focusNext = true) => {
+			if (reloading || editingNodeId !== null) return;
 			const currentId = selectedNodeIdRef.current;
 			if (!currentId || currentId === doc.root.id) return;
-			setEditingNodeId(null);
 			const res = deleteNode(doc, currentId);
 			if (!res) return;
 			applyMutation(res.document, res.label, res.nextSelectedId, focusNext);
 		},
-		[applyMutation, doc],
+		[applyMutation, doc, editingNodeId, reloading],
 	);
 
 	const handleExportSvg = useCallback(() => {
@@ -1425,7 +1473,7 @@ function MindmapValidCanvas({
 
 	const handleCanvasKeyDown = useCallback(
 		(event: ReactKeyboardEvent<HTMLElement>) => {
-			if (editingNodeId) return;
+			if (editingNodeId || reloading) return;
 			const targetEl = event.target as HTMLElement | null;
 			// Leave nested interactive controls (collapse buttons, Markdown links, inputs) to their native keys.
 			if (targetEl?.closest("input, textarea, select, button, a")) {
@@ -1582,6 +1630,7 @@ function MindmapValidCanvas({
 			handleToggleCollapsed,
 			handleUndo,
 			layoutResult,
+			reloading,
 			selectedNodeId,
 			startEditing,
 			writable,
@@ -1719,10 +1768,10 @@ function MindmapValidCanvas({
 
 	const handleViewportPointerDown = useCallback(
 		(event: ReactPointerEvent<HTMLDivElement>) => {
-			if (event.button !== 0) return;
+			if (event.button !== 0 || reloading) return;
 			const targetEl = event.target as HTMLElement | null;
 			if (targetEl?.closest("[data-node-id]")) return;
-			if (editingNodeId) commitInlineEdit();
+			if (editingNodeId && !commitInlineEdit()) return;
 			dragRef.current = {
 				kind: "pan",
 				pointerId: event.pointerId,
@@ -1736,7 +1785,7 @@ function MindmapValidCanvas({
 				hoverTargetId: null,
 			};
 		},
-		[commitInlineEdit, editingNodeId, transform.panX, transform.panY],
+		[commitInlineEdit, editingNodeId, reloading, transform.panX, transform.panY],
 	);
 
 	const handleViewportWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
@@ -1746,7 +1795,10 @@ function MindmapValidCanvas({
 		const oy = event.clientY - (rect?.top ?? 0);
 		const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
 		setTransform((prev) => {
-			const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(prev.zoom * factor * 1000) / 1000));
+			const nextZoom = Math.max(
+				MIN_ZOOM,
+				Math.min(MAX_ZOOM, Math.round(prev.zoom * factor * 1_000_000) / 1_000_000),
+			);
 			const ratio = nextZoom / prev.zoom;
 			return {
 				zoom: nextZoom,
@@ -1758,14 +1810,14 @@ function MindmapValidCanvas({
 
 	const handleNodePointerDown = useCallback(
 		(event: ReactPointerEvent<HTMLDivElement>, item: PositionedMindmapNode) => {
-			if (event.button !== 0) return;
+			if (event.button !== 0 || reloading) return;
 			const targetEl = event.target as HTMLElement | null;
 			if (targetEl?.closest("textarea, input, button, a") || editingNodeId === item.id) {
 				return;
 			}
 			event.stopPropagation();
 			if (editingNodeId && editingNodeId !== item.id) {
-				commitInlineEdit();
+				if (!commitInlineEdit()) return;
 			}
 			setSelectedNodeId(item.id);
 			nodeElementsRef.current.get(item.id)?.focus({ preventScroll: true });
@@ -1813,7 +1865,7 @@ function MindmapValidCanvas({
 				hoverTargetId: null,
 			};
 		},
-		[commitInlineEdit, editingNodeId, transform.panX, transform.panY, writable, setSelectedNodeId],
+		[commitInlineEdit, editingNodeId, reloading, transform.panX, transform.panY, writable, setSelectedNodeId],
 	);
 
 	const handleNodeBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
@@ -1909,15 +1961,21 @@ function MindmapValidCanvas({
 
 	const handleLinksPopupOpenChange = useCallback(
 		(nextOpen: boolean) => {
+			if (reloading && nextOpen) return;
 			if (!nextOpen) {
-				// Flush any edited existing cross-link label drafts on Popover close.
+				let baseDoc = doc;
 				for (const [edgeKey, rawVal] of Object.entries(editingLinkLabels)) {
 					const sep = edgeKey.indexOf("->");
 					if (sep > 0) {
 						const fromId = edgeKey.slice(0, sep);
 						const toId = edgeKey.slice(sep + 2);
-						const updated = updateCrossLinkLabel(doc, fromId, toId, rawVal);
-						if (updated) applyMutation(updated.document, updated.label);
+						const updated = updateCrossLinkLabel(baseDoc, fromId, toId, rawVal);
+						if (updated) {
+							if (!applyMutation(updated.document, updated.label)) {
+								return;
+							}
+							baseDoc = updated.document;
+						}
 					}
 				}
 				if (Object.keys(editingLinkLabels).length > 0) {
@@ -1926,14 +1984,18 @@ function MindmapValidCanvas({
 			}
 			linksPopup.onOpenChange(nextOpen);
 		},
-		[applyMutation, doc, editingLinkLabels, linksPopup],
+		[applyMutation, doc, editingLinkLabels, linksPopup, reloading],
 	);
+
+	const actionsBlocked = reloading || editingNodeId !== null;
 
 	return (
 		<div
+			aria-busy={reloading || undefined}
 			className={styles.editorRoot}
 			data-mindmap-editor=""
 			data-mindmap-layout={doc.layout}
+			data-mindmap-reloading={reloading ? "true" : undefined}
 			data-mindmap-scheme={scheme}
 			data-mindmap-status={effectiveStatus}
 			ref={editorRootRef}
@@ -1942,6 +2004,7 @@ function MindmapValidCanvas({
 				<SegmentedControl.Root<MindmapLayout>
 					aria-label={t("layoutLabel")}
 					density="compact"
+					disabled={actionsBlocked}
 					onValueChange={([val]) => {
 						if (val) handleLayoutSwitch(val);
 					}}
@@ -1971,7 +2034,7 @@ function MindmapValidCanvas({
 						<span aria-hidden="true">−</span>
 					</IconButton>
 					<span className={styles.zoomReadout} data-mindmap-zoom="">
-						{Math.round(transform.zoom * 100)}%
+						{formatZoomPercent(transform.zoom)}
 					</span>
 					<IconButton
 						aria-label={t("zoomIn")}
@@ -1988,7 +2051,7 @@ function MindmapValidCanvas({
 						<IconButton
 							aria-label={t("resetPositions")}
 							data-mindmap-reset-positions=""
-							disabled={!hasAnyManualPos}
+							disabled={!hasAnyManualPos || actionsBlocked}
 							onClick={() => {
 								const reset = resetNodePositions(doc);
 								if (reset) applyMutation(reset.document, reset.label);
@@ -2005,7 +2068,7 @@ function MindmapValidCanvas({
 						<IconButton
 							aria-label={t("undo")}
 							data-mindmap-undo=""
-							disabled={history.undoStack.length === 0}
+							disabled={history.undoStack.length === 0 || actionsBlocked}
 							onClick={handleUndo}
 							title={t("undo")}
 						>
@@ -2014,7 +2077,7 @@ function MindmapValidCanvas({
 						<IconButton
 							aria-label={t("redo")}
 							data-mindmap-redo=""
-							disabled={history.redoStack.length === 0}
+							disabled={history.redoStack.length === 0 || actionsBlocked}
 							onClick={handleRedo}
 							title={t("redo")}
 						>
@@ -2023,7 +2086,7 @@ function MindmapValidCanvas({
 						<Button
 							density="compact"
 							data-mindmap-add-child=""
-							disabled={!selectedNodeId}
+							disabled={!selectedNodeId || actionsBlocked}
 							hierarchy="secondary"
 							onClick={() => handleAddChild(true)}
 						>
@@ -2033,7 +2096,7 @@ function MindmapValidCanvas({
 						<Button
 							density="compact"
 							data-mindmap-add-sibling=""
-							disabled={!selectedNodeId || selectedNodeId === doc.root.id}
+							disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
 							hierarchy="secondary"
 							onClick={() => handleAddSibling(true)}
 						>
@@ -2043,7 +2106,7 @@ function MindmapValidCanvas({
 						<IconButton
 							aria-label={t("editNode")}
 							data-mindmap-edit-node=""
-							disabled={!selectedNodeId}
+							disabled={!selectedNodeId || actionsBlocked}
 							onClick={() => selectedNodeId && startEditing(selectedNodeId)}
 							title={t("editNode")}
 						>
@@ -2052,7 +2115,7 @@ function MindmapValidCanvas({
 						<IconButton
 							aria-label={t("deleteNode")}
 							data-mindmap-delete-node=""
-							disabled={!selectedNodeId || selectedNodeId === doc.root.id}
+							disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
 							onClick={() => handleDeleteSelected(true)}
 							title={t("deleteNode")}
 						>
@@ -2065,7 +2128,7 @@ function MindmapValidCanvas({
 									<Button
 										density="compact"
 										data-mindmap-move-trigger=""
-										disabled={!selectedNodeId || selectedNodeId === doc.root.id}
+										disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
 										hierarchy="secondary"
 									/>
 								}
@@ -2115,7 +2178,7 @@ function MindmapValidCanvas({
 									<Button
 										density="compact"
 										data-mindmap-links-trigger=""
-										disabled={!selectedNodeId}
+										disabled={!selectedNodeId || actionsBlocked}
 										hierarchy="secondary"
 									/>
 								}
@@ -2328,8 +2391,10 @@ function MindmapValidCanvas({
 							<Button
 								density="compact"
 								data-mindmap-overwrite-disk=""
+								disabled={reloading}
 								hierarchy="secondary"
 								onClick={() => {
+									if (reloading) return;
 									const nextExpected = conflict.remoteRevision!;
 									conflictRef.current = null;
 									setConflict(null);
@@ -2343,8 +2408,10 @@ function MindmapValidCanvas({
 							<Button
 								density="compact"
 								data-mindmap-retry-save=""
+								disabled={reloading}
 								hierarchy="secondary"
 								onClick={() => {
+									if (reloading) return;
 									conflictRef.current = null;
 									setConflict(null);
 									void runSaveLoop();
@@ -2372,6 +2439,7 @@ function MindmapValidCanvas({
 						<Button
 							density="compact"
 							data-mindmap-retry-save=""
+							disabled={reloading}
 							onClick={() => void runSaveLoop()}
 							pending={isSaving}
 						>
@@ -2542,8 +2610,11 @@ function MindmapValidCanvas({
 												aria-label={t("nodeEditorLabel")}
 												className={styles.inlineTextarea}
 												data-node-editor={item.id}
-												onChange={(e) => setEditingDraft(e.target.value)}
+												onChange={(e) => {
+													if (!reloading) setEditingDraft(e.target.value);
+												}}
 												onKeyDown={(e) => {
+													if (reloading) return;
 													if (e.key === "Escape") {
 														e.preventDefault();
 														e.stopPropagation();
@@ -2554,12 +2625,14 @@ function MindmapValidCanvas({
 														commitInlineEdit();
 													}
 												}}
+												readOnly={reloading}
 												ref={inlineTextareaRef}
 												value={editingDraft}
 											/>
 											<div className={styles.inlineEditorActions}>
 												<Button
 													density="compact"
+													disabled={reloading}
 													hierarchy="secondary"
 													onClick={(e) => {
 														e.stopPropagation();
@@ -2571,6 +2644,7 @@ function MindmapValidCanvas({
 												<Button
 													density="compact"
 													data-node-editor-apply=""
+													disabled={reloading}
 													onClick={(e) => {
 														e.stopPropagation();
 														commitInlineEdit();
@@ -2590,6 +2664,7 @@ function MindmapValidCanvas({
 													aria-label={item.node.collapsed ? t("expandBranch") : t("collapseBranch")}
 													className={styles.collapseButton}
 													data-node-collapse={item.id}
+													disabled={actionsBlocked}
 													onClick={(e) => {
 														e.stopPropagation();
 														handleToggleCollapsed(item.id, false);

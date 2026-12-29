@@ -55,7 +55,7 @@ RBAC · revision check`"]
   Pane --> Export
 ```
 
-Mindmap accepts UTF-8 files up to 2 MiB containing up to 2,000 nodes, 2,000 cross-references and 64 levels of nesting. It reads and round-trips both YAML mind map forms: canonical document envelopes (`version: 1`, `layout`, `root` with `id: root` and `text`, and optional `links`) and root-node shorthand files (`title` or `text` with `children`), preserving exact source coordinates, a leading UTF-8 byte-order mark, and `\r\n` or `\n` line endings. YAML parsing uses `yaml` (ISC licence).
+Mindmap accepts UTF-8 files up to 2 MiB (both raw and serialised) containing up to 2,000 nodes, 2,000 cross-references, 64 levels of nesting, and finite node coordinates within `±100,000`. It reads and round-trips both YAML mind map forms: canonical document envelopes (`version: 1`, `layout`, `root` with `id: root` and `text`, and optional `links`) and root-node shorthand files (`title` or `text` with `children`), preserving exact source coordinates, `collapsed: false`, verbatim `image` strings, `---` / `...` document markers, a leading UTF-8 byte-order mark, and `\r\n` or `\n` line endings. YAML parsing uses `yaml` (ISC licence).
 
 Readers with machine **Read** access open maps in **Read-only** mode and can expand or collapse branches locally, switch layouts locally, inspect **YAML source** and export SVG or PNG. Saving requires machine **Use** access. Valid edits autosave sequentially against a SHA-256 revision bound to the canonical path and raw bytes. `ExecutionEnv.writeFile` has no kernel-level compare-and-swap, so an external process can still write between the revision re-read and `writeFile`.
 

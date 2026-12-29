@@ -248,7 +248,7 @@ it("edits nodes and cross-links safely, preserves Tab navigation, aborts pointer
 		});
 		assert.equal(document.activeElement?.getAttribute("data-node-id"), createdId);
 
-		// Deleting an actively edited node from the toolbar reconciles `editingNodeId` so keyboard navigation works
+		// While an inline rename is open, competing toolbar & collapse actions are disabled, AND oversized edits keep the draft open!
 		const tempSiblingParent = document.querySelector<HTMLElement>(`[data-node-id="${createdId}"]`)!;
 		tempSiblingParent.focus();
 		fireEvent.keyDown(tempSiblingParent, { key: "Enter", shiftKey: true });
@@ -257,14 +257,35 @@ it("edits nodes and cross-links safely, preserves Tab navigation, aborts pointer
 		});
 		const tempId = (document.activeElement as HTMLElement).getAttribute("data-node-id")!;
 		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "F2" });
+		const tempTextarea = await waitFor(() => {
+			const el = document.querySelector<HTMLTextAreaElement>(`[data-node-editor="${tempId}"]`);
+			assert.ok(el);
+			return el;
+		});
+		assert.equal(document.querySelector<HTMLButtonElement>("[data-mindmap-add-child]")?.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>("[data-mindmap-add-sibling]")?.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>("[data-mindmap-delete-node]")?.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-node-collapse="alpha"]')?.disabled, true);
+
+		// Oversized (> 2 MiB) inline edit surfaces ErrorLine while preserving `<textarea>` and its draft!
+		const hugeDraft = `Oversized-${"z".repeat(2 * 1024 * 1024 + 32)}`;
+		fireEvent.change(tempTextarea, { target: { value: hugeDraft } });
+		fireEvent.keyDown(tempTextarea, { key: "Enter" });
 		await waitFor(() => {
-			assert.ok(document.querySelector(`[data-node-editor="${tempId}"]`));
+			assert.ok(document.body.textContent?.includes("size limit"));
+		});
+		assert.ok(document.querySelector(`[data-node-editor="${tempId}"]`));
+		assert.equal(tempTextarea.value.startsWith("Oversized-zzz"), true);
+
+		// Cancel oversized edit via Escape, then delete the temporary node and navigate left to `root`
+		fireEvent.keyDown(tempTextarea, { key: "Escape" });
+		await waitFor(() => {
+			assert.ok(!document.querySelector(`[data-node-editor="${tempId}"]`));
 		});
 		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-delete-node]")!);
 		await waitFor(() => {
 			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 5);
 		});
-		// Arrow navigation works immediately after deleting the actively edited node (`Gamma queue` is on the right branch of `root`, so ArrowLeft moves to `root`)
 		const focusedAfterDel = document.activeElement as HTMLElement;
 		assert.equal(focusedAfterDel?.getAttribute("role"), "treeitem");
 		fireEvent.keyDown(focusedAfterDel, { key: "ArrowLeft" });
@@ -1336,6 +1357,289 @@ it("does not reload, reset unsaved drafts, or retarget saves when live conversat
 		assert.match(saveCalls[0]!.content, /Unsaved edit surviving folder & machine switch/);
 		assert.equal(page.errors.length, 0);
 	} finally {
+		await page.close(ctx);
+	}
+});
+
+it("freezes editor during pending reload, protects unfinished new-link drafts after Popover close, renders near-2MiB & root-collision diagnostics on first paint, and fits wide maps monotonically in 374px panes", async () => {
+	const mapPath = "/workspace/re-review.mindmap.yaml";
+	let diskYaml = [
+		"version: 1",
+		"layout: horizontal-tree",
+		"root:",
+		"  id: root",
+		"  text: Origin",
+		"  children:",
+		"    - id: far-east",
+		"      text: Far East",
+		"      position:",
+		"        x: 95000",
+		"        y: 0",
+		"    - id: far-west",
+		"      text: Far West",
+		"      position:",
+		"        x: -95000",
+		"        y: 0",
+	].join("\n");
+
+	let holdNextReload: ((fail: boolean) => void) | undefined;
+	let returnStaleConflict = false;
+	let emitClose: ((ev: MindmapPaneCloseEvent) => void) | undefined;
+
+	const page = await fixturePage(
+		{
+			viewport: { phone: true, width: 374, height: 680 },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				children: [{ workspace: session, kind: ids.kind("pi.sessions.session"), name: "Re-review test" }],
+			},
+			serve: [
+				PI_KEYS,
+				{
+					session,
+					serve: (host) => {
+						host.serve(
+							MindmapPaneClose,
+							(_params, _principal, _admitted, self) => {
+								const requested = self.events<MindmapPaneCloseEvent>();
+								emitClose = (ev) => requested.emit(ev);
+								return { requested: () => requested };
+							},
+							{ admit: () => constant(allow({ granted: ["read"] })) },
+						);
+					},
+				},
+				{
+					serve: (host) => {
+						host.serve(
+							MindmapService,
+							() => ({
+								findFiles: async () => ({
+									machine,
+									rootFolder: "/workspace",
+									items: [],
+									truncated: false,
+								}),
+								resolveTarget: async ({ path }) => ({
+									machine,
+									resolvedPath: path,
+									kind: "mindmap" as const,
+								}),
+								readFile: async ({ path }) => {
+									if (path.endsWith("/near-limit.mindmap.yaml")) {
+										const near = `root: {text: ${"a".repeat(2_097_132)}}\n`;
+										const parsed = parseMindmapYaml(near);
+										return {
+											machine,
+											path,
+											content: near,
+											size: near.length,
+											mtimeMs: 1000,
+											revision: makeRev(1),
+											writable: true,
+											valid: parsed.ok,
+											diagnostics: parsed.ok ? [] : [...parsed.diagnostics],
+										};
+									}
+									if (path.endsWith("/root-collision.mindmap.yaml")) {
+										const col = "root:\n  text: Parent\n  children:\n    - id: root\n      text: Leaf\n";
+										const parsed = parseMindmapYaml(col);
+										return {
+											machine,
+											path,
+											content: col,
+											size: col.length,
+											mtimeMs: 1000,
+											revision: makeRev(1),
+											writable: true,
+											valid: parsed.ok,
+											diagnostics: parsed.ok ? [] : [...parsed.diagnostics],
+										};
+									}
+									if (holdNextReload !== undefined) {
+										const failed = await new Promise<boolean>((r) => {
+											holdNextReload = r;
+										});
+										holdNextReload = undefined;
+										if (failed) throw forbidden("Reload denied while editing.");
+									}
+									const parsed = parseMindmapYaml(diskYaml);
+									return {
+										machine,
+										path,
+										content: diskYaml,
+										size: diskYaml.length,
+										mtimeMs: 1000,
+										revision: makeRev(1),
+										writable: true,
+										valid: parsed.ok,
+										diagnostics: parsed.ok ? [] : [...parsed.diagnostics],
+									};
+								},
+								saveFile: async ({ path, content }): Promise<MindmapSaveResult> => {
+									if (returnStaleConflict) {
+										return {
+											ok: false,
+											conflict: true,
+											reason: "stale",
+											error: "External edit.",
+											remoteContent: diskYaml,
+											remoteMtimeMs: 2000,
+											remoteRevision: makeRev(5),
+											remoteValid: true,
+										};
+									}
+									diskYaml = content;
+									return {
+										ok: true,
+										path,
+										size: content.length,
+										mtimeMs: 3000,
+										revision: makeRev(6),
+									};
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+					},
+				},
+			],
+			builtIns: BUILT_INS,
+			facets: [{ name: "rcarmo.mindmap", facet: mindmapWeb }],
+		},
+		ctx,
+	);
+
+	try {
+		// 1. Root-ID child collision & near-2MiB compact YAML render diagnostics + raw source on first paint without throwing!
+		for (const badPath of ["/workspace/root-collision.mindmap.yaml", "/workspace/near-limit.mindmap.yaml"]) {
+			page.render(<HostedMindmapPane piece={[machine, ...pathSegments(badPath)]} />);
+			await waitFor(
+				() => {
+					assert.ok(document.querySelector("[data-mindmap-diagnostics]"));
+					assert.ok(document.querySelector("[data-mindmap-raw-source]"));
+				},
+				{ timeout: 5000 },
+			);
+		}
+
+		// 2. ±95,000 wide extent map in 374px viewport: Fit fits all nodes inside viewport, and Zoom Out never jumps upward!
+		const piece = [machine, ...pathSegments(mapPath)];
+		const paneId = sidePaneId(MindmapPane.part, piece);
+		const area = tabArea(paneId, []);
+
+		page.render(
+			<TestSessionTabsProvider value={area.tabs}>
+				<TabNameReporters part={MindmapPane.part} pieces={[piece]} session={session} tabs={area.tabs} />
+				<CloseReady contract={MindmapPaneClose} session={session} />
+				<HostedMindmapPane piece={piece} />
+			</TestSessionTabsProvider>,
+		);
+
+		await waitFor(
+			() => {
+				assert.ok(document.querySelector('[data-node-id="far-east"]'));
+				assert.ok(document.querySelector("[data-close-ready]"));
+			},
+			{ timeout: 3000 },
+		);
+
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-fit]")!);
+		await waitFor(() => {
+			const vpRect = document.querySelector<HTMLElement>("[data-mindmap-viewport]")!.getBoundingClientRect();
+			const eastRect = document.querySelector<HTMLElement>('[data-node-id="far-east"]')!.getBoundingClientRect();
+			const westRect = document.querySelector<HTMLElement>('[data-node-id="far-west"]')!.getBoundingClientRect();
+			assert.ok(westRect.left >= vpRect.left - 1 && eastRect.right <= vpRect.right + 1);
+		});
+
+		const readZoomPct = () =>
+			Number.parseFloat((document.querySelector("[data-mindmap-zoom]")?.textContent ?? "0").replace("%", ""));
+		const fittedPct = readZoomPct();
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-out]")!);
+		await sleep(50);
+		const zoomedOutPct = readZoomPct();
+		assert.ok(zoomedOutPct <= fittedPct, `Expected Zoom Out (${zoomedOutPct}%) <= Fit (${fittedPct}%)`);
+
+		// 3. Unfinished new-link label (`linkLabelInput`) retains close protection even after Popover closes!
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+		const newLinkInput = await waitFor(() => {
+			const el = document.querySelector<HTMLInputElement>("[data-mindmap-link-label-input]");
+			assert.ok(el);
+			return el;
+		});
+		fireEvent.change(newLinkInput, { target: { value: "Unfinished new link" } });
+		// Close Popover by clicking trigger again while leaving `newLinkInput` uncommitted
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+		emitClose?.({ id: 77, machine, path: mapPath });
+		assert.deepEqual(
+			area.closed,
+			[],
+			"Unfinished new-link label must keep close protection active after Popover close",
+		);
+
+		// Clear the unfinished new-link label
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+		const reopenedLinkInput = await waitFor(() => {
+			const el = document.querySelector<HTMLInputElement>("[data-mindmap-link-label-input]");
+			assert.ok(el);
+			return el;
+		});
+		fireEvent.change(reopenedLinkInput, { target: { value: "" } });
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+
+		// 4. Pending Reload freezes editor inputs, toolbar actions, and Overwrite; failed reload restores editable draft!
+		returnStaleConflict = true;
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-child]")!);
+		await waitFor(
+			() => {
+				assert.ok(document.querySelector("[data-mindmap-overwrite-disk]"));
+			},
+			{ timeout: 3000 },
+		);
+
+		const originNode = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
+		originNode.focus();
+		fireEvent.keyDown(originNode, { key: "F2" });
+		const activeTextarea = await waitFor(() => {
+			const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="root"]');
+			assert.ok(el);
+			return el;
+		});
+		fireEvent.change(activeTextarea, { target: { value: "Protected during pending reload" } });
+
+		// Arm held reload and confirm Reload from disk
+		holdNextReload = () => {};
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-reload-disk]")!);
+		const confirmBtn = await waitFor(() => {
+			const btn = [...document.querySelectorAll("button")].find(
+				(b) => b.textContent?.trim() === "Discard edits and reload",
+			);
+			assert.ok(btn);
+			return btn;
+		});
+		await page.user.click(confirmBtn);
+
+		await waitFor(() => {
+			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-reloading"), "true");
+		});
+		// While reload is pending, textarea is readOnly and Overwrite + toolbar buttons are disabled!
+		assert.equal(activeTextarea.readOnly, true);
+		assert.equal(document.querySelector<HTMLButtonElement>("[data-mindmap-overwrite-disk]")?.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>("[data-mindmap-add-child]")?.disabled, true);
+
+		// Fail the pending reload -> editor unfreezes and retains the exact inline draft!
+		holdNextReload?.(true);
+		await waitFor(() => {
+			assert.ok(document.body.textContent?.includes("Reload denied while editing."));
+		});
+		assert.equal(activeTextarea.readOnly, false);
+		assert.equal(activeTextarea.value, "Protected during pending reload");
+		await page.loaded();
+		assert.equal(page.errors.length, 0);
+	} finally {
+		holdNextReload?.(false);
 		await page.close(ctx);
 	}
 });
