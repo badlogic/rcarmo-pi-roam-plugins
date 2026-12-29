@@ -23,3 +23,43 @@ export function trustedFetchKind(kind: string): boolean {
 export function verifiedFetchApi(api: string): boolean {
 	return VERIFIED_FETCH_APIS.has(api);
 }
+
+/** Configured auth, endpoints and custom headers are collected independently.
+ * Generated SDK metadata (for example a retry count of 0) isn't a credential. */
+export function observedHeaders(api: string, headers: Headers): Record<string, string> {
+	if (!verifiedFetchApi(api)) return Object.fromEntries(headers);
+	return Object.fromEntries(
+		[...headers].filter(([name, value]) => {
+			if (
+				/^x-stainless-(retry-count|timeout|lang|package-version|os|arch|runtime|runtime-version|helper-method)$/.test(
+					name,
+				)
+			)
+				return false;
+			// Copilot switches the initiator after a tool call. Neither value is auth.
+			if (
+				(name === "x-initiator" && (value === "agent" || value === "user")) ||
+				(name === "openai-intent" && value === "conversation-edits") ||
+				(name === "copilot-vision-request" && value === "true")
+			)
+				return false;
+			if (name === "content-type" || name === "accept" || name === "content-encoding" || name === "user-agent")
+				return false;
+			if (
+				api === "openai-codex-responses" &&
+				((name === "originator" && value === "pi") ||
+					(name === "openai-beta" && value === "responses=experimental"))
+			)
+				return false;
+			if (
+				api === "anthropic-messages" &&
+				(name === "anthropic-version" ||
+					name === "anthropic-beta" ||
+					(name === "anthropic-dangerous-direct-browser-access" && value === "true") ||
+					(name === "x-app" && value === "cli"))
+			)
+				return false;
+			return true;
+		}),
+	);
+}

@@ -45,7 +45,7 @@ import {
 import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { ModelProviderRequests } from "@earendil-works/pi-roam/v1/worker/providers";
 import { authorizedSnapshot } from "./broker.snapshot.worker.ts";
-import { verifiedFetchApi } from "./fetch-observer.ts";
+import { observedHeaders, verifiedFetchApi } from "./fetch-observer.ts";
 import { sanitizeOptions, secretsOfAuth } from "./proxy.ts";
 
 // Same static contract already used by the shipped Dream/Notify plugins. It is
@@ -195,7 +195,7 @@ export async function effectiveDispatch(
 									merged.set(key, value);
 								});
 							sinks.secrets(
-								secretsOfAuth({ auth: { baseUrl: url, headers: Object.fromEntries(merged.entries()) } }),
+								secretsOfAuth({ auth: { baseUrl: url, headers: observedHeaders(sent.api, merged) } }),
 							);
 							sinks.endpoint(url);
 							return globalThis.fetch(input, init);

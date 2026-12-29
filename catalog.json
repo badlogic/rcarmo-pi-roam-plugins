@@ -975,7 +975,7 @@
       "pluginName": "rcarmo.steward",
       "packageName": "@rcarmo/pi-roam-plugin-steward",
       "title": "Steward",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Expose a folder-scoped whitelist from an existing chat model provider, with optional Auto routing.",
       "icon": "visibility_off",
       "iconSvg": "plugins/steward/icon.svg",
@@ -989,7 +989,8 @@
       "requires": [
         "pi.harness",
         "pi.providers",
-        "pi.sessions"
+        "pi.sessions",
+        "pi.transcript"
       ],
       "tags": [
         "masking",
@@ -1062,7 +1063,7 @@
       "pluginName": "rcarmo.syncthing",
       "packageName": "@rcarmo/pi-roam-plugin-syncthing",
       "title": "Syncthing",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Pair devices, share local folders and keep earlier versions with a managed Syncthing daemon.",
       "icon": "folder",
       "iconSvg": "plugins/syncthing/icon.svg",
@@ -1363,6 +1364,53 @@
       "install": {
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.viewer"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
+      "slug": "webhooks",
+      "pluginName": "rcarmo.webhooks",
+      "packageName": "@rcarmo/pi-roam-plugin-webhooks",
+      "title": "Webhooks",
+      "version": "0.1.0",
+      "description": "Incoming webhooks as Pi Roam things: token-gated URLs that run an optional sandboxed script and start work in their session.",
+      "icon": "subdirectory_arrow_right",
+      "iconSvg": "plugins/webhooks/icon.svg",
+      "default": "off",
+      "path": "plugins/webhooks",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.chrome",
+        "pi.coding",
+        "pi.commands",
+        "pi.harness",
+        "pi.preferences",
+        "pi.providers",
+        "pi.secrets",
+        "pi.sessions",
+        "pi.things",
+        "pi.transcript"
+      ],
+      "tags": [
+        "automation",
+        "bookmarklets",
+        "integrations",
+        "webhooks"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/webhooks/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.webhooks"
       },
       "updatedAt": "2026-12-29",
       "owner": {

@@ -73,6 +73,8 @@ export const messages = stewardPlugin.messages({
 		fallbackLeast: "Least powerful (default)",
 		lastDecision: "Last routing decision",
 		noDecision: "No Auto request yet.",
+		lastRouted: (model: string) => `(${model})`,
+		viewRoutedResponse: (label: string) => `${label}. View response`,
 		refusedLoop: "Steward: a steward cannot wrap itself or another steward.",
 		refusedTooLarge: "Steward: the request is too large to proxy.",
 		refusedBusy: "Steward: too many requests in flight; retry shortly.",

@@ -131,6 +131,20 @@
       "darkAssetPath": "assets/icons/dark/notify.svg"
     },
     {
+      "slug": "webhooks",
+      "title": "Webhooks",
+      "pluginName": "rcarmo.webhooks",
+      "issueNumber": null,
+      "tier": "tier5",
+      "tierLabel": "BRIDGE",
+      "roamManifestIcon": "subdirectory_arrow_right",
+      "subtitle": "Incoming Requests",
+      "summary": "Token-gated incoming webhooks that run an optional sandboxed script and start work in their session.",
+      "assetPath": "assets/icons/webhooks.svg",
+      "lightAssetPath": "assets/icons/light/webhooks.svg",
+      "darkAssetPath": "assets/icons/dark/webhooks.svg"
+    },
+    {
       "slug": "github",
       "title": "GitHub Tracker",
       "pluginName": "rcarmo.github",

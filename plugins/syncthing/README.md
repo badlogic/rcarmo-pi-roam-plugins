@@ -45,13 +45,50 @@ Syncthing archives files replaced or deleted by **other devices**. Local edits d
 - **Staggered** keeps fewer copies as they age.
 - **Off** stops archiving incoming changes.
 
-Use 0 days for no age limit. Syncthing cleans up periodically. Recover archived files from `.stversions` in the folder on the server. The pane does not restore versions.
+Use 0 days for no age limit. Syncthing cleans up periodically. Archived copies stay in `.stversions` in the folder on the server. An agent with access can ask you to restore one to a new file; see [Let agents help](#let-agents-help).
 
 ## Check synchronisation
 
 The pane refreshes every 15 seconds while the page is visible. Check each recipient beside the folder for acceptance and progress. A folder can be up to date locally while waiting for a peer to accept or finish syncing. If a check fails, the pane shows its last successful results and blocks saves until refresh succeeds. If the daemon cannot start, check the executable, profile permissions, available ports and disk space. The plugin retries after 15 seconds. Manage binary upgrades yourself.
 
-Closing a pane leaves syncing active. Unloading the plugin stops its daemon and retains the profile and files. An agent can open the pane or request closure of clean tabs. It cannot inspect folders, change settings or accept requests through the plugin.
+**Your preferences → Syncthing** shows whether the daemon is running. **Restart** and **Stop** ask first. A stopped daemon stays stopped until you choose **Start Syncthing**, here or in the pane, or the plugin loads again. Identity, configuration and files stay on disk. Closing a pane leaves syncing active.
+
+## Get reminders in Inbox
+
+A new pairing request or folder offer appears in your Pi Roam Inbox, even when no Syncthing pane is open. Open it to review the request with the same steps as the pane. Saving the review marks the reminder handled. **Dismiss reminder** only closes the reminder; the request stays pending in Syncthing. The Inbox row shows only the first seven characters of the device ID. Names, labels and paths appear when you open it.
+
+Syncthing does not close a reminder by itself. If you accepted or dismissed a request elsewhere, the reminder says it is no longer pending; choose **Mark handled**. While a request stays pending, the other device reconnecting does not add reminders. Once it has gone, a request made again later gets a new one. Reminders expire after 14 days.
+
+If the daemon stays unavailable for five minutes, including when its process runs but stops answering, Inbox shows one alert for that outage with **Start Syncthing** or **Retry now**. Automatic retries do not restart the clock. A stop you asked for is not an outage.
+
+## Let agents help
+
+Agents can inspect and manage Syncthing only for sessions you grant, and only for a limited time. Every grant and every significant change is a separate Inbox approval that only the Pi owner can answer.
+
+1. An agent asks for **inspect** access, to read status, devices, folders, directories and retained versions, or **operate** access, which also lets it pause, resume, dismiss requests, edit device names and addresses, start a stopped daemon and propose changes. You choose **Allow** or **Decline** in Inbox. Grants last 1 to 168 hours.
+2. Pairing a device, sharing or accepting a folder, adding or removing recipients, changing direction, shortening or disabling retention, removing a device or folder, restoring a retained version, and stopping or restarting the daemon each need their own approval. The review lists every detail in labelled rows: the full device ID, the resolved directory and its existing entries, each recipient, direction, retention and every share that stops. Names and labels from other devices appear only there, not in the Inbox row. A proposal too large to show in full is refused.
+3. When you approve, the server checks that you are still the owner, the session still holds the same grant, and the device, folder, offer, destination and affected shares are unchanged. If any of these changed, the change does not run; the agent sees it as stale and can propose it again. Unrelated changes, such as another folder’s settings, do not invalidate the approval. You have 15 minutes to answer a review. An approval given in time runs at most once, even if it waits briefly behind another change; a change interrupted by a restart is reported as failed, not run again.
+
+```mermaid
+---
+config:
+  flowchart:
+    curve: step
+---
+flowchart LR
+  Agent["Agent proposal"] --> Review["Inbox review"]
+  Grant["Session grant"] --> Check
+  subgraph Server["Pi Roam server"]
+    Review -->|Allow| Check["Recheck owner, grant and target"]
+    Check -->|Unchanged| Apply["Apply once"]
+    Check -->|Changed| Stale["Stale, not applied"]
+  end
+  Apply --> Daemon["Syncthing daemon"]
+```
+
+A restore copies the retained file to a new path, by default `name.restored-<time>.ext` beside the original. It never replaces an existing file. The new file syncs like any added file, except in a receive-only folder, where it stays on this Pi.
+
+**Your preferences → Syncthing → Agent access** lists sessions with access and when it ends, with **Revoke**, and the latest agent changes, reviewed or direct, with their outcome. Revoking refuses changes that still await your approval. Agents cannot read file contents, change discovery or transfer settings, or answer reviews.
 
 ## Installation
 
