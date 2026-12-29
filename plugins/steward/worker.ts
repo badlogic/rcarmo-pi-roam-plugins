@@ -1,7 +1,7 @@
 // Steward worker facet: a thin proxy shell. It forwards each request
 // (model, context, options) to the server facet through StewardProxy and
 // replays the stream events that come back. Upstream credentials, the
-// router model and masked models never reach this facet: the upstream call,
+// classifier and pool configuration never reach this facet. The upstream call,
 // Auto routing and the classifier all run server-side.
 import {
 	BACKGROUND_CONTEXT,
@@ -24,13 +24,15 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import { thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
+import { replayStewardHistory } from "./attribution.ts";
 import { serveBroker } from "./broker.worker.ts";
 import { StewardModels, StewardProxy } from "./contract.ts";
 import { STEWARD_THING_ENV } from "./model.ts";
 import { stewardPlugin } from "./plugin.ts";
 import { relayStewardEvents } from "./relay.ts";
+import { routeTags } from "./route-tag.worker.ts";
 import { boundedTranscript } from "./transcript.ts";
-import { StewardWorkerStream } from "./wire.ts";
+import { INVALID_WIRE_MESSAGE, StewardWorkerStream } from "./wire.ts";
 
 let worker: WorkerRuntime | undefined;
 
@@ -48,7 +50,7 @@ const SAFE_ERRORS = new Set([
 	"Steward: missing routing marker; authorize through the steward first",
 	"Steward: request transcript is not JSON or exceeds the size limit",
 	"Steward: stream ended without a final result",
-	"Steward: could not safely read the model response",
+	INVALID_WIRE_MESSAGE,
 ]);
 
 function workerError(error: unknown, aborted: boolean): string {
@@ -69,7 +71,7 @@ function streamMeta(model: Model<Api>, context: TranscriptContext, options?: Sim
 			// The SDK has already folded the system prompt and tool declarations into
 			// system messages (including later tool additions and removals). Keep the
 			// transcript intact; rebuilding it from only user/assistant turns loses that state.
-			const transcript = boundedTranscript(context);
+			const transcript = boundedTranscript(replayStewardHistory(context));
 			// Only plain data crosses; the server allowlists again and supplies
 			// the upstream auth itself.
 			const { signal: _signal, env: _env, apiKey: _apiKey, headers: _headers, ...plainOptions } = options ?? {};
@@ -121,6 +123,7 @@ export default defineFacet((host, self) => {
 	serveBroker(host, self);
 	thingHarness(self, StewardModels);
 	contribute(host, stewardPlugin.id("runtime"), (part) => {
+		routeTags(part);
 		const runtime = part.registry(WorkerRuntime);
 		part.open(
 			async () => {

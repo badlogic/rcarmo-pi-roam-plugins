@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, opendir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Change, Folder, Offer, Snapshot } from "./contract.ts";
 import type { Rest } from "./daemon.ts";
@@ -37,13 +37,45 @@ type Config = {
 };
 type Offers = Record<
 	string,
-	{ offeredBy: Record<string, { label: string; receiveEncrypted?: boolean; remoteEncrypted?: boolean }> }
+	{
+		offeredBy: Record<
+			string,
+			{ time?: string; label: string; receiveEncrypted?: boolean; remoteEncrypted?: boolean }
+		>;
+	}
 >;
+type PendingDevices = Record<string, { time?: string; name: string }>;
+/** A pending request as Syncthing reports it, with its first-seen time for reminders. */
+export type PendingItem =
+	| { readonly kind: "device"; readonly device: string; readonly name: string; readonly time: string }
+	| {
+			readonly kind: "folder";
+			readonly device: string;
+			readonly folder: string;
+			readonly label: string;
+			readonly encrypted: boolean;
+			readonly time: string;
+	  };
 type Status = { state: string; needTotalItems: number; errors: number; error?: string };
 function revision(config: Config) {
 	return createHash("sha256").update(JSON.stringify(config)).digest("hex");
 }
-function contains(parent: string, path: string) {
+/** Most directory names one listing returns, and most entries one count reads. */
+export const MAX_DIRECTORIES = 500;
+export const MAX_COUNTED = 100_000;
+
+/** A folder edit that must be reviewed, with the record and fingerprint it was judged against. */
+export class NeedsReview extends Error {
+	readonly before: Folder;
+	readonly fingerprint: string;
+	constructor(before: Folder, fingerprint: string) {
+		super("This change needs the owner's review.");
+		this.before = before;
+		this.fingerprint = fingerprint;
+	}
+}
+
+export function contains(parent: string, path: string) {
 	const d = relative(parent, path);
 	return !isAbsolute(d) && d !== ".." && !d.startsWith(`..${sep}`);
 }
@@ -103,6 +135,15 @@ export class Manager {
 		this.dataDir = dataDir;
 	}
 	async browse(path: string) {
+		const { absolute, entries, directories, truncated } = await this.inspect(path);
+		return { absolute, entries, directories, ...(truncated ? { truncated } : {}) };
+	}
+	/**
+	 * A destination below the sync root: its entries (counted up to MAX_COUNTED), up to
+	 * MAX_DIRECTORIES subdirectory names, and an identity that changes when the directory is
+	 * replaced or its entries change. Links, hidden and parent components are refused.
+	 */
+	async inspect(path: string) {
 		const refused = () =>
 			new Error(`Choose a directory below ${this.root} without symbolic links, hidden or parent components.`);
 		if (
@@ -118,6 +159,14 @@ export class Manager {
 		)
 			throw refused();
 		const absolute = join(this.root, path);
+		const absent = {
+			absolute,
+			entries: 0,
+			directories: [] as string[],
+			truncated: false,
+			identity: "absent",
+			complete: true,
+		};
 		// Validate the deepest existing ancestor on a first run without creating
 		// the directory. Syncthing creates the configured folder after approval.
 		for (let ancestor = this.root; ; ancestor = dirname(ancestor)) {
@@ -127,7 +176,7 @@ export class Manager {
 			});
 			if (stat) {
 				if (!stat.isDirectory() || (await realpath(ancestor)) !== ancestor) throw refused();
-				if (ancestor !== this.root) return { absolute, entries: 0, directories: [] };
+				if (ancestor !== this.root) return absent;
 				break;
 			}
 			if (ancestor === dirname(ancestor)) throw refused();
@@ -139,22 +188,78 @@ export class Manager {
 				if (e.code !== "ENOENT") throw refused();
 				return undefined;
 			});
-			if (!stat) return { absolute, entries: 0, directories: [] };
+			if (!stat) return absent;
 			if (!stat.isDirectory() || stat.isSymbolicLink()) throw refused();
 		}
-		const entries = await readdir(absolute, { withFileTypes: true });
+		const info = await lstat(absolute);
+		const names = createHash("sha256");
+		const directories: string[] = [];
+		let entries = 0;
+		let truncated = false;
+		const dir = await opendir(absolute);
+		try {
+			for await (const entry of dir) {
+				if (++entries > MAX_COUNTED) {
+					truncated = true;
+					break;
+				}
+				names.update(`${entry.name}\0`);
+				if (entry.isDirectory() && !entry.name.startsWith(".")) {
+					if (directories.length < MAX_DIRECTORIES) directories.push(entry.name);
+					else truncated = true;
+				}
+			}
+		} finally {
+			await dir.close().catch(() => undefined);
+		}
+		const identity = createHash("sha256")
+			.update(JSON.stringify([info.dev, info.ino, entries, names.digest("hex")]))
+			.digest("hex");
+		// `complete` is false when the count stopped early: the identity then covers only a prefix.
 		return {
 			absolute,
-			entries: entries.length,
-			directories: entries
-				.filter((e) => e.isDirectory() && !e.name.startsWith("."))
-				.map((e) => e.name)
-				.sort(),
+			entries: Math.min(entries, MAX_COUNTED),
+			directories: directories.sort(),
+			truncated,
+			identity,
+			complete: entries <= MAX_COUNTED,
 		};
+	}
+	/** Pending device and folder requests, with Syncthing's time for each, for Inbox reminders. */
+	async pendingItems(): Promise<PendingItem[]> {
+		const [devices, folders] = await Promise.all([
+			this.rest<PendingDevices>("cluster/pending/devices"),
+			this.rest<Offers>("cluster/pending/folders"),
+		]);
+		return [
+			...Object.entries(devices).map(([device, d]) => ({
+				kind: "device" as const,
+				device,
+				name: (d.name || "").slice(0, 256),
+				time: d.time ?? "",
+			})),
+			...Object.entries(folders).flatMap(([folder, f]) =>
+				Object.entries(f.offeredBy).map(([device, d]) => ({
+					kind: "folder" as const,
+					device,
+					folder,
+					label: (d.label || "").slice(0, 256),
+					encrypted: !!(d.receiveEncrypted || d.remoteEncrypted),
+					time: d.time ?? "",
+				})),
+			),
+		];
+	}
+	/** The absolute path of a configured folder, checked against the sync root. */
+	async folderPath(id: string): Promise<string> {
+		const config = await this.rest<Config>("config");
+		const folder = config.folders.find((f) => f.id === id);
+		if (!folder || !contains(this.root, folder.path)) throw new Error("Folder not found.");
+		return folder.path;
 	}
 	private async requests() {
 		const [devices, folders] = await Promise.all([
-			this.rest<Record<string, { name: string }>>("cluster/pending/devices"),
+			this.rest<PendingDevices>("cluster/pending/devices"),
 			this.rest<Offers>("cluster/pending/folders"),
 		]);
 		const pending = Object.entries(devices).map(([id, d]) => ({ id, name: (d.name || "").slice(0, 256) }));
@@ -253,7 +358,131 @@ export class Manager {
 		this.tail = result.catch(() => undefined);
 		return result;
 	}
-	private async save(expected: string, c: Change) {
+	/**
+	 * A fingerprint of only what a change depends on: its device or folder record, the
+	 * request it answers and, for a new folder, the destination's entries. An approval
+	 * stays valid while unrelated settings change, and goes stale when its target does.
+	 */
+	async fingerprint(c: Change): Promise<string> {
+		const config = await this.rest<Config>("config");
+		return this.scope(config, c);
+	}
+	private async scope(config: Config, c: Change): Promise<string> {
+		const { myID } = await this.rest<{ myID: string }>("system/status");
+		const device = (id: string) => config.devices.find((d) => d.deviceID === id) ?? null;
+		const folder = (id: string) => config.folders.find((f) => f.id === id) ?? null;
+		let subject: unknown;
+		switch (c.kind) {
+			case "settings":
+				subject = { options: config.options, name: device(myID)?.name };
+				break;
+			case "peer":
+				subject = {
+					device: device(c.peer.id),
+					pending: c.source === "pending" ? (await this.requests()).pending.some((d) => d.id === c.peer.id) : null,
+				};
+				break;
+			case "dismiss":
+				subject = (await this.pendingItems()).filter(
+					(item) =>
+						item.device === c.device && (c.folder ? item.kind === "folder" && item.folder === c.folder : true),
+				);
+				break;
+			case "control":
+				subject =
+					c.target === "folder"
+						? folder(c.id)
+						: {
+								device: device(c.id),
+								// A removal ends these shares; any change to them stales the review.
+								shares: config.folders
+									.filter((f) => f.devices.some((d) => d.deviceID === c.id))
+									.map((f) => ({ id: f.id, devices: f.devices.map((d) => d.deviceID).sort() })),
+							};
+				break;
+			case "folder": {
+				const offers = c.source === "offer" ? (await this.requests()).offers : [];
+				subject = {
+					folder: folder(c.folder.id),
+					peers: c.folder.peers.map(device),
+					offer: offers.find((o) => o.id === c.folder.id && o.device === c.from) ?? null,
+					root: await realpath(this.root).catch(() => this.root),
+					destination:
+						c.source === "edit"
+							? null
+							: await this.inspect(c.folder.path).then(({ entries, identity }) => ({ entries, identity })),
+				};
+				break;
+			}
+		}
+		return createHash("sha256")
+			.update(JSON.stringify({ kind: c.kind, myID, subject }))
+			.digest("hex");
+	}
+	/** Run work that must not interleave with configuration writes, such as a restore. */
+	exclusive<T>(work: () => Promise<T>): Promise<T> {
+		const result = this.tail.then(work);
+		this.tail = result.then(
+			() => undefined,
+			() => undefined,
+		);
+		return result;
+	}
+	/** A fingerprint of one folder's whole record, for reviews that depend on its configuration. */
+	async folderScope(id: string): Promise<string> {
+		const config = await this.rest<Config>("config");
+		const found = config.folders.find((f) => f.id === id) ?? null;
+		return createHash("sha256").update(JSON.stringify(found)).digest("hex");
+	}
+	/**
+	 * Describe a change and fingerprint it from the same state: the description is built
+	 * between two equal fingerprints, so the owner reviews exactly what the fingerprint binds.
+	 */
+	async stableReview<T>(change: Change, describe: (snapshot: Snapshot) => Promise<T> | T) {
+		for (let attempt = 0; attempt < 5; attempt++) {
+			const before = await this.fingerprint(change);
+			const described = await describe(await this.status());
+			if ((await this.fingerprint(change)) === before) return { fingerprint: before, described };
+		}
+		throw new Error("Syncthing keeps changing. Retry the proposal shortly.");
+	}
+	/**
+	 * Apply a change that needs no review. For a folder edit, `direct` decides against the
+	 * record about to be written, inside the single writer; otherwise it throws NeedsReview.
+	 */
+	applyDirect(change: Change, direct?: (before: Folder) => boolean, authorise?: () => Promise<void>) {
+		const result = this.tail.then(async () => {
+			const config = await this.rest<Config>("config");
+			if (direct && change.kind === "folder" && change.source === "edit") {
+				const found = config.folders.find((f) => f.id === change.folder.id);
+				if (!found) conflict();
+				const { myID } = await this.rest<{ myID: string }>("system/status");
+				const before = display(found, this.root, myID);
+				if (!direct(before)) throw new NeedsReview(before, await this.scope(config, change));
+			}
+			await this.save(revision(config), change, authorise);
+		});
+		this.tail = result.catch(() => undefined);
+		return result;
+	}
+	/**
+	 * Apply a reviewed change if what it depends on still matches the reviewed fingerprint.
+	 * Unrelated configuration changes since the review do not refuse it.
+	 */
+	applyReviewed(fingerprint: string, change: Change, authorise?: () => Promise<void>) {
+		const result = this.tail.then(async () => {
+			const config = await this.rest<Config>("config");
+			if ((await this.scope(config, change)) !== fingerprint) conflict();
+			await this.save(revision(config), change, authorise);
+		});
+		this.tail = result.catch(() => undefined);
+		return result;
+	}
+	/**
+	 * Write one change. `authorise`, when given, runs immediately before the mutation, after
+	 * every read the write depends on, so an authority that ended meanwhile stops it.
+	 */
+	private async save(expected: string, c: Change, authorise?: () => Promise<void>) {
 		const config = await this.rest<Config>("config");
 		if (expected !== revision(config)) conflict();
 		const { myID } = await this.rest<{ myID: string }>("system/status");
@@ -262,6 +491,7 @@ export class Manager {
 		switch (c.kind) {
 			case "dismiss": {
 				const device = encodeURIComponent(c.device);
+				await authorise?.();
 				await this.rest(
 					c.folder
 						? `cluster/pending/folders?folder=${encodeURIComponent(c.folder)}&device=${device}`
@@ -370,6 +600,7 @@ export class Manager {
 				break;
 			}
 		}
+		await authorise?.();
 		await this.rest("config", "PUT", config);
 	}
 }

@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { normalizeContext } from "@earendil-works/pi-ai";
 import {
 	BACKGROUND_CONTEXT as context,
 	idOf,
@@ -28,8 +29,10 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { StewardMasking } from "../../../shared/steward-contract.ts";
+import { replayStewardHistory, storedStewardBackend } from "../attribution.ts";
 import { StewardModels, StewardProxy } from "../contract.ts";
 import { AUTO_MODEL_ID } from "../model.ts";
+import { RouteTag } from "../route-tag.ts";
 import { isContinuityRef } from "../wire.ts";
 
 const KEY = "synthetic-steward-key-a5e7";
@@ -38,7 +41,8 @@ const DEFINITION_HEADER = "synthetic-steward-definition-h9b3";
 const HAS_SECRET = /synthetic-steward-(?:key|header|definition)/i;
 const ALLOWED = ids.model("fixture-chat");
 const SECOND = ids.model("fixture-second-chat");
-const MASKED = ids.model("fixture-masked");
+const DIRECT = ids.model("fixture-direct");
+const GONE = ids.model("fixture-no-longer-offered");
 const SYSTEM_MARKER = "Steward fixture system marker 57c2";
 const TOOL_RESULT = "Steward fixture tool result 7a29";
 const NATIVE_CALL = "fixture_tool_1";
@@ -61,7 +65,7 @@ function reply(delta: object, reason: "tool_calls" | "stop", fragments: readonly
 	return `${frames}data: [DONE]\n\n`;
 }
 
-test("native Steward pins Auto through a normalized tool round without returning auth", async (t) => {
+test("native Steward pins an Auto-only model through a tool round without granting direct access or returning auth", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "steward-native-"));
 	let server: Awaited<ReturnType<typeof testServer>> | undefined;
 	t.after(async () => {
@@ -111,9 +115,9 @@ test("native Steward pins Auto through a normalized tool round without returning
 							"tool_calls",
 						)
 					: requests.length === 2
-						? reply({ content: `Fixture answer after the tool round. ${KEY.slice(0, 10)}` }, "stop", [
+						? reply({ content: `Fixture answer after the tool round. 0 retries. ${KEY.slice(0, 10)}` }, "stop", [
 								{ content: KEY.slice(10) },
-								{ content: ` ${DEFINITION_HEADER} ${MASKED}.` },
+								{ content: ` ${DEFINITION_HEADER} ${SECOND}.` },
 							])
 						: undefined;
 			if (frames) res.writeHead(200, { "content-type": "text/event-stream" }).end(frames);
@@ -144,11 +148,11 @@ test("native Steward pins Auto through a normalized tool round without returning
 					api: "openai-completions",
 					apiKey: KEY,
 					headers: { "x-fixture-auth": HEADER_VALUE },
-					models: [ALLOWED, SECOND, MASKED].map((id) => ({
+					models: [ALLOWED, SECOND, DIRECT].map((id) => ({
 						id,
 						name: id,
 						input: id === ALLOWED ? ["text", "image"] : ["text"],
-						contextWindow: id === SECOND ? 8192 : 16_384,
+						contextWindow: id === DIRECT ? 4096 : id === SECOND ? 8192 : 16_384,
 						maxTokens: id === SECOND ? 512 : 1024,
 						headers: { "x-fixture-definition": DEFINITION_HEADER },
 					})),
@@ -203,15 +207,24 @@ test("native Steward pins Auto through a normalized tool round without returning
 				within("persisted Settings config", ctx),
 			);
 			assert.deepEqual(initial.whitelist, []);
-			const whitelist = [
-				{ model: ALLOWED, modelName: "Fixture chat" },
-				{ model: SECOND, modelName: "Fixture second chat" },
-			];
+			const whitelist = [{ model: DIRECT, modelName: "Direct only" }];
 			const changed = await ref.setWhitelist!({ whitelist }, ctx);
 			assert.equal(changed.revision, initial.revision + 1);
 			assert.deepEqual(changed.whitelist, whitelist);
+			assert.equal(changed.routedModels, undefined, "existing configurations still follow the whitelist");
+			const routedModels = [{ model: ALLOWED }, { model: SECOND }, { model: GONE }];
+			const routed = await ref.setRoutedModels!({ routedModels, expectedRevision: changed.revision }, ctx);
+			assert.deepEqual(routed.routedModels, routedModels);
+			assert.deepEqual(routed.whitelist, whitelist);
+			assert.deepEqual(routed.order, [ALLOWED, SECOND, GONE]);
 			await ref.setRouter!(
-				{ routerEnabled: true, order: [ALLOWED, SECOND], routerModel: "", fallbackModel: "" },
+				{
+					routerEnabled: true,
+					order: [ALLOWED, SECOND, GONE],
+					routerModel: "",
+					fallbackModel: "",
+					expectedRevision: routed.revision,
+				},
 				ctx,
 			);
 			await at.hideThing!({ thing: upstream, shown: false }, ctx);
@@ -227,7 +240,7 @@ test("native Steward pins Auto through a normalized tool round without returning
 			);
 			const masking = await ctx.get(StewardMasking, {});
 			const { entries } = await masking.list({ workspace }, ctx);
-			assert.deepEqual(entries.find((entry) => entry.meta === steward)?.masked, [MASKED]);
+			assert.deepEqual(entries.find((entry) => entry.meta === steward)?.masked, [ALLOWED, SECOND]);
 		}, context);
 
 		await harness.host.root(async (ctx) => {
@@ -240,19 +253,20 @@ test("native Steward pins Auto through a normalized tool round without returning
 			const visible = await models.list!({}, ctx);
 			assert.deepEqual(
 				visible.find(({ provider }) => provider === steward)?.models.map(({ model }) => model),
-				[AUTO_MODEL_ID, ALLOWED, SECOND],
+				[AUTO_MODEL_ID, DIRECT],
 			);
 			assert.equal(
 				visible.some(({ provider }) => provider === upstream),
 				false,
 			);
 			await assert.rejects(
-				models.definition!({ provider: steward, model: MASKED }, ctx),
+				models.definition!({ provider: steward, model: ALLOWED }, ctx),
 				/offers no model|not offered/i,
 			);
-			const definition = await models.definition!({ provider: steward, model: ALLOWED }, ctx);
+			const definition = await models.definition!({ provider: steward, model: DIRECT }, ctx);
 			assert.equal(HAS_SECRET.test(JSON.stringify(definition)), false);
-			assert.equal(JSON.stringify(definition).includes(MASKED), false);
+			assert.equal(JSON.stringify(definition).includes(ALLOWED), false);
+			assert.equal(visible.find(({ provider }) => provider === steward)?.models[0]?.contextWindow, 8192);
 			const auto = await models.definition!({ provider: steward, model: AUTO_MODEL_ID }, ctx);
 			assert.equal(typeof auto, "object");
 			assert.match(JSON.stringify(auto), /"contextWindow":8192/);
@@ -261,10 +275,14 @@ test("native Steward pins Auto through a normalized tool round without returning
 			const ref = await ctx.get(StewardModels.contract, { workspace, thing: steward });
 			assert.equal(ref.config, undefined);
 			assert.equal(ref.setWhitelist, undefined);
-			assert.deepEqual((await ref.authorize!({ model: ALLOWED }, ctx)).auth, { apiKey: "steward" });
-			await assert.rejects(ref.authorize!({ model: MASKED }, ctx), /request refused/i);
+			assert.equal(ref.setRoutedModels, undefined);
+			assert.deepEqual((await ref.authorize!({ model: DIRECT }, ctx)).auth, { apiKey: "steward" });
+			assert.deepEqual((await ref.authorize!({ model: AUTO_MODEL_ID }, ctx)).auth, { apiKey: "steward" });
 			const proxy = await ctx.get(StewardProxy, { meta: steward });
-			await assert.rejects(proxy.start({ model: MASKED, context: { messages: [] } }, ctx), /request refused/i);
+			for (const model of [ALLOWED, SECOND, GONE]) {
+				await assert.rejects(ref.authorize!({ model }, ctx), /request refused/i);
+				await assert.rejects(proxy.start({ model, context: { messages: [] } }, ctx), /request refused/i);
+			}
 			await assert.rejects(ctx.get(StewardMasking, {}), /server code only|not admitted/i);
 		}, context);
 		assert.equal(
@@ -280,6 +298,7 @@ test("native Steward pins Auto through a normalized tool round without returning
 		);
 		try {
 			const brief = await viewer.get(StewardModels.contract, { workspace, thing: steward }, context);
+			assert.equal(brief.setRoutedModels, undefined);
 			await until(
 				brief.info,
 				({ providerName }) => providerName === "Steward",
@@ -344,7 +363,13 @@ test("native Steward pins Auto through a normalized tool round without returning
 		);
 		assert.doesNotMatch(JSON.stringify(second), new RegExp(NATIVE_CALL));
 		assert.equal(HAS_SECRET.test(JSON.stringify(result)), false);
-		const settled = await (await (await harness.harness(context)).durable.root(context)).context(context);
+		const conversation = await (await harness.harness(context)).durable.root(context);
+		let settled = await conversation.context(context);
+		for (let attempt = 0; attempt < 100 && !settled.entries.some((e) => e.kind === RouteTag.kind); attempt++) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			settled = await conversation.context(context);
+		}
+
 		assert.doesNotMatch(JSON.stringify(settled.messages), new RegExp(NATIVE_CALL));
 		assert.ok(
 			settled.messages.some(
@@ -356,17 +381,33 @@ test("native Steward pins Auto through a normalized tool round without returning
 		);
 		const answer = settled.messages.findLast((message) => message.role === "assistant");
 		assert.ok(answer);
+		assert.equal(answer.model, ALLOWED);
+		assert.equal(answer.responseModel, ALLOWED);
+		assert.equal(storedStewardBackend(answer), ALLOWED);
+		const tags = settled.entries.filter((e) => e.kind === RouteTag.kind);
+		assert.equal(tags.length, 1);
+		assert.deepEqual(tags[0]?.data, {
+			answer: settled.entries.findLast((e) => e.model?.[0]?.role === "assistant")?.id,
+			backend: ALLOWED,
+			separated: false,
+		});
+		assert.equal(tags[0]?.model?.length ?? 0, 0);
+		assert.equal(settled.messages.filter((m) => m.role === "assistant").length, 2);
+
 		assert.equal(
 			HAS_SECRET.test(JSON.stringify(answer)),
 			false,
 			"successful assistant output must not retain credential fragments",
 		);
 		assert.deepEqual(answer.content, [
-			{ type: "text", text: "Fixture answer after the tool round. [redacted] [redacted] [redacted]." },
+			{ type: "text", text: `Fixture answer after the tool round. 0 retries. [redacted] [redacted] ${SECOND}.` },
 		]);
 		const lastTool = settled.messages.findLastIndex((message) => message.role === "toolResult");
 		assert.ok(lastTool > 0);
-		const continuation = { messages: settled.messages.slice(0, lastTool + 1) };
+		const continuation = {
+			messages: replayStewardHistory(normalizeContext({ messages: settled.messages.slice(0, lastTool + 1) }))
+				.messages,
+		};
 		const assertRetryWithoutDispatch = async (before: number, transcript = continuation) => {
 			await harness.host.root(
 				async (ctx) => {
@@ -400,7 +441,7 @@ test("native Steward pins Auto through a normalized tool round without returning
 				const proxy = await ctx.get(StewardProxy, { meta: steward });
 				const { requestId } = await proxy.start(
 					{
-						model: ALLOWED,
+						model: DIRECT,
 						context: { messages: [{ role: "user", content: "Synthetic error fixture", timestamp: 1 }] },
 					},
 					ctx,
@@ -420,26 +461,84 @@ test("native Steward pins Auto through a normalized tool round without returning
 			withAbortSignal(AbortSignal.timeout(10_000), context),
 		);
 		assert.equal(requests.length, 3);
-		await client.root(async (ctx) => {
+		const revision = await client.root(async (ctx) => {
 			const editor = await ctx.get(StewardModels.contract, { workspace, thing: steward });
-			await editor.setWhitelist!({ whitelist: [{ model: SECOND }] }, ctx);
+			const { revision } = await until(
+				editor.config!,
+				({ revision }) => revision > 1,
+				within("configured pool", ctx),
+			);
+			const updated = await editor.setRoutedModels!(
+				{ routedModels: [{ model: SECOND }], expectedRevision: revision },
+				ctx,
+			);
+			assert.deepEqual(updated.whitelist, [{ model: DIRECT, modelName: "Direct only" }]);
+			return updated.revision;
 		}, context);
 		await assertRetryWithoutDispatch(3);
+		const secondViewer = await server.client(by, context);
+		try {
+			await secondViewer.root(async (ctx) => {
+				const editor = await ctx.get(StewardModels.contract, { workspace, thing: steward });
+				await assert.rejects(
+					editor.setRoutedModels!({ routedModels: [{ model: ALLOWED }], expectedRevision: revision - 1 }, ctx),
+					/request refused/i,
+				);
+				await assert.rejects(
+					editor.setWhitelist!({ whitelist: [], expectedRevision: revision - 1 }, ctx),
+					/request refused/i,
+				);
+				const updated = await editor.setWhitelist!({ whitelist: [], expectedRevision: revision }, ctx);
+				assert.deepEqual(updated.routedModels, [{ model: SECOND }]);
+			}, context);
+		} finally {
+			await secondViewer.close(context);
+		}
 		await harness.host.root(async (ctx) => {
 			const held = await ctx.get(StewardModels.contract, { workspace, thing: steward });
-			await client.root(async (personCtx) => {
-				const editor = await personCtx.get(StewardModels.contract, { workspace, thing: steward });
-				const before = (
-					await until(editor.config!, ({ revision }) => revision > 1, within("configured whitelist", personCtx))
-				).revision;
-				const updated = await editor.setWhitelist!({ whitelist: [] }, personCtx);
-				assert.equal(updated.revision, before + 1);
-			}, context);
-			await until(held.models, ({ rows }) => rows.length === 0, within("held whitelist updates live", ctx));
 			const proxy = await ctx.get(StewardProxy, { meta: steward });
-			await assert.rejects(proxy.start({ model: ALLOWED, context: { messages: [] } }, ctx), /request refused/i);
+			await until(
+				held.models,
+				({ rows }) => rows.length === 1 && rows[0]?.model === AUTO_MODEL_ID,
+				within("Auto only", ctx),
+			);
+			assert.deepEqual((await held.authorize!({ model: AUTO_MODEL_ID }, ctx)).auth, { apiKey: "steward" });
+			await assert.rejects(proxy.start({ model: SECOND, context: { messages: [] } }, ctx), /request refused/i);
+			for (const routedModels of [[{ model: GONE }], []]) {
+				await client.root(async (personCtx) => {
+					const editor = await personCtx.get(StewardModels.contract, { workspace, thing: steward });
+					const config = await until(
+						editor.config!,
+						({ revision: current }) => current > revision,
+						within("pool revision", personCtx),
+					);
+					const direct = await editor.setWhitelist!(
+						{ whitelist: [{ model: DIRECT }], expectedRevision: config.revision },
+						personCtx,
+					);
+					const updated = await editor.setRoutedModels!(
+						{ routedModels, expectedRevision: direct.revision },
+						personCtx,
+					);
+					assert.deepEqual(updated.routedModels, routedModels);
+					assert.deepEqual(
+						updated.order,
+						routedModels.map(({ model }) => model),
+					);
+				}, context);
+				await until(
+					held.models,
+					({ rows }) => rows.length === 1 && rows[0]?.model === DIRECT,
+					within("direct only", ctx),
+				);
+				await assert.rejects(held.authorize!({ model: AUTO_MODEL_ID }, ctx), /request refused/i);
+				await assert.rejects(
+					proxy.start({ model: AUTO_MODEL_ID, context: { messages: [] } }, ctx),
+					/request refused/i,
+				);
+			}
 		}, context);
-		assert.equal(requests.length, 3, "a cleared whitelist refuses the next request without upstream dispatch");
+		assert.equal(requests.length, 3, "an empty or unavailable pool refuses Auto without upstream dispatch");
 		assert.deepEqual(harness.errors, []);
 		assert.deepEqual(server.errors, []);
 	} finally {

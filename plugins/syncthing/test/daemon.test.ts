@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Change, Folder } from "../contract.ts";
 import { Daemon, profile } from "../daemon.ts";
 import { Manager } from "../manager.ts";
+import { listVersions, planRestore, restoreVersion } from "../versions.ts";
 
 it("refuses traversal, symlinks, hidden paths and parent directories", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "st-path-"));
@@ -110,8 +111,11 @@ it(
 				writes.map((r) => r.status),
 				["fulfilled", "rejected"],
 			);
+			// Unloading ends the loop at once, without waiting out the retry interval.
+			const unloading = Date.now();
 			stop.abort();
 			await running;
+			assert.ok(Date.now() - unloading < 5000, "the daemon loop ended promptly on unload");
 			state = await start();
 			assert.equal(state.localID, local);
 			assert.equal(state.folders[0]?.paused, true);
@@ -188,6 +192,10 @@ it(
 				b = await start("b");
 			await a.save({ kind: "peer", source: "manual", peer: { id: b.id, name: "B", address: b.address } });
 			await eventually(async () => (await b.manager.status()).pending.some((d) => d.id === a.id), "peer request");
+			// Reminders key on Syncthing's first-seen time for each request.
+			const request = (await b.manager.pendingItems()).find((item) => item.device === a.id);
+			assert.equal(request?.kind, "device");
+			assert.match(request?.time ?? "", /^\d{4}-\d{2}-\d{2}T/);
 			await b.save({ kind: "peer", source: "pending", peer: { id: a.id, name: "A", address: a.address } });
 			assert.equal((await b.manager.status()).folders.length, 0);
 			const folder: Folder = {
@@ -208,6 +216,9 @@ it(
 				"share offer",
 			);
 			assert.equal((await a.manager.status()).folders[0]?.completion[0]?.state, "notSharing");
+			const offered = (await b.manager.pendingItems()).find((item) => item.kind === "folder");
+			assert.equal(offered?.kind === "folder" && offered.folder, "photos");
+			assert.match(offered?.time ?? "", /^\d{4}-\d{2}-\d{2}T/);
 			await b.save({
 				kind: "folder",
 				source: "offer",
@@ -232,9 +243,79 @@ it(
 					)) === "test",
 				"archive the first version",
 			);
+			// Recover the archived copy to a new file. The current file stays as synced.
+			const received = await b.manager.folderPath("photos");
+			const { versions } = await listVersions(b.manager.root, received);
+			assert.deepEqual(
+				versions.map((v) => v.original),
+				["proof.txt"],
+			);
+			const plan = await planRestore(b.manager.root, received, versions[0]!.version);
+			assert.equal(plan.to, "proof.restored-copy.txt");
+			await restoreVersion(b.manager.root, received, plan);
+			assert.equal(await readFile(join(received, "proof.restored-copy.txt"), "utf8"), "test");
+			assert.equal(await readFile(join(received, "proof.txt"), "utf8"), "second version");
+			// A reviewed change survives an unrelated change and goes stale when its own target changes.
+			const pause: Change = { kind: "control", target: "folder", id: "photos", action: "pause" };
+			const reviewed = await b.manager.fingerprint(pause);
+			const settings = (await b.manager.status()).settings;
+			await b.save({ kind: "settings", settings: { ...settings, name: "Renamed" } });
+			await b.manager.applyReviewed(reviewed, pause);
+			assert.equal((await b.manager.status()).folders[0]?.paused, true);
+			const resume: Change = { ...pause, action: "resume" };
+			const stale = await b.manager.fingerprint(resume);
+			const current = (await b.manager.status()).folders[0]!.folder;
+			await b.save({ kind: "folder", source: "edit", entries: 0, folder: { ...current, label: "Changed" } });
+			await assert.rejects(b.manager.applyReviewed(stale, resume), /changed/);
+			assert.equal((await b.manager.status()).folders[0]?.paused, true);
 		} finally {
 			stop.abort();
 			await Promise.all(tasks);
+			await rm(dir, { recursive: true, force: true });
+		}
+	},
+);
+
+it(
+	"Syncthing 2: stop holds the daemon stopped; start and restart keep its identity",
+	{ skip: !process.env.PI_SYNCTHING_TEST },
+	async () => {
+		const dir = await mkdtemp(join(tmpdir(), "st-control-"));
+		const data = join(dir, "data");
+		const stop = new AbortController();
+		// A short retry interval proves that recovery does not restart a stopped daemon.
+		const daemon = new Daemon(100);
+		const manager = new Manager(daemon.request, join(dir, "root"), data);
+		let running: Promise<void> | undefined;
+		const up = () =>
+			eventually(async () => {
+				try {
+					return daemon.state().phase === "running" && !!(await manager.status()).localID;
+				} catch {
+					return false;
+				}
+			}, "running");
+		try {
+			await isolated(data, stop.signal);
+			running = daemon.run(data, stop.signal);
+			await up();
+			const id = (await manager.status()).localID;
+			daemon.stop();
+			await eventually(async () => daemon.state().phase === "stopped", "stopped");
+			await assert.rejects(manager.status(), /stopped/);
+			await delay(800);
+			assert.equal(daemon.state().phase, "stopped");
+			daemon.start();
+			await up();
+			assert.equal((await manager.status()).localID, id);
+			const before = daemon.state().since;
+			daemon.restart();
+			await eventually(async () => daemon.state().since !== before, "restarting");
+			await up();
+			assert.equal((await manager.status()).localID, id);
+		} finally {
+			stop.abort();
+			await running;
 			await rm(dir, { recursive: true, force: true });
 		}
 	},

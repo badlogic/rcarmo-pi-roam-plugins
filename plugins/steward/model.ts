@@ -31,8 +31,7 @@ export type WhitelistItem = {
 /**
  * A steward's configuration, stored on the thing in its place (folder scope):
  * the upstream provider thing it wraps and the whitelist of its models it exposes.
- * An empty whitelist exposes nothing (fail closed), unlike PowerToys' personal
- * allowlist where empty means all shown.
+ * An empty whitelist grants no direct model access. Auto uses the separate routed pool.
  */
 export type StewardConfig = {
 	readonly upstream: ProviderId | "";
@@ -40,8 +39,10 @@ export type StewardConfig = {
 	readonly upstreamKind: string;
 	readonly providerType: string;
 	readonly whitelist: WhitelistItem[];
+	/** Missing follows the direct whitelist; an explicitly empty list never routes. */
+	readonly routedModels?: WhitelistItem[] | undefined;
 	readonly routerEnabled: boolean;
-	/** Whitelisted ids least to most powerful; first is the failure fallback. */
+	/** Routed ids least to most powerful; first is the failure fallback. */
 	readonly order: ModelId[];
 	/** Cheap classifier model id (upstream id; need not be whitelisted, never listed). Empty: heuristics only. */
 	readonly routerModel: string;
@@ -72,52 +73,43 @@ function label(value: unknown): string {
 	return [...trimmed].slice(0, MAX_MODEL_LABEL_LENGTH).join("");
 }
 
-/** Normalizes stored/input config: bounded, deduped whitelist (PowerToys caps), trimmed labels. */
+function normalizeList(raw: unknown, upstream: ProviderId | ""): WhitelistItem[] {
+	if (!upstream || !Array.isArray(raw)) return [];
+	const models = raw.flatMap((item) => {
+		if (item === null || typeof item !== "object") return [];
+		const { model, modelName } = item as Record<string, unknown>;
+		if (typeof model !== "string" || model.trim() === AUTO_MODEL_ID) return [];
+		return [{ provider: upstream, model, modelName }];
+	});
+	return normalizeModelAllowlistConfig({ enabled: true, models }).models.map((item: ModelAllowlistItem) => ({
+		model: item.model,
+		...(item.modelName !== undefined ? { modelName: item.modelName } : {}),
+	}));
+}
+
+/** Normalizes stored/input config. A missing pool preserves the previous Auto behaviour and approval. */
 export function normalizeStewardConfig(input: unknown): StewardConfig {
 	if (input === null || typeof input !== "object") return { ...EMPTY_CONFIG, whitelist: [], order: [] };
 	const rec = input as Record<string, unknown>;
 	const upstream = typeof rec.upstream === "string" ? (rec.upstream.trim() as ProviderId) : ("" as ProviderId);
-	// Reuse the shared allowlist normalizer for caps/dedupe/labels, keyed by the upstream pair.
-	const items = Array.isArray(rec.whitelist)
-		? rec.whitelist
-				.filter((raw) => {
-					const model =
-						raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>).model : undefined;
-					return !(typeof model === "string" && model.trim() === AUTO_MODEL_ID);
-				})
-				.map((raw) => {
-					const entry = raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-					return {
-						provider: upstream,
-						model: entry.model,
-						modelName: entry.modelName,
-						providerLabel: rec.upstreamName,
-					};
-				})
-		: [];
-	const normalized = normalizeModelAllowlistConfig({ enabled: true, models: items });
-	const whitelist: WhitelistItem[] = upstream
-		? normalized.models
-				.filter((item: ModelAllowlistItem) => item.model !== AUTO_MODEL_ID)
-				.map((item: ModelAllowlistItem) => ({
-					model: item.model,
-					...(item.modelName !== undefined ? { modelName: item.modelName } : {}),
-				}))
-		: [];
+	const whitelist = normalizeList(rec.whitelist, upstream);
+	const routedModels = rec.routedModels === undefined ? undefined : normalizeList(rec.routedModels, upstream);
+	const pool = effectiveRoutedModels({ whitelist, routedModels });
 	const orderRaw = Array.isArray(rec.order) ? rec.order : [];
-	const allowed = new Set(whitelist.map((i) => i.model as string));
+	const allowed = new Set(pool.map((i) => i.model as string));
 	const order: ModelId[] = [];
 	for (const rawId of orderRaw) {
 		const id = typeof rawId === "string" ? rawId.trim() : "";
 		if (id && allowed.has(id) && !order.includes(id as ModelId)) order.push(id as ModelId);
 	}
-	for (const item of whitelist) if (!order.includes(item.model)) order.push(item.model);
+	for (const item of pool) if (!order.includes(item.model)) order.push(item.model);
 	return {
 		upstream,
 		upstreamName: label(rec.upstreamName),
 		upstreamKind: label(rec.upstreamKind),
 		providerType: label(rec.providerType),
 		whitelist,
+		...(routedModels === undefined ? {} : { routedModels }),
 		routerEnabled: rec.routerEnabled === true,
 		order,
 		routerModel:
@@ -132,6 +124,27 @@ export function normalizeStewardConfig(input: unknown): StewardConfig {
 				: 0,
 		updatedAt: typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? Math.max(0, rec.updatedAt) : 0,
 	};
+}
+
+export function effectiveRoutedModels(
+	config: Pick<StewardConfig, "whitelist" | "routedModels">,
+): readonly WhitelistItem[] {
+	return config.routedModels ?? config.whitelist;
+}
+
+export function autoEnabled(config: StewardConfig): boolean {
+	return Boolean(config.upstream && config.routerEnabled && effectiveRoutedModels(config).length);
+}
+
+/** Whether Auto may use this model. This never grants direct selection. */
+export function isRoutedModel(config: StewardConfig, model: ModelId): boolean {
+	return autoEnabled(config) && effectiveRoutedModels(config).some((item) => item.model === model);
+}
+
+export function offeredRoutedModels(config: StewardConfig, upstreamModels: readonly ModelInfo[]): ModelInfo[] {
+	if (!autoEnabled(config)) return [];
+	const allowed = new Set(effectiveRoutedModels(config).map((item) => item.model));
+	return upstreamModels.filter((info) => allowed.has(info.model));
 }
 
 /** Whitelisted model ids as a set, for enforcement checks. */

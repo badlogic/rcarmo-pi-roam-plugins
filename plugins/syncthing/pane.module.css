@@ -85,3 +85,8 @@
 	inline-size: 100%;
 	max-inline-size: 20rem;
 }
+
+.detail {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}

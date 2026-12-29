@@ -169,6 +169,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("notify"),
 	},
 	{
+		slug: "webhooks",
+		title: "Webhooks",
+		pluginName: "rcarmo.webhooks",
+		issueNumber: null,
+		tier: "tier5",
+		tierLabel: "BRIDGE",
+		roamManifestIcon: "subdirectory_arrow_right",
+		subtitle: "Incoming Requests",
+		summary: "Token-gated incoming webhooks that run an optional sandboxed script and start work in their session.",
+		...itemPaths("webhooks"),
+	},
+	{
 		slug: "github",
 		title: "GitHub Tracker",
 		pluginName: "rcarmo.github",
@@ -769,6 +781,26 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 					[0, 2, "yellow"],
 					[1, 0, "coral"],
 					[1, 1, "coral"],
+				],
+			},
+		],
+	},
+	webhooks: {
+		wire: [
+			`<path d="M13 41C13 31 20 24 30 24H35"/>`,
+			`<polyline points="31,19 36,24 31,29"/>`,
+			`<circle cx="44" cy="24" r="5.5"/>`,
+			`<path d="M44 29.5V39C44 44.5 40 48 35 48C30 48 27 45 27 41"/>`,
+		],
+		groups: [
+			{
+				originX: 13,
+				originY: 44,
+				cellSize: 4.2,
+				cells: [
+					[0, 0, "violet"],
+					[0, 1, "coral"],
+					[1, 0, "yellow"],
 				],
 			},
 		],

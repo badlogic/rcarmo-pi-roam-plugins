@@ -13,6 +13,7 @@ import { convertMessages as googleMessages } from "@earendil-works/pi-ai/api/goo
 import { streamSimple as streamMistral } from "@earendil-works/pi-ai/api/mistral-conversations";
 import { convertResponsesMessages as responsesMessages } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { streamSimple as streamPiMessages } from "@earendil-works/pi-ai/api/pi-messages";
+import { isRetryableAssistantError, retryAssistantCall } from "@earendil-works/pi-ai/utils/retry";
 import type {
 	AssistantMessage,
 	AssistantMessageEvent,
@@ -27,7 +28,15 @@ import {
 	StewardRetry,
 } from "../continuity.ts";
 import { StewardStreamProjection } from "../projection.ts";
-import { emptyUsage, isContinuityRef, retryWireError, StewardWorkerStream } from "../wire.ts";
+import {
+	emptyUsage,
+	invalidWireError,
+	isContinuityRef,
+	retryWireError,
+	type StewardWireEvent,
+	StewardWorkerStream,
+	stewardWireError,
+} from "../wire.ts";
 
 const KEY = "dummy-credential-steward-9842";
 const RAW_CALL = "fixture-provider-native-call";
@@ -56,7 +65,6 @@ const tool = (id = RAW_CALL, thoughtSignature?: string, namespace?: string) => (
 function project(cache: StewardContinuity, scope: ContinuityScope, content: AssistantMessage["content"] = [tool()]) {
 	const projector = new StewardStreamProjection({
 		secrets: [KEY],
-		maskedIds: [scope.model],
 		capture: (guard) => cache.capture(scope, guard),
 	});
 	const wire = [
@@ -95,7 +103,6 @@ async function projectNative(
 ) {
 	const projector = new StewardStreamProjection({
 		secrets: [KEY],
-		maskedIds: [scope.model],
 		capture: (guard) => cache.capture(scope, guard),
 	});
 	let answer: AssistantMessage | undefined;
@@ -221,10 +228,87 @@ test("Google and Anthropic adapters serialize normalized local tool pairs", asyn
 	assert.doesNotMatch(native, /fixture-provider-opaque|fixture-provider-native/);
 });
 
-test("signatures, namespace or unknown account/protocol require generic retry before completing tool use", () => {
+test("signed Responses replies replay only a public local tool pair", () => {
+	for (const api of ["openai-responses", "openai-codex-responses", "azure-openai-responses"]) {
+		const cache = new StewardContinuity();
+		const scope = { ...SCOPE, api };
+		const answer = project(cache, scope, [
+			{ type: "thinking", thinking: "Public summary.", thinkingSignature: PRIVATE },
+			tool(`${RAW_CALL}-${KEY}|fc_fixture_native`),
+		]);
+		assert.deepEqual(answer.content[0], { type: "thinking", thinking: "Public summary." });
+		const call = answer.content[1];
+		assert.ok(call?.type === "toolCall" && isContinuityRef(call.id));
+		const context = fixtureContext(answer);
+		const pin = cache.lookup(scope, scope.requestedModel, context, true);
+		assert.equal(pin?.model, scope.model);
+		const rows = responsesMessages(
+			model(api, scope.provider, scope.model),
+			publicProviderTranscript(context),
+			new Set([scope.provider]),
+		);
+		assert.equal(
+			rows.some((item) => item.type === "reasoning"),
+			false,
+		);
+		assert.ok(
+			rows.some((item) => item.type === "function_call" && item.id === undefined && item.call_id === call.id),
+		);
+		assert.ok(rows.some((item) => item.type === "function_call_output" && item.call_id === call.id));
+		assert.doesNotMatch(JSON.stringify(rows), /fc_fixture_native|fixture-provider-opaque|dummy-credential/);
+	}
+});
+
+test("deterministic Steward failures do not consume the assistant retry budget", async () => {
+	const identity = { api: "steward", provider: "steward", model: "auto" };
+	const result = (failure: StewardWireEvent): AssistantMessage => {
+		let output: AssistantMessage | undefined;
+		const reader = new StewardWorkerStream(identity, (event) => {
+			if (event.type === "error") output = event.error;
+		});
+		assert.equal(reader.accept(JSON.parse(JSON.stringify(failure))), true);
+		assert.ok(output);
+		return output;
+	};
+	const policy = { enabled: true, maxRetries: 3, baseDelayMs: 1 };
+	for (const failure of [invalidWireError(), retryWireError(), stewardWireError(true)]) {
+		const first = result(failure);
+		assert.equal(isRetryableAssistantError(first), false);
+		let calls = 0;
+		const final = await retryAssistantCall(
+			async () => {
+				calls++;
+				return first;
+			},
+			policy,
+			undefined,
+		);
+		assert.equal(calls, 1);
+		assert.equal(final, first);
+	}
+	const transient = result(stewardWireError(false));
+	assert.equal(isRetryableAssistantError(transient), true);
+	let calls = 0;
+	await retryAssistantCall(
+		async () => {
+			calls++;
+			return transient;
+		},
+		policy,
+		undefined,
+	);
+	assert.equal(calls, 4);
+});
+
+test("signed and extended tool calls keep their portable pair without retaining native state", () => {
 	const cache = new StewardContinuity();
 	for (const [scope, content] of [
-		[SCOPE, [{ type: "thinking", thinking: "A summary.", thinkingSignature: PRIVATE }, tool()]],
+		[SCOPE, [{ type: "thinking", thinking: "", redacted: true, thinkingSignature: PRIVATE }, tool()]],
+		[SCOPE, [tool(RAW_CALL, PRIVATE)]],
+		[
+			{ ...SCOPE, api: "anthropic-messages" },
+			[{ type: "thinking", thinking: "A summary.", thinkingSignature: PRIVATE }, tool()],
+		],
 		[{ ...SCOPE, api: "anthropic-messages" }, [{ type: "thinking", thinking: "", redacted: true }, tool()]],
 		[
 			{ ...SCOPE, api: "bedrock-converse-stream" },
@@ -238,13 +322,19 @@ test("signatures, namespace or unknown account/protocol require generic retry be
 			[{ type: "thinking", thinking: "A summary.", thinkingSignature: PRIVATE }, tool()],
 		],
 		[SCOPE, [tool(RAW_CALL, undefined, PRIVATE)]],
-		[{ ...SCOPE, binding: undefined }, [tool()]],
 		[{ ...SCOPE, api: "custom-adapter" }, [tool()]],
 	] satisfies [ContinuityScope, AssistantMessage["content"]][]) {
-		assert.throws(() => project(cache, scope, content), StewardRetry);
+		const answer = project(cache, scope, content);
+		const transcript = fixtureContext(answer);
+		assert.equal(cache.lookup(SCOPE, "auto", transcript, true)?.api, scope.api);
+		assert.doesNotMatch(
+			JSON.stringify(publicProviderTranscript(transcript)),
+			/fixture-provider-opaque|dummy-credential/,
+		);
 	}
 	const vendorTool = { ...tool(), providerContinuation: PRIVATE };
-	assert.throws(() => project(cache, { ...SCOPE, api: "pi-messages" }, [vendorTool]), StewardRetry);
+	assert.ok(project(cache, { ...SCOPE, api: "pi-messages" }, [vendorTool]).responseId);
+	assert.throws(() => project(cache, { ...SCOPE, binding: undefined }), StewardRetry);
 	const answer = project(cache, { ...SCOPE, binding: undefined }, [text("Safe completion.", PRIVATE)]);
 	assert.equal(answer.responseId, undefined);
 	let error = "";

@@ -1,16 +1,16 @@
 # Steward
 
-Wrap an upstream model provider in a place, hide the upstream there, and expose selected models. An optional Auto model routes among whitelisted models only.
+Wrap an upstream model provider in a place, hide the upstream there, and expose selected models. An optional Auto model routes among a separate set of models, including ones hidden from direct selection.
 
-![Illustration of Steward Settings with Available and Whitelisted model lists, model order and router model](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/steward-settings.png)
+![Steward Settings showing the upstream provider, the direct whitelist, a separate routed model picker, the classifier, the fallback and the model order](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/steward-settings.png)
 
 ## How it works
 
 Make a Steward in the folder you want to limit. In **Settings**, choose an existing provider and move up to 512 chat models from **Available** to **Whitelisted**. You need Configure on the Steward, Manage on the provider, and Share in the provider’s home. Choosing a provider authorises the Steward to use it in this scope. Steward rechecks that approval and the recorded homes before dispatch.
 
-Open the upstream provider from the restricted folder and choose **Disable here**. This hides its direct entry from sessions in that folder and below. Those sessions can still select whitelisted models through Steward. Other providers and other folders keep their existing access. An empty whitelist exposes nothing, and requesting a model outside it is refused even by ID.
+Open the upstream provider from the restricted folder and choose **Disable here**. This hides its direct entry from sessions in that folder and below. Those sessions can still select whitelisted models through Steward. Other providers and other folders keep their existing access. An empty whitelist exposes no models for direct selection. A direct request for a model outside the whitelist is refused even by ID.
 
-Steward uses the upstream provider’s installed Pi Roam request adapter. This applies to built-in providers, compatible endpoints and third-party chat providers. Steward cannot wrap another Steward. A private, temporary worker on the Pi runs each upstream request through the native provider code. The calling worker receives public model capabilities and filtered response blocks. Authentication, provider configuration, raw diagnostics and the upstream endpoint stay out of that response. Tools run in the calling session.
+Steward uses the upstream provider’s installed Pi Roam request adapter. This applies to built-in providers, compatible endpoints and third-party chat providers. Steward cannot wrap another Steward. A private, temporary worker on the Pi runs each upstream request through the native provider code. The allowlist controls which models you can select. You can mention any model in a message or tool argument. Authentication, provider configuration, raw diagnostics and the upstream endpoint stay out of that response. Tools run in the calling session.
 
 The provider must live in a place that can contain a private session. The temporary worker connects through a local Unix socket before Steward sends the request. A remote runner cannot act as the broker. Requests have a 32 MiB transcript limit and bounded concurrency and event buffers. A server restart ends active requests. The broker does not persist the request transcript in its conversation.
 
@@ -20,13 +20,19 @@ On restart, Steward removes recorded workspaces at their original location. If i
 
 ## Auto routing
 
-Enable Auto to expose a virtual Auto model that chooses among whitelisted models only, ordered least to most powerful in Settings with the shared model-order component. Heuristics decide clear cases; an optional very-low-cost router model (pick one, or take the cheapest suggested by pricing metadata) classifies uncertain tasks with a closed-enum answer. The classifier model can be outside the whitelist. Only the server uses it, and it does not appear in session model pickers. Auto prefers the previous choice for suitable work. A supported tool round stays on the same whitelisted model.
+In **Settings → Auto routing**, use **Routed models** to choose up to 512 models from the current upstream provider. They do not have to be on the direct whitelist. Leave a model off the whitelist to make it available through Auto only. The routed list follows the direct whitelist until you first edit it. From then on the two lists are independent.
+
+Turn on **Expose Auto model** to list Auto when at least one routed model is available. If you clear the routed list, Auto becomes unavailable; it does not revert to the direct whitelist. Unavailable models stay saved but cannot receive requests. Changing or clearing the upstream resets both lists.
+
+Order the routed models from least to most powerful. Heuristics decide clear cases. The optional **Classifier model** handles uncertain tasks and can be outside both lists. Auto prefers the previous choice for suitable work. A supported tool round stays on the same routed model.
+
+Auto shows the chosen model in parentheses below the reply and in the composer. The selector stays on Auto. The label stays out of the conversation sent to the model. Usage counts each response once under the chosen model. This also applies to models that are not directly selectable.
 
 Auto advertises the input types, context size and thinking levels supported by every model it may select. For a new turn, if routing fails (for example, the classifier times out), Auto uses the least powerful model by default. Reorder the models or choose another fallback in Settings. Settings shows the last routing decision. Steward reports classifier usage under `steward/auto-classifier` without publishing the classifier’s upstream provider or model ID.
 
 ## Masking hook
 
-Other plugins can read what each steward masks through the shared `rcarmo.steward.masking` contract: steward, place, upstream, exposed, masked and unavailable model ids, config revision and state, live as configuration changes. Admission is server-facet code only — never worker/session code, people or agents — so consumers must read it from their server facet and subagents cannot enumerate masked models. Subscriptions can use it to show usage via a steward masking an upstream.
+Other plugins can read what each Steward masks from direct selection through the shared `rcarmo.steward.masking` contract: steward, place, upstream, exposed, masked and unavailable model ids, config revision and state, live as configuration changes. Admission is server-facet code only — never worker/session code, people or agents — so consumers must read it from their server facet and subagents cannot enumerate masked models. Subscriptions can use it to show usage via a steward masking an upstream.
 
 ```mermaid
 ---
@@ -35,16 +41,18 @@ config:
     curve: step
 ---
 flowchart LR
-  Upstream["Upstream provider"] --> Meta["Steward whitelist"]
-  Meta --> Session["Sessions in this place"]
-  Meta --> Hook["Masking hook"]
+  Upstream["Upstream provider"] --> Whitelist["Direct whitelist"]
+  Upstream --> Pool["Routed models"]
+  Whitelist --> Direct["Direct model selection"]
+  Whitelist --> Hook["Masking hook"]
+  Pool --> Auto["Auto"]
 ```
 
 ## Limits
 
-Steward limits access through its own provider and filters standalone masked model IDs from projected replies. It does not erase names people already know from prompts, earlier conversations or the site-wide Usage ledger. Keep **Disable here** in effect where direct access is unwanted. If the recorded approval is lost, use **Renew approval** in Steward Settings.
+Steward restricts model selection through its own provider. It does not remove model names from replies, tool arguments or the site-wide Usage ledger. Keep **Disable here** in effect where direct access is unwanted. If the recorded approval is lost, use **Renew approval** in Steward Settings.
 
-Steward omits provider diagnostics and filters the configured authorization returned for each request before a reply reaches the calling worker. Provider adapters are trusted code: Steward cannot inspect credentials they obtain or generate internally, including credentials from Amazon Bedrock's ambient AWS chain. Choose an upstream adapter only if you trust it not to put those credentials in its output. The temporary broker applies prompt-cache retention to the request but does not run background cache warming. The host does not attest the calling conversation or the account generation used by a provider adapter, so Steward does not retain or restore native continuation handles or signatures. Portable tool rounds, including plain exchanges through the Radius, Mistral and Amazon Bedrock adapters, use local IDs and stay on their approved route. If a model needs signed reasoning or other native state, the route changes or the temporary pin expires, start a new turn. Auto does not pick another model for that tool result.
+Steward omits provider diagnostics and filters the configured authorization returned for each request before a reply reaches the calling worker. Provider adapters are trusted code: Steward cannot inspect credentials they obtain or generate internally, including credentials from Amazon Bedrock's ambient AWS chain. Choose an upstream adapter only if you trust it not to put those credentials in its output. The temporary broker applies prompt-cache retention to the request but does not run background cache warming. The host does not attest the calling conversation or the account generation used by a provider adapter, so Steward does not retain or restore native continuation handles or signatures. Portable tool rounds use local IDs and stay on their approved route. Steward passes the tool call and result to the adapter even when the response includes signed reasoning. If an adapter requires signed reasoning or other native state, the route changes or the temporary pin expires, start a new turn. Auto does not pick another model for that tool result.
 
 ## Installation
 

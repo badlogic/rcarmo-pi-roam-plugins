@@ -1,10 +1,10 @@
 // Pure Auto-routing logic for the steward: tier ordering from the
-// whitelist and the saved least-to-most-powerful order, a heuristic
+// routed pool and the saved least-to-most-powerful order, a heuristic
 // complexity score, a closed-enum classifier prompt and parser, and the
 // route decision itself. No host imports beyond types and no I/O, so the
 // server, worker and web facets share it and it is unit-testable.
 //
-// Policy (Rui's specification): Auto chooses only among whitelisted models,
+// Auto chooses only among routed models,
 // ordered least to most powerful. When routing fails — the classifier
 // errors, replies unparseably, or names nothing usable — the request goes
 // to the least powerful model by default. A configured `fallbackModel`
@@ -12,7 +12,7 @@
 // escalates to a more powerful (and pricier) model on its own.
 import type { ModelId, ModelInfo } from "@earendil-works/pi-roam/v1/providers";
 import type { RouteDecision } from "./contract.ts";
-import { AUTO_MODEL_ID, type StewardConfig, type WhitelistItem } from "./model.ts";
+import { AUTO_MODEL_ID, effectiveRoutedModels, type StewardConfig, type WhitelistItem } from "./model.ts";
 
 export { AUTO_MODEL_ID };
 /** The wire record of a decision (`contract.ts` `RouteDecision`), for Settings and agent status. */
@@ -30,7 +30,7 @@ export const ROUTER_TIERS: readonly RouterTier[] = ["least", "standard", "most"]
 /** A model's prices per million tokens, as `ModelInfo.cost` reports them. */
 export type ModelPricing = ModelInfo["cost"];
 
-/** One whitelisted model placed in the tier order, with pricing when offered. */
+/** One routed model placed in the tier order, with pricing when offered. */
 export type TierModel = {
 	readonly model: ModelId;
 	readonly name: string;
@@ -45,8 +45,8 @@ export type TierModel = {
 };
 
 export type TierOrderingInput = {
-	/** The whitelist is the authority: nothing outside it is ever a tier. */
-	readonly whitelist: readonly (WhitelistItem | string)[];
+	/** The routed pool is the authority: nothing outside it is ever a tier. */
+	readonly routedModels: readonly (WhitelistItem | string)[];
 	/** Saved order, least to most powerful. Stale and duplicate ids drop out. */
 	readonly order?: readonly string[] | undefined;
 	/** Live upstream catalog, for names, pricing and capability metadata. */
@@ -75,11 +75,11 @@ export function indexForTier(tier: RouterTier, count: number): number {
 }
 
 /**
- * The tier order: whitelisted models ranked by the saved order, with
- * whitelisted models missing from the order appended in whitelist order
+ * The tier order: routed models ranked by the saved order, with
+ * routed models missing from the order appended in pool order
  * (the powerful end, matching `normalizeStewardConfig`), enriched with live
  * pricing and capability metadata when the upstream offers them. The Auto
- * id itself is never a tier, even if it somehow reaches the whitelist.
+ * id itself is never a tier, even if it somehow reaches the routed pool.
  */
 export function tierOrdering(input: TierOrderingInput): TierModel[] {
 	const offeredById = new Map(
@@ -88,19 +88,19 @@ export function tierOrdering(input: TierOrderingInput): TierModel[] {
 			.map((info) => [info.model as string, info]),
 	);
 	const names = new Map<string, string>();
-	const whitelisted: string[] = [];
-	for (const entry of input.whitelist) {
+	const poolIds: string[] = [];
+	for (const entry of input.routedModels) {
 		const id = typeof entry === "string" ? entry : entry?.model;
 		if (!id || isAutoModelId(id) || names.has(id)) continue;
 		names.set(id, (typeof entry === "string" ? undefined : entry.modelName) ?? id);
-		whitelisted.push(id);
+		poolIds.push(id);
 	}
-	const allowed = new Set(whitelisted);
+	const allowed = new Set(poolIds);
 	const ranked: string[] = [];
 	for (const id of input.order ?? []) {
 		if (allowed.has(id) && !ranked.includes(id)) ranked.push(id);
 	}
-	for (const id of whitelisted) {
+	for (const id of poolIds) {
 		if (!ranked.includes(id)) ranked.push(id);
 	}
 	const kept = input.requireOffered ? ranked.filter((id) => offeredById.has(id)) : ranked;
@@ -119,12 +119,12 @@ export function tierOrdering(input: TierOrderingInput): TierModel[] {
 
 /** `tierOrdering` for a stored config, the shape Settings and the worker both hold. */
 export function tierOrderingForConfig(
-	config: Pick<StewardConfig, "whitelist" | "order">,
+	config: Pick<StewardConfig, "whitelist" | "routedModels" | "order">,
 	offered?: readonly ModelInfo[],
 	options?: { readonly requireOffered?: boolean | undefined },
 ): TierModel[] {
 	return tierOrdering({
-		whitelist: config.whitelist,
+		routedModels: effectiveRoutedModels(config),
 		order: config.order,
 		offered,
 		requireOffered: options?.requireOffered,
@@ -393,7 +393,7 @@ function boundedExcerpt(text: string): string {
 /**
  * The prompt for a cheap classifier model. It may answer only with the
  * closed enum `least`, `standard` or `most` — never a model id — so a
- * confused or manipulated reply cannot route outside the whitelist, and
+ * confused or manipulated reply cannot route outside the routed pool, and
  * anything unparseable falls back to least powerful. The task excerpt is
  * bounded and framed as data, not instructions.
  */
@@ -416,7 +416,7 @@ export function classifierPrompt(input: {
 				.replace(/[<>{};\s]+/g, " ")
 				.trim()
 				.slice(0, 64);
-		// Only tier representatives: a 512-model whitelist must not bloat the prompt.
+		// Only tier representatives: a 512-model pool must not bloat the prompt.
 		const reps = [...new Map(input.tiers.map((tier) => [tier.tier, tier])).values()];
 		lines.push(
 			`Available tiers, least to most powerful: ${reps.map((tier) => `${tier.index}: ${flat(tier.name)} (${tier.tier})`).join("; ")}`,
@@ -509,7 +509,7 @@ export function parseClassifierReply(
 /**
  * A stable key for one Auto conversation under one tier order. The same
  * session and order always produce the same key; reordering the tiers or
- * changing the whitelist changes it, so a sticky decision never survives
+ * changing the routed pool changes it, so a sticky decision never survives
  * the order it was made under. Not a security token.
  */
 export function routeSessionKey(parts: {
@@ -541,7 +541,7 @@ export function routeSessionKey(parts: {
 export type RouteSource = "classifier" | "heuristic" | "fallback" | "session" | "only";
 
 export type RouteChoice = {
-	/** The whitelisted model to run, or undefined when no tier is available. */
+	/** The routed model to run, or undefined when no tier is available. */
 	readonly chosen: ModelId | undefined;
 	readonly tier: RouterTier;
 	readonly tierIndex: number;
@@ -580,7 +580,7 @@ export type RouteInput = {
 };
 
 /**
- * Decides which whitelisted model an Auto request runs on. A usable
+ * Decides which routed model an Auto request runs on. A usable
  * classifier verdict wins, then heuristics; a classifier failure or
  * unparseable reply falls back to the configured fallback, or the least
  * powerful model when none is configured. With `sticky`, the previous
@@ -600,7 +600,7 @@ export function decideRoute(input: RouteInput): RouteChoice {
 			tierIndex: -1,
 			source: "fallback",
 			fallback: true,
-			reason: "no whitelisted models are available",
+			reason: "no routed models are available",
 			...base,
 		};
 	}
@@ -612,7 +612,7 @@ export function decideRoute(input: RouteInput): RouteChoice {
 			tierIndex: 0,
 			source: "only",
 			fallback: false,
-			reason: "only one whitelisted model is available",
+			reason: "only one routed model is available",
 			...base,
 		};
 	}

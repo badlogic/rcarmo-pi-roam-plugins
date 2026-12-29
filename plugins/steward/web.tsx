@@ -1,11 +1,11 @@
-// Steward Settings: upstream picker, PowerToys-identical whitelist
-// dual-list, Auto routing with the shared model-order component and a simple
-// router-model picker, masking summary and last routing decision.
+// Steward Settings: direct and routed model pickers, model order, classifier and approval.
 import { Button, Stack, Text } from "@earendil-works/elanor-react";
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import type { ModelInfo, ProviderRows } from "@earendil-works/pi-roam/v1/providers";
+import { AgentConversation, ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	CheckRow,
+	type ConversationView,
 	ErrorLine,
 	PickRow,
 	RowHeading,
@@ -14,10 +14,20 @@ import {
 	type ThingSettingsProps,
 	thingPage,
 	useAction,
+	useComponent,
+	useHeld,
 	useMessages,
+	useTargetNames,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { ModelsRefreshedRow, ModelsRow } from "@earendil-works/pi-roam/v1/web/providers";
+import {
+	type ComposerButtonProps,
+	composerPart,
+	type EntryRendererProps,
+	entryRenderer,
+	TranscriptEntryLink,
+} from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useMemo, useState } from "react";
 import {
 	groupedModels,
@@ -32,7 +42,16 @@ import { TransferPicker } from "../../shared/transfer-picker/transfer-picker.tsx
 import { StewardModels } from "./contract.ts";
 import { StewardIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
-import { normalizeStewardConfig } from "./model.ts";
+import {
+	AUTO_MODEL_ID,
+	effectiveRoutedModels,
+	normalizeStewardConfig,
+	type StewardConfig,
+	type WhitelistItem,
+} from "./model.ts";
+import { lastRoutedBackend } from "./route-hint.ts";
+import styles from "./route-tag.module.css";
+import { RouteTag, type RouteTagData } from "./route-tag.ts";
 import {
 	capabilityHintFor,
 	cheapestOfferedModel,
@@ -53,8 +72,52 @@ export default defineFacet((_host, self) => {
 		status: { component: Status, read: ["status", "config"] },
 		settings: { component: Settings, read: READ },
 	});
+	entryRenderer(self, RouteTag, RoutedResponse);
+	composerPart(self, { slot: "footer", part: "rcarmo.steward.router-backend", component: RouterBackendHint });
 	self.contribute(Translations, messages.translations);
 });
+
+const READ_CHOICE = ["model"] as const;
+const READ_VIEW = ["view"] as const;
+function RouterBackendHint({ where }: ComposerButtonProps) {
+	const { t } = useMessages(messages);
+	const { workspace, session, conversation } = where;
+	const params = session !== undefined && conversation !== undefined ? { session, conversation } : undefined;
+	const choice = useHeld(ConversationChoice, params, READ_CHOICE);
+	const selected = choice.kind === "ready" ? choice.held.data.model : null;
+	const provider = selected?.model === "auto" ? selected.provider : undefined;
+	const { things } = useTargetNames({ things: provider === undefined ? [] : [provider], at: workspace });
+	const steward = provider !== undefined && things.get(provider)?.kind === StewardModels.name;
+	const feed = useHeld(AgentConversation, steward ? params : undefined, READ_VIEW);
+	const backend =
+		steward && conversation !== undefined && feed.kind === "ready"
+			? lastRoutedBackend(feed.held.data.view as ConversationView | null, conversation)
+			: undefined;
+	return backend === undefined ? null : <span className={styles.hint}>{t("lastRouted", backend)}</span>;
+}
+
+function RoutedResponse({ entry, committed, session, conversation }: EntryRendererProps<RouteTagData>) {
+	const { t } = useMessages(messages);
+	const EntryLink = useComponent(TranscriptEntryLink);
+	const data = entry.data;
+	if (committed === undefined || committed.model !== undefined || typeof data?.backend !== "string") return null;
+	const label = t("lastRouted", data.backend);
+	return (
+		<Text className={styles.caption}>
+			{data.separated && EntryLink !== undefined ? (
+				<EntryLink session={session} conversation={conversation} entry={data.answer}>
+					{(href) => (
+						<a href={href} aria-label={t("viewRoutedResponse", label)} data-pi-roam-reactivate="">
+							{label}
+						</a>
+					)}
+				</EntryLink>
+			) : (
+				label
+			)}
+		</Text>
+	);
+}
 
 function Status({ held }: ThingSettingsProps<typeof StewardModels, readonly ["status", "config"]>) {
 	const { t } = useMessages(messages);
@@ -80,6 +143,34 @@ function transferSide(rows: readonly ProviderRows[]) {
 	};
 }
 
+function partitionFor(config: StewardConfig, row: ProviderRows | undefined, items: readonly WhitelistItem[]) {
+	const { upstream, upstreamName } = config;
+	if (!upstream) return partitionAllowlistProviderRows([], []);
+	return partitionAllowlistProviderRows(
+		row ? [{ ...row, models: row.models.filter(({ model }) => model !== AUTO_MODEL_ID) }] : [],
+		items.map((item) => ({
+			provider: upstream,
+			model: item.model,
+			modelName: item.modelName,
+			providerLabel: upstreamName,
+		})),
+	);
+}
+
+function transferModels(list: readonly WhitelistItem[], selection: readonly ListedModel[], add: boolean) {
+	const existing = new Set(list.map(({ model }) => model));
+	if (add) {
+		return [
+			...list,
+			...selection
+				.filter(({ info }) => !existing.has(info.model))
+				.map(({ info }) => ({ model: info.model, modelName: info.name })),
+		].slice(0, MAX_MODEL_ALLOWLIST_ITEMS);
+	}
+	const removed = new Set(selection.map(({ info }) => info.model));
+	return list.filter(({ model }) => !removed.has(model));
+}
+
 function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, typeof READ>) {
 	const { t } = useMessages(messages);
 	const config = useMemo(() => normalizeStewardConfig(held.data.config), [held.data.config]);
@@ -103,38 +194,38 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 
 	const upstreamRow = candidates?.rows.find((row) => row.provider === config.upstream);
 	const offered: readonly ModelInfo[] = upstreamRow?.models ?? [];
-	const allowlist = useMemo(
-		() => ({
-			enabled: true,
-			models: config.whitelist.map((item) => ({
-				provider: config.upstream,
-				model: item.model,
-				...(item.modelName ? { modelName: item.modelName } : {}),
-				providerLabel: config.upstreamName,
-			})),
-		}),
-		[config],
-	);
-	const partition = useMemo(
-		() => partitionAllowlistProviderRows(upstreamRow ? [upstreamRow] : [], allowlist.models as never),
-		[upstreamRow, allowlist],
+	const partition = useMemo(() => partitionFor(config, upstreamRow, config.whitelist), [config, upstreamRow]);
+	const routedModels = effectiveRoutedModels(config);
+	const routedPartition = useMemo(
+		() => partitionFor(config, upstreamRow, routedModels),
+		[config, upstreamRow, routedModels],
 	);
 	const tiers = useMemo(() => tierOrderingForConfig(config, offered), [config, offered]);
 	const suggested: { model: string; name: string } | undefined =
 		cheapestOfferedModel(offered) ?? suggestedRouterModel(tiers);
 	const saveWhitelist = async (models: readonly ListedModel[], add: boolean) => {
 		if (!configure?.setWhitelist) return false;
-		const ids = new Set(models.map((m) => m.info.model as string));
-		const next = add
-			? [
-					...config.whitelist,
-					...models
-						.filter((m) => !config.whitelist.some((w) => w.model === m.info.model))
-						.map((m) => ({ model: m.info.model, modelName: m.info.name })),
-				]
-			: config.whitelist.filter((w) => !ids.has(w.model));
 		const result = await action.run((ctx) =>
-			configure.setWhitelist({ whitelist: next.slice(0, MAX_MODEL_ALLOWLIST_ITEMS) }, ctx),
+			configure.setWhitelist(
+				{
+					whitelist: transferModels(config.whitelist, models, add),
+					expectedRevision: config.revision,
+				},
+				ctx,
+			),
+		);
+		return result.kind === "done";
+	};
+	const saveRoutedModels = async (models: readonly ListedModel[], add: boolean) => {
+		if (!configure?.setRoutedModels) return false;
+		const result = await action.run((ctx) =>
+			configure.setRoutedModels(
+				{
+					routedModels: transferModels(routedModels, models, add),
+					expectedRevision: config.revision,
+				},
+				ctx,
+			),
 		);
 		return result.kind === "done";
 	};
@@ -149,6 +240,7 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 					order: (patch.order ?? config.order) as never,
 					routerModel: patch.routerModel ?? config.routerModel,
 					fallbackModel: patch.fallbackModel ?? config.fallbackModel,
+					expectedRevision: config.revision,
 				},
 				ctx,
 			),
@@ -177,7 +269,7 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 			? [{ value: config.routerModel, label: `${config.routerModel} (${t("unavailableBadge")})` }]
 			: []),
 		...offered
-			.filter((m) => m.model !== "auto")
+			.filter((m) => m.model !== AUTO_MODEL_ID)
 			.map((m) => ({
 				value: m.model as string,
 				label: `${m.name} (${m.model})${priceHintFor(m.cost) ? ` · ${priceHintFor(m.cost)}` : ""}`,
@@ -199,7 +291,10 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 					label={t("upstreamLabel")}
 					onPick={
 						configure?.setUpstream
-							? (next) => void action.run((ctx) => configure.setUpstream({ upstream: next }, ctx))
+							? (next) =>
+									void action.run((ctx) =>
+										configure.setUpstream({ upstream: next, expectedRevision: config.revision }, ctx),
+									)
 							: undefined
 					}
 					options={upstreamOptions}
@@ -215,7 +310,11 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 					{t("approvalHelp")}{" "}
 					<Button
 						pending={action.pending}
-						onClick={() => void action.run((ctx) => configure.setUpstream({ upstream: config.upstream }, ctx))}
+						onClick={() =>
+							void action.run((ctx) =>
+								configure.setUpstream({ upstream: config.upstream, expectedRevision: config.revision }, ctx),
+							)
+						}
 					>
 						{t("approveAgain")}
 					</Button>
@@ -283,6 +382,47 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 
 			<RowHeading>{t("routerHeading")}</RowHeading>
 			<RowNote>{t("routerNote")}</RowNote>
+			<RowHeading>{t("routedHeading")}</RowHeading>
+			<RowNote>{t("routedNote")}</RowNote>
+			<TransferPicker<ListedModel>
+				available={{
+					...transferSide(routedPartition.availableRows),
+					title: t("routedAvailableTitle"),
+					badge: String(routedPartition.totalAvailable),
+					search: t("routedAvailableSearch"),
+					empty: !config.upstream
+						? t("availableUnconfigured")
+						: !candidatesReady
+							? candidatesError
+								? t("candidatesFailed")
+								: t("candidatesLoading")
+							: routedPartition.totalAvailable === 0 && routedPartition.totalAllowed > 0
+								? t("routedAllSelected")
+								: t("availableEmpty"),
+				}}
+				allowed={{
+					...transferSide(routedPartition.allowedRows),
+					title: t("routedSelectedTitle"),
+					badge: String(routedPartition.totalAllowed),
+					search: t("routedSelectedSearch"),
+					empty: t("routedEmpty"),
+				}}
+				labels={{
+					selectVisible: t("selectVisible"),
+					clearSelection: t("clearSelection"),
+					noMatches: t("noMatches"),
+					add: t("routedAdd"),
+					remove: t("routedRemove"),
+					limit: t("routedLimit", MAX_MODEL_ALLOWLIST_ITEMS),
+				}}
+				pending={action.pending || !configure}
+				remaining={MAX_MODEL_ALLOWLIST_ITEMS - routedPartition.totalAllowed}
+				itemKey={(m) => m.key}
+				itemLabel={(m) => m.info.name}
+				onAdd={(items) => saveRoutedModels(items, true)}
+				onRemove={(items) => saveRoutedModels(items, false)}
+			/>
+			<RowNote>{t("classifierNote")}</RowNote>
 			<RowList>
 				<CheckRow
 					checked={config.routerEnabled}
@@ -346,7 +486,7 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 					leastPowerful: t("leastPowerful"),
 					fallback: config.fallbackModel ? undefined : t("fallbackChip"),
 					mostPowerful: t("mostPowerful"),
-					empty: t("allowedEmpty"),
+					empty: t("routedEmpty"),
 					dragHandle: (label) => t("dragHandle", label),
 					dragInstructions: t("dragInstructions"),
 					moveUp: (label) => t("moveUp", label),

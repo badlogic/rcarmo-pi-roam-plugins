@@ -18,11 +18,10 @@ const KEY = "synthetic-steward-key-c66b";
 const HEADER = "synthetic-steward-header-d20a";
 const MASKED = "fixture-masked-model";
 const OPAQUE = "provider-private-opaque-value";
-const projector = (maskedIds = [MASKED]) => {
+const projector = () => {
 	const cache = new StewardContinuity();
 	return new StewardStreamProjection({
 		secrets: [KEY, HEADER, "xy"],
-		maskedIds,
 		capture: (guards) =>
 			cache.capture(
 				{
@@ -156,7 +155,7 @@ test("refuses unsafe tool data rather than mutating arguments or leaking masked 
 	for (const bad of [
 		tool({ nested: [{ sentence: `check ${HEADER}` }] }),
 		tool({ [KEY]: 1 }),
-		{ ...tool({}), id: `call_${HEADER}` },
+		{ ...tool({}), id: "" },
 		{ ...tool({}), name: `prefix_${KEY}` },
 		{ ...tool({}), argumentsError: OPAQUE },
 		tool(JSON.parse('{"__proto__":{"fixture":true}}')),
@@ -431,15 +430,18 @@ test("projects public model capabilities without upstream locators, credentials,
 	absent(model, KEY, HEADER, OPAQUE, MASKED, "https:", "headers", "samplingParams", "compat");
 });
 
-test("redacts standalone masked IDs from text and thinking without erasing substrings", () => {
-	const projection = projector([MASKED, "a", "fixture/vendor:v2"]);
+test("passes model names through as ordinary text and tool input without granting access", () => {
+	const projection = projector();
 	const prose = `Use (${MASKED}), a: rather than an alias or longer-${MASKED}, and fixture/vendor:v2.`;
-	const expected = `Use ([redacted]), [redacted]: rather than an alias or longer-${MASKED}, and [redacted].`;
+	const expected = prose;
 	projection.accept({ type: "start" });
 	assert.deepEqual(projection.accept({ type: "text_end", contentIndex: 0, content: prose }), [
 		{ type: "block", block: { kind: "text", text: expected } },
 	]);
-	const events = projection.accept(success([text(prose), { type: "thinking", thinking: prose }]));
+	const events = projection.accept(
+		success([text(prose), { type: "thinking", thinking: prose }, tool({ code: prose })], "toolUse"),
+	);
+	assert.ok(events[1]?.type === "block" && events[1].block.kind === "tool" && events[1].block.args.code === prose);
 	assert.deepEqual(events[0], { type: "block", block: { kind: "thinking", text: expected } });
 });
 
