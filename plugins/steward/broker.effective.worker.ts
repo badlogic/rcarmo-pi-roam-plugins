@@ -160,14 +160,18 @@ export async function effectiveDispatch(
 			baseUrl: auth.auth.baseUrl ?? model.baseUrl,
 			...(before.kind === "bound" ? { headers: undefined } : {}),
 		};
-		const authForms = secretsOfAuth({ auth: { apiKey: auth.auth.apiKey, headers: auth.auth.headers } });
-		const values = [
-			...secretsOfAuth(auth),
-			...authForms.map((value) => value.trim()).filter(Boolean),
-			...secretsOfAuth({ ...auth, auth: { ...auth.auth, headers, baseUrl: sent.baseUrl } }),
+		const authForms = [
+			...secretsOfAuth({ auth: { apiKey: auth.auth.apiKey, headers: auth.auth.headers } }),
+			...secretsOfAuth({ auth: { headers } }),
 			...secretsOfAuth({ auth: { headers: model.headers } }),
 		];
-		sinks.secrets(values);
+		const values = new Set([
+			...secretsOfAuth(auth),
+			...authForms,
+			...authForms.map((value) => value.trim()).filter(Boolean),
+			...secretsOfAuth({ auth: { baseUrl: sent.baseUrl } }),
+		]);
+		sinks.secrets([...values]);
 		const asked = sanitizeOptions(request.options) as SimpleStreamOptions;
 		const level = clampThinkingLevel(sent, asked.reasoning ?? "off");
 		const opts: SimpleStreamOptions = {

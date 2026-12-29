@@ -13,7 +13,7 @@ export const MODEL = {
 	id: "custom-model",
 	name: "Custom",
 	api: "broker-test-api",
-	headers: { "x-fixture-model": "synthetic-model-header" },
+	headers: { "x-fixture-model": "synthetic-model-header", "x-fixture-padded": "  SYNTHETIC_MODEL_HEADER_PAD  " },
 	provider: "broker-test-provider",
 	baseUrl: "test-only:no-network",
 	reasoning: false,
