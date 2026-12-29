@@ -26,10 +26,11 @@ import {
 	MAX_MODEL_ALLOWLIST_ITEMS,
 	MAX_MODEL_LABEL_LENGTH,
 	type ModelAllowlistConfig,
-} from "./model-allowlist.ts";
+} from "../../shared/model-allowlist/model-allowlist.ts";
 import { powertoysPlugin } from "./plugin.ts";
 import { MAX_TERMINAL_UPLOAD_BASE64_LENGTH, MAX_TERMINAL_UPLOAD_FILES } from "./terminal-upload.ts";
 
+export type { ModelAllowlistConfig, ModelAllowlistItem } from "../../shared/model-allowlist/model-allowlist.ts";
 export { messages } from "./messages.ts";
 export {
 	buildNullableSparklinePath,
@@ -50,7 +51,6 @@ export {
 	SPARKLINE_WIDTH,
 	sanitizeFiniteSeries,
 } from "./meters-math.ts";
-export type { ModelAllowlistConfig, ModelAllowlistItem } from "./model-allowlist.ts";
 export type {
 	RecordedTimingState,
 	TimingActivity,

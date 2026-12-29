@@ -927,6 +927,47 @@
       "contributors": []
     },
     {
+      "slug": "steward",
+      "pluginName": "rcarmo.steward",
+      "packageName": "@rcarmo/pi-roam-plugin-steward",
+      "title": "Steward",
+      "version": "0.1.0",
+      "description": "Wrap an upstream model provider in a place, hide the upstream there, and expose only a whitelist of its models, with usage attributed to the original provider and model ids.",
+      "icon": "visibility_off",
+      "iconSvg": "plugins/steward/icon.svg",
+      "default": "off",
+      "path": "plugins/steward",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.harness",
+        "pi.providers",
+        "pi.sessions"
+      ],
+      "tags": [
+        "masking",
+        "models",
+        "provider",
+        "usage",
+        "whitelist"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/steward/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.steward"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "subscriptions",
       "pluginName": "rcarmo.subscriptions",
       "packageName": "@rcarmo/pi-roam-plugin-subscriptions",

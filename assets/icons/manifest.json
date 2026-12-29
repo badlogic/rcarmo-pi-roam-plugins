@@ -313,6 +313,20 @@
       "darkAssetPath": "assets/icons/dark/themes.svg"
     },
     {
+      "slug": "steward",
+      "title": "Steward",
+      "pluginName": "rcarmo.steward",
+      "issueNumber": null,
+      "tier": "tier3",
+      "tierLabel": "STUDIO",
+      "roamManifestIcon": "visibility_off",
+      "subtitle": "Whitelist & Auto Routing",
+      "summary": "Wrap an upstream model provider in a place, hide it there, and expose only a whitelist of its models, with optional Auto routing.",
+      "assetPath": "assets/icons/steward.svg",
+      "lightAssetPath": "assets/icons/light/steward.svg",
+      "darkAssetPath": "assets/icons/dark/steward.svg"
+    },
+    {
       "slug": "powertoys",
       "title": "PowerToys",
       "pluginName": "rcarmo.powertoys",
