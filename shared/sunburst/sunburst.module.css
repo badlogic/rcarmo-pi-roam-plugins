@@ -1,0 +1,110 @@
+/* Sunburst chart styles. Surfaces and ink come from the host theme tokens; segment
+ * fills are the component's own HSL ramp (see sunburst.ts) and read on both schemes. */
+
+.sunburst {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+	min-inline-size: 0;
+}
+
+.breadcrumb {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px;
+	font: var(--semantic-typography-ui-secondary, inherit);
+}
+
+.crumbGroup {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.crumbSep {
+	color: var(--semantic-color-text-secondary, inherit);
+}
+
+.crumb {
+	appearance: none;
+	border: 0;
+	background: none;
+	padding: 2px 4px;
+	border-radius: 4px;
+	color: var(--semantic-color-text-primary, inherit);
+	font: inherit;
+	cursor: pointer;
+	overflow-wrap: anywhere;
+}
+
+.crumb:hover {
+	background: var(--semantic-color-background-hover, transparent);
+}
+
+.crumb[aria-current="true"] {
+	font-weight: 600;
+}
+
+.crumb:focus-visible {
+	outline: 2px solid var(--semantic-color-border-focus, currentColor);
+	outline-offset: 1px;
+}
+
+.chart {
+	inline-size: 100%;
+	max-inline-size: 30rem;
+	block-size: auto;
+	margin-inline: auto;
+	display: block;
+}
+
+.segment {
+	stroke: var(--semantic-color-background-canvas, transparent);
+	stroke-width: 1;
+	cursor: pointer;
+}
+
+.segment:hover,
+.segment:focus-visible {
+	filter: brightness(1.12);
+	outline: none;
+	stroke: var(--semantic-color-text-primary, currentColor);
+	stroke-width: 1.5;
+}
+
+.centreSize {
+	fill: var(--semantic-color-text-primary, currentColor);
+	font: var(--semantic-typography-ui-primary, inherit);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.centreName {
+	fill: var(--semantic-color-text-secondary, currentColor);
+	font: var(--semantic-typography-ui-secondary, inherit);
+}
+
+.summary {
+	margin: 0;
+	color: var(--semantic-color-text-secondary, inherit);
+	font: var(--semantic-typography-ui-secondary, inherit);
+	overflow-wrap: anywhere;
+}
+
+.segment[data-sunburst-selected] {
+	stroke: var(--semantic-color-text-primary, currentColor);
+	stroke-width: 2.5;
+}
+
+.segment[data-sunburst-changed] {
+	stroke-dasharray: 4 2;
+	stroke-width: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.segment,
+	.crumb {
+		transition: none;
+	}
+}
