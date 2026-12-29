@@ -49,6 +49,8 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 - [Metric grid](metric-grid/README.md): show labelled dashboard readings in Proxmox and Portainer.
 - [Outbound HTTP](outbound-http/README.md): pin draft addresses, bound HTTP reads and run raw request batches on the Proxmox and Portainer servers.
 - [Pane close matching](pane-close/README.md): match closable side tabs or a local Thing, with optional draft protection.
+- [Model allowlist](model-allowlist/README.md): normalise a `(provider, model)` allowlist and filter, partition and rank offered models in PowerToys and the Steward; each consumer owns storage, empty-list semantics and enforcement.
+- [Model order](model-order/README.md): rank models least to most powerful with drag handles, keyboard moves and live announcements in the Steward; the first model is marked least powerful and fallback, and each consumer owns storage, permissions and what the order means.
 - [Pane read cache](pane-read-cache/README.md): share matching reports, histories and pending reads across authorised pane instances.
 - [Presence cursor](presence-cursor/README.md): show where a person or agent is pointing in System Map.
 - [Rail slots](rail-slot/README.md): mount a dock or a single footer control in the Coding rail.
@@ -58,6 +60,7 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 - [Sunburst](sunburst/README.md): partition chart for a weighted tree, with zoom and a breadcrumb, used by Daisy.
 - [System Map](system-map/README.md): display service maps and named paths for the System Map plugin.
 - [Transfer picker](transfer-picker/README.md): move items between two searchable lists in GitHub Tracker, Gitea Tracker and PowerToys.
+- [Transfer picker](transfer-picker/README.md): move items between two searchable grouped lists in GitHub Tracker, PowerToys preferences and Steward Settings.
 - [Worker write target](write-target/README.md): `resolveWriteTarget` prepares new or replacement files in Draw.io, Office, Images and CRM. CRM also previews the target without creating folders.
 
 ### Publish a component
