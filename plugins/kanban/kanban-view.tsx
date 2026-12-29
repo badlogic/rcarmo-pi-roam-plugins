@@ -1246,8 +1246,9 @@ export function KanbanBoardEditor({
 	const canEdit = Boolean(loaded?.snapshot.writable && board?.editable && !saving && !loading);
 	const canMutate = canEdit && !hasOpenForm;
 
-	// Protect dirty drafts, open forms, conflicts and active loads/saves against agent close requests and picker navigation.
-	const protectedFromClose = dirty || hasOpenForm || saving || loading || conflict !== null;
+	// Protect dirty drafts, open forms and active loads/saves against agent close requests and picker navigation.
+	// A clean reverted tab (even with a stale-disk conflict notice) remains closable so the person is never trapped.
+	const protectedFromClose = dirty || hasOpenForm || saving || loading;
 	usePaneCloseProtection(KanbanPane.part, closeKey, protectedFromClose);
 
 	const focusOpenFormControl = useCallback(() => {
@@ -1682,25 +1683,38 @@ export function KanbanBoardEditor({
 
 			{conflict ? (
 				<div className={styles.noticeBanner} data-kanban-conflict="" role="alert">
-					<span>{t("statusConflict")}</span>
+					<span>{dirty || hasOpenForm ? t("statusConflict") : t("statusStale")}</span>
 					<div className={styles.noticeActions}>
-						<ConfirmPopover
-							act={t("reloadConfirmAct")}
-							onConfirm={async () => handleReloadDisk()}
-							text={t("reloadConfirmText")}
-							title={t("reloadConfirmTitle")}
-							trigger={
-								<Button
-									data-kanban-reload-disk=""
-									density="compact"
-									disabled={loading || saving}
-									hierarchy="secondary"
-									pending={loading}
-								>
-									{t("reloadDiskButton")}
-								</Button>
-							}
-						/>
+						{dirty || hasOpenForm ? (
+							<ConfirmPopover
+								act={t("reloadConfirmAct")}
+								onConfirm={async () => handleReloadDisk()}
+								text={t("reloadConfirmText")}
+								title={t("reloadConfirmTitle")}
+								trigger={
+									<Button
+										data-kanban-reload-disk=""
+										density="compact"
+										disabled={loading || saving}
+										hierarchy="secondary"
+										pending={loading}
+									>
+										{t("reloadDiskButton")}
+									</Button>
+								}
+							/>
+						) : (
+							<Button
+								data-kanban-reload-disk=""
+								density="compact"
+								disabled={loading || saving}
+								hierarchy="secondary"
+								onClick={handleReloadDisk}
+								pending={loading}
+							>
+								{t("reloadDiskButton")}
+							</Button>
+						)}
 					</div>
 				</div>
 			) : null}

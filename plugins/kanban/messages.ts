@@ -78,6 +78,7 @@ export const messages = kanbanPlugin.messages({
 		statusSaving: "Saving…",
 		statusConflict:
 			"This board file changed on disk since you opened it. Reload disk to discard your draft, or review Source.",
+		statusStale: "This board file changed on disk since you opened it. Reload disk to load the latest version.",
 		reloadDiskButton: "Reload disk",
 		reloadConfirmTitle: "Discard local board edits?",
 		reloadConfirmText: "Reloading replaces your unsaved board changes with the newer file on disk.",

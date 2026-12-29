@@ -751,11 +751,28 @@ it("handles read-only access, revoked Use on save, unsupported Markdown, failed 
 		1,
 	);
 
-	// Now succeed reload -> loads newer disk content and clears conflict!
+	// Cancel open card edit, then explicitly Revert after conflict reload error:
+	// stale-disk notice stays truthfully visible, AND the now-clean tab allows targeted agent close!
+	await page.user.click(within(editForm).getByRole<HTMLButtonElement>("button", { name: "Cancel" }));
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-card-edit]") === null, true);
+	});
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-revert]")!);
+	await waitFor(() => {
+		assert.equal(document.querySelector('[data-kanban-status="dirty"]') === null, true);
+	});
+	// Conflict / stale-disk notice remains truthful until Reload disk succeeds, but clean tab can close!
+	assert.equal(document.querySelector("[data-kanban-conflict]") !== null, true);
+	emitClose!({ id: 25, target: dirtySpot });
+	await waitFor(() => {
+		assert.equal(area.closed.length, 3);
+	});
+	assert.deepEqual(area.closed[2], [sidePaneId(KanbanPane.part, dirtyPiece)]);
+
+	// Now succeed reload (direct click since tab is clean!) -> loads newer disk content and clears conflict!
 	currentContent = "## Updated Externally\n\n- [x] Fresh disk card\n";
 	currentRev = "f".repeat(64);
 	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-reload-disk]")!);
-	await page.user.click(await within(document.body).findByRole("button", { name: "Discard and reload" }));
 	await waitFor(() => {
 		assert.equal(document.querySelector('[data-kanban-lane-title="Updated Externally"]') !== null, true);
 	});
@@ -792,11 +809,11 @@ it("handles read-only access, revoked Use on save, unsupported Markdown, failed 
 	assert.doesNotMatch(document.body.textContent ?? "", /Keep my unsaved card/);
 
 	// Targeted close now succeeds because the reverted tab is clean!
-	emitClose!({ id: 3, target: dirtySpot });
+	emitClose!({ id: 30, target: dirtySpot });
 	await waitFor(() => {
-		assert.equal(area.closed.length, 3);
+		assert.equal(area.closed.length, 4);
 	});
-	assert.deepEqual(area.closed[2], [sidePaneId(KanbanPane.part, dirtyPiece)]);
+	assert.deepEqual(area.closed[3], [sidePaneId(KanbanPane.part, dirtyPiece)]);
 
 	// Restoring Use access on the server and clicking Reload disk refreshes writable back to true!
 	writable = true;

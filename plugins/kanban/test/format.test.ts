@@ -199,6 +199,8 @@ describe("board-format parser & serializer", () => {
 		const unsupportedFixtures: Array<[string, string]> = [
 			["unclosed frontmatter", "---\nkanban-plugin: board\n## Backlog\n\n- [ ] Task\n"],
 			["orphan task before lanes", "- [ ] Orphan item\n\n## Backlog\n\n- [ ] Task\n"],
+			["non-BMP orphan task before lanes", "- [🟡] Unassigned\n\n## Backlog\n\n- [ ] Task\n"],
+			["non-BMP task inside unclosed frontmatter", "---\n- [🟡] Unassigned\n---\n\n## Backlog\n\n- [ ] Task\n"],
 			["unindented paragraph inside lane", "## Backlog\n\nFreeform paragraph\n\n- [ ] Task\n"],
 			["plain non-task bullet inside lane", "## Backlog\n\n- Plain bullet\n- [ ] Task\n"],
 			["subheading inside lane", "## Backlog\n\n### Sub-group\n\n- [ ] Task\n"],
@@ -221,6 +223,10 @@ describe("board-format parser & serializer", () => {
 			[
 				"tab-indented continuation inside archived card",
 				"## Backlog\n\n- [ ] Task\n\n---\n\n## ARCHIVE\n\n- [x] Old code\n\t\tlet x = 1;\n",
+			],
+			[
+				"tab-only blank line inside fenced snippet in card",
+				"## Backlog\n\n- [ ] Code sample\n  ```js\n  start\n\t\t\n  end\n  ```\n",
 			],
 		];
 
@@ -289,6 +295,218 @@ describe("board-format parser & serializer", () => {
 			serializeKanbanMarkdown(upperBoard),
 			"## Active\n\n- [x] Toggle me\n\n---\n\n## ARCHIVE\n\n- [ ] Keep exact archive\n\n- [x] Second archived\n",
 		);
+
+		// 5. Spaces-only line inside a 2-space-indented fenced code snippet (`     ` = 2-space indent + 3 code spaces)
+		// must preserve all 3 code spaces across checkbox toggle, card title edit, cross-lane move, and lane rename!
+		const codeCardRaw = [
+			"## Backlog",
+			"",
+			"- [ ] Snippet card",
+			"  ```js",
+			"  start",
+			"     ",
+			"  end",
+			"  ```",
+			"",
+			"- [ ] Spaced sibling",
+			"",
+			"## Done",
+			"",
+		].join("\n");
+
+		const parsedCode = parseKanbanMarkdown(codeCardRaw);
+		assert.equal(parsedCode.editable, true);
+		assert.equal(parsedCode.lanes[0]!.cards[0]!.title, "Snippet card\n```js\nstart\n   \nend\n```");
+
+		// Checkbox-only toggle preserves both the 3 code spaces AND the blank line before Spaced sibling
+		const toggledCode = toggleCardChecked(parsedCode, parsedCode.lanes[0]!.id, parsedCode.lanes[0]!.cards[0]!.id);
+		const toggledMd = serializeKanbanMarkdown(toggledCode);
+		assert.equal(toggledMd, codeCardRaw.replace("- [ ] Snippet card", "- [x] Snippet card"));
+		assert.equal(
+			parseKanbanMarkdown(toggledMd).lanes[0]!.cards[0]!.title,
+			"Snippet card\n```js\nstart\n   \nend\n```",
+		);
+
+		// Editing the card heading while keeping the snippet preserves the 3 code spaces on serialize -> reopen
+		const editedCode = updateCardTitle(
+			toggledCode,
+			toggledCode.lanes[0]!.id,
+			toggledCode.lanes[0]!.cards[0]!.id,
+			"Renamed snippet\n```js\nstart\n   \nend\n```",
+		);
+		const editedMd = serializeKanbanMarkdown(editedCode);
+		assert.match(editedMd, / {2}start\n {5}\n {2}end/);
+		assert.equal(
+			parseKanbanMarkdown(editedMd).lanes[0]!.cards[0]!.title,
+			"Renamed snippet\n```js\nstart\n   \nend\n```",
+		);
+
+		// Renaming the lane preserves inter-card blank lines and card code spaces
+		const renamedLaneBoard = renameLane(toggledCode, toggledCode.lanes[0]!.id, "Ready");
+		assert.equal(
+			serializeKanbanMarkdown(renamedLaneBoard),
+			codeCardRaw.replace("## Backlog", "## Ready").replace("- [ ] Snippet card", "- [x] Snippet card"),
+		);
+
+		// Moving the card to Done preserves the 3 code spaces
+		const movedCode = moveCard(toggledCode, {
+			cardId: toggledCode.lanes[0]!.cards[0]!.id,
+			fromLaneId: toggledCode.lanes[0]!.id,
+			toLaneId: toggledCode.lanes[1]!.id,
+		});
+		const movedMd = serializeKanbanMarkdown(movedCode);
+		assert.equal(parseKanbanMarkdown(movedMd).lanes[1]!.cards[0]!.title, "Snippet card\n```js\nstart\n   \nend\n```");
+	});
+
+	it("preserves Kaito's full operation matrix: fenced spaces, loose lists, multi-blank block gaps and unterminated EOF", () => {
+		// 1. Exact Kaito checkbox + archive + restore fixture on fenced spaces-only line
+		const kaitoInput = [
+			"## Inbox",
+			"",
+			"- [ ] Run sample",
+			"  ```txt",
+			"  start",
+			"     ",
+			"  end",
+			"  ```",
+			"",
+		].join("\n");
+		const kb = parseKanbanMarkdown(kaitoInput);
+		assert.equal(
+			serializeKanbanMarkdown(toggleCardChecked(kb, kb.lanes[0]!.id, kb.lanes[0]!.cards[0]!.id)),
+			kaitoInput.replace("- [ ] Run sample", "- [x] Run sample"),
+		);
+
+		const archivedKb = archiveCard(kb, kb.lanes[0]!.id, kb.lanes[0]!.cards[0]!.id);
+		const archivedMd = serializeKanbanMarkdown(archivedKb);
+		assert.match(archivedMd, / {2}start\n {5}\n {2}end/);
+		const restoredKb = restoreArchivedCard(archivedKb, archivedKb.archive[0]!.id);
+		assert.equal(serializeKanbanMarkdown(restoredKb), kaitoInput);
+
+		// 2. Creating and editing a card with spaces-only code line round-trips identically on reopen
+		const sampleTitle = ["Sample", "```txt", "start", "   ", "end", "```"].join("\n");
+		const created = addCard(parseKanbanMarkdown("## Inbox\n"), "", sampleTitle);
+		assert.equal(created.cardId, undefined);
+		const baseInbox = parseKanbanMarkdown("## Inbox\n");
+		const addedSample = addCard(baseInbox, baseInbox.lanes[0]!.id, sampleTitle);
+		const reopenedAdded = parseKanbanMarkdown(serializeKanbanMarkdown(addedSample.board));
+		assert.equal(reopenedAdded.lanes[0]!.cards[0]!.title, sampleTitle);
+
+		// 3. Loose Markdown list (`- [ ] A\n\n- [ ] B\n\n- [ ] C\n`) across ALL card and lane operations
+		const looseRaw = "## Inbox\n\n- [ ] A\n\n- [ ] B\n\n- [ ] C\n\n## Next\n\n- [ ] X\n\n- [ ] Y\n";
+		const loose = parseKanbanMarkdown(looseRaw);
+		const [inbox, next] = loose.lanes;
+		assert.ok(inbox && next);
+
+		// Toggle A -> B and C remain separated by `\n\n`
+		assert.equal(
+			serializeKanbanMarkdown(toggleCardChecked(loose, inbox.id, inbox.cards[0]!.id)),
+			looseRaw.replace("- [ ] A", "- [x] A"),
+		);
+
+		// Edit A -> B and C remain separated by `\n\n`
+		assert.equal(
+			serializeKanbanMarkdown(updateCardTitle(loose, inbox.id, inbox.cards[0]!.id, "A edited")),
+			looseRaw.replace("- [ ] A", "- [ ] A edited"),
+		);
+
+		// Rename lane -> A, B, C remain separated by `\n\n`
+		assert.equal(
+			serializeKanbanMarkdown(renameLane(loose, inbox.id, "Triage")),
+			looseRaw.replace("## Inbox", "## Triage"),
+		);
+
+		// Add card D to loose lane -> uses `\n\n` gap, keeping list loose
+		assert.equal(
+			serializeKanbanMarkdown(addCard(loose, inbox.id, "D").board),
+			looseRaw.replace("\n\n## Next", "\n\n- [ ] D\n\n## Next"),
+		);
+
+		// Delete first, middle, or last card -> remaining cards stay separated by `\n\n`
+		assert.equal(
+			serializeKanbanMarkdown(deleteCard(loose, inbox.id, inbox.cards[0]!.id)),
+			"## Inbox\n\n- [ ] B\n\n- [ ] C\n\n## Next\n\n- [ ] X\n\n- [ ] Y\n",
+		);
+		assert.equal(
+			serializeKanbanMarkdown(deleteCard(loose, inbox.id, inbox.cards[1]!.id)),
+			"## Inbox\n\n- [ ] A\n\n- [ ] C\n\n## Next\n\n- [ ] X\n\n- [ ] Y\n",
+		);
+		assert.equal(
+			serializeKanbanMarkdown(deleteCard(loose, inbox.id, inbox.cards[2]!.id)),
+			"## Inbox\n\n- [ ] A\n\n- [ ] B\n\n## Next\n\n- [ ] X\n\n- [ ] Y\n",
+		);
+
+		// Same-lane reorder (including 2-card loose lane `Next`!) preserves `\n\n`
+		assert.equal(
+			serializeKanbanMarkdown(
+				moveCard(loose, { cardId: inbox.cards[0]!.id, fromLaneId: inbox.id, toLaneId: inbox.id, toIndex: 1 }),
+			),
+			"## Inbox\n\n- [ ] B\n\n- [ ] A\n\n- [ ] C\n\n## Next\n\n- [ ] X\n\n- [ ] Y\n",
+		);
+		assert.equal(
+			serializeKanbanMarkdown(
+				moveCard(loose, { cardId: next.cards[0]!.id, fromLaneId: next.id, toLaneId: next.id, toIndex: 1 }),
+			),
+			"## Inbox\n\n- [ ] A\n\n- [ ] B\n\n- [ ] C\n\n## Next\n\n- [ ] Y\n\n- [ ] X\n",
+		);
+
+		// Cross-lane move from loose `Inbox` to loose `Next` preserves `\n\n` in both lanes
+		assert.equal(
+			serializeKanbanMarkdown(
+				moveCard(loose, { cardId: inbox.cards[0]!.id, fromLaneId: inbox.id, toLaneId: next.id, toIndex: 1 }),
+			),
+			"## Inbox\n\n- [ ] B\n\n- [ ] C\n\n## Next\n\n- [ ] X\n\n- [ ] A\n\n- [ ] Y\n",
+		);
+
+		// 4. Multi-blank-line preamble / inter-lane / archive / settings gaps AND missing final newline (unterminated EOF)
+		const unterminatedCustomGaps = [
+			"---",
+			"owner: core",
+			"---",
+			"",
+			"",
+			"## First",
+			"",
+			"- [ ] Item 1",
+			"",
+			"",
+			"## Second",
+			"",
+			"- [ ] Item 2",
+			"",
+			"",
+			"---",
+			"",
+			"",
+			"## ARCHIVE",
+			"",
+			"- [x] Old",
+			"",
+			"",
+			"%% kanban:settings",
+			"{}",
+			"%%",
+		].join("\n"); // Note: NO trailing `\n`!
+
+		const customDoc = parseKanbanMarkdown(unterminatedCustomGaps);
+		assert.equal(customDoc.editable, true);
+		assert.equal(serializeKanbanMarkdown(customDoc), unterminatedCustomGaps);
+
+		// Whole-lane reorder preserves preamble gap, inter-lane gap, archive gap, settings gap and unterminated EOF!
+		const swappedLanes = moveLane(customDoc, customDoc.lanes[0]!.id, 1);
+		const swappedOut = serializeKanbanMarkdown(swappedLanes);
+		assert.equal(swappedOut.endsWith("\n"), false);
+		assert.match(
+			swappedOut,
+			/---\n\n\n## Second\n\n- \[ \] Item 2\n\n\n## First\n\n- \[ \] Item 1\n\n\n---\n\n\n## ARCHIVE/,
+		);
+		assert.match(swappedOut, /- \[x\] Old\n\n\n%% kanban:settings\n\{\}\n%%$/);
+
+		// Adding a card or lane to an originally unterminated board does NOT force a trailing LF!
+		const addedCardUnsub = addCard(customDoc, customDoc.lanes[0]!.id, "Item 1b").board;
+		assert.equal(serializeKanbanMarkdown(addedCardUnsub).endsWith("%%"), true);
+		const addedLaneUnsub = addLane(customDoc, "Third");
+		assert.equal(serializeKanbanMarkdown(addedLaneUnsub).endsWith("%%"), true);
 	});
 });
 
