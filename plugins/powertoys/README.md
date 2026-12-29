@@ -2,6 +2,10 @@
 
 Use PowerToys to find slow steps in a session, monitor the Pi server or preview links and images beside messages. In **Your preferences → PowerToys**, you can also filter the model picker and customise panes, terminals and the compose box.
 
+## Global settings
+
+The seeded **Settings → PowerToys** item opens the same preferences as **Your preferences → PowerToys**. Pi creates the Global item only when it is missing; existing preferences and their values are unchanged.
+
 ## Preview links and images
 
 Local and remote previews are separate settings. Both are off by default. Previews sit side by side and wrap to fit the pane. If a preview fails, you can still open the original link or file.
