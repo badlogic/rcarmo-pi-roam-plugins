@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { PersonId, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { prepareCronSchedule } from "../../shared/cron/cron.ts";
-import type { ScheduleStatus } from "./contract.ts";
+import type { ScheduleAudit, ScheduleStatus } from "./contract.ts";
 
 // One claim can start per tick; a second concurrent scheduled backup is never queued.
 const BATCH = 16;
@@ -51,10 +51,17 @@ export class ScheduleStore {
 				CREATE INDEX IF NOT EXISTS schedule_due ON schedule(nextAt, thing) WHERE nextAt IS NOT NULL;
 				CREATE TABLE IF NOT EXISTS schedule_events (
 					id INTEGER PRIMARY KEY, thing TEXT NOT NULL REFERENCES schedule(thing) ON DELETE CASCADE,
-					at INTEGER NOT NULL, outcome TEXT NOT NULL
+					at INTEGER NOT NULL, outcome TEXT NOT NULL, authorizer TEXT
 				);
 				CREATE INDEX IF NOT EXISTS schedule_history ON schedule_events(thing, id DESC);
 			`);
+			// Earlier scheduled history didn't record who authorized a firing. Leave those IDs unknown.
+			this.#transaction(() => {
+				const fields = this.#db.prepare("PRAGMA table_info(schedule_events)").all();
+				if (!fields.some((column) => column.name === "authorizer")) {
+					this.#db.exec("ALTER TABLE schedule_events ADD COLUMN authorizer TEXT");
+				}
+			});
 		} catch (error) {
 			this.#db.close();
 			throw error;
@@ -74,7 +81,11 @@ export class ScheduleStore {
 	}
 
 	#event(thing: ThingId, at: number, outcome: Outcome): void {
-		this.#db.prepare("INSERT INTO schedule_events (thing, at, outcome) VALUES (?, ?, ?)").run(thing, at, outcome);
+		// Snapshot the authorizer under the same transaction as the outcome, never at display time.
+		this.#db
+			.prepare(`INSERT INTO schedule_events (thing, at, outcome, authorizer)
+			SELECT thing, ?, ?, person FROM schedule WHERE thing=?`)
+			.run(at, outcome, thing);
 		this.#db
 			.prepare(`DELETE FROM schedule_events WHERE thing = ? AND id IN
 			(SELECT id FROM schedule_events WHERE thing = ? ORDER BY id DESC LIMIT -1 OFFSET 20)`)
@@ -95,11 +106,21 @@ export class ScheduleStore {
 		return { ...summary, running: token !== null, last: last ?? null };
 	}
 
+	audit(thing: ThingId): ScheduleAudit {
+		const rows = this.#db
+			.prepare("SELECT at, outcome, authorizer FROM schedule_events WHERE thing=? ORDER BY id DESC LIMIT 20")
+			.all(thing) as unknown as ScheduleAudit;
+		return rows.map((row) => ({ ...row }));
+	}
+
 	save(input: Omit<Schedule, "revision" | "nextAt">, expected: string | null, now: number): string {
 		const next = nextSchedule(input.cron, input.timezone, now);
 		const revision = randomUUID();
 		this.#transaction(() => {
-			if ((this.status(input.thing)?.revision ?? null) !== expected)
+			const current = this.status(input.thing);
+			if (current?.running)
+				throw new Error("The scheduled backup is still finishing. Try again after it has settled.");
+			if ((current?.revision ?? null) !== expected)
 				throw new Error("The backup schedule changed. Reload Settings and review again.");
 			this.#db
 				.prepare(`INSERT INTO schedule (thing, workspace, person, configRevision, cron, timezone, revision, nextAt)

@@ -14,6 +14,7 @@ import {
 	obj,
 	oneOf,
 	opt,
+	PersonId,
 	participant,
 	Server,
 	type Static,
@@ -64,6 +65,12 @@ const ConfigRevision = int({ min: 0 });
 
 const ScheduleRevision = str({ min: 36, max: 36 });
 const ScheduleTimestamp = int({ min: 0 });
+const ScheduleOutcomeSchema = oneOf("missed", "interrupted", "busy", "blocked", "succeeded", "failed");
+const ScheduleAuditSchema = arr(
+	obj({ at: ScheduleTimestamp, outcome: ScheduleOutcomeSchema, authorizer: union([PersonId, nul()]) }),
+	{ max: 20 },
+);
+export type ScheduleAudit = Static<typeof ScheduleAuditSchema>;
 export const ScheduleStatusSchema = obj({
 	cron: str({ min: 1, max: 128 }),
 	timezone: str({ min: 1, max: 100 }),
@@ -71,10 +78,7 @@ export const ScheduleStatusSchema = obj({
 	configRevision: ConfigRevision,
 	nextAt: union([ScheduleTimestamp, nul()]),
 	running: bool(),
-	last: union([
-		obj({ at: ScheduleTimestamp, outcome: oneOf("missed", "interrupted", "busy", "blocked", "succeeded", "failed") }),
-		nul(),
-	]),
+	last: union([obj({ at: ScheduleTimestamp, outcome: ScheduleOutcomeSchema }), nul()]),
 });
 export type ScheduleStatus = Static<typeof ScheduleStatusSchema>;
 
@@ -87,14 +91,17 @@ const PrunePreviewSchema = obj({
 });
 export type PrunePreview = Static<typeof PrunePreviewSchema>;
 
-export const RunRecordSchema = obj({
+const RunRecordFields = {
 	kind: RunKindSchema,
 	startedAt: int({ min: 0 }),
 	finishedAt: int({ min: 0 }),
 	ok: bool(),
 	exitCode: int(),
 	summary: str({ max: 512 }),
-});
+};
+const RunRecordV1Schema = obj(RunRecordFields);
+// Earlier records did not distinguish background and manual runs. Never infer attribution.
+export const RunRecordSchema = obj({ ...RunRecordFields, trigger: opt(oneOf("manual", "scheduled")) });
 export type RunRecord = Static<typeof RunRecordSchema>;
 
 export const RunResultSchema = obj({
@@ -107,7 +114,7 @@ export const RunResultSchema = obj({
 export type RunResult = Static<typeof RunResultSchema>;
 
 /** What every reader sees: where the repository is, what it backs up, and how runs went. No secrets. */
-export const RepositorySummarySchema = obj({
+const RepositorySummaryFields = {
 	configRevision: ConfigRevision,
 	repository: str({ max: 2048 }),
 	machine: MachineId,
@@ -118,8 +125,9 @@ export const RepositorySummarySchema = obj({
 	progress: union([RunProgressSchema, nul()]),
 	snapshots: arr(SnapshotRowSchema, { max: 200 }),
 	snapshotsAt: union([int({ min: 0 }), nul()]),
-	history: arr(RunRecordSchema, { max: 20 }),
-});
+};
+const RepositorySummaryV1Schema = obj({ ...RepositorySummaryFields, history: arr(RunRecordV1Schema, { max: 20 }) });
+export const RepositorySummarySchema = obj({ ...RepositorySummaryFields, history: arr(RunRecordSchema, { max: 20 }) });
 export type RepositorySummary = Static<typeof RepositorySummarySchema>;
 
 export const RepositoryInputSchema = obj({
@@ -155,7 +163,7 @@ const RepositoryKindV1 = resticPlugin.thing("repository", {
 	version: 1,
 	make: { atLeast: editor, for: "people" },
 	state: {
-		summary: RepositorySummarySchema,
+		summary: RepositorySummaryV1Schema,
 	},
 	methods: {
 		listSnapshots: method(obj({}), obj({ snapshots: arr(SnapshotRowSchema, { max: 200 }) })),
@@ -176,12 +184,12 @@ const RepositoryKindV1 = resticPlugin.thing("repository", {
 			RunResultSchema,
 		),
 		init: method(obj({ confirm: str({ max: 64 }), expectedRevision: ConfigRevision }), RunResultSchema),
-		setRepository: method(SetRepositorySchema, RepositorySummarySchema),
+		setRepository: method(SetRepositorySchema, RepositorySummaryV1Schema),
 		setCredential: method(
 			obj({ credentialHandle: CredentialHandle, expectedRevision: ConfigRevision }),
-			RepositorySummarySchema,
+			RepositorySummaryV1Schema,
 		),
-		clearCredential: method(obj({ expectedRevision: ConfigRevision }), RepositorySummarySchema),
+		clearCredential: method(obj({ expectedRevision: ConfigRevision }), RepositorySummaryV1Schema),
 	},
 	ticks: {
 		read: {
@@ -210,7 +218,7 @@ const RepositoryKindV1 = resticPlugin.thing("repository", {
 	input: RepositoryInputSchema,
 });
 
-export const RepositoryKind = RepositoryKindV1.evolve((e) =>
+const RepositoryKindV2 = RepositoryKindV1.evolve((e) =>
 	e
 		.addState("schedule", union([ScheduleStatusSchema, nul()]))
 		.addMethod(
@@ -241,6 +249,28 @@ export const RepositoryKind = RepositoryKindV1.evolve((e) =>
 				"setSchedule",
 				"pauseSchedule",
 				"fireScheduledBackup",
+			],
+		}),
+);
+
+export const RepositoryKind = RepositoryKindV2.evolve((e) =>
+	e
+		.state("summary", RepositorySummarySchema)
+		.result("setRepository", RepositorySummarySchema)
+		.result("setCredential", RepositorySummarySchema)
+		.result("clearCredential", RepositorySummarySchema)
+		.addState("scheduleAudit", ScheduleAuditSchema)
+		.changeTick("edit", {
+			gives: [
+				"destructive",
+				"init",
+				"setRepository",
+				"setCredential",
+				"clearCredential",
+				"setSchedule",
+				"pauseSchedule",
+				"fireScheduledBackup",
+				"scheduleAudit",
 			],
 		}),
 );

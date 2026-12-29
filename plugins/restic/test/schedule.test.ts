@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { PersonId, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { nextSchedule, ScheduleStore } from "../schedule.server.ts";
@@ -114,4 +115,47 @@ test("requires valid cron and IANA zone settings", () => {
 	assert.throws(() => nextSchedule("* * * * *", "not/a/zone", stamp), /timezone/);
 	assert.throws(() => nextSchedule("* * * * *", "+01:00", stamp), /IANA timezone/);
 	assert.equal(nextSchedule("0 8 * * *", "America/New_York", stamp), stamp + 60 * minute);
+});
+
+test("history keeps each attempt's original authorizer after a new person authorizes the schedule", () => {
+	const store = new ScheduleStore(":memory:");
+	try {
+		const revision = store.save(settings, null, stamp);
+		const claim = store.tick(stamp + minute, stamp, false).claim!;
+		const secondPerson = "replacement-person" as PersonId;
+		assert.throws(
+			() => store.save({ ...settings, person: secondPerson }, revision, stamp + minute),
+			/still finishing/,
+		);
+		store.finish(claim, stamp + minute, "succeeded");
+		store.save({ ...settings, person: secondPerson }, revision, stamp + minute);
+		const second = store.tick(stamp + 2 * minute, stamp, false).claim!;
+		store.finish(second, stamp + 2 * minute, "succeeded");
+		assert.deepEqual(
+			store.audit(thing).map((attempt) => attempt.authorizer),
+			[secondPerson, settings.person],
+		);
+	} finally {
+		store.close();
+	}
+});
+
+test("migrates unattributed scheduler history without assigning the current editor to old attempts", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "restic-legacy-schedule-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const path = join(root, "schedules.sqlite");
+	const previous = new DatabaseSync(path);
+	try {
+		previous.exec("CREATE TABLE schedule_events(id INTEGER PRIMARY KEY, thing TEXT, at INTEGER, outcome TEXT)");
+		previous.prepare("INSERT INTO schedule_events (thing, at, outcome) VALUES (?, ?, ?)").run(thing, stamp, "missed");
+	} finally {
+		previous.close();
+	}
+	const migrated = new ScheduleStore(path);
+	try {
+		migrated.save(settings, null, stamp);
+		assert.deepEqual(migrated.audit(thing), [{ at: stamp, outcome: "missed", authorizer: null }]);
+	} finally {
+		migrated.close();
+	}
 });

@@ -606,7 +606,7 @@ export function RepositoryScreen({ held }: Pick<ThingViewProps<typeof Repository
 						<ValueRow
 							key={`${entry.startedAt}-${entry.kind}-${i}`}
 							label={`${t(`run_${entry.kind}`)} · ${formatDate(entry.startedAt)}`}
-							value={`${t(entry.ok ? "runSucceeded" : "runFailed")} · ${entry.summary}`}
+							value={`${entry.trigger ? `${t(entry.trigger === "scheduled" ? "triggerScheduled" : "triggerManual")} · ` : ""}${t(entry.ok ? "runSucceeded" : "runFailed")} · ${entry.summary}`}
 						/>
 					))}
 				</RowList>
@@ -633,6 +633,38 @@ export function RepositoryScreen({ held }: Pick<ThingViewProps<typeof Repository
 				/>
 			) : null}
 		</Stack>
+	);
+}
+
+function BackupScheduleAudit({
+	thing,
+	workspace,
+}: Pick<ThingSettingsProps<typeof RepositoryKind>, "thing" | "workspace">) {
+	const { t } = useMessages(messages);
+	const hold = useHeld(RepositoryKind.contract, { thing, workspace }, ["scheduleAudit"] as const);
+	if (hold.kind !== "ready" || !hold.held.data.scheduleAudit?.length) return null;
+	const labels = {
+		blocked: t("scheduleBlocked"),
+		busy: t("scheduleBusy"),
+		failed: t("scheduleFailed"),
+		interrupted: t("scheduleInterrupted"),
+		missed: t("scheduleMissed"),
+		succeeded: t("scheduleSucceeded"),
+	};
+	return (
+		<>
+			<RowHeading>{t("scheduleAuditHeading")}</RowHeading>
+			<RowNote>{t("scheduleAuditNote")}</RowNote>
+			<RowList>
+				{hold.held.data.scheduleAudit.map((attempt, index) => (
+					<ValueRow
+						key={`${attempt.at}-${index}`}
+						label={`${labels[attempt.outcome]} · ${formatDate(attempt.at)}`}
+						value={attempt.authorizer ?? t("scheduleUnknownAuthorizer")}
+					/>
+				))}
+			</RowList>
+		</>
 	);
 }
 
@@ -744,6 +776,7 @@ function BackupSchedule({
 
 export function RepositorySettings({
 	held,
+	thing,
 	workspace,
 	readOnly,
 }: ThingSettingsProps<typeof RepositoryKind, typeof SETTINGS_READ>) {
@@ -880,6 +913,7 @@ export function RepositorySettings({
 			</Button>
 			<RowNote>{t("retargetNote")}</RowNote>
 			<BackupSchedule held={held} readOnly={false} />
+			<BackupScheduleAudit thing={thing} workspace={workspace} />
 			<div className={styles.actions}>
 				<Button
 					hierarchy="tertiary"

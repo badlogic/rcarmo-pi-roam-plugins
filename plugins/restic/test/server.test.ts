@@ -198,3 +198,20 @@ it("preserves valid pre-release settings and the vault token without stale run m
 	assert.equal(unsafe.repository, "");
 	assert.equal(unsafe.secretToken, legacy.secretToken);
 });
+
+it("preserves v2 history without inferring which runs were scheduled", () => {
+	const history = [{ kind: "backup", startedAt: 400, finishedAt: 500, ok: true, exitCode: 0, summary: "completed" }];
+	const previous = {
+		...INPUT,
+		configRevision: 2,
+		secretToken: "opaque-test-token",
+		snapshots: [],
+		snapshotsAt: null,
+		history,
+	};
+	const migrated = migrateRepositoryRecord(previous, 2);
+	assert.equal(migrated.configRevision, 2);
+	assert.equal(migrated.secretToken, previous.secretToken);
+	assert.deepEqual(migrated.history, history);
+	assert.equal(migrated.history[0]?.trigger, undefined);
+});

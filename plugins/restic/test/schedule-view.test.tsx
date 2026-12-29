@@ -1,13 +1,13 @@
 // roam-test: server shared/test/scheme.node.ts
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type PersonId } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { useThing } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
-import { RepositoryKind, type RepositorySummary, type ScheduleStatus } from "../contract.ts";
+import { RepositoryKind, type RepositorySummary, type ScheduleAudit, type ScheduleStatus } from "../contract.ts";
 import web, { RepositorySettings } from "../web.tsx";
 
 const workspace = ids.workspace("schedule-preview");
@@ -46,6 +46,8 @@ function SettingsFixture() {
 it("updates schedule Settings without losing the draft, and hides editing when Edit is withdrawn", async (test) => {
 	const sample = standInValue(summary);
 	const timing = standInValue<ScheduleStatus | null>(null);
+	const authorizer = "schedule-editor-fixture" as PersonId;
+	const audit = standInValue<ScheduleAudit>([{ at: nextAt, outcome: "missed", authorizer }]);
 	const submitted: unknown[] = [];
 	const unexpected = async () => {
 		throw new Error("This fixture only changes the backup schedule");
@@ -72,6 +74,7 @@ it("updates schedule Settings without losing the draft, and hides editing when E
 				standIn(RepositoryKind, ({ self }) => ({
 					summary: () => sample.watch(self),
 					schedule: () => timing.watch(self),
+					scheduleAudit: () => audit.watch(self),
 					backup: unexpected,
 					check: unexpected,
 					listSnapshots: unexpected,
@@ -116,6 +119,7 @@ it("updates schedule Settings without losing the draft, and hides editing when E
 	);
 	test.after(() => page.close(context));
 	await page.render(<SettingsFixture />);
+	await page.screen.findByText(authorizer);
 	const cron = await page.screen.findByRole("textbox", { name: /Cron expression/ });
 	const zone = page.screen.getByRole("textbox", { name: /Time zone/ });
 	await page.user.clear(cron);
@@ -136,5 +140,6 @@ it("updates schedule Settings without losing the draft, and hides editing when E
 	page.behavior.setTicks(repository, ["read"]);
 	await waitFor(() => assert.equal(page.screen.queryByRole("button", { name: "Enable backup schedule" }), null));
 	assert.ok(page.screen.getByText("Not scheduled"));
+	assert.equal(page.screen.queryByText(authorizer), null);
 	assert.deepEqual(page.errors, []);
 });

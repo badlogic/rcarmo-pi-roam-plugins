@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import {
 	awaitWithContext,
+	callerKeyOf,
 	BACKGROUND_CONTEXT as context,
 	contribute,
 	defineFacet,
@@ -15,13 +16,23 @@ import {
 	plugin,
 	until,
 	Workspace,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { Machine, type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
-import { NodeExecutionEnv, OneThing, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import {
+	makeWorkspace,
+	NodeExecutionEnv,
+	OneThing,
+	processLock,
+	Things,
+	thingServer,
+} from "@earendil-works/pi-roam/v1/server";
 import { MachineHosts, machineGone, machineStatus } from "@earendil-works/pi-roam/v1/server/environments";
-import { owner, person, testServer, within } from "@earendil-works/pi-roam/v1/testing";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { owner, person, testServer, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { type RepositoryId, RepositoryKind, ResticDraft } from "../contract.ts";
+import { scheduleLockName } from "../scheduled-delivery.ts";
 
 const policy = { keepLast: 1, keepDaily: 0, keepWeekly: 0, keepMonthly: 0 };
 const password = "synthetic-restic-pass-98bd17";
@@ -38,6 +49,7 @@ function controlledMachine(home: FolderPath) {
 	type Held = { done: PromiseWithResolvers<void>; aborted: PromiseWithResolvers<void> };
 	let next = Promise.withResolvers<Held>();
 	let calls = 0;
+	let cleanup: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined;
 	class Env extends NodeExecutionEnv {
 		async exec(...args: Parameters<NodeExecutionEnv["exec"]>): ReturnType<NodeExecutionEnv["exec"]> {
 			const [argv, , ctx] = args;
@@ -53,6 +65,15 @@ function controlledMachine(home: FolderPath) {
 			} finally {
 				if (ctx.abortSignal?.aborted) held.aborted.resolve();
 			}
+		}
+		async remove(...args: Parameters<NodeExecutionEnv["remove"]>): ReturnType<NodeExecutionEnv["remove"]> {
+			if (cleanup && args[0].includes("rcarmo-restic-")) {
+				const held = cleanup;
+				cleanup = undefined;
+				held.entered.resolve();
+				await held.release.promise;
+			}
+			return super.remove(...args);
 		}
 	}
 	const facet = defineFacet((host) => {
@@ -77,10 +98,18 @@ function controlledMachine(home: FolderPath) {
 			});
 		});
 	});
-	return { entry: { name: fake.name, facet }, next: () => next.promise, calls: () => calls };
+	return {
+		entry: { name: fake.name, facet },
+		next: () => next.promise,
+		calls: () => calls,
+		holdCleanup: () => {
+			cleanup = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+			return cleanup;
+		},
+	};
 }
 
-async function fixtures(t: TestContext, withCredential = false, controlled = false) {
+async function fixtures(t: TestContext, withCredential = false, controlled = false, childHome = false) {
 	const root = await mkdtemp(join(await realpath(tmpdir()), "restic-native-sdk-"));
 	let server: Awaited<ReturnType<typeof testServer>> | undefined;
 	t.after(async () => {
@@ -96,7 +125,7 @@ async function fixtures(t: TestContext, withCredential = false, controlled = fal
 	server = await testServer({ plugins: [staged], ...(control ? { facets: [control.entry] } : {}) }, context);
 	const as = await owner(server, context);
 	const byOwner = await server.client(as, context);
-	const { workspace, machine: thisDevice } = await server.host.root(async (ctx) => {
+	const { workspace: pi, machine: thisDevice } = await server.host.root(async (ctx) => {
 		const things = await ctx.get(Things, {});
 		const one = await ctx.get(OneThing, { kind: ThisDevice.name });
 		return {
@@ -104,6 +133,24 @@ async function fixtures(t: TestContext, withCredential = false, controlled = fal
 			machine: (await until(one.thing, Boolean, within("native This device", ctx))) as MachineId,
 		};
 	}, context);
+	const workspace = childHome
+		? await server.host.root(async (ctx) => {
+				const things = await ctx.get(Things, {});
+				return (
+					await makeWorkspace(
+						things,
+						SessionWorkspace,
+						{
+							workspace: pi,
+							name: "Fixture repository home",
+							input: { shared: true, model: null, location: null },
+							by: { kind: "person", person: as.person },
+						},
+						ctx,
+					)
+				).workspace;
+			}, context)
+		: pi;
 	const machine = control
 		? await byOwner.root(async (ctx) => {
 				const ws = await ctx.get(Workspace, { workspace });
@@ -154,6 +201,9 @@ async function fixtures(t: TestContext, withCredential = false, controlled = fal
 		setMachineRole,
 		restart,
 		control,
+		pi,
+		as,
+		colleague,
 	};
 }
 
@@ -290,9 +340,28 @@ test(
 		const unloading = control.next();
 		dueOnNextTick(server.dataDir, params.thing);
 		const third = await unloading;
+		const cleanup = control.holdCleanup();
+		const stopping = server.stop(context);
+		void stopping.catch(() => undefined);
+		const lock = scheduleLockName(server.dataDir);
 		try {
-			await server.stop(context);
 			await third.aborted.promise;
+			await cleanup.entered.promise;
+			const probeCtx = withAbortSignal(AbortSignal.timeout(150), context);
+			const probe = processLock(lock, probeCtx).then(
+				async (lock) => {
+					await lock.release();
+					return "acquired";
+				},
+				(error: unknown) => {
+					if (!probeCtx.abortSignal?.aborted) throw error;
+					return "blocked";
+				},
+			);
+			assert.equal(await probe, "blocked", "replacement cannot take the generation lock during cleanup");
+			cleanup.release.resolve();
+			await stopping;
+			await (await processLock(lock, withAbortSignal(AbortSignal.timeout(2_000), context))).release();
 			const db = new DatabaseSync(join(server.dataDir, "restic", "schedules.sqlite"));
 			try {
 				assert.equal(db.prepare("SELECT token FROM schedule WHERE thing=?").get(params.thing)?.token, null);
@@ -307,9 +376,70 @@ test(
 			}
 		} finally {
 			third.done.resolve();
+			cleanup.release.resolve();
 		}
 
 		assert.deepEqual(server.errors, []);
+	},
+);
+
+test(
+	"moving an active repository to its parent blocks scheduled work even with inherited Edit",
+	{ timeout: 40_000 },
+	async (t) => {
+		const { params, pi, as, byOwner, server, control } = await fixtures(t, true, true, true);
+		assert.ok(control);
+		await byOwner.root(async (ctx) => {
+			const repo = await ctx.get(RepositoryKind.contract, params);
+			await repo.setSchedule!(scheduleInput, ctx);
+		}, context);
+		const started = control.next();
+		dueOnNextTick(server.dataDir, params.thing);
+		const attempt = await started;
+		try {
+			await byOwner.root(async (ctx) => {
+				const parent = await ctx.get(Workspace, { workspace: pi });
+				await parent.moveThing!({ thing: params.thing, from: params.workspace }, ctx);
+			}, context);
+			const store = await thingsStore(server.host, context);
+			await store.setSwitch(
+				{ workspace: params.workspace, item: { kind: "thing", thing: params.thing }, shown: true },
+				context,
+			);
+			await server.host.root(async (ctx) => {
+				const things = await ctx.get(Things, {});
+				const inherited = await things.answerOf(
+					{ ...params, callerKey: callerKeyOf({ kind: "person", person: as.person }) },
+					ctx,
+				);
+				assert.ok(inherited?.ticks.includes("edit"));
+				assert.equal(inherited?.depth, 1);
+			}, context);
+			await attempt.aborted.promise;
+			await byOwner.root(async (ctx) => {
+				const current = await ctx.get(RepositoryKind.contract, { ...params, workspace: pi });
+				const blocked = await until(
+					current.schedule!,
+					(status) => status?.last?.outcome === "blocked",
+					within("moved schedule blocked", ctx),
+				);
+				assert.equal(blocked?.nextAt, null);
+				const inherited = await ctx.get(RepositoryKind.contract, params);
+				await assert.rejects(
+					inherited.setSchedule!({ ...scheduleInput, expectedSchedule: blocked!.revision }, ctx),
+					/home workspace/,
+				);
+				const audit = await until(
+					current.scheduleAudit!,
+					(value) => value.length > 0,
+					within("audit contains the stopped run", ctx),
+				);
+				assert.equal(audit[0]?.authorizer, as.person);
+			}, context);
+		} finally {
+			attempt.done.resolve();
+		}
+		assert.equal(control.calls(), 1);
 	},
 );
 
@@ -355,6 +485,11 @@ test(
 				within("scheduled backup settles", ctx),
 			);
 			assert.equal(status?.last?.outcome, "succeeded");
+			await until(
+				repo.summary!,
+				(value) => value.history[0]?.trigger === "scheduled",
+				within("scheduled trigger persisted", ctx),
+			);
 			assert.equal((await repo.listSnapshots!({}, ctx)).snapshots.length, 1);
 			await repo.pauseSchedule!({ expectedSchedule: revision }, ctx);
 			await until(

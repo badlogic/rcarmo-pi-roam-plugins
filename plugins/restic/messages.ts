@@ -35,6 +35,12 @@ export const messages = resticPlugin.messages({
 		noSnapshots: "No snapshots read yet. Refresh to list them from the repository.",
 		refreshSnapshots: "Refresh snapshots",
 		runBackup: "Run backup",
+		triggerScheduled: "Scheduled",
+		triggerManual: "Manual",
+		scheduleAuditHeading: "Scheduled backup history",
+		scheduleAuditNote:
+			"Each attempt records the person ID that authorized it. Only repository editors can see these IDs.",
+		scheduleUnknownAuthorizer: "Authorizer not recorded",
 		scheduleHeading: "Scheduled backup",
 		scheduleNote: "Runs the saved backup paths only. Pruning always requires a separate review.",
 		scheduleNext: "Next backup",
