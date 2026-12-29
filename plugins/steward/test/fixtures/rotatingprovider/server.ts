@@ -26,7 +26,11 @@ export default defineFacet((host, self) => {
 					auth: {
 						apiKey: `${KEY}${n}`,
 						baseUrl: `https://SYNTHETIC_ENDPOINT_${n}.invalid`,
-						headers: { "X-Fixture-Auth": `SYNTHETIC_HEADER_${n}`, "X-Fixture-Model": `SYNTHETIC_OVERRIDE_${n}` },
+						headers: {
+							"X-Fixture-Auth": `SYNTHETIC_HEADER_${n}`,
+							"X-Fixture-Trim": `  SYNTHETIC_TRIM_${n}  `,
+							"X-Fixture-Model": `SYNTHETIC_OVERRIDE_${n}`,
+						},
 					},
 					env: { SYNTHETIC_ENV: `SYNTHETIC_ENV_${n}` },
 					source: "synthetic",

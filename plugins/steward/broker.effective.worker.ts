@@ -149,15 +149,21 @@ export async function effectiveDispatch(
 		const model = chatModel(before.definition);
 		ctx.abortSignal?.throwIfAborted();
 		// Native bound definitions move catalog headers to options; plain providers
-		// retain their model headers and receive only auth headers in options.
-		const headers = before.kind === "bound" ? mergeHeaders(model.headers, auth.auth.headers) : auth.auth.headers;
+		// retain model headers, and pi-ai overlays them on auth headers in options.
+		const headers =
+			before.kind === "bound"
+				? mergeHeaders(model.headers, auth.auth.headers)
+				: mergeHeaders(auth.auth.headers, model.headers);
 		const sent = {
 			...model,
 			provider: adapter.id,
 			baseUrl: auth.auth.baseUrl ?? model.baseUrl,
 			...(before.kind === "bound" ? { headers: undefined } : {}),
 		};
+		const authForms = secretsOfAuth({ auth: { apiKey: auth.auth.apiKey, headers: auth.auth.headers } });
 		const values = [
+			...secretsOfAuth(auth),
+			...authForms.map((value) => value.trim()).filter(Boolean),
 			...secretsOfAuth({ ...auth, auth: { ...auth.auth, headers, baseUrl: sent.baseUrl } }),
 			...secretsOfAuth({ auth: { headers: model.headers } }),
 		];

@@ -21,7 +21,8 @@ export default defineFacet((_host, self) => {
 			model.api === "broker-test-api" &&
 			options.fetch === undefined &&
 			model.headers?.["x-fixture-model"] === "synthetic-model-header" &&
-			options.headers?.["X-Fixture-Model"]?.startsWith("SYNTHETIC_OVERRIDE_") === true &&
+			options.headers?.["x-fixture-model"] === "synthetic-model-header" &&
+			options.headers?.["X-Fixture-Model"] === undefined &&
 			options.headers?.["X-Fixture-Auth"]?.startsWith("SYNTHETIC_HEADER_") === true &&
 			options.env?.SYNTHETIC_ENV?.startsWith("SYNTHETIC_ENV_") === true &&
 			model.baseUrl.startsWith("https://SYNTHETIC_ENDPOINT_");

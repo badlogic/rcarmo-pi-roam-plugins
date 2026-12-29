@@ -64,6 +64,8 @@ test("real broker observes the exact rotating credential passed to a non-fetch a
 					`SYNTHETIC_HEADER_${n}`,
 					`SYNTHETIC_ENV_${n}`,
 					`SYNTHETIC_OVERRIDE_${n}`,
+					`  SYNTHETIC_TRIM_${n}  `,
+					`SYNTHETIC_TRIM_${n}`,
 					"synthetic-model-header",
 				])
 					assert.ok(secrets.includes(expected), `missing ${expected}`);
