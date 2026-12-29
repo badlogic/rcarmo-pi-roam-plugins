@@ -2,7 +2,7 @@
 // for `rcarmo.powertoys`. Only active sidebar or Code Mode demand schedules background ticks or event-loop monitors;
 // zero timers or observers remain active when idle.
 
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -310,8 +310,33 @@ export function readStorageUsage(
 	}
 }
 
-function readHostRamAndSwap(): { readonly ram: RamUsageReading; readonly swap: SwapUsageReading | null } {
-	if (process.platform === "linux") {
+export type VmStatProbe = (signal?: AbortSignal) => Promise<string>;
+
+export interface HostRamReadOptions {
+	readonly platform?: NodeJS.Platform;
+	readonly probeVmStat?: VmStatProbe;
+}
+
+/**
+ * Async `vm_stat` probe: the sidebar polls every couple of seconds, so a slow
+ * child must never block the server event loop. The 1s timeout and the caller's
+ * abort signal both terminate the child.
+ */
+function probeVmStat(signal?: AbortSignal): Promise<string> {
+	return new Promise((resolve, reject) => {
+		execFile("vm_stat", { encoding: "utf8", timeout: 1000, signal }, (error, stdout) => {
+			if (error) reject(error);
+			else resolve(stdout);
+		});
+	});
+}
+
+export async function readHostRamAndSwap(
+	signal?: AbortSignal,
+	options: HostRamReadOptions = {},
+): Promise<{ readonly ram: RamUsageReading; readonly swap: SwapUsageReading | null }> {
+	const platform = options.platform ?? process.platform;
+	if (platform === "linux") {
 		try {
 			const meminfo = fs.readFileSync("/proc/meminfo", "utf8");
 			const ram = parseLinuxRamMeminfo(meminfo);
@@ -321,13 +346,14 @@ function readHostRamAndSwap(): { readonly ram: RamUsageReading; readonly swap: S
 			// Fall back to os counters below.
 		}
 	}
-	if (process.platform === "darwin") {
+	if (platform === "darwin") {
 		try {
-			const output = execFileSync("vm_stat", { encoding: "utf8", timeout: 1000 });
+			const output = await (options.probeVmStat ?? probeVmStat)(signal);
 			const ram = parseDarwinVmStatRam(output, os.totalmem());
 			if (ram) return { ram, swap: null };
-		} catch {
-			// Fall back to os counters below.
+		} catch (error) {
+			// Cancellation propagates; a failed, timed-out or unparseable probe falls back to os counters below.
+			if (signal?.aborted) throw signal.reason ?? error;
 		}
 	}
 	const totalBytes = os.totalmem();
@@ -2102,6 +2128,7 @@ export class SystemMetricsSampler {
 	readonly #maxSamples: number;
 	readonly #sampleIntervalMs: number;
 	readonly #storagePath: () => string;
+	readonly #hostRam: HostRamReadOptions;
 
 	constructor(options?: {
 		readonly maxSamples?: number;
@@ -2110,6 +2137,7 @@ export class SystemMetricsSampler {
 		readonly cpu?: CpuMetricsHistory;
 		readonly gpu?: LinuxGpuCollector;
 		readonly topologyFs?: BlockTopologyFs;
+		readonly hostRam?: HostRamReadOptions;
 	}) {
 		this.#maxSamples = options?.maxSamples ?? MAX_METER_SAMPLES;
 		this.#sampleIntervalMs = options?.sampleIntervalMs ?? 2000;
@@ -2117,19 +2145,21 @@ export class SystemMetricsSampler {
 		this.#cpu = options?.cpu ?? new CpuMetricsHistory(this.#sampleIntervalMs, this.#maxSamples);
 		this.#gpu = options?.gpu ?? new LinuxGpuCollector(this.#sampleIntervalMs, this.#maxSamples);
 		this.#io = new IoMetricsCollector(this.#maxSamples, options?.topologyFs);
+		this.#hostRam = options?.hostRam ?? {};
 	}
 
-	read(
+	async read(
 		hostname = os.hostname(),
 		workerFleetInput?: {
 			readonly states?: Readonly<Record<string, WorkerRunnerStateLike>>;
 			readonly pids?: readonly number[];
 		},
-	): SystemMetricsSnapshot {
+		signal?: AbortSignal,
+	): Promise<SystemMetricsSnapshot> {
 		const nowMono = performance.now();
 		this.#cpu.renew();
 		const { cpuPercent, cpuSeries } = this.#cpu.peek();
-		const { ram, swap } = readHostRamAndSwap();
+		const { ram, swap } = await readHostRamAndSwap(signal, this.#hostRam);
 		const targetPath = this.#storagePath();
 		const storage = readStorageUsage(targetPath);
 		const cgroupDir = readLinuxCgroupRelPath();

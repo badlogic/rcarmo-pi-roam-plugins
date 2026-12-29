@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import os from "node:os";
 import { it } from "node:test";
 import {
 	buildNullableSparklinePath,
@@ -14,6 +15,7 @@ import {
 	type BlockTopologyFs,
 	CpuMetricsHistory,
 	decodeLinuxDevNumber,
+	type HostRamReadOptions,
 	parseDarwinVmStatRam,
 	parseDrmFdinfo,
 	parseLinuxBlockStat,
@@ -23,6 +25,7 @@ import {
 	parseLinuxPsi,
 	parseLinuxRamMeminfo,
 	parseLinuxSwapMeminfo,
+	readHostRamAndSwap,
 	readLinuxSwapDeviceNumbers,
 	readStorageUsage,
 	resolveConstrainedMemoryBytes,
@@ -192,6 +195,107 @@ it("parses Darwin vm_stat RAM as total minus free+inactive+speculative, not tota
 	assert.equal(clamped.percent, 0);
 });
 
+it("samples Darwin RAM through an async vm_stat probe so unrelated work runs while the probe is pending", async () => {
+	const vmStat = [
+		"Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+		"Pages free:                                10830.",
+		"Pages active:                             315122.",
+		"Pages inactive:                           312894.",
+		"Pages speculative:                           204.",
+		"Pages wired down:                         175723.",
+	].join("\n");
+	const probe = Promise.withResolvers<string>();
+	let probedSignal: AbortSignal | undefined;
+	const sampler = new SystemMetricsSampler({
+		sampleIntervalMs: 2000,
+		hostRam: {
+			platform: "darwin",
+			probeVmStat: (signal) => {
+				probedSignal = signal;
+				return probe.promise;
+			},
+		},
+	});
+	const controller = new AbortController();
+	let settled = false;
+	const sample = sampler.read("mac-box", undefined, controller.signal).then((snapshot) => {
+		settled = true;
+		return snapshot;
+	});
+	assert.equal(probedSignal, controller.signal);
+
+	// The event loop keeps turning while `vm_stat` is still running.
+	let unrelatedWork = false;
+	await new Promise<void>((resolve) => {
+		setTimeout(() => {
+			unrelatedWork = true;
+			resolve();
+		}, 10);
+	});
+	assert.equal(unrelatedWork, true);
+	assert.equal(settled, false);
+
+	probe.resolve(vmStat);
+	const snapshot = await sample;
+	const expected = parseDarwinVmStatRam(vmStat, os.totalmem());
+	assert.ok(expected !== null);
+	assert.equal(snapshot.ramTotalBytes, expected.totalBytes);
+	assert.equal(snapshot.ramUsedBytes, expected.usedBytes);
+	assert.equal(snapshot.ramPercent, expected.percent);
+	assert.equal(snapshot.bufferCacheBytes, expected.bufferCacheBytes);
+	assert.equal(snapshot.ramSeries.at(-1), expected.percent);
+});
+
+it("falls back to os counters when the Darwin vm_stat probe fails or returns unparseable output", async () => {
+	const assertOsFallback = (snapshot: SystemMetricsSnapshot): void => {
+		assert.equal(snapshot.ramTotalBytes, os.totalmem());
+		assert.equal(snapshot.bufferCacheBytes, null);
+		assert.deepEqual(snapshot.bufferCacheSeriesBytes, []);
+		assert.ok(snapshot.ramUsedBytes >= 0 && snapshot.ramUsedBytes <= snapshot.ramTotalBytes);
+		const expectedPercent = Math.round((snapshot.ramUsedBytes / snapshot.ramTotalBytes) * 1000) / 10;
+		assert.equal(snapshot.ramPercent, expectedPercent);
+	};
+
+	const failing = new SystemMetricsSampler({
+		hostRam: {
+			platform: "darwin",
+			probeVmStat: async () => {
+				throw new Error("vm_stat timed out");
+			},
+		},
+	});
+	assertOsFallback(await failing.read("mac-box"));
+
+	const unparseable = new SystemMetricsSampler({
+		hostRam: { platform: "darwin", probeVmStat: async () => "Pages free: 1." },
+	});
+	assertOsFallback(await unparseable.read("mac-box"));
+});
+
+it("hands the caller's abort signal to the vm_stat probe and stops waiting when it aborts", async () => {
+	const controller = new AbortController();
+	let abortedInProbe = false;
+	const probe: HostRamReadOptions = {
+		platform: "darwin",
+		probeVmStat: (signal) =>
+			new Promise<string>((_resolve, reject) => {
+				assert.equal(signal, controller.signal);
+				signal?.addEventListener(
+					"abort",
+					() => {
+						abortedInProbe = true;
+						reject(signal.reason);
+					},
+					{ once: true },
+				);
+			}),
+	};
+	const pending = readHostRamAndSwap(controller.signal, probe);
+	controller.abort(new Error("sidebar released the sample"));
+	await assert.rejects(pending, /sidebar released the sample/);
+	assert.equal(abortedInProbe, true);
+});
+
 it("resolves Linux block queues purely from dev_t + sysfs DAG (partitions, LUKS/LVM/RAID, overlayfs, Btrfs) without device-name assumptions", () => {
 	assert.deepEqual(decodeLinuxDevNumber(encodeLinuxDevNumber(259, 2)), { major: 259, minor: 2 });
 	assert.deepEqual(decodeLinuxDevNumber(encodeLinuxDevNumber(0, 57)), { major: 0, minor: 57 });
@@ -345,7 +449,7 @@ it("normalizes runtime memory limits, active libuv handle summaries, and samples
 	assert.equal(formatDurationCompact(90_000), "1d 1h");
 
 	const sampler = new SystemMetricsSampler({ sampleIntervalMs: 2000 });
-	const first = sampler.read("test-box", {
+	const first = await sampler.read("test-box", {
 		states: {
 			s1: { status: "running", pid: process.pid },
 			s2: { status: "failed", reason: "boom" },
@@ -357,7 +461,7 @@ it("normalizes runtime memory limits, active libuv handle summaries, and samples
 	assert.equal(first.workers?.failed, 1);
 
 	await new Promise((r) => setTimeout(r, 65));
-	const second = sampler.read("test-box", {
+	const second = await sampler.read("test-box", {
 		states: {
 			s1: { status: "running", pid: process.pid },
 		},
