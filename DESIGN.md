@@ -80,11 +80,15 @@ Surfaces use warm-achromatic graphite steps (aligned with `@earendil-works/desig
 | `--bg` | `#FCFCFA` | `#161615` | Page canvas (`graphite-10` / `graphite-900`) |
 | `--surface` | `#F4F4F0` | `#1D1D1C` | Inset code blocks, wells, and table headers |
 | `--card` | `#FFFFFF` | `#20201F` | Plugin cards and framed callouts |
-| `--border` | `#E3E3DE` | `#2E2E2C` | Hairline rules and card borders |
-| `--border-strong` | `#C5C5BD` | `#484844` | Interactive focus/hover borders |
+| `--border` | `#E3E3DE` | `#3D3D3A` | Hairline rules and card borders |
+| `--border-strong` | `#C5C5BD` | `#72726E` | Interactive borders and diagram node outlines |
 | `--fg` | `#171716` | `#F2F2EE` | Primary ink |
-| `--muted` | `#575752` | `#A8A8A2` | Secondary body text and summaries |
-| `--subtle` | `#767670` | `#7E7E78` | Metadata timestamps, versions, and captions |
+| `--muted` | `#575752` | `#CFCFCB` | Secondary body text and summaries |
+| `--subtle` | `#767670` | `#B5B5B1` | Metadata timestamps and captions |
+| `--link-hover` | `#296482` | `#A2D9DD` | Link hover text |
+| `--badge-green` | `#327553` | `#8CC9A7` | Version text over a green tint |
+
+The catalogue tests APCA palette targets for body text (Lc 75), metadata and badges (Lc 60), and meaningful outlines (Lc 24). The version test also checks the WCAG 2.x ratio against its tint. These pair checks do not establish page conformance.
 
 ---
 
