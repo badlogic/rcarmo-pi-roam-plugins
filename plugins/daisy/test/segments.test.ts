@@ -42,6 +42,27 @@ describe("segment listing (pane/agent consistency)", () => {
 		assert.equal(listSegments(nodes, { includeRoot: true }).total, 5);
 	});
 
+	it("keeps the agent’s 200-entry page cap and lets callers continue with an offset", () => {
+		const many: FlatNode[] = [
+			{ path: "/root", name: "root", parent: -1, size: 225, kind: "dir", depth: 0, partial: false },
+			...Array.from({ length: 225 }, (_, i) => ({
+				path: `/root/${i}`,
+				name: String(i),
+				parent: 0,
+				size: 1,
+				kind: "file" as const,
+				depth: 1,
+				partial: false,
+			})),
+		];
+		const first = listSegments(many, { limit: 500 });
+		const rest = listSegments(many, { offset: first.segments.length });
+		assert.equal(first.total, 225);
+		assert.equal(first.segments.length, 200);
+		assert.equal(rest.segments.length, 25);
+		assert.equal(new Set([...first.segments, ...rest.segments].map(({ id }) => id)).size, 225);
+	});
+
 	it("describes one segment with parent, children and largest descendants", () => {
 		const detail = segmentDetail(nodes, "/home/rui/Videos")!;
 		assert.equal(detail.segment.sizeBytes, 600);

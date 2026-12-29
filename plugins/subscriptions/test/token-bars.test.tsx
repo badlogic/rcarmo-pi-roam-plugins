@@ -33,10 +33,17 @@ const histogram: ModelUsageHistogram = {
 	total: bars.reduce((sum, { total }) => sum + total, 0),
 };
 
-function Chart({ data = histogram }: { data?: ModelUsageHistogram | null }) {
+function Chart({
+	data = histogram,
+	initiallyOpen = true,
+}: {
+	data?: ModelUsageHistogram | null;
+	initiallyOpen?: boolean;
+}) {
 	return (
 		<div className="subscriptions-root" style={{ inlineSize: "min(42rem, calc(100vw - 32px))" }}>
 			<ModelUsageChart
+				initiallyOpen={initiallyOpen}
 				usage={{
 					kind: "ready",
 					model: "Fixture model",
@@ -123,7 +130,7 @@ it(
 		const { screen, user } = page;
 		const slider = await screen.findByRole<HTMLInputElement>("slider", { name: /Tokens per time interval/ });
 		await waitFor(() => assertAxis(slider));
-		await screen.findByText("1.2M tokens in the last 12 hours");
+		await screen.findByText("1.2M tokens recorded");
 		const wideCount = ticks().length;
 		const chartBox = rect(slider).toJSON();
 		const first = "130,000 tokens";
@@ -151,7 +158,7 @@ it(
 		await user.mouse.move(cell(slider, 22));
 		await waitFor(() => assert.ok(rect(topTip()).left - firstTipX > 150));
 		assert.deepEqual(rect(slider).toJSON(), chartBox, "showing details does not move the chart");
-		await user.tab();
+		slider.focus();
 		assert.equal(document.activeElement === slider, true);
 		await user.keyboard("{Home}{ArrowRight}");
 		await screen.findByText("0 tokens");
@@ -290,8 +297,68 @@ it(
 		assert.equal(ticks().length, 1);
 		assert.match(sole.getAttribute("aria-valuetext") ?? "", /130,000 tokens/);
 		page.render(<Chart data={null} />);
-		await screen.findByText(/No tokens found/);
+		await screen.findByText(/No session tokens recorded/);
 		assert.equal(Boolean(screen.queryByRole("slider")), false);
 		assert.deepEqual(page.errors, []);
 	},
 );
+
+it("keeps the generic disclosure readable and keyboard-operable in a narrow rail", async () => {
+	const page = await appearancePage(PHONE, "dark");
+	const { screen, user } = page;
+	const model = "VeryLongModelIdentifierWithoutBreaks";
+	const render = (usage: Parameters<typeof ModelUsageChart>[0]["usage"]) => {
+		page.render(
+			<div
+				className="subscriptions-root subscriptions-rail-pane"
+				style={{ inlineSize: "clamp(170px, 42vw, 36rem)" }}
+			>
+				<ModelUsageChart initiallyOpen={false} usage={usage} />
+			</div>,
+		);
+	};
+	render({ kind: "loading", model });
+	const summary = (await screen.findByText("Checking session token usage…")).closest("summary")!;
+	const graph = summary.closest("details")!;
+	const assertStatus = (expected: string) => {
+		assert.equal(graph.open, false);
+		assert.equal(summary.querySelector("[data-subscriptions-model-status]")?.textContent, expected);
+		assert.equal(Boolean(screen.queryByRole("slider")), false);
+		const words = document.createRange();
+		words.selectNodeContents(summary.querySelector("[data-subscriptions-model-status]")!);
+		const bounds = rect(summary);
+		for (const line of words.getClientRects()) {
+			assert.ok(line.left >= bounds.left - 1 && line.right <= bounds.right + 1, "status fits in summary");
+		}
+	};
+	assertStatus("Checking session token usage…");
+	summary.focus();
+	render({ kind: "unavailable", model });
+	await waitFor(() => assertStatus("Session token usage unavailable."));
+	const partial = { histogram, partial: true, refreshAfterMs: null };
+	render({ kind: "ready", model, stretch: { ...partial, histogram: null } });
+	await waitFor(() => assertStatus("No observed session tokens in the available history."));
+	render({ kind: "ready", model, stretch: partial });
+	await waitFor(() => assertStatus("At least 1.2M tokens recorded"));
+
+	for (const [viewport, scheme] of [
+		[PHONE, "light"],
+		[DESKTOP, "light"],
+		[DESKTOP, "dark"],
+	] as const) {
+		await page.behavior.setViewport(viewport, scheme);
+		assertStatus("At least 1.2M tokens recorded");
+		assert.equal(document.activeElement === summary, true);
+	}
+	await user.keyboard("{Enter}");
+	await waitFor(() => assert.equal(graph.open, true));
+	const slider = await screen.findByRole<HTMLInputElement>("slider");
+	await user.tab();
+	assert.equal(document.activeElement === slider, true, "Tab enters the expanded chart");
+	await user.keyboard("{Shift>}{Tab}{/Shift}");
+	assert.equal(document.activeElement === summary, true);
+	await user.keyboard("[Space]");
+	await waitFor(() => assertStatus("At least 1.2M tokens recorded"));
+	assert.equal(document.activeElement === summary, true);
+	assert.deepEqual(page.errors, []);
+});
