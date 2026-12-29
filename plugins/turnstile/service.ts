@@ -157,6 +157,30 @@ export class LocalAuth {
 		const admitted = this.#config.admittedRpIds();
 		return account.keys.filter((key) => key.rpId !== null && admitted.has(key.rpId));
 	}
+	// Keys that can sign in at a registered address now, including a legacy key at the
+	// PI_TURNSTILE_ORIGIN host. Enrolment authority uses this wider set: a person who still holds a
+	// working passkey must sign in with it, not with a code, before adding another.
+	#signInKeys(account: Account | undefined) {
+		if (!account?.keys.length) return [];
+		const admitted = this.#config.admittedRpIds();
+		return account.keys.filter((key) => {
+			const rpId = this.#rpId(key);
+			return rpId !== null && admitted.has(rpId);
+		});
+	}
+	// Run every step that must follow a committed credential change, even when an earlier one fails,
+	// then report the failures together.
+	async #afterCommit(...steps: (() => Promise<void>)[]) {
+		const failures: string[] = [];
+		for (const step of steps) {
+			try {
+				await step();
+			} catch (error) {
+				failures.push(error instanceof Error ? error.message : String(error));
+			}
+		}
+		if (failures.length > 0) throw new Error(failures.join(" "));
+	}
 	// Remove every named vault secret, even when some removals fail, then report the failures
 	// together. Stopping at the first failure would leave the remaining secrets behind even when the
 	// vault could have removed them. Removal is safe to repeat.
@@ -202,7 +226,7 @@ export class LocalAuth {
 		const account = state.accounts.find((row) => row.person === actor.person);
 		const issued = state.issued.find((row) => row.id === actor.signIn && row.person === actor.person);
 		const proof = issued && this.#freshAt(issued.at) ? issued.factor : undefined;
-		const keys = proof ? this.#usableKeys(account) : [];
+		const keys = proof ? this.#signInKeys(account) : [];
 		const approved = native || grant;
 		const manage = approved || keys.some((key) => passkeyFactor(key.id) === proof);
 		const offer =
@@ -370,10 +394,11 @@ export class LocalAuth {
 				await this.#bridge.remove(thing, token, BACKGROUND_CONTEXT);
 				throw error;
 			}
-			if (previous) {
-				await this.#revokeFactor(account, totpFactor(previous.revision), BACKGROUND_CONTEXT);
-				await this.#removeSecrets([previous.secretToken], BACKGROUND_CONTEXT);
-			}
+			if (previous)
+				await this.#afterCommit(
+					() => this.#revokeFactor(account, totpFactor(previous.revision), BACKGROUND_CONTEXT),
+					() => this.#removeSecrets([previous.secretToken], BACKGROUND_CONTEXT),
+				);
 			return this.read(actor, BACKGROUND_CONTEXT);
 		});
 	}
@@ -517,9 +542,12 @@ export class LocalAuth {
 				// Refuse before committing when the vault anchor is not ready, so the secret can still be
 				// removed once the document no longer names it.
 				this.#anchor();
+				const { revision, secretToken } = account.totp;
 				await this.#update({ ...account, totp: null }, BACKGROUND_CONTEXT, account);
-				await this.#revokeFactor(account, totpFactor(account.totp.revision), BACKGROUND_CONTEXT);
-				await this.#removeSecrets([account.totp.secretToken], BACKGROUND_CONTEXT);
+				await this.#afterCommit(
+					() => this.#revokeFactor(account, totpFactor(revision), BACKGROUND_CONTEXT),
+					() => this.#removeSecrets([secretToken], BACKGROUND_CONTEXT),
+				);
 			}
 			return this.read(actor, BACKGROUND_CONTEXT);
 		});

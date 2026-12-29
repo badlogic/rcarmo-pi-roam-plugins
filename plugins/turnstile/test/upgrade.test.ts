@@ -77,5 +77,13 @@ test(
 			assert.deepEqual(await probe.touch({}, ctx), { ...migrated, paused: false, revision: 8 });
 			assert.deepEqual(await probe.read({}, ctx), { ...migrated, paused: false, revision: 8 });
 		}, context);
+
+		// A cold start reads the committed v2 document, not the v1 store again.
+		server = await server.restart(context);
+		const reopened = await server.client(as, context);
+		await reopened.root(async (ctx) => {
+			const probe = await ctx.get(UpgradeProbe, {});
+			assert.deepEqual(await probe.read({}, ctx), { ...migrated, paused: false, revision: 8 });
+		}, context);
 	},
 );

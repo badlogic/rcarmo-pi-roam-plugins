@@ -1,4 +1,16 @@
-import { arr, bool, int, nul, obj, PersonId, SignInId, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import {
+	arr,
+	bool,
+	checkValue,
+	int,
+	nul,
+	obj,
+	PersonId,
+	SignInId,
+	type Static,
+	str,
+	union,
+} from "@earendil-works/pi-roam/v1";
 import { turnstilePlugin } from "./plugin.ts";
 
 const Passkey = obj({
@@ -104,11 +116,13 @@ export function migrateCredentials(value: unknown, from: number): State {
 /**
  * Commit `state` into the document draft. Every field present on `state` is copied, not a
  * hand-maintained list of fields, so a change to a field a later schema version adds is saved
- * instead of being silently ignored. Fields only on the draft are left alone; the document's closed
- * schema still refuses a field it does not declare. `revision` is the concurrency fence: it must
- * still match, and it advances by one.
+ * instead of being silently ignored. Chord checks a document's schema only for its initial value and
+ * migrations, not on each commit, so `state` is checked against `State` here: a field it does not
+ * declare, or a missing or wrong-typed one, is refused before anything is written. `revision` is
+ * the concurrency fence: it must still match, and it advances by one.
  */
 export function applySavedState(draft: State, state: State): void {
+	if (checkValue(State, state) !== undefined) throw new Error("Invalid Turnstile credential state");
 	if (draft.revision !== state.revision) throw new Error("Credential state changed; retry");
 	const target = draft as Record<string, unknown>;
 	for (const [field, value] of Object.entries(state)) {

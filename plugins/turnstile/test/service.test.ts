@@ -29,6 +29,7 @@ function fixture(singleOwner = false, legacyOrigin?: string) {
 	let pauseWrite: (() => Promise<void>) | undefined;
 	let ownerRead: (() => Promise<void>) | undefined;
 	const failRemovals = new Set<string>();
+	let failRevoke = false;
 	let anchorMissing = false;
 	let wrongPerson = false,
 		changeOnIssue = false,
@@ -71,6 +72,7 @@ function fixture(singleOwner = false, legacyOrigin?: string) {
 			return { person: wrongPerson ? sam.person : id, signIn, token: `fixture-token-${seq}` };
 		},
 		revoke: async (id, signIn) => {
+			if (failRevoke) throw Error("revocation unavailable");
 			revoked.add(signIn);
 			revokedFor.set(signIn, id);
 			sessions.delete(signIn);
@@ -184,6 +186,9 @@ function fixture(singleOwner = false, legacyOrigin?: string) {
 		},
 		failRemoval: (token: string) => failRemovals.add(token),
 		allowRemoval: (token: string) => failRemovals.delete(token),
+		failRevoke: (fail: boolean) => {
+			failRevoke = fail;
+		},
 		loseAnchor: (missing: boolean) => {
 			anchorMissing = missing;
 		},
@@ -705,21 +710,32 @@ test("v1 migration copies known fields exactly and fails closed on unknown, miss
 	assert.throws(() => migrateCredentials(saved, 2), /Unrecognised/);
 });
 
-test("saving copies every field of the state, so a change to a later field is not ignored", () => {
-	const draft = { accounts: [], issued: [], paused: false, revision: 3, futureField: "kept" } as State;
-	const state = {
-		accounts: [],
-		issued: [],
-		paused: true,
-		revision: 3,
-		anotherFutureField: ["copied"],
-	} as unknown as State;
+test("saving copies every field of the state and refuses a state the schema does not declare", () => {
+	const key = {
+		id: "key",
+		name: "Key",
+		publicKey: "fixture",
+		counter: 0,
+		createdAt: 1,
+		lastUsedAt: null,
+		rpId: "pi.example.test",
+	};
+	const account = { person: ownerActor.person, subject: "subject", label: "owner", totp: null, keys: [key] };
+	const draft: State = { accounts: [], issued: [], paused: false, revision: 3 };
+	const state: State = { accounts: [account], issued: [], paused: true, revision: 3 };
 	applySavedState(draft, state);
-	assert.equal(draft.paused, true);
-	assert.equal(draft.revision, 4);
-	assert.equal((draft as Record<string, unknown>).futureField, "kept");
-	assert.deepEqual((draft as Record<string, unknown>).anotherFutureField, ["copied"]);
+	assert.deepEqual(draft, { ...state, revision: 4 });
+	assert.notEqual(draft.accounts, state.accounts);
 	assert.throws(() => applySavedState(draft, state), /changed; retry/);
+	// Chord does not check the schema on commit, so the save path does: nothing undeclared is written.
+	const invalid: unknown[] = [
+		{ ...state, revision: 4, futureField: "unknown" },
+		{ ...state, revision: 4, paused: "yes" },
+		{ ...state, revision: 4, accounts: [{ ...account, keys: [{ ...key, disabled: true }] }] },
+		{ accounts: [], issued: [], revision: 4 },
+	];
+	for (const value of invalid) assert.throws(() => applySavedState(draft, value as State), /Invalid Turnstile/);
+	assert.deepEqual(draft, { ...state, revision: 4 });
 });
 
 // A software authenticator for one ES256 passkey: enough to drive passkeyVerify end to end.
@@ -833,6 +849,62 @@ test("a legacy key does not adopt a host other than PI_TURNSTILE_ORIGIN", async 
 	);
 	assert.equal(await f.auth.passkeyVerify(client, started.attempt, response, ctx), undefined);
 	assert.equal(f.state().accounts[0].keys[0].rpId, null);
+});
+
+test("a fresh code sign-in cannot add a passkey while a legacy key can still sign in at its host", async () => {
+	for (const legacyOrigin of [origin, undefined]) {
+		const f = fixture(true, legacyOrigin);
+		const secret = await totp(f.auth, ownerActor);
+		f.fixtureKey(ownerActor, "legacy", null);
+		const client = browser(`legacy-${legacyOrigin ?? "none"}`);
+		assert(await f.auth.codeVerify(client, await attempt(f.auth, client), codeAt(secret), ctx));
+		const codeActor = { ...ownerActor, signIn: f.state().issued[0].id };
+		const view = await f.auth.read(codeActor, ctx);
+		assert(!view.mayManage);
+		if (legacyOrigin) {
+			// The legacy key works here: the person signs in with it before adding another.
+			assert(!view.mayAddKey && !view.offerKey);
+			await assert.rejects(f.auth.beginPasskey(codeActor, "New device", ctx), /Sign in with a passkey/);
+		} else {
+			// Without PI_TURNSTILE_ORIGIN the legacy key cannot sign in anywhere, so codes may bootstrap.
+			assert(view.mayAddKey && view.offerKey);
+			assert(await f.auth.beginPasskey(codeActor, "New device", ctx));
+		}
+		await assert.rejects(f.auth.removePasskey(codeActor, "legacy", ctx), /Sign in again/);
+	}
+});
+
+test("replacing or turning off codes removes the old secret even when ending its sessions fails", async () => {
+	const f = fixture(true);
+	const first = await totp(f.auth, ownerActor);
+	const client = browser("revoke-failure");
+	assert(await f.auth.codeVerify(client, await attempt(f.auth, client), codeAt(first), ctx));
+	const oldToken = f.state().accounts[0].totp?.secretToken as string;
+	f.failRevoke(true);
+	const setup = await f.auth.beginTotp(ownerActor, ctx);
+	await assert.rejects(
+		f.auth.finishTotp(ownerActor, setup.attempt, codeAt(setup.key, epoch() - 30), ctx),
+		/revocation unavailable/,
+	);
+	const replaced = f.state().accounts[0].totp;
+	assert(replaced && replaced.secretToken !== oldToken);
+	assert.deepEqual([...f.secrets.keys()], [replaced.secretToken]);
+
+	f.failRevoke(false);
+	const again = browser("revoke-failure-2");
+	assert(await f.auth.codeVerify(again, await attempt(f.auth, again), codeAt(setup.key), ctx));
+	f.fixtureKey(ownerActor, "proven", "pi.example.test");
+	f.failRevoke(true);
+	await assert.rejects(f.auth.disableTotp(ownerActor, ctx), /revocation unavailable/);
+	assert.equal(f.state().accounts[0].totp, null);
+	assert.equal(f.secrets.size, 0);
+	// Sessions of the removed factor are ended when sign-ins reconcile.
+	f.failRevoke(false);
+	await f.auth.reconcileSignIns(ctx);
+	assert.equal(
+		f.state().issued.some((row) => row.factor.startsWith("totp:")),
+		false,
+	);
 });
 
 test("deleting people removes every secret before forgetting the accounts, so a retry finishes the job", async () => {
