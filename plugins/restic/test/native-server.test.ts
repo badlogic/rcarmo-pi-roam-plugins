@@ -2,10 +2,23 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
-import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/pi-roam/v1";
-import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
-import { OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import {
+	awaitWithContext,
+	BACKGROUND_CONTEXT as context,
+	contribute,
+	defineFacet,
+	editor,
+	type FolderPath,
+	idOf,
+	plugin,
+	until,
+	Workspace,
+} from "@earendil-works/pi-roam/v1";
+import { Machine, type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { NodeExecutionEnv, OneThing, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { MachineHosts, machineGone, machineStatus } from "@earendil-works/pi-roam/v1/server/environments";
 import { owner, person, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { type RepositoryId, RepositoryKind, ResticDraft } from "../contract.ts";
@@ -13,7 +26,61 @@ import { type RepositoryId, RepositoryKind, ResticDraft } from "../contract.ts";
 const policy = { keepLast: 1, keepDaily: 0, keepWeekly: 0, keepMonthly: 0 };
 const password = "synthetic-restic-pass-98bd17";
 
-async function fixtures(t: TestContext, withCredential = false) {
+const fake = plugin("rcarmo.resticschedulefixture");
+const FixtureMachine = fake.thing("machine", {
+	implements: Machine,
+	version: 1,
+	ticks: {},
+	make: { atLeast: editor, for: "people" },
+});
+
+function controlledMachine(home: FolderPath) {
+	type Held = { done: PromiseWithResolvers<void>; aborted: PromiseWithResolvers<void> };
+	let next = Promise.withResolvers<Held>();
+	let calls = 0;
+	class Env extends NodeExecutionEnv {
+		async exec(...args: Parameters<NodeExecutionEnv["exec"]>): ReturnType<NodeExecutionEnv["exec"]> {
+			const [argv, , ctx] = args;
+			if (!Array.isArray(argv) || argv[0] !== "restic") return super.exec(...args);
+			assert.ok(argv.includes("backup"));
+			calls++;
+			const held = { done: Promise.withResolvers<void>(), aborted: Promise.withResolvers<void>() };
+			next.resolve(held);
+			next = Promise.withResolvers<Held>();
+			try {
+				await awaitWithContext(held.done.promise, ctx);
+				return { ok: true, value: { exitCode: 0 } };
+			} finally {
+				if (ctx.abortSignal?.aborted) held.aborted.resolve();
+			}
+		}
+	}
+	const facet = defineFacet((host) => {
+		thingServer(host, FixtureMachine, {
+			implement: ({ thing, self }) => ({ status: machineStatus(self, thing) }),
+			deleted: (machine, ctx) => machineGone(machine, ctx),
+		});
+		contribute(host, fake.id("connector"), (self) => {
+			self.contribute(MachineHosts, {
+				kind: FixtureMachine.name,
+				connect: async () => ({
+					host: {
+						env: new Env({ cwd: home }),
+						home,
+						hidden: [],
+						platform: "posix",
+						uploads: join(home, "uploads"),
+						fetch: () => Promise.reject(new Error("No network in schedule fixtures")),
+					},
+					close: () => {},
+				}),
+			});
+		});
+	});
+	return { entry: { name: fake.name, facet }, next: () => next.promise, calls: () => calls };
+}
+
+async function fixtures(t: TestContext, withCredential = false, controlled = false) {
 	const root = await mkdtemp(join(await realpath(tmpdir()), "restic-native-sdk-"));
 	let server: Awaited<ReturnType<typeof testServer>> | undefined;
 	t.after(async () => {
@@ -25,10 +92,11 @@ async function fixtures(t: TestContext, withCredential = false) {
 	});
 	const staged = join(root, "plugin");
 	await stagePlugin(staged, "restic");
-	server = await testServer({ plugins: [staged] }, context);
+	const control = controlled ? controlledMachine(root as FolderPath) : undefined;
+	server = await testServer({ plugins: [staged], ...(control ? { facets: [control.entry] } : {}) }, context);
 	const as = await owner(server, context);
 	const byOwner = await server.client(as, context);
-	const { workspace, machine } = await server.host.root(async (ctx) => {
+	const { workspace, machine: thisDevice } = await server.host.root(async (ctx) => {
 		const things = await ctx.get(Things, {});
 		const one = await ctx.get(OneThing, { kind: ThisDevice.name });
 		return {
@@ -36,8 +104,18 @@ async function fixtures(t: TestContext, withCredential = false) {
 			machine: (await until(one.thing, Boolean, within("native This device", ctx))) as MachineId,
 		};
 	}, context);
+	const machine = control
+		? await byOwner.root(async (ctx) => {
+				const ws = await ctx.get(Workspace, { workspace });
+				const { thing } = await ws.makeThing!(
+					{ kind: FixtureMachine.name, name: "Controlled machine", input: {} },
+					ctx,
+				);
+				return idOf(Machine, { thing, kind: FixtureMachine.name, implements: Machine.name })!;
+			}, context)
+		: thisDevice;
 	const source = join(root, "source");
-	const repository = join(root, "backups");
+	const repository = control ? "s3:server/bucket" : join(root, "backups");
 	const target = join(root, "restored");
 	await mkdir(source);
 	await writeFile(join(source, "check.txt"), "first fixture version");
@@ -61,7 +139,22 @@ async function fixtures(t: TestContext, withCredential = false) {
 			const ws = await ctx.get(Workspace, { workspace });
 			await ws.setRole!({ thing: machine, party: { kind: "person", person: colleague.person }, role }, ctx);
 		}, context);
-	return { params: { workspace, thing }, input, source, target, byOwner, byColleague, server, setMachineRole };
+	const restart = async () => {
+		server = await server!.restart(context);
+		return server;
+	};
+	return {
+		params: { workspace, thing },
+		input,
+		source,
+		target,
+		byOwner,
+		byColleague,
+		server,
+		setMachineRole,
+		restart,
+		control,
+	};
 }
 
 test("fences settings by revision and refuses unchanged-machine edits after Use is revoked", async (t) => {
@@ -98,6 +191,182 @@ test("fences settings by revision and refuses unchanged-machine edits after Use 
 	}, context);
 });
 
+const scheduleInput = { cron: "* * * * *", timezone: "UTC", expectedRevision: 0, expectedSchedule: null };
+
+function dueOnNextTick(dataDir: string, thing: RepositoryId): void {
+	const db = new DatabaseSync(join(dataDir, "restic", "schedules.sqlite"));
+	try {
+		assert.equal(db.prepare("UPDATE schedule SET nextAt=? WHERE thing=?").run(Date.now(), thing).changes, 1);
+	} finally {
+		db.close();
+	}
+}
+
+test(
+	"scheduled backup rechecks the original editor's machine Use and rejects wire dispatch",
+	{ timeout: 30_000 },
+	async (t) => {
+		const { params, byOwner, byColleague, server, setMachineRole } = await fixtures(t, true);
+		await byColleague.root(async (ctx) => {
+			const repo = await ctx.get(RepositoryKind.contract, params);
+			await repo.setSchedule!(scheduleInput, ctx);
+			await until(repo.schedule!, (value) => value !== null, within("schedule saved", ctx));
+			await assert.rejects(repo.fireScheduledBackup!({ token: "x".repeat(36) }, ctx), /only the schedule runner/);
+			await assert.rejects(repo.setSchedule!(scheduleInput, ctx), /schedule changed/);
+		}, context);
+		await setMachineRole("viewer");
+		dueOnNextTick(server.dataDir, params.thing);
+		await byOwner.root(async (ctx) => {
+			const repo = await ctx.get(RepositoryKind.contract, params);
+			const blocked = await until(
+				repo.schedule!,
+				(value) => value?.last?.outcome === "blocked",
+				within("revoked authorizer blocked", ctx),
+			);
+			assert.equal(blocked?.nextAt, null);
+			assert.equal(repo.summary?.value?.history.length, 0, "no backup started as the owner or server");
+		}, context);
+		assert.deepEqual(server.errors, []);
+	},
+);
+
+test(
+	"scheduled dispatch shares the manual backup gate and aborts when Use is revoked mid-run",
+	{ timeout: 45_000 },
+	async (t) => {
+		const { params, byOwner, byColleague, server, setMachineRole, control } = await fixtures(t, true, true);
+		assert.ok(control);
+		await byColleague.root(async (ctx) => {
+			const repo = await ctx.get(RepositoryKind.contract, params);
+			await repo.setSchedule!(scheduleInput, ctx);
+		}, context);
+		const manualStarted = control.next();
+		const manual = byOwner.root(
+			async (ctx) => (await ctx.get(RepositoryKind.contract, params)).backup!({}, ctx),
+			context,
+		);
+		void manual.catch(() => {});
+		const first = await manualStarted;
+		try {
+			dueOnNextTick(server.dataDir, params.thing);
+			await byOwner.root(async (ctx) => {
+				const repo = await ctx.get(RepositoryKind.contract, params);
+				await until(
+					repo.schedule!,
+					(value) => value?.last?.outcome === "busy",
+					within("same repository gate", ctx),
+				);
+			}, context);
+			assert.equal(control.calls(), 1);
+		} finally {
+			first.done.resolve();
+		}
+		assert.equal((await manual).ok, true);
+		const scheduledStarted = control.next();
+		dueOnNextTick(server.dataDir, params.thing);
+		const second = await scheduledStarted;
+		try {
+			await setMachineRole("viewer");
+			await second.aborted.promise;
+			await byOwner.root(async (ctx) => {
+				const repo = await ctx.get(RepositoryKind.contract, params);
+				const blocked = await until(
+					repo.schedule!,
+					(value) => value?.last?.outcome === "blocked",
+					within("live revocation stopped execution", ctx),
+				);
+				assert.equal(blocked?.nextAt, null);
+			}, context);
+			assert.equal(control.calls(), 2);
+		} finally {
+			second.done.resolve();
+		}
+		await setMachineRole("editor");
+		await byColleague.root(async (ctx) => {
+			const repo = await ctx.get(RepositoryKind.contract, params);
+			const status = await until(repo.schedule!, (value) => value !== null, within("paused schedule", ctx));
+			await repo.setSchedule!({ ...scheduleInput, expectedSchedule: status!.revision }, ctx);
+		}, context);
+		const unloading = control.next();
+		dueOnNextTick(server.dataDir, params.thing);
+		const third = await unloading;
+		try {
+			await server.stop(context);
+			await third.aborted.promise;
+			const db = new DatabaseSync(join(server.dataDir, "restic", "schedules.sqlite"));
+			try {
+				assert.equal(db.prepare("SELECT token FROM schedule WHERE thing=?").get(params.thing)?.token, null);
+				assert.equal(
+					db
+						.prepare("SELECT outcome FROM schedule_events WHERE thing=? ORDER BY id DESC LIMIT 1")
+						.get(params.thing)?.outcome,
+					"interrupted",
+				);
+			} finally {
+				db.close();
+			}
+		} finally {
+			third.done.resolve();
+		}
+
+		assert.deepEqual(server.errors, []);
+	},
+);
+
+test("startup records downtime without running the missed backup", { timeout: 45_000 }, async (t) => {
+	const { params, byOwner, server, restart } = await fixtures(t, true);
+	await byOwner.root(async (ctx) => {
+		const repo = await ctx.get(RepositoryKind.contract, params);
+		await repo.setSchedule!(scheduleInput, ctx);
+	}, context);
+	await server.stop(context);
+	dueOnNextTick(server.dataDir, params.thing);
+	const restarted = await restart();
+	const byOwnerAgain = await restarted.client(await owner(restarted, context), context);
+	await byOwnerAgain.root(async (ctx) => {
+		const repo = await ctx.get(RepositoryKind.contract, params);
+		const skipped = await until(
+			repo.schedule!,
+			(value) => value?.last?.outcome === "missed",
+			within("missed firing recorded", ctx),
+		);
+		assert.ok(skipped?.nextAt && skipped.nextAt > Date.now());
+		assert.equal(repo.summary?.value?.history.length, 0);
+	}, context);
+	assert.deepEqual(restarted.errors, []);
+});
+
+test(
+	"native scheduled backup reaches Restic on a disposable repository",
+	{
+		skip: process.env.RESTIC_SDK_SMOKE !== "1" && "set RESTIC_SDK_SMOKE=1 with Restic >=0.17 on PATH",
+		timeout: 90_000,
+	},
+	async (t) => {
+		const { params, byOwner, server } = await fixtures(t, true);
+		await byOwner.root(async (ctx) => {
+			const repo = await ctx.get(RepositoryKind.contract, params);
+			assert.equal((await repo.init!({ expectedRevision: 0, confirm: "init" }, ctx)).ok, true);
+			const revision = await repo.setSchedule!(scheduleInput, ctx);
+			dueOnNextTick(server.dataDir, params.thing);
+			const status = await until(
+				repo.schedule!,
+				(value) => value?.last !== null && value?.last !== undefined,
+				within("scheduled backup settles", ctx),
+			);
+			assert.equal(status?.last?.outcome, "succeeded");
+			assert.equal((await repo.listSnapshots!({}, ctx)).snapshots.length, 1);
+			await repo.pauseSchedule!({ expectedSchedule: revision }, ctx);
+			await until(
+				repo.schedule!,
+				(value) => value !== null && value.nextAt === null,
+				within("schedule paused", ctx),
+			);
+		}, context);
+		assert.deepEqual(server.errors, []);
+	},
+);
+
 test(
 	"native SDK and real Restic back up, check, restore and remove only reviewed snapshots",
 	{
@@ -106,7 +375,14 @@ test(
 	},
 	async (t) => {
 		const { params, byOwner, byColleague, source, target, server, setMachineRole } = await fixtures(t, true);
-		const tempBefore = (await readdir(tmpdir())).filter((name) => name.startsWith("rcarmo-restic-")).sort();
+		const tempRoot = await mkdtemp(join(tmpdir(), "restic-native-temp-"));
+		const originalTemp = process.env.TMPDIR;
+		process.env.TMPDIR = tempRoot;
+		t.after(async () => {
+			if (originalTemp === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = originalTemp;
+			await rm(tempRoot, { recursive: true, force: true });
+		});
 		await byOwner.root(async (ctx) => {
 			const ref = await ctx.get(RepositoryKind.contract, params);
 			const ready = await until(
@@ -215,8 +491,8 @@ test(
 			}
 		}, context);
 		assert.deepEqual(
-			(await readdir(tmpdir())).filter((name) => name.startsWith("rcarmo-restic-")).sort(),
-			tempBefore,
+			(await readdir(tempRoot)).filter((name) => name.startsWith("rcarmo-restic-")),
+			[],
 		);
 		assert.deepEqual(server.errors, []);
 	},

@@ -42,6 +42,7 @@ import styles from "./restic.module.css";
 import { parseCredentialEnv, retentionKeepsSomething, validateBackupPaths, validateRepositoryUri } from "./validate.ts";
 
 const SUMMARY_READ = ["summary"] as const;
+const SETTINGS_READ = ["summary", "schedule"] as const;
 const EMPTY_READ = [] as const;
 
 export default defineFacet((_host, self) => {
@@ -59,7 +60,7 @@ export default defineFacet((_host, self) => {
 			},
 		],
 		make: { component: RepositoryMake },
-		settings: { component: RepositorySettings, read: SUMMARY_READ },
+		settings: { component: RepositorySettings, read: SETTINGS_READ },
 		status: { component: RepositoryStatus, read: SUMMARY_READ },
 	});
 	self.contribute(Translations, messages.translations);
@@ -635,11 +636,117 @@ export function RepositoryScreen({ held }: Pick<ThingViewProps<typeof Repository
 	);
 }
 
+function BackupSchedule({
+	held,
+	readOnly,
+}: Pick<ThingSettingsProps<typeof RepositoryKind, typeof SETTINGS_READ>, "held" | "readOnly">) {
+	const { t } = useMessages(messages);
+	const action = useAction(held);
+	const { summary, schedule } = held.data;
+	const edit = readOnly ? undefined : held.can.edit;
+	const [cron, setCron] = useState(schedule?.cron ?? "0 3 * * *");
+	const [timezone, setTimezone] = useState(
+		schedule?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
+	);
+	// Use the schedule this form was opened on, so a stale draft cannot overwrite another editor's changes.
+	const [expected, setExpected] = useState(schedule?.revision ?? null);
+	const [configRevision] = useState(summary.configRevision);
+	const staleDraft = expected !== schedule?.revision && !(expected === null && schedule === null);
+	const changed = summary.configRevision !== configRevision;
+	const needsReview = schedule !== null && schedule.configRevision !== summary.configRevision;
+	const next = schedule?.nextAt;
+	const format = (at: number) =>
+		new Intl.DateTimeFormat(undefined, {
+			dateStyle: "medium",
+			timeStyle: "short",
+			timeZone: schedule?.timezone,
+		}).format(at);
+	const outcome = schedule?.last?.outcome;
+	const labels = {
+		blocked: t("scheduleBlocked"),
+		busy: t("scheduleBusy"),
+		failed: t("scheduleFailed"),
+		interrupted: t("scheduleInterrupted"),
+		missed: t("scheduleMissed"),
+		succeeded: t("scheduleSucceeded"),
+	};
+	return (
+		<Stack gap="small">
+			<RowHeading>{t("scheduleHeading")}</RowHeading>
+			<RowNote>{t("scheduleNote")}</RowNote>
+			<RowList>
+				<ValueRow
+					label={t("scheduleNext")}
+					value={needsReview ? t("scheduleNeedsReview") : next == null ? t("scheduleOff") : format(next)}
+				/>
+				{schedule?.running ? (
+					<ValueRow label={t("scheduleLast")} value={t("scheduleRunning")} />
+				) : (
+					outcome && (
+						<ValueRow label={t("scheduleLast")} value={`${labels[outcome]} · ${format(schedule.last!.at)}`} />
+					)
+				)}
+			</RowList>
+			{edit && (
+				<>
+					<Field.Root>
+						<Field.Label>{t("scheduleCron")}</Field.Label>
+						<Input value={cron} onValueChange={setCron} maxLength={128} />
+					</Field.Root>
+					<Field.Root>
+						<Field.Label>{t("scheduleTimezone")}</Field.Label>
+						<Input value={timezone} onValueChange={setTimezone} maxLength={100} />
+					</Field.Root>
+					{(staleDraft || changed) && <RowNote>{t("scheduleReload")}</RowNote>}
+					<div className={styles.actions}>
+						<Button
+							disabled={
+								action.pending ||
+								changed ||
+								staleDraft ||
+								!cron.trim() ||
+								!timezone.trim() ||
+								!summary.credentialConfigured ||
+								summary.running !== null
+							}
+							pending={action.pending}
+							onClick={() =>
+								void action.run(async (ctx) => {
+									const saved = await edit.setSchedule(
+										{ expectedRevision: configRevision, expectedSchedule: expected, cron, timezone },
+										ctx,
+									);
+									setExpected(saved);
+								})
+							}
+						>
+							{t("scheduleEnable")}
+						</Button>
+						{(next != null || schedule?.running) && schedule && (
+							<Button
+								hierarchy="secondary"
+								disabled={action.pending || staleDraft}
+								onClick={() =>
+									void action.run(async (ctx) => {
+										setExpected(await edit.pauseSchedule({ expectedSchedule: schedule.revision }, ctx));
+									})
+								}
+							>
+								{t("schedulePause")}
+							</Button>
+						)}
+					</div>
+				</>
+			)}
+		</Stack>
+	);
+}
+
 export function RepositorySettings({
 	held,
 	workspace,
 	readOnly,
-}: ThingSettingsProps<typeof RepositoryKind, typeof SUMMARY_READ>) {
+}: ThingSettingsProps<typeof RepositoryKind, typeof SETTINGS_READ>) {
 	const { t } = useMessages(messages);
 	const { summary } = held.data;
 	const can = held.can;
@@ -666,6 +773,7 @@ export function RepositorySettings({
 			<Stack data-restic-settings="" gap="small">
 				<Text>{summary.repository}</Text>
 				<RowNote>{t("readOnlyNote")}</RowNote>
+				<BackupSchedule held={held} readOnly />
 			</Stack>
 		);
 	}
@@ -771,6 +879,7 @@ export function RepositorySettings({
 				{t("clearCredential")}
 			</Button>
 			<RowNote>{t("retargetNote")}</RowNote>
+			<BackupSchedule held={held} readOnly={false} />
 			<div className={styles.actions}>
 				<Button
 					hierarchy="tertiary"

@@ -62,6 +62,22 @@ export type RunProgress = Static<typeof RunProgressSchema>;
 
 const ConfigRevision = int({ min: 0 });
 
+const ScheduleRevision = str({ min: 36, max: 36 });
+const ScheduleTimestamp = int({ min: 0 });
+export const ScheduleStatusSchema = obj({
+	cron: str({ min: 1, max: 128 }),
+	timezone: str({ min: 1, max: 100 }),
+	revision: ScheduleRevision,
+	configRevision: ConfigRevision,
+	nextAt: union([ScheduleTimestamp, nul()]),
+	running: bool(),
+	last: union([
+		obj({ at: ScheduleTimestamp, outcome: oneOf("missed", "interrupted", "busy", "blocked", "succeeded", "failed") }),
+		nul(),
+	]),
+});
+export type ScheduleStatus = Static<typeof ScheduleStatusSchema>;
+
 export const MAX_PRUNE_IDS = 200;
 const PrunePreviewId = str({ min: 36, max: 36 });
 const PrunePreviewSchema = obj({
@@ -135,7 +151,7 @@ export const RepositoryView = resticPlugin.view("repository");
  *   or restore to a new folder. The server verifies each confirmation.
  * - `Edit` (Editor+, people only): repository, machine, paths, retention, credential, init.
  */
-export const RepositoryKind = resticPlugin.thing("repository", {
+const RepositoryKindV1 = resticPlugin.thing("repository", {
 	version: 1,
 	make: { atLeast: editor, for: "people" },
 	state: {
@@ -193,6 +209,41 @@ export const RepositoryKind = resticPlugin.thing("repository", {
 	},
 	input: RepositoryInputSchema,
 });
+
+export const RepositoryKind = RepositoryKindV1.evolve((e) =>
+	e
+		.addState("schedule", union([ScheduleStatusSchema, nul()]))
+		.addMethod(
+			"setSchedule",
+			obj({
+				expectedRevision: ConfigRevision,
+				expectedSchedule: union([ScheduleRevision, nul()]),
+				cron: str({ min: 1, max: 128 }),
+				timezone: str({ min: 1, max: 100 }),
+			}),
+			ScheduleRevision,
+		)
+		.addMethod("pauseSchedule", obj({ expectedSchedule: ScheduleRevision }), ScheduleRevision)
+		// Only the server can dispatch. The implementation also checks the durable claim.
+		.addMethod(
+			"fireScheduledBackup",
+			obj({ token: ScheduleRevision }),
+			oneOf("busy", "blocked", "succeeded", "failed", "interrupted"),
+		)
+		.changeTick("read", { gives: ["summary", "schedule"] })
+		.changeTick("edit", {
+			gives: [
+				"destructive",
+				"init",
+				"setRepository",
+				"setCredential",
+				"clearCredential",
+				"setSchedule",
+				"pauseSchedule",
+				"fireScheduledBackup",
+			],
+		}),
+);
 
 export type RepositoryId = IdOf<typeof RepositoryKind>;
 export const RepositoryId = str<RepositoryId>();

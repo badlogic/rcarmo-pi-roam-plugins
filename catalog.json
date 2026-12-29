@@ -845,8 +845,8 @@
       "pluginName": "rcarmo.restic",
       "packageName": "@rcarmo/pi-roam-plugin-restic",
       "title": "Restic",
-      "version": "0.1.0",
-      "description": "Manual file backups to encrypted Restic repositories. Browse snapshots, run integrity checks, review snapshot IDs before pruning and restore to a new folder. Credentials stay sealed in pi.secrets.",
+      "version": "0.2.0",
+      "description": "Manual and scheduled file backups to encrypted Restic repositories. Browse snapshots, run integrity checks, review snapshot IDs before pruning and restore to a new folder. Credentials stay sealed in pi.secrets.",
       "icon": "archive",
       "iconSvg": "plugins/restic/icon.svg",
       "default": "off",
@@ -876,7 +876,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.restic"
       },
-      "updatedAt": "2026-12-28",
+      "updatedAt": "2026-12-29",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"

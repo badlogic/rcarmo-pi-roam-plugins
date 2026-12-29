@@ -93,6 +93,10 @@ it("shows full cached details to viewers and pins restore and prune to the revie
 			serve: [
 				standIn(RepositoryKind, ({ self }) => ({
 					summary: () => sample.watch(self),
+					schedule: () => self.derive([], () => null),
+					setSchedule: unexpected,
+					pauseSchedule: unexpected,
+					fireScheduledBackup: unexpected,
 					backup: unexpected,
 					check: unexpected,
 					listSnapshots: unexpected,

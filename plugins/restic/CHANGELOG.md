@@ -1,3 +1,7 @@
+## [0.2.0] - 2026-12-29
+
+- Add opt-in scheduled backups to the repository Thing’s Settings. Choose a cron expression and time zone, see the next firing, and pause the schedule. Runs recheck the original authorizer’s access and do not replay missed firings. Pruning remains manual and requires the exact snapshot review.
+
 ## [0.1.0] - 2026-12-28
 
 - Add the Restic repository Thing (`rcarmo.restic.repository`): repository URI, target machine, backup paths, and retention policy, with the password and cloud credentials staged by a person and sealed in pi.secrets.
