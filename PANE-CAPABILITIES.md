@@ -10,7 +10,7 @@ Use `pi__things__workspace__open({ thing })` to open a Thing by ID. The two plug
 
 ## Choose what to share
 
-**Send to Agent** opens a preview in 18 side panes and Sample counter. A person reviews the snapshot, can add a note where offered, then chooses **Send** to queue a follow-up. In the main conversation, **Post to chat** shares the same message without starting a turn. Chat is not private from the agent: it can appear in the next digest. Plan and System Map keep their own structured actions.
+**Send to Agent** opens a preview in 19 side panes and Sample counter. A person reviews the snapshot, can add a note where offered, then chooses **Send** to queue a follow-up. In the main conversation, **Post to chat** shares the same message without starting a turn. Chat is not private from the agent: it can appear in the next digest. Plan and System Map keep their own structured actions.
 
 Opening a pane does not grant access to its data. Sending a snapshot makes the included text visible to conversation readers even if they cannot open the source. Check paths, excerpts and notes for sensitive details. Detached Files viewers do not infer a conversation from the active tab.
 
@@ -58,8 +58,9 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 | Dream, Notify and Scheduler | Page caches use the admitted client and revision. Notify and Scheduler include the selected session scope. Dream note excerpts join pending identical searches only. | Query, selection, local formats, edit drafts and send previews. |
 | Subscriptions | Shared browser account snapshot for the sidebar, footer and session pane; polling and provider refresh use the same service cache. Unmetered history shares the same authorised conversation, model and revision. | Each pane's reviewed send target. Disclosure choices follow the shared page preference. |
 | Goals, Plan, Sample counter and System Map | Host live state for the exact session, conversation or Thing. No additional cache between the view and the live hold. | Drafts, navigation and selections where the plugin does not share them. |
-| Draw.io, Editor, Mindmap, Office and Viewer | Explicit workspace file reads with native access. Cache changes here do not cover documents, local drafts or previews. | The selected file, navigation, draft, cursor and preview state. |
+| Draw.io, Editor, Office and Viewer | Explicit workspace file reads with native access. Cache changes here do not cover documents, local drafts or previews. | The selected file, navigation, draft, cursor and preview state. |
 | Kanban | The `.kanban.md` file is authoritative. Viewers of a canonical board in one session can share item-relative presence, agent guidance and bounded in-memory Activity. Watch invalidations trigger authorised reads; unattributed disk changes remain anonymous. | Drafts, navigation, open form values and Send to Agent previews. A clean pane refreshes; a dirty pane keeps its draft. |
+| Mindmap | The `.mindmap.yaml` or `.mindmap.yml` file is authoritative. Viewport following, guidance and recent saved changes are scoped to one session and canonical file. Other sessions see the changed file without its actor identity. | Unapplied node and link forms, local read-only previews and Send to Agent drafts. |
 | Webterm | Session-bound live terminal stream under native access. No cached scrollback between windows. | Window selection and focus. |
 
 ## Extend the catalogue
