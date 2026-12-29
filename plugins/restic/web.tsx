@@ -23,7 +23,7 @@ import {
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
-import { useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import {
 	type CredentialHandle,
@@ -33,13 +33,22 @@ import {
 	type RepositorySummary,
 	RepositoryView,
 	ResticDraft,
+	type RestoreSelection,
 	type Retention,
+	type SnapshotListing,
 	type SnapshotRow,
 } from "./contract.ts";
 import { ResticIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
 import styles from "./restic.module.css";
-import { parseCredentialEnv, retentionKeepsSomething, validateBackupPaths, validateRepositoryUri } from "./validate.ts";
+import { SnapshotBrowser, SnapshotComparison } from "./snapshot-inspector.tsx";
+import {
+	parseCredentialEnv,
+	retentionKeepsSomething,
+	validateBackupOptions,
+	validateBackupPaths,
+	validateRepositoryUri,
+} from "./validate.ts";
 
 const SUMMARY_READ = ["summary"] as const;
 const SETTINGS_READ = ["summary", "schedule"] as const;
@@ -115,6 +124,37 @@ function RetentionFields({
 	);
 }
 
+const textLines = (value: string) => value.split(/\r?\n/).filter(Boolean);
+
+function BackupOptionFields({
+	excludes,
+	tags,
+	setExcludes,
+	setTags,
+	disabled,
+}: {
+	readonly excludes: string;
+	readonly tags: string;
+	readonly setExcludes: (value: string) => void;
+	readonly setTags: (value: string) => void;
+	readonly disabled: boolean;
+}) {
+	const { t } = useMessages(messages);
+	return (
+		<Stack gap="small">
+			<Field.Root disabled={disabled}>
+				<Field.Label>{t("excludeLabel")}</Field.Label>
+				<TextArea value={excludes} onValueChange={setExcludes} />
+			</Field.Root>
+			<Field.Root disabled={disabled}>
+				<Field.Label>{t("tagsLabel")}</Field.Label>
+				<TextArea value={tags} onValueChange={setTags} />
+			</Field.Root>
+			<RowNote>{t("backupOptionsNote")}</RowNote>
+		</Stack>
+	);
+}
+
 function MachinePicker({
 	workspace,
 	value,
@@ -161,6 +201,8 @@ export function RepositoryMake({ workspace, onState, blocked, prefill }: MakePro
 	const [repository, setRepository] = useState(prefill?.repository ?? "");
 	const [machine, setMachine] = useState<MachineId | undefined>(prefill?.machine);
 	const [pathsText, setPathsText] = useState((prefill?.paths ?? []).join("\n"));
+	const [excludes, setExcludes] = useState((prefill?.excludes ?? []).join("\n"));
+	const [tags, setTags] = useState((prefill?.tags ?? []).join("\n"));
 	const [password, setPassword] = useState("");
 	const [envText, setEnvText] = useState("");
 	const [retention, setRetention] = useState<Record<string, string>>({
@@ -202,6 +244,12 @@ export function RepositoryMake({ workspace, onState, blocked, prefill }: MakePro
 		if (!machine) return { kind: "missing", line: t("machineMissing") };
 		if (!pathsOk) return { kind: "missing", line: t("makeMissingPaths") };
 		if (!staged) return { kind: "missing", line: t("makeMissingPassword") };
+		let options: ReturnType<typeof validateBackupOptions>;
+		try {
+			options = validateBackupOptions(textLines(excludes), textLines(tags));
+		} catch {
+			return { kind: "missing", line: t("invalidOptions") };
+		}
 		return {
 			kind: "ready",
 			input: {
@@ -209,10 +257,24 @@ export function RepositoryMake({ workspace, onState, blocked, prefill }: MakePro
 				machine,
 				paths: validateBackupPaths(paths),
 				retention: retentionFrom(retention),
+				...options,
 				credentialHandle: staged,
 			},
 		};
-	}, [draftHold.kind, stageAction.pending, repositoryOk, machine, pathsOk, staged, repository, paths, retention, t]);
+	}, [
+		draftHold.kind,
+		stageAction.pending,
+		repositoryOk,
+		machine,
+		pathsOk,
+		staged,
+		repository,
+		paths,
+		retention,
+		excludes,
+		tags,
+		t,
+	]);
 
 	const busy = blocked || stageAction.pending;
 	return (
@@ -237,6 +299,13 @@ export function RepositoryMake({ workspace, onState, blocked, prefill }: MakePro
 					value={pathsText}
 				/>
 			</Field.Root>
+			<BackupOptionFields
+				disabled={busy}
+				excludes={excludes}
+				tags={tags}
+				setExcludes={setExcludes}
+				setTags={setTags}
+			/>
 			<RetentionFields
 				disabled={busy}
 				onChange={(key, value) => setRetention((prev) => ({ ...prev, [key]: value }))}
@@ -324,9 +393,15 @@ function RunFailure(result: { ok: boolean; summary: string; exitCode: number }) 
 
 function SnapshotItem({
 	snapshot,
+	browse,
+	browseDisabled,
+	browser,
 	restore,
 }: {
 	readonly snapshot: SnapshotRow;
+	readonly browse?: ((trigger: HTMLButtonElement) => void) | undefined;
+	readonly browseDisabled?: boolean;
+	readonly browser?: ReactNode;
 	readonly restore?: (() => void) | undefined;
 }) {
 	const { t } = useMessages(messages);
@@ -348,6 +423,17 @@ function SnapshotItem({
 						>
 							{t("snapshotDetails")}
 						</Collapsible.Trigger>
+						{browse ? (
+							<Button
+								aria-label={t("browseSnapshotFor", snapshot.shortId)}
+								disabled={browseDisabled}
+								density="compact"
+								hierarchy="tertiary"
+								onClick={(event) => browse(event.currentTarget)}
+							>
+								{t("browseFiles")}
+							</Button>
+						) : null}
 						{restore ? (
 							<Button
 								aria-label={t("restoreSnapshotFor", snapshot.shortId)}
@@ -399,6 +485,7 @@ function SnapshotItem({
 					</dl>
 				</Collapsible.Panel>
 			</Collapsible.Root>
+			{browser}
 		</li>
 	);
 }
@@ -427,7 +514,12 @@ function RunStatus({ summary }: { readonly summary: RepositorySummary }) {
 }
 
 type Review =
-	| { readonly kind: "restore"; readonly snapshot: SnapshotRow; readonly summary: RepositorySummary }
+	| {
+			readonly kind: "restore";
+			readonly snapshot: SnapshotRow;
+			readonly summary: RepositorySummary;
+			readonly selection?: RestoreSelection;
+	  }
 	| {
 			readonly kind: "forget";
 			readonly summary: RepositorySummary;
@@ -452,6 +544,7 @@ function RepositoryReview({
 	const [target, setTarget] = useState("");
 	const token = review.kind === "restore" ? review.snapshot.shortId : review.kind === "forget" ? "prune" : "init";
 	const { repository, machine, retention } = review.summary;
+	const selection = review.kind === "restore" ? review.selection : undefined;
 	return (
 		<ConfirmSheet
 			act={t(review.kind === "restore" ? "restore" : review.kind === "forget" ? "prune" : "initRepository")}
@@ -460,7 +553,9 @@ function RepositoryReview({
 			)}
 			text={t(
 				review.kind === "restore"
-					? "restoreConsequence"
+					? selection
+						? "selectionConsequence"
+						: "restoreConsequence"
 					: review.kind === "forget"
 						? "pruneConsequence"
 						: "initConsequence",
@@ -485,7 +580,8 @@ function RepositoryReview({
 						<div>
 							<dt>{t("snapshotId")}</dt>
 							<dd>
-								<code>{token}</code> · {review.snapshot.hostname} · {formatDate(review.snapshot.time)}
+								<code>{review.snapshot.id}</code> · {review.snapshot.hostname} ·{" "}
+								{formatDate(review.snapshot.time)}
 							</dd>
 						</div>
 					) : null}
@@ -523,6 +619,19 @@ function RepositoryReview({
 						<RowNote>{t("prunePreviewExpiry", formatDate(review.plan.expiresAt))}</RowNote>
 					</>
 				) : null}
+				{selection ? (
+					<>
+						<RowHeading>{t("selectionReviewTitle")}</RowHeading>
+						<ul className={styles.pruneIds} aria-label={t("selectionReviewTitle")}>
+							{selection.paths.map((path) => (
+								<li key={path}>
+									<code>{path}</code>
+								</li>
+							))}
+						</ul>
+						<RowNote>{t("selectionExpiry", formatDate(selection.expiresAt))}</RowNote>
+					</>
+				) : null}
 				{review.kind === "restore" ? (
 					<Field.Root>
 						<Field.Label>{t("restoreTargetLabel")}</Field.Label>
@@ -541,10 +650,37 @@ function RepositoryReview({
 export function RepositoryScreen({ held }: Pick<ThingViewProps<typeof RepositoryKind, typeof SUMMARY_READ>, "held">) {
 	const { t } = useMessages(messages);
 	const { summary } = held.data;
-	const { run, destructive } = held.can;
+	const { run, inspect, destructive } = held.can;
 	const action = useAction(held);
 	const [review, setReview] = useState<Review | null>(null);
 	const busy = action.pending || summary.running !== null || !summary.credentialConfigured;
+	const [folder, setFolder] = useState<{
+		snapshotId: string;
+		directory: string;
+		revision: number;
+		listing: SnapshotListing;
+		trigger: HTMLButtonElement;
+	} | null>(null);
+	useEffect(() => {
+		if (
+			folder &&
+			(!inspect ||
+				folder.revision !== summary.configRevision ||
+				!summary.snapshots.some(({ id }) => id === folder.snapshotId))
+		)
+			setFolder(null);
+	}, [folder, inspect, summary.configRevision, summary.snapshots]);
+	const browse = (snapshot: SnapshotRow, directory: string, trigger: HTMLButtonElement) => {
+		if (busy || !inspect) return;
+		const revision = summary.configRevision;
+		void action.run(async (ctx) => {
+			const listing = await inspect.browseSnapshot(
+				{ snapshotId: snapshot.id, directory, expectedRevision: revision },
+				ctx,
+			);
+			setFolder({ snapshotId: snapshot.id, directory, revision, listing, trigger });
+		});
+	};
 	return (
 		<Stack data-restic-view="" gap="small">
 			<Text>{summary.repository}</Text>
@@ -584,12 +720,55 @@ export function RepositoryScreen({ held }: Pick<ThingViewProps<typeof Repository
 				<RowNote>{t("readOnlyNote")}</RowNote>
 			)}
 			<ErrorLine text={action.error} />
+			{inspect && summary.snapshots.length > 1 ? (
+				<SnapshotComparison
+					key={`${summary.configRevision}:${summary.snapshotsAt}`}
+					snapshots={summary.snapshots}
+					ready={!busy}
+					compare={(snapshotId, otherSnapshotId, ctx) =>
+						inspect.diffSnapshots({ snapshotId, otherSnapshotId, expectedRevision: summary.configRevision }, ctx)
+					}
+				/>
+			) : null}
 			{summary.snapshots.length ? (
 				<ul className={styles.snapshots}>
 					{summary.snapshots.map((snapshot) => (
 						<SnapshotItem
 							key={snapshot.id}
 							snapshot={snapshot}
+							browse={inspect ? (trigger) => browse(snapshot, "/", trigger) : undefined}
+							browseDisabled={busy}
+							browser={
+								inspect && folder?.snapshotId === snapshot.id && folder.revision === summary.configRevision ? (
+									<SnapshotBrowser
+										key={folder.directory}
+										directory={folder.directory}
+										listing={folder.listing}
+										busy={busy}
+										navigate={(path) => browse(snapshot, path, folder.trigger)}
+										close={() => {
+											setFolder(null);
+											folder.trigger.focus();
+										}}
+										review={
+											destructive
+												? (paths) =>
+														void action.run(async (ctx) => {
+															const selection = await destructive.previewRestore(
+																{
+																	snapshotId: snapshot.id,
+																	paths,
+																	expectedRevision: summary.configRevision,
+																},
+																ctx,
+															);
+															setReview({ kind: "restore", snapshot, summary, selection });
+														})
+												: undefined
+										}
+									/>
+								) : null
+							}
 							restore={
 								destructive && !busy ? () => setReview({ kind: "restore", snapshot, summary }) : undefined
 							}
@@ -624,6 +803,7 @@ export function RepositoryScreen({ held }: Pick<ThingViewProps<typeof Repository
 									confirm,
 									target,
 									snapshotId: review.snapshot.id,
+									...(review.selection ? { selectionId: review.selection.selectionId } : {}),
 									expectedRevision: review.summary.configRevision,
 								},
 								ctx,
@@ -789,6 +969,8 @@ export function RepositorySettings({
 	const [repository, setRepository] = useState(summary.repository);
 	const [machine, setMachine] = useState<MachineId | undefined>(summary.machine);
 	const [pathsText, setPathsText] = useState(summary.paths.join("\n"));
+	const [excludes, setExcludes] = useState(summary.excludes.join("\n"));
+	const [tags, setTags] = useState(summary.tags.join("\n"));
 	const [retention, setRetention] = useState<Record<string, string>>({
 		keepLast: String(summary.retention.keepLast),
 		keepDaily: String(summary.retention.keepDaily),
@@ -823,6 +1005,13 @@ export function RepositorySettings({
 				<Field.Label>{t("pathsLabel")}</Field.Label>
 				<TextArea data-restic-input="settings-paths" onValueChange={setPathsText} value={pathsText} />
 			</Field.Root>
+			<BackupOptionFields
+				disabled={busy}
+				excludes={excludes}
+				tags={tags}
+				setExcludes={setExcludes}
+				setTags={setTags}
+			/>
 			<RetentionFields
 				onChange={(key, value) => setRetention((prev) => ({ ...prev, [key]: value }))}
 				values={retention}
@@ -843,6 +1032,7 @@ export function RepositorySettings({
 											.map((line) => line.trim())
 											.filter(Boolean),
 										retention: retentionFrom(retention),
+										...validateBackupOptions(textLines(excludes), textLines(tags)),
 									},
 									ctx,
 								)

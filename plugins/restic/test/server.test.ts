@@ -8,6 +8,7 @@ import { RepositoryKind } from "../contract.ts";
 import { RepositoryGate } from "../gate.ts";
 import { resticPlugin } from "../plugin.ts";
 import { PruneReviews } from "../prune-reviews.ts";
+import { RestoreSelections } from "../restore-selections.ts";
 import resticServer, { migrateRepositoryRecord } from "../server.ts";
 import { CredentialStaging } from "../staging.ts";
 
@@ -45,6 +46,9 @@ it("gives a Viewer read-only summary, an Editor the destructive and edit ticks",
 			within("the summary", ctx),
 		);
 		assert.equal(ref.backup, undefined);
+		assert.ok(ref.browseSnapshot);
+		assert.ok(ref.diffSnapshots);
+		assert.equal(ref.previewRestore, undefined);
 		assert.equal(ref.forgetPrune, undefined);
 		assert.equal(ref.restore, undefined);
 		assert.equal(ref.setRepository, undefined);
@@ -137,6 +141,9 @@ it("exposes Run but no review, restore, init or edits to an Editor agent", async
 	await k.holding({ kind: "worker", session }, workspace, repository, async (ref) => {
 		assert.ok(ref.backup);
 		assert.equal(ref.previewPrune, undefined);
+		assert.equal(ref.browseSnapshot, undefined);
+		assert.equal(ref.diffSnapshots, undefined);
+		assert.equal(ref.previewRestore, undefined);
 		assert.equal(ref.forgetPrune, undefined);
 		assert.equal(ref.restore, undefined);
 		assert.equal(ref.init, undefined);
@@ -199,19 +206,63 @@ it("preserves valid pre-release settings and the vault token without stale run m
 	assert.equal(unsafe.secretToken, legacy.secretToken);
 });
 
-it("preserves v2 history without inferring which runs were scheduled", () => {
-	const history = [{ kind: "backup", startedAt: 400, finishedAt: 500, ok: true, exitCode: 0, summary: "completed" }];
+it("binds targeted restore to one person, place, snapshot, revision and immutable selection", () => {
+	const reviews = new RestoreSelections();
+	const scope = {
+		person: "Ann",
+		workspace: "workspace-A",
+		thing: "repo",
+		repository: "/repo",
+		machine: "machine",
+		configRevision: 2,
+	};
+	const id = "a".repeat(64);
+	const otherId = "b".repeat(64);
+	const selection = reviews.issue(scope, id, ["/files/a", "/files/b"], 10);
+	selection.paths[0] = "/unsafe";
+	for (const other of [
+		{ person: "Bob" },
+		{ workspace: "workspace-B" },
+		{ thing: "another" },
+		{ repository: "/other" },
+		{ machine: "elsewhere" },
+		{ configRevision: 3 },
+	])
+		assert.throws(() => reviews.consume({ ...scope, ...other }, id, selection.selectionId, 20), /review again/);
+	assert.throws(() => reviews.consume(scope, otherId, selection.selectionId, 20), /review again/);
+	assert.deepEqual(reviews.consume(scope, id, selection.selectionId, 20), ["/files/a", "/files/b"]);
+	assert.throws(() => reviews.consume(scope, id, selection.selectionId, 20), /review again/);
+	const expired = reviews.issue(scope, id, ["/files/a"], 10);
+	assert.throws(() => reviews.consume(scope, id, expired.selectionId, expired.expiresAt), /review again/);
+	const invalidated = reviews.issue(scope, id, ["/files/a"], 10);
+	reviews.clear(scope.thing);
+	assert.throws(() => reviews.consume(scope, id, invalidated.selectionId, 20), /review again/);
+});
+
+it("adds empty backup options to the foundation record without replacing its vault binding or history", () => {
+	const history = [{ kind: "check", startedAt: 1, finishedAt: 2, ok: true, exitCode: 0, summary: "checked" }];
 	const previous = {
 		...INPUT,
-		configRevision: 2,
-		secretToken: "opaque-test-token",
+		configRevision: 5,
+		secretToken: "sealed-fixture-token",
 		snapshots: [],
 		snapshotsAt: null,
 		history,
 	};
-	const migrated = migrateRepositoryRecord(previous, 2);
-	assert.equal(migrated.configRevision, 2);
-	assert.equal(migrated.secretToken, previous.secretToken);
-	assert.deepEqual(migrated.history, history);
-	assert.equal(migrated.history[0]?.trigger, undefined);
+	assert.deepEqual(migrateRepositoryRecord(previous, 2), { ...previous, excludes: [], tags: [] });
+});
+
+it("retains v3 backup options, credential binding and history without guessing a trigger", () => {
+	const history = [{ kind: "backup", startedAt: 400, finishedAt: 500, ok: true, exitCode: 0, summary: "completed" }];
+	const previous = {
+		...INPUT,
+		configRevision: 7,
+		excludes: ["*.tmp"],
+		tags: ["upgrade"],
+		secretToken: "sealed-fixture-token",
+		snapshots: [],
+		snapshotsAt: null,
+		history,
+	};
+	assert.deepEqual(migrateRepositoryRecord(previous, 3), previous);
 });

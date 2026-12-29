@@ -327,3 +327,189 @@ it("bounds snapshot rows and strips short secrets from published metadata", () =
 	assert.equal(result[0]?.id, rows.at(-1)?.id);
 	assert.doesNotMatch(JSON.stringify(result), /xy/);
 });
+
+it("uses anchored, literal restore includes and passes exclude patterns and tags as values", async () => {
+	assert.deepEqual(
+		resticArgs("backup", {
+			...input,
+			paths: ["/fixtures"],
+			excludes: ["**/*.skip", "--some flag"],
+			tags: ["archive daily", "--tag=example"],
+		}),
+		[
+			"restic",
+			"--repo",
+			input.repository,
+			"--no-cache",
+			"backup",
+			"--json",
+			"--exclude=**/*.skip",
+			"--exclude=--some flag",
+			"--tag=archive daily",
+			"--tag=--tag=example",
+			"--",
+			"/fixtures",
+		],
+	);
+	assert.deepEqual(resticArgs("browse", { ...input, snapshotId: fullA, directory: "/fixtures/x y" }).slice(4), [
+		"ls",
+		"--json",
+		"--",
+		fullA,
+		"/fixtures/x y",
+	]);
+	assert.deepEqual(resticArgs("diff", { ...input, snapshotId: fullA, otherSnapshotId: fullB }).slice(4), [
+		"diff",
+		"--json",
+		"--metadata",
+		"--",
+		fullA,
+		fullB,
+	]);
+	assert.deepEqual(
+		resticArgs("restore", {
+			...input,
+			target,
+			snapshotId: fullA,
+			selectionPaths: ["/fixtures/x y", "/other/a"],
+		}).slice(4),
+		[
+			"restore",
+			"--json",
+			"--target",
+			target,
+			"--overwrite",
+			"never",
+			"--include=/fixtures/x y",
+			"--include=/other/a",
+			"--",
+			fullA,
+		],
+	);
+	for (const selectionPaths of [
+		[],
+		["/"],
+		["/fixtures/a", "/fixtures/a/b"],
+		["/a*"],
+		["/a[0]"],
+		["/a?"],
+		["/x\\a"],
+		["/x\na"],
+		["/x/../a"],
+		["//x/a"],
+		["/x/a "],
+		["/x\u202ea"],
+		["x/a"],
+	]) {
+		const fixture = fakeEnv();
+		await assert.rejects(
+			runRestic(fixture.env, "restore", { ...input, target, snapshotId: fullA, selectionPaths }, context),
+			/restic:/,
+		);
+		assert.deepEqual(fixture.calls, []);
+		assert.deepEqual(fixture.writes, []);
+		assert.deepEqual(fixture.created, []);
+	}
+});
+
+const ndjson = (...entries: object[]) => entries.map((item) => `${JSON.stringify(item)}\n`).join("");
+const header = { message_type: "snapshot", id: fullA, username: credential.password };
+const node = (path: string, type = "file") => ({
+	message_type: "node",
+	path,
+	type,
+	size: 12,
+	uid: 1000,
+	secret: credential.password,
+});
+const footer = { message_type: "statistics", source_snapshot: fullA, target_snapshot: fullB };
+const change = (path: string, modifier = "M") => ({
+	message_type: "change",
+	path,
+	modifier,
+	secret: credential.password,
+});
+
+it("lists just the requested folder and bounds, projects and redacts rows", async () => {
+	const args = { ...input, snapshotId: fullA, directory: "/fixtures" };
+	const stdout = ndjson(
+		header,
+		node("/fixtures", "dir"),
+		node("/fixtures/shhh-secret"),
+		node("/fixtures/label\nline"),
+		node("/fixtures/ordinary.txt"),
+		node("/fixtures/file[1].txt"),
+	);
+	const fixture = fakeEnv({ chunks: [stdout.slice(0, 10), stdout.slice(10)] });
+	const { listing } = await runRestic(fixture.env, "browse", args, context);
+	assert.deepEqual(listing, {
+		partial: true,
+		entries: [
+			{ path: "/fixtures/ordinary.txt", kind: "file", size: 12 },
+			{ path: "/fixtures/file[1].txt", kind: "file", size: 12 },
+		],
+	});
+	assert.equal(fixture.calls.at(-1)?.timeout, 120);
+	const rows = Array.from({ length: 205 }, (_, i) => node(`/fixtures/${i}`));
+	const wide = await runRestic(
+		fakeEnv({ stdout: ndjson(header, node("/fixtures", "dir"), ...rows) }).env,
+		"browse",
+		args,
+		context,
+	);
+	assert.equal(wide.listing?.entries.length, 200);
+	assert.equal(wide.listing?.partial, true);
+	for (const refused of [
+		ndjson(header),
+		ndjson(header, node("/fixtures", "symlink")),
+		ndjson(header, node("/fixtures", "dir"), node("/outside")),
+		ndjson({ ...header, id: fullB }),
+		`${ndjson(header)}not-json`,
+	]) {
+		await assert.rejects(runRestic(fakeEnv({ stdout: refused }).env, "browse", args, context), {
+			message: /could not verify the snapshot output/,
+		});
+	}
+});
+
+it("returns a partial diff at byte and row caps, and refuses broken output or a wrong pair", async () => {
+	const args = { ...input, snapshotId: fullA, otherSnapshotId: fullB };
+	const stdout = ndjson(
+		change("/fixtures/shhh-secret"),
+		change("/fixtures/new", "+"),
+		change("/fixtures/old", "-"),
+		footer,
+	);
+	assert.deepEqual((await runRestic(fakeEnv({ stdout }).env, "diff", args, context)).diff, {
+		partial: true,
+		changes: [
+			{ path: "/fixtures/new", modifier: "+" },
+			{ path: "/fixtures/old", modifier: "-" },
+		],
+	});
+	const rows = Array.from({ length: 203 }, (_, i) => change(`/fixtures/${i}`));
+	const rowCap = await runRestic(fakeEnv({ stdout: ndjson(...rows, footer) }).env, "diff", args, context);
+	assert.equal(rowCap.diff?.changes.length, 200);
+	assert.equal(rowCap.diff?.partial, true);
+	const cap = await runRestic(
+		fakeEnv({ stdout: ndjson(change("/first"), { ...change("/oversized"), ignored: "x".repeat(300_000) }, footer) })
+			.env,
+		"diff",
+		args,
+		context,
+	);
+	assert.deepEqual(cap.diff, { partial: true, changes: [{ path: "/first", modifier: "M" }] });
+	for (const refused of [
+		ndjson(change("/no-footer")),
+		ndjson({ ...footer, target_snapshot: fullA }),
+		ndjson(change("/bad-modifier", "oops"), footer),
+	]) {
+		await assert.rejects(runRestic(fakeEnv({ stdout: refused }).env, "diff", args, context), {
+			message: /could not verify the snapshot output/,
+		});
+	}
+	const cliFailure = await runRestic(fakeEnv({ stdout, exitCode: 12 }).env, "diff", args, context);
+	assert.equal(cliFailure.ok, false);
+	assert.equal(cliFailure.diff, undefined);
+	assert.doesNotMatch(JSON.stringify(cliFailure), /shhh-secret|correct horse|\/fixtures/);
+});

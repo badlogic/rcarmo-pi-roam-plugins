@@ -473,11 +473,19 @@ test(
 		timeout: 90_000,
 	},
 	async (t) => {
-		const { params, byOwner, server } = await fixtures(t, true);
+		const { params, byOwner, server, source } = await fixtures(t, true);
+		await writeFile(join(source, "excluded.tmp"), "not in backup");
 		await byOwner.root(async (ctx) => {
 			const repo = await ctx.get(RepositoryKind.contract, params);
 			assert.equal((await repo.init!({ expectedRevision: 0, confirm: "init" }, ctx)).ok, true);
-			const revision = await repo.setSchedule!(scheduleInput, ctx);
+			const configured = await repo.setRepository!(
+				{ expectedRevision: 0, excludes: ["*.tmp"], tags: ["scheduled-fixture"] },
+				ctx,
+			);
+			const revision = await repo.setSchedule!(
+				{ ...scheduleInput, expectedRevision: configured.configRevision },
+				ctx,
+			);
 			dueOnNextTick(server.dataDir, params.thing);
 			const status = await until(
 				repo.schedule!,
@@ -490,7 +498,17 @@ test(
 				(value) => value.history[0]?.trigger === "scheduled",
 				within("scheduled trigger persisted", ctx),
 			);
-			assert.equal((await repo.listSnapshots!({}, ctx)).snapshots.length, 1);
+			const { snapshots } = await repo.listSnapshots!({}, ctx);
+			assert.equal(snapshots.length, 1);
+			assert.deepEqual(snapshots[0]?.tags, ["scheduled-fixture"]);
+			const listing = await repo.browseSnapshot!(
+				{ snapshotId: snapshots[0]!.id, directory: source, expectedRevision: configured.configRevision },
+				ctx,
+			);
+			assert.deepEqual(
+				listing.entries.map(({ path }) => path),
+				[join(source, "check.txt")],
+			);
 			await repo.pauseSchedule!({ expectedSchedule: revision }, ctx);
 			await until(
 				repo.schedule!,
@@ -629,6 +647,116 @@ test(
 			(await readdir(tempRoot)).filter((name) => name.startsWith("rcarmo-restic-")),
 			[],
 		);
+		assert.deepEqual(server.errors, []);
+	},
+);
+
+test(
+	"native SDK and real Restic browse, compare and restore exact reviewed files",
+	{
+		skip: process.env.RESTIC_SDK_SMOKE !== "1" && "set RESTIC_SDK_SMOKE=1 with Restic >=0.17 on PATH",
+		timeout: 90_000,
+	},
+	async (t) => {
+		const { params, byOwner, byColleague, source, target, server, setMachineRole } = await fixtures(t, true);
+		const file = join(source, "selected file.txt");
+		const sibling = `${file}.extra`;
+		const nested = join(source, "nested");
+		const excluded = join(source, "scratch.ignore");
+		const unsafe = join(source, "name[1].txt");
+		await mkdir(nested);
+		for (const path of [file, sibling, excluded, unsafe, join(nested, "selected file.txt"), join(source, password)])
+			await writeFile(path, "first version");
+		await byOwner.root(async (ctx) => {
+			const ref = await ctx.get(RepositoryKind.contract, params);
+			const ready = await until(
+				ref.summary!,
+				(value) => value.credentialConfigured,
+				within("credential sealed", ctx),
+			);
+			const configured = await ref.setRepository!(
+				{ expectedRevision: ready.configRevision, excludes: ["*.ignore"], tags: ["fixture", "weekly review"] },
+				ctx,
+			);
+			const expectedRevision = configured.configRevision;
+			assert.deepEqual(configured.excludes, ["*.ignore"]);
+			assert.deepEqual(configured.tags, ["fixture", "weekly review"]);
+			assert.equal(configured.credentialConfigured, true);
+			assert.equal((await ref.init!({ expectedRevision, confirm: "init" }, ctx)).ok, true);
+			const first = await ref.backup!({}, ctx);
+			assert.equal(first.ok, true, first.summary);
+			await writeFile(file, "updated bytes, selected file only");
+			await writeFile(join(source, "another-new-file"), "new fixture");
+			const second = await ref.backup!({}, ctx);
+			assert.equal(second.ok, true, second.summary);
+			const { snapshots } = await ref.listSnapshots!({}, ctx);
+			const latest = snapshots.find(({ id }) => id.startsWith(second.snapshotId ?? "invalid"));
+			const oldest = snapshots.find(({ id }) => id.startsWith(first.snapshotId ?? "invalid"));
+			assert.ok(latest && oldest);
+			assert.deepEqual(latest.tags, ["fixture", "weekly review"]);
+			const snapshotId = latest.id;
+			const root = await ref.browseSnapshot!({ snapshotId, expectedRevision, directory: "/" }, ctx);
+			assert.ok(root.entries.some((item) => item.path === `/${source.split("/")[1]}` && item.kind === "directory"));
+			const listing = await ref.browseSnapshot!({ snapshotId, expectedRevision, directory: source }, ctx);
+			assert.equal(listing.partial, true, "filename coinciding with the credential is withheld");
+			assert.ok(listing.entries.some((entry) => entry.path === file && entry.kind === "file"));
+			assert.ok(listing.entries.some((entry) => entry.path === unsafe));
+			assert.ok(!listing.entries.some((entry) => entry.path === excluded));
+			assert.doesNotMatch(JSON.stringify(listing), new RegExp(password));
+			const diff = await ref.diffSnapshots!(
+				{ snapshotId: oldest.id, otherSnapshotId: snapshotId, expectedRevision },
+				ctx,
+			);
+			assert.ok(diff.changes.some((change) => change.path === file && change.modifier.includes("M")));
+			assert.ok(diff.changes.some((change) => change.path.endsWith("/another-new-file") && change.modifier === "+"));
+			await assert.rejects(ref.previewRestore!({ snapshotId, paths: [unsafe], expectedRevision }, ctx), /glob/);
+			await assert.rejects(
+				ref.previewRestore!({ snapshotId, paths: [excluded], expectedRevision }, ctx),
+				/could not verify/,
+			);
+			const reviewed = await ref.previewRestore!({ snapshotId, paths: [file], expectedRevision }, ctx);
+			assert.deepEqual(reviewed.paths, [file]);
+			const apply = {
+				snapshotId,
+				expectedRevision,
+				selectionId: reviewed.selectionId,
+				target,
+				confirm: latest.shortId,
+			};
+			await assert.rejects(
+				ref.restore!({ ...apply, expectedRevision: expectedRevision - 1 }, ctx),
+				/settings changed/,
+			);
+			await assert.rejects(ref.restore!({ ...apply, confirm: "not-the-id" }, ctx), /type the snapshot ID/);
+			await assert.rejects(
+				ref.restore!({ ...apply, snapshotId: oldest.id, confirm: oldest.shortId }, ctx),
+				/review again/,
+			);
+			await byColleague.root(async (other) => {
+				const foreign = await other.get(RepositoryKind.contract, params);
+				await assert.rejects(foreign.restore!(apply, other), /review again/);
+				const theirs = await foreign.previewRestore!({ snapshotId, paths: [file], expectedRevision }, other);
+				await setMachineRole("viewer");
+				await assert.rejects(
+					foreign.browseSnapshot!({ snapshotId, directory: source, expectedRevision }, other),
+					/noUse/,
+				);
+				await assert.rejects(foreign.restore!({ ...apply, selectionId: theirs.selectionId }, other), /noUse/);
+			}, context);
+			assert.equal((await ref.restore!(apply, ctx)).ok, true);
+			assert.equal((await stat(target)).mode & 0o777, 0o700);
+			assert.equal(await readFile(join(target, file), "utf8"), "updated bytes, selected file only");
+			assert.deepEqual(await readdir(join(target, source)), ["selected file.txt"]);
+			await assert.rejects(ref.restore!({ ...apply, target: `${target}-replay` }, ctx), /review again/);
+			const folder = await ref.previewRestore!({ snapshotId, paths: [nested], expectedRevision }, ctx);
+			const folderTarget = `${target}-folder`;
+			assert.equal(
+				(await ref.restore!({ ...apply, selectionId: folder.selectionId, target: folderTarget }, ctx)).ok,
+				true,
+			);
+			assert.deepEqual(await readdir(join(folderTarget, source)), ["nested"]);
+			assert.equal(await readFile(join(folderTarget, nested, "selected file.txt"), "utf8"), "first version");
+		}, context);
 		assert.deepEqual(server.errors, []);
 	},
 );
