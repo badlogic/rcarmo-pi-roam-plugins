@@ -142,7 +142,7 @@ function MapPane({
 	for (const peer of peers) {
 		if (peer.tab === "guide" || (myIdentity !== undefined && peer.identity === myIdentity)) continue;
 		const existing = viewersByIdentity.get(peer.identity);
-		if (existing?.key === following) continue;
+		if (existing && existing.key === following) continue;
 		if (
 			!existing ||
 			peer.key === following ||
