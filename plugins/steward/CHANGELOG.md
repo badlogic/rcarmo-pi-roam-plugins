@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.2] - 2026-12-29
+
+- Mark the plugin experimental and say so at the top of its README. No behaviour change.
+
 ## [0.1.1] - 2026-12-29
 
 - Show the model Auto chose in parentheses under the reply and in the composer. Count usage against that model while keeping Auto selected.
