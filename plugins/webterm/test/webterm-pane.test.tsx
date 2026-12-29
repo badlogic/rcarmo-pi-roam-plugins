@@ -986,13 +986,14 @@ for (const activated of [false, true]) {
 		);
 		await page.screen.findByRole("button", { name: "Fixture ready" });
 		if (!activated) {
-			assert.ok(!page.screen.queryByRole("button", { name: /^Open in Terminal/ }));
+			assert.ok(!page.screen.queryByRole("button", { name: /^Open in Ghostty/ }));
 			assert.deepEqual(page.terminalCalls(), []);
 			return;
 		}
 		const trigger = await page.screen.findByRole<HTMLButtonElement>("button", {
-			name: `Open in Terminal: ${folder}`,
+			name: `Open in Ghostty: ${folder}`,
 		});
+		assert.equal(trigger.textContent?.trim(), "");
 		await waitFor(() => assert.equal(trigger.disabled, false));
 		await page.user.click(trigger);
 		await page.screen.findByText(/Selected machine cannot be reached/);
@@ -1011,7 +1012,7 @@ for (const activated of [false, true]) {
 			moreAfter: false,
 		});
 		await waitFor(() =>
-			assert.equal(Boolean(page.screen.queryByRole("button", { name: /^Open in Terminal/ })), false),
+			assert.equal(Boolean(page.screen.queryByRole("button", { name: /^Open in Ghostty/ })), false),
 		);
 	});
 }

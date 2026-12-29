@@ -6,20 +6,21 @@ import {
 	CheckRow,
 	ChevronRightIcon,
 	ErrorLine,
-	FolderOpenIcon,
 	PickRow,
 	Popover,
 	RowList,
 	RowNote,
 	SettingsIcon,
+	useHeld,
 	useMessages,
 	type usePopup,
 } from "@earendil-works/pi-roam/v1/web";
-import { FolderPicker } from "@earendil-works/pi-roam/v1/web/files";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
+import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
+import { DaisyFolderFinder } from "./contract.ts";
 import styles from "./daisy.module.css";
 import { messages } from "./messages.ts";
-import { MAX_DEPTH, scanRootInput } from "./model.ts";
+import { MAX_DEPTH } from "./model.ts";
 
 export const DEPTH_OPTIONS = Array.from({ length: MAX_DEPTH }, (_, i) => ({
 	value: String(i + 1),
@@ -66,36 +67,15 @@ export function DaisyScanSetup({
 	readonly canFollow: boolean;
 	readonly onFollow: (following: boolean) => void;
 	readonly onEdit: (patch: Partial<TargetInput>) => void;
-	readonly onApply: (scan: boolean, preset?: string) => void;
+	readonly onApply: () => void;
 	readonly onFieldKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
 }) {
 	const { t } = useMessages(messages);
 	const setupLabel = t(dirty ? "scanSetupDraft" : "scanSetup");
-	const [browseMachine, setBrowseMachine] = useState<MachineId>();
-	const restoreBrowse = useRef(false);
-	const focusPicker = useRef(false);
-	useEffect(() => {
-		if (browseMachine && (!canUse || browseMachine !== machine)) setBrowseMachine(undefined);
-	}, [browseMachine, canUse, machine]);
-	const browsing = canUse && machine !== undefined && browseMachine === machine;
-	const back = () => {
-		restoreBrowse.current = true;
-		setBrowseMachine(undefined);
-	};
+	const finder = useHeld(DaisyFolderFinder, canUse && machine ? {} : undefined, []);
+	const findFiles = finder.kind === "ready" ? finder.held.plain.findFiles : undefined;
 	return (
-		<Popover.Root
-			popup={{
-				...popup,
-				onOpenChange(next, details) {
-					if (!next) {
-						restoreBrowse.current = false;
-						focusPicker.current = false;
-						setBrowseMachine(undefined);
-					}
-					popup.onOpenChange(next, details);
-				},
-			}}
-		>
+		<Popover.Root popup={popup}>
 			<Popover.Trigger
 				render={
 					<IconButton
@@ -113,171 +93,94 @@ export function DaisyScanSetup({
 			<Popover.Portal>
 				<Popover.Positioner align="end" sideOffset={4}>
 					<Popover.Popup aria-label={t("scanSetup")} className={styles.setup}>
-						{browsing ? (
-							<>
-								<Button
-									density="compact"
-									hierarchy="tertiary"
-									onClick={back}
-									ref={(button) => {
-										if (button && focusPicker.current) {
-											focusPicker.current = false;
-											button.focus({ preventScroll: true });
-										}
-									}}
-								>
-									{t("backToScanSetup")}
-								</Button>
-								<FolderPicker
+						<h2 className={styles.heading}>{t("scanSetup")}</h2>
+						{canUse ? (
+							<Stack gap="small" align="stretch">
+								<WorkspacePathFinder
 									workspace={session}
 									machine={machine}
-									start={scanRootInput(fields.root)}
-									frame="inline"
-									onClose={back}
-									onPick={(root) => {
-										if (!applying) onEdit({ root });
-										back();
-									}}
+									folder={undefined}
+									value={fields.root}
+									inputLabel={t("rootLabel")}
+									placeholder={t("rootPlaceholder")}
+									openLabel={t("scanFolder")}
+									folderLabel={t("folderMatch")}
+									noMatchesLabel={t("noFolderMatches")}
+									findFiles={findFiles}
+									pickDirectory
+									suggestOnFocus={false}
+									readOnly={applying}
+									submitPending={scanning}
+									onChange={(root) => onEdit({ root })}
+									onEscape={onFieldKeyDown}
+									onOpenFile={onApply}
 								/>
-							</>
-						) : (
-							<>
-								<h2 className={styles.heading}>{t("scanSetup")}</h2>
-								{canUse ? (
-									<Stack gap="small">
-										<Field.Root>
-											<Field.Label>{t("rootLabel")}</Field.Label>
-											<div className={styles.folderField}>
-												<Input
-													data-daisy-root=""
-													placeholder={t("rootPlaceholder")}
-													value={fields.root}
-													readOnly={applying}
-													onChange={(event) => onEdit({ root: event.target.value })}
-													onKeyDown={onFieldKeyDown}
-												/>
-												{machine ? (
-													<Button
-														density="compact"
-														hierarchy="secondary"
-														iconStart={<FolderOpenIcon />}
-														disabled={applying}
-														onClick={() => {
-															focusPicker.current = true;
-															setBrowseMachine(machine);
-														}}
-														ref={(button) => {
-															if (button && restoreBrowse.current) {
-																restoreBrowse.current = false;
-																button.focus({ preventScroll: true });
-															}
-														}}
-													>
-														{t("browseFolders")}
-													</Button>
-												) : null}
-											</div>
-										</Field.Root>
-										<div className={styles.setupActions}>
-											<fieldset
-												className={`${styles.scanGroup} ${styles.actions}`}
-												aria-label={t("folderPresets")}
-											>
-												<Button
-													density="compact"
-													hierarchy="tertiary"
-													disabled={scanning || applying}
-													onClick={() => onApply(false, "~")}
-												>
-													{t("homePreset")}
-												</Button>
-												<Button
-													density="compact"
-													hierarchy="tertiary"
-													disabled={scanning || applying}
-													onClick={() => onApply(false, "/")}
-												>
-													{t("rootPreset")}
-												</Button>
-											</fieldset>
+								<ProgressiveDisclosure.Root>
+									<ProgressiveDisclosure.Trigger
+										className={styles.advancedTrigger}
+										render={
 											<Button
 												density="compact"
-												hierarchy="primary"
-												disabled={applying}
-												pending={scanning}
-												onClick={() => onApply(true)}
-											>
-												{t("scanFolder")}
-											</Button>
-										</div>
-										<ProgressiveDisclosure.Root>
-											<ProgressiveDisclosure.Trigger
-												className={styles.advancedTrigger}
-												render={
-													<Button
-														density="compact"
-														hierarchy="tertiary"
-														iconStart={<ChevronRightIcon aria-hidden />}
-													/>
-												}
-											>
-												{t("advancedScanOptions")}
-											</ProgressiveDisclosure.Trigger>
-											<ProgressiveDisclosure.Panel>
-												<Stack gap="small">
-													<RowList>
-														<PickRow
-															label={t("depthLabel")}
-															onPick={(next) => onEdit({ depth: Number(next) })}
-															pending={applying}
-															options={DEPTH_OPTIONS}
-															presentation="dropdown"
-															value={String(fields.depth ?? defaultDepth)}
-														/>
-														<CheckRow
-															checked={fields.ignoreDefaults}
-															disabled={applying}
-															description={t("ignoreDefaultsDescription")}
-															label={t("ignoreDefaultsLabel")}
-															onChange={(ignoreDefaults) => onEdit({ ignoreDefaults })}
-														/>
-														<CheckRow
-															checked={fields.oneFileSystem}
-															disabled={applying}
-															description={t("oneFileSystemDescription")}
-															label={t("oneFileSystemLabel")}
-															onChange={(oneFileSystem) => onEdit({ oneFileSystem })}
-														/>
-													</RowList>
-													<Field.Root>
-														<Field.Label>{t("extraIgnoresLabel")}</Field.Label>
-														<Input
-															placeholder={t("extraIgnoresPlaceholder")}
-															value={fields.extraIgnores}
-															readOnly={applying}
-															onChange={(event) => onEdit({ extraIgnores: event.target.value })}
-															onKeyDown={onFieldKeyDown}
-														/>
-													</Field.Root>
-												</Stack>
-											</ProgressiveDisclosure.Panel>
-										</ProgressiveDisclosure.Root>
-										{dirty ? <RowNote>{t("targetDraft")}</RowNote> : null}
-										{dirty || applying ? <ErrorLine text={error} /> : null}
-									</Stack>
-								) : null}
-								<RowList>
-									<CheckRow
-										checked={following}
-										data={{ "data-daisy-follow-checkbox": "" }}
-										description={t("followDescription")}
-										label={t("followLabel")}
-										disabled={!canFollow || applying}
-										onChange={onFollow}
-									/>
-								</RowList>
-							</>
-						)}
+												hierarchy="tertiary"
+												iconStart={<ChevronRightIcon aria-hidden />}
+											/>
+										}
+									>
+										{t("advancedScanOptions")}
+									</ProgressiveDisclosure.Trigger>
+									<ProgressiveDisclosure.Panel>
+										<Stack gap="small">
+											<RowList>
+												<PickRow
+													label={t("depthLabel")}
+													onPick={(next) => onEdit({ depth: Number(next) })}
+													pending={applying}
+													options={DEPTH_OPTIONS}
+													presentation="dropdown"
+													value={String(fields.depth ?? defaultDepth)}
+												/>
+												<CheckRow
+													checked={fields.ignoreDefaults}
+													disabled={applying}
+													description={t("ignoreDefaultsDescription")}
+													label={t("ignoreDefaultsLabel")}
+													onChange={(ignoreDefaults) => onEdit({ ignoreDefaults })}
+												/>
+												<CheckRow
+													checked={fields.oneFileSystem}
+													disabled={applying}
+													description={t("oneFileSystemDescription")}
+													label={t("oneFileSystemLabel")}
+													onChange={(oneFileSystem) => onEdit({ oneFileSystem })}
+												/>
+											</RowList>
+											<Field.Root>
+												<Field.Label>{t("extraIgnoresLabel")}</Field.Label>
+												<Input
+													placeholder={t("extraIgnoresPlaceholder")}
+													value={fields.extraIgnores}
+													readOnly={applying}
+													onChange={(event) => onEdit({ extraIgnores: event.target.value })}
+													onKeyDown={onFieldKeyDown}
+												/>
+											</Field.Root>
+										</Stack>
+									</ProgressiveDisclosure.Panel>
+								</ProgressiveDisclosure.Root>
+								{dirty ? <RowNote>{t("targetDraft")}</RowNote> : null}
+								{dirty || applying ? <ErrorLine text={error} /> : null}
+							</Stack>
+						) : null}
+						<RowList>
+							<CheckRow
+								checked={following}
+								data={{ "data-daisy-follow-checkbox": "" }}
+								description={t("followDescription")}
+								label={t("followLabel")}
+								disabled={!canFollow || applying}
+								onChange={onFollow}
+							/>
+						</RowList>
 					</Popover.Popup>
 				</Popover.Positioner>
 			</Popover.Portal>

@@ -27,6 +27,10 @@ For a direct bookmark, append `/_pi-roam/sign-in/turnstile/` to your Pi’s regi
 
 Turnstile adds methods to existing accounts. It cannot create people, change roles or issue native owner links. Earlier pilot enrolments are not imported into the public provider. Keep your previous method working until you have enrolled and tested Turnstile.
 
+## Upgrading
+
+Upgrading Turnstile keeps your passkeys, authenticator enrolments and sign-in names: stored data migrates in place, and anything the new version cannot recognise makes Turnstile refuse to load instead of resetting it. There is no downgrade past a version that changed the stored data, because older code refuses newer data, so back up your Pi before upgrading. If you set `PI_TURNSTILE_ORIGIN` for passkeys enrolled by an early version, keep it set until each of those keys has signed in once. See [security and recovery](SECURITY.md) for the full upgrade contract.
+
 ## Installation
 
 ```sh

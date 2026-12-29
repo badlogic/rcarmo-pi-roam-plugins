@@ -2,7 +2,7 @@
 
 When someone asks to see Ghostty, show the pane without starting a shell. Only use terminal tools when the request involves a running process or a new interactive session.
 
-With Webterm enabled, Daisy’s person-only **Open in Terminal** action opens the inspected folder using the same machine and session admission as Webterm’s **New…**. It does not take a command.
+With Webterm enabled, Daisy’s person-only **Open in Ghostty** toolbar icon opens the inspected folder using the same machine and session admission as Webterm’s **New…**. It does not take a command.
 
 ## Show or hide the pane
 

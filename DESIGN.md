@@ -200,6 +200,7 @@ When implementing `plugins/<slug>/`:
 | #156 | `mindmap` | `rcarmo.mindmap` | `STUDIO` | `assets/icons/{light,dark}/mindmap.svg` | `"call_split"` |
 | #10 | `images` | `rcarmo.images` | `STUDIO` | `assets/icons/{light,dark}/images.svg` | `"image"` |
 | Shipped | `themes` | `rcarmo.themes` | `STUDIO` | `assets/icons/{light,dark}/themes.svg` | `"visibility"` |
+| Shipped | `steward` | `rcarmo.steward` | `STUDIO` | `assets/icons/{light,dark}/steward.svg` | `"visibility_off"` |
 | Shipped | `powertoys` | `rcarmo.powertoys` | `STUDIO` | `assets/icons/{light,dark}/powertoys.svg` | `"build"` |
 | #67 | `viewer` | `rcarmo.viewer` | `STUDIO` | `assets/icons/{light,dark}/viewer.svg` | `"open_in_full"` |
 | #70 | `webterm` | `rcarmo.webterm` | `STUDIO` | `assets/icons/{light,dark}/webterm.svg` | `"terminal"` |

@@ -1,8 +1,12 @@
 # Changelog
 
-## [0.2.1] - 2026-12-29
+## [0.5.1] - 2026-12-29
 
 - Add a keyboard-accessible overview, Fit branch and reversible guidance for visible saved targets. Keep viewport navigation local and stop publishing a followed viewport to prevent follow loops.
+
+## [0.5.0] - 2026-12-29
+
+- Version milestone for workspace mind maps and revision-checked editing. File format and behaviour are unchanged.
 
 ## [0.2.0] - 2026-12-29
 

@@ -325,6 +325,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("themes"),
 	},
 	{
+		slug: "steward",
+		title: "Steward",
+		pluginName: "rcarmo.steward",
+		issueNumber: null,
+		tier: "tier3",
+		tierLabel: "STUDIO",
+		roamManifestIcon: "visibility_off",
+		subtitle: "Whitelist & Auto Routing",
+		summary: "Wrap an upstream model provider in a place, hide it there, and expose only a whitelist of its models, with optional Auto routing.",
+		...itemPaths("steward"),
+	},
+	{
 		slug: "powertoys",
 		title: "PowerToys",
 		pluginName: "rcarmo.powertoys",
@@ -1034,6 +1046,14 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 				],
 			},
 		],
+	},
+	steward: {
+		wire: [
+			`<path d="M14 32c5-8 11-12 18-12s13 4 18 12c-5 8-11 12-18 12S19 40 14 32Z"/>`,
+			`<circle cx="32" cy="32" r="5"/>`,
+			`<path d="M16 48L48 16"/>`,
+		],
+		groups: [{ originX: 27, originY: 27, cellSize: 4.5, cells: [[0, 0, "coral"], [1, 1, "blue"]] }],
 	},
 	powertoys: {
 		wire: [

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context, defineFacet } from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { Components, componentOf } from "@earendil-works/pi-roam/v1/web";
 import { FilesPane } from "@earendil-works/pi-roam/v1/web/files";
@@ -11,7 +12,7 @@ import { useState } from "react";
 import { FolderTerminalAction } from "../../../shared/folder-terminal.web.ts";
 import { fixturePage } from "../../../shared/test/component.ts";
 import type { ScanResult } from "../contract.ts";
-import web, { DaisyResultView } from "../web.tsx";
+import web, { DaisyFolderActions, DaisyResultView, inspectedTarget } from "../web.tsx";
 
 const viewport = { width: 1200, height: 900, phone: false };
 const session = ids.session("daisy-result");
@@ -79,9 +80,13 @@ async function openResult(t: TestContext, result: ScanResult) {
 		return (
 			<SessionSideProvider value={side}>
 				<div data-result-test-pane="" style={{ width: "720px", container: "daisy / inline-size" }}>
+					<DaisyFolderActions
+						session={session}
+						machine={result.machine as MachineId}
+						folder={inspectedTarget(result, selection.zoom).folder}
+					/>
 					<DaisyResultView
 						result={result}
-						session={session}
 						selectedPath={selection.path}
 						zoomPath={selection.zoom}
 						onSelectSegment={(path, zoom) => select({ path, zoom })}
@@ -103,7 +108,8 @@ it("names the zoom and scan denominators and warns about incomplete sizes", asyn
 	const top = chart.getByRole("button", { name: (name) => name.includes(`60% of ${root} — ${longPath}`) });
 	fireEvent.click(top);
 	await chart.findByRole("button", { name: (name) => name.includes(`50% of ${longPath} — ${longPath}/nested`) });
-	await screen.findByText(`${longPath} · 600 B · 60% of measured total`);
+	await screen.findByText("600 B · 60% of measured total");
+	assert.equal(document.querySelector("[data-daisy-current-path] bdi")?.textContent, longPath);
 	assert.deepEqual(errors, []);
 });
 
@@ -135,6 +141,7 @@ it("opens native Files at the current folder or a leaf’s real parent, without 
 	await user.click(await open(longPath));
 	fireEvent.click(segment("nested"));
 	await waitFor(() => assert.equal(currentZoom(), "nested"));
+	assert.equal(document.querySelector("[data-daisy-current-path] bdi")?.textContent, file);
 	await user.click(await open(longPath));
 	await user.click(await screen.findByRole("button", { name: "Fixture terminal" }));
 	assert.deepEqual(terminalTargets, [{ session, machine: sample.machine, folder: longPath }]);

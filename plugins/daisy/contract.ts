@@ -21,6 +21,7 @@ import {
 	union,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
+import { FindFilesInputSchema, FindFilesResultSchema } from "../../shared/workspace-finder/schema.ts";
 import { DEFAULT_DEPTH, MAX_DEPTH, MAX_NODES } from "./model.ts";
 import { daisyPlugin } from "./plugin.ts";
 
@@ -275,6 +276,15 @@ export const DaisyAdmin = daisyPlugin.remote("admin", {
 		/** One segment by id/path, with children and largest descendants. */
 		segment: method(SegmentDetailQuerySchema, union([SegmentDetailSchema, nul()])),
 	},
+});
+
+/** Person-only folder suggestions. Separate from the scan and agent contracts. */
+export const DaisyFolderFinder = daisyPlugin.remote("folder-finder", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server({}),
+	admission: obj({}),
+	methods: { findFiles: method(FindFilesInputSchema, FindFilesResultSchema) },
 });
 
 /** Summary an agent tool returns: totals and the largest entries, not the whole tree. */

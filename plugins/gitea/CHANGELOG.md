@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.0] - 2026-12-29
+
+- Mark the self-hosted repository tracker and reviewed repository actions as the 1.0 release.
+
 ## [0.2.11] - 2026-12-28
 
 - Hide repositories without reported activity in **Last 24 hours**. Tracking, display preferences and refresh warnings stay unchanged.
