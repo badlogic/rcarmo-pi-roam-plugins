@@ -6,49 +6,63 @@ import {
 	type Admission,
 	type AdmitSelf,
 	allow,
+	arr,
 	BACKGROUND_CONTEXT,
+	bool,
 	type Context,
 	type Ctx,
+	callerKeyOf,
 	constant,
 	contribute,
 	defineFacet,
 	deny,
 	epochNow,
 	forbidden,
+	type Host,
+	type IdOf,
 	idOf,
+	int,
 	invalid,
 	type JsonValue,
+	method,
 	NO_KIND,
+	nul,
+	obj,
+	PersonId,
 	PI_WORKSPACE,
 	type PiRoamPrincipal,
 	PluginError,
-	plugin,
+	type Reference,
 	RolePlaces,
-	Server,
+	SessionId,
+	type Static,
+	str,
+	ThingId,
+	ThingPlace,
 	ThingsList,
+	union,
+	until,
 	type Watchable,
 	Workspace,
-	type WorkspaceId,
+	WorkspaceId,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import {
 	DEFAULT_PROMPT_CACHE,
 	type ModelId,
+	ModelInfo,
 	ModelProvider,
-	type ModelProviderInfo,
+	ModelProviderInfo,
 	PromptCache,
 	type ProviderId,
 	type ProviderRows,
 	type ProviderTypeId,
-	type RequestAuth,
 } from "@earendil-works/pi-roam/v1/providers";
 import {
 	type AssistantMessage,
 	callerOfPrincipal,
 	givesTo,
-	loadProvider,
-	type Model,
 	normalizeContext,
-	type Provider,
 	ServerRuntime,
 	type SimpleStreamOptions,
 	Things,
@@ -56,9 +70,18 @@ import {
 	thingAs,
 	thingServer,
 } from "@earendil-works/pi-roam/v1/server";
-import { ModelDefinitions, modelRows, setPromptCache } from "@earendil-works/pi-roam/v1/server/providers";
+import { ModelDefinitions, ModelRows, modelRows, setPromptCache } from "@earendil-works/pi-roam/v1/server/providers";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { type MaskingEntry, StewardMasking } from "../../shared/steward-contract.ts";
 import { SessionUsageFeed } from "../../shared/usage-contract.ts";
+import { openNativeBroker } from "./broker.server.ts";
+import {
+	type ContinuityScope,
+	publicProviderTranscript,
+	publicRouteBinding,
+	StewardContinuity,
+	StewardRetry,
+} from "./continuity.ts";
 import {
 	type RouteDecision,
 	RouteDecision as RouteDecisionSchema,
@@ -75,24 +98,18 @@ import {
 	isExposed,
 	maskingOf,
 	normalizeStewardConfig,
-	providerTypeOfKind,
 	STEWARD_KIND,
 	STEWARD_THING_ENV,
 	type StewardConfig,
-	supportedUpstreamKind,
 } from "./model.ts";
 import { stewardPlugin } from "./plugin.ts";
+import { projectAutoDefinition, projectStewardDefinition, StewardStreamProjection } from "./projection.ts";
 import {
-	jsonBytes,
 	MAX_ACTIVE_PER_SESSION,
 	MAX_ACTIVE_REQUESTS,
-	MAX_CONTEXT_BYTES,
+	MAX_RETAINED_REQUESTS,
 	ProxyStore,
-	redactSecrets,
-	sanitizeEvent,
 	sanitizeOptions,
-	secretsOfAuth,
-	stripSecretKeys,
 } from "./proxy.ts";
 import {
 	assessComplexity,
@@ -102,11 +119,28 @@ import {
 	routeSessionKey,
 	tierOrderingForConfig,
 } from "./router.ts";
+import { readStewardTranscript, type StewardTranscript, transcriptToolCount } from "./transcript.ts";
+import { retryWireError, stewardWireError } from "./wire.ts";
 
+// Delegation never appears in the public StewardConfig. It is committed with
+// that config in the same thing-value transaction; old configs migrate unapproved.
+const delegationFields = {
+	person: PersonId,
+	steward: ThingId,
+	stewardHome: WorkspaceId,
+	upstream: ThingId,
+	upstreamHome: WorkspaceId,
+	upstreamKind: str(),
+	revision: int({ min: 0 }),
+};
+const Delegation = obj(delegationFields);
+type Delegation = Static<typeof Delegation>;
+const StoredConfig = obj({ config: StewardConfigSchema, delegation: union([Delegation, nul()]) });
 const ConfigValue = stewardPlugin.thingValue(StewardModels, "config", {
-	version: 1,
-	schema: StewardConfigSchema,
-	empty: EMPTY_CONFIG as StewardConfigWire,
+	version: 2,
+	schema: StoredConfig,
+	empty: { config: EMPTY_CONFIG as StewardConfigWire, delegation: null },
+	migrate: (old) => ({ config: normalizeStewardConfig(old) as StewardConfigWire, delegation: null }),
 });
 const DecisionValue = stewardPlugin.thingValue(StewardModels, "last-decision", {
 	version: 1,
@@ -123,24 +157,50 @@ const refused = (message: ReturnType<typeof messages.message>) =>
 	new PluginError(stewardPlugin.id("refused"), "Steward request refused", { message });
 
 type Snapshot = {
-	readonly info: ModelProviderInfo | undefined;
+	readonly info: ModelProviderInfo | null;
 	readonly models: readonly import("@earendil-works/pi-roam/v1/providers").ModelInfo[];
 	readonly missing: boolean;
 	readonly upstream: string;
 	readonly fetchedAt: number;
 };
-const NO_SNAPSHOT: Snapshot = { info: undefined, models: [], missing: false, upstream: "", fetchedAt: 0 };
+const NO_SNAPSHOT: Snapshot = { info: null, models: [], missing: false, upstream: "", fetchedAt: 0 };
+
+// Chord lists can only follow an ordered member on a reference, never this
+// object's own ordered source. One local object owns the snapshot per Thing.
+const StewardOffered = stewardPlugin.local("offered-models", {
+	version: 1,
+	params: { thing: str<IdOf<typeof StewardModels>>() },
+	members: {
+		snapshot: obj({
+			info: union([ModelProviderInfo, nul()]),
+			models: arr(ModelInfo),
+			missing: bool(),
+			upstream: str(),
+			fetchedAt: int({ min: 0 }),
+		}),
+		rows: ModelRows,
+		refresh: method(obj({})),
+	},
+});
+
+const RequestGrant = stewardPlugin.local("request-grant", {
+	version: 1,
+	params: { ...delegationFields, session: SessionId },
+	members: { allowed: bool() },
+});
 
 type MetaEntry = {
 	readonly thing: string;
-	workspace: WorkspaceId | undefined;
+	workspace: () => WorkspaceId | undefined;
 	config: () => StewardConfig;
+	delegation: () => Delegation | null;
 	snapshot: () => Snapshot;
 	refresh: (ctx: Context) => Promise<void>;
+	verifyDelegation: (config: StewardConfig, ctx: Context) => Promise<void>;
 	recordDecision: (decision: RouteDecision, ctx: Context) => Promise<void>;
 };
 const registry = new Map<string, MetaEntry>();
-let serverHost: { root: <T>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>, ctx: Context) => Promise<T> } | undefined;
+let serverHost: Host<PiRoamPrincipal> | undefined;
 let definitions: ReadonlyMap<
 	string,
 	{ value: { definition: (p: ProviderId, m: ModelId, ctx: Ctx<PiRoamPrincipal>) => Promise<JsonValue | undefined> } }
@@ -158,8 +218,6 @@ async function valueOnce<T>(member: Watchable<T>, ctx: Context): Promise<T> {
 
 function statusOf(config: StewardConfig, snap: Snapshot) {
 	if (!config.upstream) return { state: "unconfigured" as const, exposed: 0, masked: 0, unavailable: 0 };
-	if (!supportedUpstreamKind(config.upstreamKind))
-		return { state: "unsupported" as const, exposed: 0, masked: 0, unavailable: config.whitelist.length };
 	if (snap.missing)
 		return { state: "upstreamMissing" as const, exposed: 0, masked: 0, unavailable: config.whitelist.length };
 	const masking = maskingOf(config, snap.upstream === config.upstream ? snap.models : undefined);
@@ -171,12 +229,82 @@ function statusOf(config: StewardConfig, snap: Snapshot) {
 	};
 }
 
+// Check only a person's authority at the provider's actual home, never at a
+// session or a descendant where a wider inherited answer could be misleading.
+async function grantAtHomes(
+	steward: ThingId,
+	upstream: ThingId,
+	person: Static<typeof PersonId>,
+	ctx: Ctx<PiRoamPrincipal>,
+): Promise<Omit<Delegation, "revision">> {
+	const homeOf = async (thing: ThingId) => {
+		const place = await ctx.get(ThingPlace, { thing });
+		const home = await valueOnce(place.workspace, ctx);
+		if (!home) throw refused(messages.message("refusedMissing"));
+		return home;
+	};
+	const [stewardHome, upstreamHome] = await Promise.all([homeOf(steward), homeOf(upstream)]);
+	const things = await ctx.get(Things, {});
+	const callerKey = callerKeyOf({ kind: "person", person });
+	const [provider, owner, home] = await Promise.all([
+		things.answerOf({ workspace: upstreamHome, thing: upstream, callerKey }, ctx),
+		things.answerOf({ workspace: stewardHome, thing: steward, callerKey }, ctx),
+		things.answerOf({ workspace: upstreamHome, thing: upstreamHome, callerKey }, ctx),
+	]);
+	if (
+		!provider ||
+		provider.implements !== ModelProvider.name ||
+		provider.kind === STEWARD_KIND ||
+		!provider.ticks.includes("manage") ||
+		!home?.ticks.includes("share") ||
+		!home.makes?.includes(SessionWorkspace.name) ||
+		!owner ||
+		owner.kind !== StewardModels.name ||
+		!owner.ticks.includes("configure")
+	)
+		throw refused(messages.message("refusedMissing"));
+	// Close moves during the answer reads as far as the public API permits.
+	const [stewardAgain, upstreamAgain] = await Promise.all([homeOf(steward), homeOf(upstream)]);
+	if (stewardAgain !== stewardHome || upstreamAgain !== upstreamHome)
+		throw refused(messages.message("refusedChanged"));
+	return { person, steward, stewardHome, upstream, upstreamHome, upstreamKind: provider.kind };
+}
+
+async function checkGrant(
+	entry: MetaEntry,
+	expected: StewardConfig,
+	grant: Delegation | null,
+	ctx: Context,
+): Promise<void> {
+	if (
+		!serverHost ||
+		!grant ||
+		grant.steward !== entry.thing ||
+		grant.upstream !== expected.upstream ||
+		grant.upstreamKind !== expected.upstreamKind ||
+		grant.revision !== expected.revision
+	)
+		throw refused(messages.message("refusedMissing"));
+	const now = await serverHost.root((root) => grantAtHomes(grant.steward, grant.upstream, grant.person, root), ctx);
+	const current = entry.config();
+	if (
+		now.stewardHome !== grant.stewardHome ||
+		now.upstreamHome !== grant.upstreamHome ||
+		now.upstreamKind !== grant.upstreamKind ||
+		registry.get(entry.thing) !== entry ||
+		current.revision !== expected.revision ||
+		current.upstream !== expected.upstream
+	)
+		throw refused(messages.message("refusedChanged"));
+}
+
 async function fetchSnapshot(config: StewardConfig, ctx: Ctx<PiRoamPrincipal>): Promise<Snapshot> {
 	if (!config.upstream || !holdProvider) return NO_SNAPSHOT;
 	try {
-		const things = await ctx.get(Things, {});
-		const pi = await things.pi({}, ctx);
-		const ref = await holdProvider({ workspace: pi, thing: config.upstream as ProviderId }, ctx);
+		const place = await ctx.get(ThingPlace, { thing: config.upstream as ThingId });
+		const home = await valueOnce(place.workspace, ctx);
+		if (!home) throw refused(messages.message("refusedMissing"));
+		const ref = await holdProvider({ workspace: home, thing: config.upstream as ProviderId }, ctx);
 		try {
 			const [info, models] = await Promise.all([valueOnce(ref.info, ctx), valueOnce(ref.models, ctx)]);
 			return { info, models: models.rows, missing: false, upstream: config.upstream, fetchedAt: Date.now() };
@@ -184,7 +312,7 @@ async function fetchSnapshot(config: StewardConfig, ctx: Ctx<PiRoamPrincipal>): 
 			ref.release();
 		}
 	} catch {
-		return { info: undefined, models: [], missing: true, upstream: config.upstream, fetchedAt: Date.now() };
+		return { info: null, models: [], missing: true, upstream: config.upstream, fetchedAt: Date.now() };
 	}
 }
 
@@ -198,74 +326,9 @@ async function upstreamDefinition(
 	return source.definition(config.upstream as ProviderId, model, ctx).catch(() => undefined);
 }
 
-async function delegateAuthorize(
-	config: StewardConfig,
-	model: ModelId,
-	ctx: Ctx<PiRoamPrincipal>,
-): Promise<RequestAuth> {
-	if (!holdProvider) throw refused(messages.message("refusedMissing"));
-	const things = await ctx.get(Things, {});
-	const pi = await things.pi({}, ctx);
-	const ref = await holdProvider({ workspace: pi, thing: config.upstream as ProviderId }, ctx);
-	try {
-		if (!ref.authorize) throw refused(messages.message("refusedMissing"));
-		try {
-			return await ref.authorize({}, ctx);
-		} catch (error) {
-			if (!(error instanceof PluginError) || error.code !== "pi.providers.needs-model") throw error;
-			// Bound authorize: revision from the worker-definitions remote, as Dream does.
-			const {
-				method,
-				obj,
-				union,
-				lit,
-				unknown,
-				str,
-				WorkspaceId: WsId,
-			} = await import("@earendil-works/pi-roam/v1");
-			const { ModelId: MId, ProviderId: PId } = await import("@earendil-works/pi-roam/v1/providers");
-			const WorkerDefinitions = plugin("pi.providers").remote("worker-definitions", {
-				version: 1,
-				params: { workspace: WsId },
-				hostAddress: () => Server(),
-				admission: obj({}),
-				state: {},
-				methods: {
-					definition: method(
-						obj({ provider: PId, model: MId }),
-						union([
-							obj({ kind: lit("bound"), definition: unknown(), revision: str() }),
-							obj({ kind: lit("plain"), definition: unknown() }),
-						]),
-					),
-				},
-				ticks: { worker: { gives: ["definition"] } },
-			});
-			const wd = await ctx.get(WorkerDefinitions, { workspace: pi });
-			try {
-				const bound = await wd.definition!({ provider: config.upstream as ProviderId, model }, ctx);
-				if (bound.kind !== "bound") throw refused(messages.message("refusedMissing"));
-				const auth = await ref.authorize({ model, revision: bound.revision }, ctx);
-				const boundHeaders =
-					bound.definition !== null && typeof bound.definition === "object"
-						? (bound.definition as { headers?: Record<string, string> }).headers
-						: undefined;
-				return boundHeaders
-					? { ...auth, auth: { ...auth.auth, headers: { ...boundHeaders, ...(auth.auth.headers ?? {}) } } }
-					: auth;
-			} finally {
-				wd.release();
-			}
-		}
-	} finally {
-		ref.release();
-	}
-}
-
 function checkUsable(config: StewardConfig, model: ModelId, purpose: "request" | "router"): void {
 	if (!config.upstream) throw refused(messages.message("refusedUnconfigured"));
 	if (config.upstreamKind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
-	if (!supportedUpstreamKind(config.upstreamKind)) throw refused(messages.message("refusedUnsupported"));
 	if (purpose === "router") {
 		if (config.whitelist.length === 0) throw refused(messages.message("refusedEmpty"));
 		if (!config.routerEnabled || !config.routerModel || model !== config.routerModel)
@@ -318,13 +381,23 @@ async function candidates(
 	const kinds: { provider: ProviderId; kind: string }[] = [];
 	const seen = new Set<string>();
 	for (const workspace of await listWorkspaces(ctx)) {
+		const at = await ctx.get(Workspace, { workspace }).catch(() => null);
+		if (!at) continue;
+		let eligible = false;
+		try {
+			eligible =
+				at.granted.has("share") && !!at.makes && (await valueOnce(at.makes, ctx)).includes(SessionWorkspace.name);
+		} finally {
+			at.release();
+		}
+		if (!eligible) continue;
 		const things = await ctx.get(ThingsList, { workspace, kind: NO_KIND, from: "here" }).catch(() => null);
 		if (!things) continue;
 		const listed = await valueOnce(things.list, ctx).catch(() => null);
 		if (!listed) continue;
 		for (const row of listed.rows) {
-			if (!row.letIn || row.hidden) continue;
-			if (!supportedUpstreamKind(row.kind)) continue;
+			if (!row.letIn || row.hidden || !row.ticks.includes("manage")) continue;
+			if (row.kind === STEWARD_KIND) continue;
 			const provider = idOf(ModelProvider, row);
 			if (!provider || seen.has(provider)) continue;
 			seen.add(provider);
@@ -358,6 +431,7 @@ async function candidates(
 // secret-redacted). Auto routing and the classifier call also run here, so
 // the router model id and masked models never reach the session.
 const proxyStore = new ProxyStore();
+const continuity = new StewardContinuity();
 const sticky = new Map<string, { sessionKey: string; chosen: string }>();
 const routerCounters = new Map<
 	string,
@@ -371,23 +445,6 @@ function boundedSet<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
 	while (map.size > max) map.delete(map.keys().next().value as K);
 }
 
-const COMPATIBLE_LOADER: Record<string, string> = {
-	"openai-completions": "groq",
-	"openai-responses": "openai",
-	"anthropic-messages": "anthropic",
-	"google-generative-ai": "google",
-	"mistral-conversations": "mistral",
-};
-
-async function upstreamProvider(providerType: string, api: string): Promise<Provider | undefined> {
-	if (providerType && providerType !== "compatible") {
-		const primary = await loadProvider(providerType);
-		if (primary && (!primary.chatApis || primary.chatApis.includes(api as never))) return primary;
-	}
-	const fallback = COMPATIBLE_LOADER[api];
-	return fallback ? loadProvider(fallback) : undefined;
-}
-
 function textOf(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
@@ -396,16 +453,10 @@ function textOf(content: unknown): string {
 		.join("");
 }
 
-type ContextShape = { messages: { role: string; content?: unknown }[]; tools?: unknown[] };
+type ContextShape = StewardTranscript;
 
-async function reportRouterUsage(
-	meta: string,
-	config: StewardConfig,
-	model: string,
-	message: AssistantMessage,
-	ctx: Context,
-) {
-	const key = `${meta}:${config.upstream}:${model}`;
+async function reportRouterUsage(meta: string, message: AssistantMessage, ctx: Context) {
+	const key = `steward-router:${meta}`;
 	const prev = routerCounters.get(key) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
 	const usage = message.usage;
 	const next = {
@@ -418,8 +469,8 @@ async function reportRouterUsage(
 	};
 	boundedSet(routerCounters, key, next, 256);
 	if (!serverHost) return;
-	// Reported from the server (session "server"), so the router model id
-	// never appears in the calling session's usage view.
+	// Worker-accessible Usage aggregates include the server bucket. Keep the
+	// actual upstream and classifier model IDs out of the report entirely.
 	await serverHost
 		.root(async (root) => {
 			const feed = await root.get(SessionUsageFeed, {}, { readyTimeout: 1_500 });
@@ -427,11 +478,10 @@ async function reportRouterUsage(
 				{
 					counters: [
 						{
-							id: `steward-router:${key}`,
-							providerRef: config.upstream,
-							providerKind: config.upstreamKind,
-							providerName: config.upstreamName,
-							model,
+							id: key,
+							providerRef: "rcarmo.steward.auto-classifier",
+							providerKind: "rcarmo.steward",
+							model: "auto-classifier",
 							latestAt: Date.now(),
 							usage: {
 								cache_complete: true,
@@ -451,35 +501,86 @@ async function reportRouterUsage(
 		.catch(() => {});
 }
 
-/** One upstream call, server-side: auth + definition fetched together, never returned. */
-async function callUpstream(
+/** Invoke the installed provider through a private, server-local native worker. */
+async function callUpstream<T>(
+	entry: MetaEntry,
 	config: StewardConfig,
 	model: ModelId,
 	context: TranscriptContext,
 	options: SimpleStreamOptions,
 	ctx: Context,
-): Promise<{ stream: AsyncIterable<unknown>; secrets: string[] }> {
-	if (!serverHost) throw refused(messages.message("refusedMissing"));
-	return serverHost.root(async (root) => {
-		const auth = await delegateAuthorize(config, model, root);
-		const definition = (await upstreamDefinition(config, model, root)) as Model<never> | undefined;
-		if (!definition) throw refused(messages.message("refusedMissing"));
-		const provider = await upstreamProvider(config.providerType, definition.api);
-		if (!provider) throw refused(messages.message("refusedUnsupported"));
-		const sent: Model<never> = {
-			...definition,
-			id: model,
-			provider: config.providerType,
-			baseUrl: auth.auth.baseUrl ?? definition.baseUrl,
-		};
-		const stream = provider.streamSimple(sent, context, {
-			...options,
-			apiKey: auth.auth.apiKey,
-			headers: auth.auth.headers,
-			env: { ...(auth.env ?? {}) },
-		});
-		return { stream: stream as AsyncIterable<unknown>, secrets: secretsOfAuth(auth) };
-	}, ctx);
+	call: { session: string; requestedModel: string; pin?: ContinuityScope } | undefined,
+	consume: (stream: AsyncIterable<unknown>, secrets: readonly string[], scope?: ContinuityScope) => Promise<T>,
+): Promise<T> {
+	const host = serverHost;
+	if (!host) throw refused(messages.message("refusedMissing"));
+	const { signal, ...settings } = options;
+	const requestContext = signal ? withAbortSignal(signal, ctx) : ctx;
+	return host.root(async (root) => {
+		const verify = () => entry.verifyDelegation(config, root);
+		await verify();
+		const grant = entry.delegation();
+		if (!grant || grant.revision !== config.revision) throw refused(messages.message("refusedMissing"));
+
+		// This fingerprints public route input only. It never authorizes reuse of
+		// account-specific response IDs, thought signatures or continuation state.
+		let scope: ContinuityScope | undefined;
+		if (call) {
+			const definition = await upstreamDefinition(config, model, root);
+			await verify();
+			if (
+				!definition ||
+				typeof definition !== "object" ||
+				Array.isArray(definition) ||
+				typeof definition.api !== "string" ||
+				definition.id !== model
+			)
+				throw refused(messages.message("refusedMissing"));
+			const binding = publicRouteBinding(definition);
+			if (!binding) throw refused(messages.message("refusedTooLarge"));
+			scope = {
+				session: call.session,
+				requestedModel: call.requestedModel,
+				steward: entry.thing,
+				revision: config.revision,
+				upstream: config.upstream,
+				api: definition.api,
+				provider: config.providerType,
+				model,
+				binding,
+			};
+			if (call.pin) continuity.assertBinding(call.pin, scope);
+		}
+		const secrets: string[] = [];
+		const broker = await openNativeBroker(
+			{
+				home: grant.upstreamHome,
+				person: grant.person,
+				provider: grant.upstream as ProviderId,
+				model,
+				context: call ? publicProviderTranscript(context) : context,
+				options: settings,
+			},
+			root,
+			{
+				host,
+				verify,
+				signal,
+				onSecrets: (values) => {
+					for (const value of values) {
+						if (secrets.includes(value)) continue;
+						if (secrets.length >= 512) throw refused(messages.message("refusedTooLarge"));
+						secrets.push(value);
+					}
+				},
+			},
+		);
+		try {
+			return await consume(broker.events, secrets, scope);
+		} finally {
+			await broker.close();
+		}
+	}, requestContext);
 }
 
 async function chooseModel(
@@ -491,10 +592,21 @@ async function chooseModel(
 	context: ContextShape,
 	signal: AbortSignal,
 	ctx: Context,
-): Promise<ModelId> {
+): Promise<{ model: ModelId; pin?: ContinuityScope }> {
+	const pin = continuity.lookup(
+		{ session, steward: meta, revision: config.revision, upstream: config.upstream },
+		model,
+		context,
+		model === AUTO_MODEL_ID,
+	);
+	if (pin) {
+		const pinned = pin.model as ModelId;
+		if ((model === AUTO_MODEL_ID && !config.routerEnabled) || !isExposed(config, pinned)) throw new StewardRetry();
+		return { model: pinned, pin };
+	}
 	if (model !== AUTO_MODEL_ID) {
 		checkUsable(config, model, "request");
-		return model;
+		return { model };
 	}
 	if (!config.routerEnabled || config.whitelist.length === 0)
 		throw refused(messages.message("refusedNotWhitelisted", model));
@@ -512,7 +624,7 @@ async function chooseModel(
 	const features = {
 		text: lastUser ? textOf(lastUser.content) : "",
 		messageCount: context.messages.length,
-		toolCount: context.tools?.length ?? 0,
+		toolCount: transcriptToolCount(context),
 		attachmentCount,
 		estimatedTokens: Math.ceil(context.messages.reduce((sum, m) => sum + textOf(m.content).length, 0) / 4),
 	};
@@ -527,7 +639,8 @@ async function chooseModel(
 			checkUsable(config, config.routerModel as ModelId, "router");
 			const prompt = classifierPrompt({ tiers, features, heuristic: assessment });
 			const routerSignal = AbortSignal.any([AbortSignal.timeout(ROUTER_TIMEOUT_MS), signal]);
-			const { stream } = await callUpstream(
+			const reply = await callUpstream(
+				entry,
 				config,
 				config.routerModel as ModelId,
 				normalizeContext({
@@ -536,15 +649,17 @@ async function chooseModel(
 				}),
 				{ temperature: 0, maxTokens: 8, signal: routerSignal },
 				ctx,
+				undefined,
+				async (stream) => {
+					for await (const event of stream) {
+						const e = event as { type?: string; message?: AssistantMessage };
+						if (e.type === "done" && e.message) return e.message;
+						if (e.type === "error") break;
+					}
+					throw new Error("router failed");
+				},
 			);
-			let reply: AssistantMessage | undefined;
-			for await (const event of stream) {
-				const e = event as { type?: string; message?: AssistantMessage; error?: AssistantMessage };
-				if (e.type === "done") reply = e.message;
-				if (e.type === "error") reply = e.error;
-			}
-			if (!reply) throw new Error("router failed");
-			void reportRouterUsage(meta, config, config.routerModel, reply, ctx);
+			void reportRouterUsage(meta, reply, ctx);
 			if (reply.stopReason === "error" || reply.stopReason === "aborted")
 				throw new Error(reply.errorMessage ?? "router failed");
 			classifierReply = textOf(reply.content);
@@ -571,93 +686,112 @@ async function chooseModel(
 		routerModel: classifierReply !== undefined || classifierFailed ? config.routerModel : "",
 	});
 	await entry.recordDecision(decision, ctx).catch(() => {});
-	return choice.chosen;
-}
-
-function errorEvent(model: string, providerType: string, message: string, aborted: boolean): unknown {
-	return {
-		type: "error",
-		reason: aborted ? "aborted" : "error",
-		error: {
-			role: "assistant",
-			content: [],
-			api: "steward",
-			provider: providerType || "steward",
-			model,
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: aborted ? "aborted" : "error",
-			errorMessage: message,
-			timestamp: Date.now(),
-		},
-	};
+	return { model: choice.chosen };
 }
 
 async function runProxied(
 	entry: MetaEntry,
 	meta: string,
-	session: string,
+	session: SessionId,
+	config: StewardConfig,
 	model: ModelId,
 	context: ContextShape,
 	options: Record<string, unknown>,
 	request: ReturnType<ProxyStore["create"]>,
-	ctx: Context,
+	parent: Context,
 ): Promise<void> {
-	const secrets: string[] = [];
-	let providerType = "";
+	const ctx = withAbortSignal(request.controller.signal, parent);
+	const watchLife = new AbortController();
+	let watch: Reference<typeof RequestGrant> | undefined;
+	const revoke = () => {
+		continuity.discard(meta, session);
+		proxyStore.fail(request, stewardWireError(true));
+	};
 	try {
-		// Config is read at dispatch time, so whitelist changes apply to
-		// already-running sessions and subagents immediately.
-		const config = entry.config();
-		providerType = config.providerType;
-		const chosen = await chooseModel(entry, meta, session, config, model, context, request.controller.signal, ctx);
+		const delegation = entry.delegation();
+		if (!serverHost || !delegation || delegation.revision !== config.revision)
+			throw refused(messages.message("refusedMissing"));
+		watch = await serverHost.get(RequestGrant, { ...delegation, session }, ctx);
+		if (!watch.allowed.value) throw refused(messages.message("refusedMissing"));
+		const watching = withAbortSignal(AbortSignal.any([ctx.abortSignal!, watchLife.signal]), ctx);
+		void until(watch.allowed, (allowed) => !allowed, watching).then(revoke, () => {
+			if (!watching.abortSignal?.aborted) revoke();
+		});
+		const verify = async () => {
+			try {
+				await entry.verifyDelegation(config, ctx);
+			} catch (error) {
+				continuity.discard(meta, session);
+				throw error;
+			}
+		};
+		await verify();
+		const { model: chosen, pin } = await chooseModel(
+			entry,
+			meta,
+			session,
+			config,
+			model,
+			context,
+			request.controller.signal,
+			ctx,
+		);
+		await verify();
 		// Re-check against the freshest config before dispatch (TOCTOU).
 		const fresh = entry.config();
 		if (fresh.revision !== config.revision || fresh.upstream !== config.upstream)
 			throw refused(messages.message("refusedChanged"));
 		checkUsable(fresh, chosen, "request");
-		const { stream, secrets: authSecrets } = await callUpstream(
+		const snap = entry.snapshot();
+		const maskedIds =
+			snap.upstream === fresh.upstream
+				? snap.models.filter(({ model }) => !isExposed(fresh, model)).map(({ model }) => model)
+				: [];
+		if (fresh.routerModel && !isExposed(fresh, fresh.routerModel as ModelId))
+			maskedIds.push(fresh.routerModel as ModelId);
+		await callUpstream(
+			entry,
 			fresh,
 			chosen,
-			context as never,
+			context as TranscriptContext,
 			{ ...options, signal: request.controller.signal } as SimpleStreamOptions,
 			ctx,
+			{ session, requestedModel: model, ...(pin ? { pin } : {}) },
+			async (stream, secrets, scope) => {
+				if (!scope) throw refused(messages.message("refusedMissing"));
+				const projection = new StewardStreamProjection({
+					secrets,
+					maskedIds,
+					capture: (guard) => continuity.capture(scope, guard),
+				});
+				for await (const event of stream) {
+					if (request.controller.signal.aborted) return;
+					projection.addSecrets(secrets);
+					for (const safe of projection.accept(event)) {
+						if (safe.type === "error") {
+							proxyStore.fail(request, safe);
+							return;
+						}
+						if (!proxyStore.push(request, safe)) {
+							proxyStore.fail(request, stewardWireError(false));
+							return;
+						}
+						if (safe.type === "done") return;
+					}
+				}
+				throw new Error("upstream stream ended");
+			},
 		);
-		secrets.push(...authSecrets);
-		let terminal = false;
-		for await (const event of stream) {
-			while (proxyStore.shouldPause(request) && !request.controller.signal.aborted)
-				await proxyStore.waitForDrain(request);
-			const type = (event as { type?: string }).type;
-			if (type === "done" || type === "error") terminal = true;
-			proxyStore.push(request, sanitizeEvent(event, secrets));
-		}
-		if (!terminal) {
-			const aborted = request.controller.signal.aborted;
-			proxyStore.push(
-				request,
-				errorEvent(
-					chosen,
-					providerType,
-					aborted ? "Steward: request aborted" : "Steward: upstream stream ended",
-					aborted,
-				),
-			);
-		}
 	} catch (error) {
-		const aborted = request.controller.signal.aborted;
-		const message =
-			error instanceof PluginError
-				? error.message
-				: redactSecrets(error instanceof Error ? error.message : String(error), secrets);
-		proxyStore.push(request, errorEvent(model, providerType, message, aborted));
+		proxyStore.fail(
+			request,
+			error instanceof StewardRetry && !request.controller.signal.aborted
+				? retryWireError()
+				: stewardWireError(request.controller.signal.aborted),
+		);
 	} finally {
+		watchLife.abort();
+		watch?.release();
 		proxyStore.finish(request);
 	}
 }
@@ -672,7 +806,7 @@ function maskingEntries(): MaskingEntry[] {
 		);
 		return {
 			meta: entry.thing,
-			workspace: entry.workspace ?? ("" as WorkspaceId),
+			workspace: entry.workspace() ?? ("" as WorkspaceId),
 			upstream: config.upstream,
 			upstreamName: config.upstreamName,
 			providerType: config.providerType,
@@ -696,29 +830,75 @@ export default defineFacet((host, self) => {
 		});
 		depSelf.open(
 			async () => {
-				serverHost = runtime.value.host as never;
+				serverHost = runtime.value.host;
 				definitions = defs.value as never;
-				setInterval(() => proxyStore.sweep(), 30_000).unref?.();
-				return null;
+				const sweep = setInterval(() => {
+					proxyStore.sweep();
+					continuity.sweep();
+				}, 30_000);
+				sweep.unref?.();
+				return sweep;
 			},
-			async () => {},
+			async (sweep) => {
+				clearInterval(sweep);
+				serverHost = undefined;
+				definitions = new Map();
+				proxyStore.close();
+				continuity.close();
+				sticky.clear();
+				routerCounters.clear();
+			},
 		);
+	});
+
+	host.serve(RequestGrant, (grant, part) => {
+		const person = { kind: "person", person: grant.person } as const;
+		const upstreamGrants = givesTo(part, grant.upstreamHome, person);
+		const stewardGrants = givesTo(part, grant.stewardHome, person);
+		const callerGrants = givesTo(part, grant.session, { kind: "agent", session: grant.session });
+		const upstreamPlace = part.get(ThingPlace, { thing: grant.upstream }).workspace;
+		const stewardPlace = part.get(ThingPlace, { thing: grant.steward }).workspace;
+		const stored = ConfigValue.at(part, grant.steward as IdOf<typeof StewardModels>).value;
+		return {
+			allowed: part.derive(
+				[upstreamGrants, stewardGrants, callerGrants, upstreamPlace, stewardPlace, stored],
+				([upstream, steward, caller, providerHome, home, value]) => {
+					const now = value.delegation;
+					return (
+						!!now &&
+						now.person === grant.person &&
+						now.upstream === grant.upstream &&
+						now.revision === grant.revision &&
+						value.config.revision === grant.revision &&
+						providerHome === grant.upstreamHome &&
+						home === grant.stewardHome &&
+						upstream[grant.upstreamHome]?.ticks.includes("share") === true &&
+						upstream[grant.upstreamHome]?.makes?.includes(SessionWorkspace.name) === true &&
+						upstream[grant.upstream]?.kind === grant.upstreamKind &&
+						upstream[grant.upstream]?.ticks.includes("manage") === true &&
+						steward[grant.steward]?.ticks.includes("configure") === true &&
+						caller[grant.steward]?.ticks.includes("use") === true
+					);
+				},
+			),
+		};
 	});
 
 	host.serve(
 		StewardProxy,
 		({ meta }, principal, _admitted, _svcSelf) => {
 			const caller = callerOfPrincipal(principal);
-			const session = caller.kind === "agent" ? String(caller.session) : "";
+			const session = caller.kind === "agent" ? caller.session : undefined;
 			return {
 				start: async ({ model, context, options }, _ctx) => {
 					const entry = registry.get(meta);
 					if (!entry || !session) throw refused(messages.message("refusedMissing"));
-					const shape = context as ContextShape | null;
-					if (!shape || typeof shape !== "object" || !Array.isArray(shape.messages))
-						throw refused(messages.message("refusedMissing"));
-					const bytes = jsonBytes(context);
-					if (bytes < 0 || bytes > MAX_CONTEXT_BYTES) throw refused(messages.message("refusedTooLarge"));
+					let shape: StewardTranscript;
+					try {
+						shape = readStewardTranscript(context);
+					} catch {
+						throw invalid("args", "Steward: invalid public transcript");
+					}
 					// Fail fast on a model this steward does not expose (masked and
 					// nonexistent are indistinguishable), before any upstream work.
 					const config = entry.config();
@@ -728,16 +908,18 @@ export default defineFacet((host, self) => {
 					} else checkUsable(config, model, "request");
 					proxyStore.sweep();
 					if (
+						proxyStore.size >= MAX_RETAINED_REQUESTS ||
 						proxyStore.activeTotal() >= MAX_ACTIVE_REQUESTS ||
 						proxyStore.activeFor(session) >= MAX_ACTIVE_PER_SESSION
 					)
 						throw refused(messages.message("refusedBusy"));
 					const requestId = crypto.randomUUID();
-					const request = proxyStore.create(requestId, meta, session);
+					const request = proxyStore.create(requestId, meta, session, Date.now(), config.revision);
 					void runProxied(
 						entry,
 						meta,
 						session,
+						config,
 						model,
 						shape,
 						sanitizeOptions(options),
@@ -746,15 +928,38 @@ export default defineFacet((host, self) => {
 					);
 					return { requestId };
 				},
-				events: async ({ requestId, cursor }) => {
-					const request = proxyStore.get(requestId, meta, session);
-					if (!request) throw refused(messages.message("refusedMissing"));
-					return proxyStore.poll(request, cursor);
+				events: async ({ requestId, cursor }, ctx) => {
+					const request = session ? proxyStore.get(requestId, meta, session) : undefined;
+					if (!request || !session) throw refused(messages.message("refusedMissing"));
+					const verify = async () => {
+						const entry = registry.get(meta);
+						const grant = entry?.delegation();
+						if (!serverHost || !grant || grant.revision !== request.revision)
+							throw refused(messages.message("refusedMissing"));
+						const permitted = await serverHost.root(async (root) => {
+							const access = await root.get(RequestGrant, { ...grant, session });
+							try {
+								return access.allowed.value;
+							} finally {
+								access.release();
+							}
+						}, ctx);
+						if (!permitted) throw refused(messages.message("refusedMissing"));
+					};
+					try {
+						await verify();
+						const page = await proxyStore.poll(request, cursor);
+						await verify();
+						return page;
+					} catch (error) {
+						proxyStore.drop(request);
+						throw error;
+					}
 				},
 				cancel: async ({ requestId }) => {
-					const request = proxyStore.get(requestId, meta, session);
-					if (!request) return { cancelled: false };
-					request.controller.abort();
+					const request = session ? proxyStore.get(requestId, meta, session) : undefined;
+					if (!request || request.done) return { cancelled: false };
+					proxyStore.fail(request, stewardWireError(true));
 					return { cancelled: true };
 				},
 			};
@@ -790,116 +995,193 @@ export default defineFacet((host, self) => {
 		},
 	);
 
-	thingServer(host, StewardModels, {
-		policy: { restrict: {} },
-		values: [ConfigValue, DecisionValue, PromptCacheValue],
-		making: async ({ thing, input }, ctx) => {
-			if (input.upstream) {
-				if (input.upstream === thing) throw refused(messages.message("refusedLoop"));
-				const found = await candidates(ctx as Ctx<PiRoamPrincipal>);
-				const kind = found.kinds.find((k) => k.provider === input.upstream)?.kind ?? "";
-				if (kind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
-				if (!supportedUpstreamKind(kind)) throw refused(messages.message("refusedUnsupported"));
-				const row = found.rows.find((r) => r.provider === input.upstream);
-				const config = normalizeStewardConfig({
-					upstream: input.upstream,
-					upstreamName: row?.name ?? "",
-					upstreamKind: kind,
-					providerType: providerTypeOfKind(kind),
-					whitelist: input.whitelist ?? [],
-					revision: 1,
-					updatedAt: epochNow(),
-				});
-				await ConfigValue.at(ctx as never, thing as never).update(() => config as StewardConfigWire, ctx);
+	// The local ordered member is shared by all holders of one Steward. Its
+	// watch and timer end with the local object; config changes wake a refresh.
+	host.serve(StewardOffered, ({ thing }, rowSelf) => {
+		const configValue = ConfigValue.at(rowSelf, thing);
+		const decisionValue = DecisionValue.at(rowSelf, thing);
+		const place = rowSelf.get(ThingPlace, { thing });
+		const snap = rowSelf.writable<Snapshot>(NO_SNAPSHOT);
+		let sequence = 0;
+		const refresh = async (ctx: Context) => {
+			if (!serverHost) return;
+			const seq = ++sequence;
+			const cfg = normalizeStewardConfig(configValue.value.value.config);
+			let next = NO_SNAPSHOT;
+			try {
+				await entry.verifyDelegation(cfg, ctx);
+				next = await serverHost.root((root) => fetchSnapshot(cfg, root), ctx);
+				await entry.verifyDelegation(cfg, ctx);
+			} catch {
+				next = NO_SNAPSHOT;
 			}
-		},
-		implement: ({ thing, workspace, self: thingSelf }) => {
-			const configValue = ConfigValue.at(thingSelf, thing);
-			const decisionValue = DecisionValue.at(thingSelf, thing);
-			const promptCache = PromptCacheValue.at(thingSelf, thing);
-			const snap = thingSelf.writable<Snapshot>(NO_SNAPSHOT);
-			const config = () => normalizeStewardConfig(configValue.value);
-			let refreshSeq = 0;
-			const refresh = async (ctx: Context) => {
-				if (!serverHost) return;
-				const seq = ++refreshSeq;
-				const cfg = config();
-				const next = await serverHost.root((root) => fetchSnapshot(cfg, root), ctx);
-				if (seq === refreshSeq && config().upstream === cfg.upstream) snap.set(next);
-			};
-			const entry: MetaEntry = {
-				thing,
-				workspace,
-				config,
-				snapshot: () => snap.value,
-				refresh,
-				recordDecision: async (decision, ctx) => {
-					await decisionValue.update(
-						(current) => (decision.at >= (current?.at ?? 0) ? decision : current),
-						ctx as never,
-					);
-				},
-			};
-			registry.set(thing, entry);
-			thingSelf.onLive(async (ctx) => {
-				await refresh(ctx).catch(() => {});
-				const timer = setInterval(() => void refresh(BACKGROUND_CONTEXT).catch(() => {}), 60_000);
-				try {
+			const current = normalizeStewardConfig(configValue.value.value.config);
+			if (
+				!ctx.abortSignal?.aborted &&
+				seq === sequence &&
+				current.upstream === cfg.upstream &&
+				current.revision === cfg.revision
+			)
+				snap.set(next);
+		};
+		// One registration per local object's lifetime, not per principal or workspace
+		// hold. The ThingPlace reference follows the Thing when it moves.
+		const entry: MetaEntry = {
+			thing,
+			workspace: () => place.workspace.value || undefined,
+			config: () => normalizeStewardConfig(configValue.value.value.config),
+			delegation: () => configValue.value.value.delegation,
+			snapshot: () => snap.value,
+			refresh,
+			verifyDelegation: (cfg, ctx) => checkGrant(entry, cfg, configValue.value.value.delegation, ctx),
+			recordDecision: async (decision, ctx) => {
+				await decisionValue.update(
+					(current) => (decision.at >= (current?.at ?? 0) ? decision : current),
+					ctx as Ctx<PiRoamPrincipal>,
+				);
+			},
+		};
+		rowSelf.open(
+			async () => {
+				registry.set(thing, entry);
+				return entry;
+			},
+			async (registered) => {
+				if (registry.get(thing) === registered) registry.delete(thing);
+			},
+		);
+		rowSelf.on(configValue.value, async (_change, ctx) => {
+			await refresh(ctx);
+		});
+		rowSelf.onLive(async (ctx) => {
+			await refresh(ctx);
+			const timer = setInterval(() => void refresh(ctx).catch(() => {}), 60_000);
+			try {
+				if (!ctx.abortSignal?.aborted)
 					await new Promise<void>((done) =>
 						ctx.abortSignal?.addEventListener("abort", () => done(), { once: true }),
 					);
-				} finally {
-					clearInterval(timer);
-					if (registry.get(thing) === entry) registry.delete(thing);
+			} finally {
+				clearInterval(timer);
+			}
+		});
+		const models = rowSelf.derive([snap, configValue.value], ([snapshot, value]): ModelInfo[] => {
+			const cfg = normalizeStewardConfig(value.config);
+			if (!cfg.upstreamKind || cfg.upstreamKind === STEWARD_KIND || snapshot.upstream !== cfg.upstream) return [];
+			const exposed = exposedModels(cfg, snapshot.models);
+			if (cfg.routerEnabled && exposed.length > 0) {
+				const least = cfg.order.map((id) => exposed.find((m) => m.model === id)).find(Boolean) ?? exposed[0]!;
+				// SDK 1.10's native ModelInfo has no thinkingLevels member.
+				const thinkingLevels = Array.isArray(least.thinkingLevels)
+					? least.thinkingLevels.filter((level) =>
+							exposed.every((item) => item.thinkingLevels?.includes(level)),
+						)
+					: undefined;
+				return [
+					{
+						...least,
+						model: AUTO_MODEL_ID,
+						name: "Auto",
+						reasoning: thinkingLevels
+							? thinkingLevels.some((level) => level !== "off")
+							: exposed.every((item) => item.reasoning),
+						...(thinkingLevels === undefined
+							? {}
+							: { thinkingLevels: thinkingLevels.length ? thinkingLevels : ["off"] as const }),
+						contextWindow: Math.min(...exposed.map(({ contextWindow }) => contextWindow)),
+					},
+					...exposed.filter((m) => m.model !== AUTO_MODEL_ID),
+				];
+			}
+			return exposed;
+		});
+		return {
+			snapshot: rowSelf.derive([snap], ([value]) => ({ ...value, models: [...value.models] })),
+			rows: modelRows(rowSelf, models),
+			refresh: async (_args, ctx) => {
+				await refresh(ctx);
+				return null;
+			},
+		};
+	});
+
+	thingServer(host, StewardModels, {
+		policy: { restrict: {} },
+		values: [ConfigValue, DecisionValue, PromptCacheValue],
+		making: async ({ input }) => {
+			// The make lifecycle runs as server; it does not carry the signed-in
+			// caller's authority. Configure from Settings after an empty make.
+			if (input.upstream) throw refused(messages.message("refusedMissing"));
+		},
+		implement: ({ thing, self: thingSelf }) => {
+			const configValue = ConfigValue.at(thingSelf, thing);
+			const decisionValue = DecisionValue.at(thingSelf, thing);
+			const promptCache = PromptCacheValue.at(thingSelf, thing);
+			const offered = thingSelf.get(StewardOffered, { thing });
+			const snap = offered.snapshot;
+			const config = () => normalizeStewardConfig(configValue.value.value.config);
+			const refresh = async (ctx: Context) => {
+				await offered.refresh({}, ctx);
+			};
+
+			const save = async (patch: Partial<StewardConfig>, ctx: Ctx<PiRoamPrincipal>) => {
+				const before = config();
+				const nextUpstream = patch.upstream === undefined ? before.upstream : patch.upstream;
+				let approval: Omit<Delegation, "revision"> | null = null;
+				if (nextUpstream) {
+					if (ctx.principal?.kind !== "person" || !serverHost) throw forbidden("steward: sign-in required");
+					const person = ctx.principal.person;
+					approval = await serverHost.root(
+						(root) => grantAtHomes(thing, nextUpstream as ThingId, person, root),
+						ctx,
+					);
+					if (patch.upstreamKind !== undefined && patch.upstreamKind !== approval.upstreamKind)
+						throw refused(messages.message("refusedChanged"));
 				}
-			});
-			const save = async (patch: Partial<StewardConfig>, ctx: Context) => {
-				let committed: StewardConfig = config();
+				let committed: StewardConfig = before;
 				await configValue.update((current) => {
-					const cur = normalizeStewardConfig(current);
+					const cur = normalizeStewardConfig(current.config);
+					if (cur.revision !== before.revision || cur.upstream !== before.upstream)
+						throw refused(messages.message("refusedChanged"));
 					committed = normalizeStewardConfig({
 						...cur,
 						...patch,
 						revision: cur.revision + 1,
 						updatedAt: epochNow(),
 					});
-					return committed as StewardConfigWire;
-				}, ctx as never);
-				await refresh(ctx as never).catch(() => {});
+					return {
+						config: committed as StewardConfigWire,
+						delegation: approval ? { ...approval, revision: committed.revision } : null,
+					};
+				}, ctx);
+				await refresh(ctx).catch(() => {});
 				return committed as StewardConfigWire;
 			};
-			const rows = modelRows(
-				thingSelf,
-				thingSelf.derive([snap, configValue.value], ([snapshot]) => {
-					const cfg = config();
-					if (!supportedUpstreamKind(cfg.upstreamKind) || snapshot.upstream !== cfg.upstream) return [];
-					const exposed = exposedModels(cfg, snapshot.models);
-					if (cfg.routerEnabled && exposed.length > 0) {
-						const least = cfg.order.map((id) => exposed.find((m) => m.model === id)).find(Boolean) ?? exposed[0]!;
-						return [
-							{ ...least, model: AUTO_MODEL_ID, name: "Auto" },
-							...exposed.filter((m) => m.model !== AUTO_MODEL_ID),
-						];
-					}
-					return exposed;
-				}),
-			);
+
 			return {
 				config: () =>
-					thingSelf.derive([configValue.value], ([value]) => normalizeStewardConfig(value) as StewardConfigWire),
-				status: () => thingSelf.derive([snap, configValue.value], ([snapshot]) => statusOf(config(), snapshot)),
+					thingSelf.derive(
+						[configValue.value],
+						([value]) => normalizeStewardConfig(value.config) as StewardConfigWire,
+					),
+				status: () =>
+					thingSelf.derive([snap, configValue.value], ([snapshot, value]) =>
+						statusOf(normalizeStewardConfig(value.config), snapshot),
+					),
 				lastDecision: () => decisionValue.value,
-				info: thingSelf.derive([snap, configValue.value], ([snapshot]): ModelProviderInfo => {
-					const cfg = config();
+				info: thingSelf.derive([snap, configValue.value], ([snapshot, value]): ModelProviderInfo => {
+					const cfg = normalizeStewardConfig(value.config);
 					return {
 						providerType: (cfg.providerType || "steward") as ProviderTypeId,
 						providerName: "Steward",
 						method: snapshot.info?.method ?? "api_key",
 						status: snapshot.info?.status ?? "signInAgain",
-						catalog: snapshot.info?.catalog ?? { kind: "listed" },
+						// Provider catalog failures can contain endpoints and raw diagnostics.
+						// Steward's own status and filtered rows describe what is usable here.
+						catalog: { kind: "listed" },
 					};
 				}),
-				models: thingSelf.list("models", rows).value,
+				models: thingSelf.list("models", offered.rows).value,
 				modelsRefreshedAt: thingSelf.derive(
 					[snap],
 					([snapshot]): { kind: "refreshed"; at: ReturnType<typeof epochNow> } | { kind: "never" } =>
@@ -909,7 +1191,6 @@ export default defineFacet((host, self) => {
 					const cfg = config();
 					if (!cfg.upstream) throw refused(messages.message("refusedUnconfigured"));
 					if (cfg.upstreamKind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
-					if (!supportedUpstreamKind(cfg.upstreamKind)) throw refused(messages.message("refusedUnsupported"));
 					if (cfg.whitelist.length === 0) throw refused(messages.message("refusedEmpty"));
 					if (model !== undefined && model !== AUTO_MODEL_ID && !isExposed(cfg, model))
 						throw refused(messages.message("refusedNotWhitelisted", model));
@@ -947,15 +1228,27 @@ export default defineFacet((host, self) => {
 					const found = await candidates(ctx as Ctx<PiRoamPrincipal>);
 					const kind = found.kinds.find((k) => k.provider === upstream)?.kind ?? "";
 					if (kind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
-					if (!supportedUpstreamKind(kind)) throw refused(messages.message("refusedUnsupported"));
+					if (!kind) throw refused(messages.message("refusedUnsupported"));
 					const row = found.rows.find((r) => r.provider === upstream);
+					// Provider type is data on the interface, not a kind-name convention.
+					if (!holdProvider) throw refused(messages.message("refusedMissing"));
+					const place = await ctx.get(ThingPlace, { thing: upstream as ThingId });
+					const home = await valueOnce(place.workspace, ctx);
+					if (!home) throw refused(messages.message("refusedMissing"));
+					const ref = await holdProvider({ workspace: home, thing: upstream as ProviderId }, ctx);
+					let providerType: ProviderTypeId;
+					try {
+						providerType = (await valueOnce(ref.info, ctx)).providerType;
+					} finally {
+						ref.release();
+					}
 					const same = config().upstream === upstream;
 					return save(
 						{
 							upstream: upstream as ProviderId,
 							upstreamName: row?.name ?? "",
 							upstreamKind: kind,
-							providerType: providerTypeOfKind(kind),
+							providerType,
 							...(same
 								? {}
 								: { whitelist: [], order: [], routerEnabled: false, routerModel: "", fallbackModel: "" }),
@@ -986,23 +1279,58 @@ export default defineFacet((host, self) => {
 				const entry = registry.get(thing);
 				if (!entry) return undefined;
 				const cfg = entry.config();
-				if (!supportedUpstreamKind(cfg.upstreamKind)) return undefined;
+				if (!cfg.upstreamKind || cfg.upstreamKind === STEWARD_KIND) return undefined;
+				try {
+					await entry.verifyDelegation(cfg, ctx);
+				} catch {
+					return undefined;
+				}
 				if (model === AUTO_MODEL_ID) {
 					if (!cfg.routerEnabled || cfg.whitelist.length === 0) return undefined;
-					for (const id of cfg.order) {
-						const def = await upstreamDefinition(cfg, id, ctx);
-						if (def && typeof def === "object")
-							return {
-								...(stripSecretKeys(def) as Record<string, JsonValue>),
-								id: AUTO_MODEL_ID,
-								name: "Auto",
-							};
+					const snapshot = entry.snapshot();
+					const models = snapshot.upstream === cfg.upstream ? snapshot.models : [];
+					const tiers = tierOrderingForConfig(cfg, models, { requireOffered: true });
+					const projected = [];
+					for (let offset = 0; offset < tiers.length; offset += 8) {
+						const batch = await Promise.all(
+							tiers.slice(offset, offset + 8).map(async ({ model }) =>
+								projectStewardDefinition(await upstreamDefinition(cfg, model, ctx), {
+									model: AUTO_MODEL_ID,
+									provider: cfg.providerType,
+								}),
+							),
+						);
+						try {
+							await entry.verifyDelegation(cfg, ctx);
+						} catch {
+							return undefined;
+						}
+						if (
+							registry.get(thing) !== entry ||
+							entry.config().revision !== cfg.revision ||
+							entry.config().upstream !== cfg.upstream
+						)
+							return undefined;
+						for (const definition of batch) {
+							if (!definition) return undefined;
+							projected.push(definition);
+						}
 					}
-					return undefined;
+					return projectAutoDefinition(projected) as unknown as JsonValue | undefined;
 				}
 				if (!isExposed(cfg, model)) return undefined;
 				const definition = await upstreamDefinition(cfg, model, ctx);
-				return definition === undefined ? undefined : (stripSecretKeys(definition) as JsonValue);
+				try {
+					await entry.verifyDelegation(cfg, ctx);
+				} catch {
+					return undefined;
+				}
+				const now = entry.config();
+				if (registry.get(thing) !== entry || now.revision !== cfg.revision || now.upstream !== cfg.upstream)
+					return undefined;
+				return projectStewardDefinition(definition, { model, provider: cfg.providerType }) as unknown as
+					| JsonValue
+					| undefined;
 			},
 		},
 	]);

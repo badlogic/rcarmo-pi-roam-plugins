@@ -14,6 +14,8 @@ export const messages = stewardPlugin.messages({
 		upstreamNote:
 			"The steward lives in this place and re-exposes only the whitelisted models of the upstream provider. Hide the upstream provider here (Disable here in its Settings, from this place) so sessions in this place and below see only the whitelist. Other places are unaffected.",
 		upstreamLabel: "Upstream",
+		approveAgain: "Renew approval",
+		approvalHelp: "Renew approval after the provider or Steward moves, or after permissions are restored.",
 		upstreamNone: "None chosen",
 		chooseUpstream: "Choose upstream provider",
 		useSuggested: "Use suggested model",
@@ -48,7 +50,7 @@ export const messages = stewardPlugin.messages({
 		maskingHeading: "Masking",
 		maskedCount: (masked: number, exposed: number) => `${exposed} exposed · ${masked} masked`,
 		hideNote:
-			"Hiding applies to this place and below. The steward keeps working through the upstream login; usage is attributed to the original provider and model ids.",
+			"Hiding applies to this place and below. Steward uses the upstream login from a private worker on this Pi.",
 		detailsHeading: "Details",
 		noSignIn: "Sign in on the upstream provider, not here.",
 		refusedUnconfigured: "Steward: no upstream provider is chosen. An Admin configures it in its Settings.",
@@ -77,7 +79,7 @@ export const messages = stewardPlugin.messages({
 		upstreamSwitchNote:
 			"Choosing a different upstream (or None) clears the whitelist, order, router and fallback for this steward.",
 		upstreamHiddenNote:
-			"The configured upstream is not in the list — it may be hidden in this place. Unhide it to edit the whitelist, or choose another upstream.",
+			"The configured provider is not available in the list. Check its location and your permissions, or choose a different provider.",
 		candidatesRetry: "Retry loading providers",
 		availableAllWhitelisted: "Every offered model is already whitelisted.",
 		availableUnconfigured: "Choose an upstream provider first.",

@@ -1,26 +1,24 @@
 # Steward
 
-Wrap an upstream model provider in a place, hide the upstream there, and expose only a whitelist of its models. Usage and telemetry are attributed to the original upstream provider and model ids. An optional Auto model routes among whitelisted models only.
+Wrap an upstream model provider in a place, hide the upstream there, and expose selected models. An optional Auto model routes among whitelisted models only.
 
 ![Illustration of Steward Settings with Available and Whitelisted model lists, model order and router model](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/steward-settings.png)
 
 ## How it works
 
-Make a Steward in the place (folder) whose scope you want to limit, choose an already-defined upstream provider, and whitelist models with a dual-list editor like PowerToys' (searchable Available and Whitelisted panes, Select visible, up to 512 models, saved models kept when the upstream is unavailable). Then hide the upstream provider in that place with Disable here in its Settings, from that place. Sessions in that place and below then see only the steward and its whitelist; other places are unaffected. Several stewards can wrap different upstreams, each with its own whitelist.
+Make a Steward in the folder you want to limit. In **Settings**, choose an existing provider and move up to 512 chat models from **Available** to **Whitelisted**. You need Configure on the Steward, Manage on the provider, and Share in the provider’s home. Choosing a provider authorises the Steward to use it in this scope. Steward rechecks that approval and the recorded homes before dispatch.
 
-Enforcement is at provider level, not picker filtering: non-whitelisted models are not listed, have no definition, and are rejected if requested directly. An empty whitelist exposes nothing (fail closed), unlike PowerToys' personal allowlist where empty means all shown, because a folder policy that silently exposes everything would defeat the point.
+Open the upstream provider from the restricted folder and choose **Disable here**. This hides its direct entry from sessions in that folder and below. Those sessions can still select whitelisted models through Steward. Other providers and other folders keep their existing access. An empty whitelist exposes nothing, and requesting a model outside it is refused even by ID.
 
-Credentials never leave the server. The session worker forwards each request (model, context, options) to the steward's server facet, which re-checks the whitelist, fetches the upstream auth as the server principal, performs the upstream call itself and streams events back. No auth material, model definition, configuration or masked model id crosses to the session, so session or subagent code cannot extract the upstream key or learn what is masked. Auto routing and its classifier call also run server-side; the router model is never named to the session and its usage is reported from the server, not the session.
+Steward uses the upstream provider’s installed Pi Roam request adapter. This applies to built-in providers, compatible endpoints and third-party chat providers. Steward cannot wrap another Steward. A private, temporary worker on the Pi runs each upstream request through the native provider code. The calling worker receives public model capabilities and filtered response blocks. Authentication, provider configuration, raw diagnostics and the upstream endpoint stay out of that response. Tools run in the calling session.
 
-Tradeoffs of server-side proxying: a server restart ends in-flight requests (they surface as an error and can be retried); request contexts are capped at 32 MiB and a bounded number of requests run at once; provider payload/response observer hooks do not run for proxied requests. Streaming is preserved through long-poll event batches with backpressure.
-
-Only pi-ai built-in provider kinds, the compatible endpoint, and Radius models can be wrapped, because their request code can be delegated to. Other plugins' provider kinds keep their request code behind their own registration and are refused rather than faked. A steward cannot wrap itself or another steward.
+The provider must live in a place that can contain a private session. The temporary worker connects through a local Unix socket before Steward sends the request. A remote runner cannot act as the broker. Requests have a 32 MiB transcript limit and bounded concurrency and event buffers. A server restart ends active requests. The broker does not persist the request transcript in its conversation.
 
 ## Auto routing
 
-Enable Auto to expose a virtual Auto model that chooses among whitelisted models only, ordered least to most powerful in Settings with the shared model-order component. Heuristics decide clear cases; an optional very-low-cost router model (pick one, or take the cheapest suggested by pricing metadata) classifies uncertain tasks with a closed-enum answer. The router model need not be whitelisted and is never listed in pickers; it is reachable only for routing. The choice is stable within a session for prompt-cache reuse.
+Enable Auto to expose a virtual Auto model that chooses among whitelisted models only, ordered least to most powerful in Settings with the shared model-order component. Heuristics decide clear cases; an optional very-low-cost router model (pick one, or take the cheapest suggested by pricing metadata) classifies uncertain tasks with a closed-enum answer. The classifier model can be outside the whitelist. Only the server uses it, and it does not appear in session model pickers. Auto prefers the previous choice for suitable work. A supported tool round stays on the same whitelisted model.
 
-If routing fails for any reason (classifier error, timeout, invalid answer, router model unavailable), Auto uses the least powerful model by default. That is deliberate and can mean lower quality on hard tasks; reorder the models or pick another fallback in Settings to change it. Both the routed model and the router model report usage under their original upstream ids, and the last routing decision is shown in Settings.
+Auto advertises the input types, context size and thinking levels supported by every model it may select. For a new turn, if routing fails (for example, the classifier times out), Auto uses the least powerful model by default. Reorder the models or choose another fallback in Settings. Settings shows the last routing decision. Steward reports classifier usage under `steward/auto-classifier` without publishing the classifier’s upstream provider or model ID.
 
 ## Masking hook
 
@@ -40,7 +38,9 @@ flowchart LR
 
 ## Limits
 
-Hiding uses the host's Disable here, so it applies from the place where you hide the upstream and below; it does not remove the upstream from places above or beside it, and people who can configure that place can show it again. If you do not hide the upstream, sessions that can use it directly can still see and use all of its models — the steward only limits what goes through the steward. Whitelist changes take effect on the next request, including for already-running sessions and subagents. Typed image and classifier models can be whitelisted and listed but are not usable through chat dispatch. This plugin is untested in a live Pi Roam instance.
+Steward limits access through its own provider and filters standalone masked model IDs from projected replies. It does not erase names people already know from prompts, earlier conversations or the site-wide Usage ledger. Keep **Disable here** in effect where direct access is unwanted. If the recorded approval is lost, use **Renew approval** in Steward Settings.
+
+Steward omits provider diagnostics and filters known credential values. The host does not attest the calling conversation or the account generation used by a provider adapter, so Steward does not retain or restore native continuation handles or signatures. Portable tool rounds, including plain exchanges through the Radius, Mistral and Amazon Bedrock adapters, use local IDs and stay on their approved route. If a model needs signed reasoning or other native state, the route changes or the temporary pin expires, start a new turn. Auto does not pick another model for that tool result.
 
 ## Installation
 

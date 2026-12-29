@@ -1,14 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ModelInfo } from "@earendil-works/pi-roam/v1/providers";
-import {
-	exposedModels,
-	isExposed,
-	maskingOf,
-	normalizeStewardConfig,
-	providerTypeOfKind,
-	supportedUpstreamKind,
-} from "../model.ts";
+import { exposedModels, isExposed, maskingOf, normalizeStewardConfig } from "../model.ts";
 
 const info = (id: string): ModelInfo => ({
 	model: id as ModelInfo["model"],
@@ -54,14 +47,22 @@ test("masking sets incl unavailable upstream", () => {
 	assert.deepEqual(maskingOf(cfg, [info("a"), info("b")]), { exposed: ["a"], masked: ["b"], unavailable: ["gone"] });
 	assert.deepEqual(maskingOf(cfg, undefined), { exposed: [], masked: [], unavailable: ["a", "gone"] });
 });
-test("loop prevention and supported kinds", () => {
-	assert.equal(supportedUpstreamKind("rcarmo.steward.models"), false);
-	assert.equal(supportedUpstreamKind("pi.providers.anthropic"), true);
-	assert.equal(supportedUpstreamKind("rcarmo.musecode.models"), false);
-	assert.equal(providerTypeOfKind("pi.radius.models"), "radius");
+test("provider kind and type come from the provider, not a kind-name heuristic", () => {
+	const external = normalizeStewardConfig({
+		upstream: "external",
+		upstreamKind: "rcarmo.example.models",
+		providerType: "example",
+		whitelist: [{ model: "external-chat" }],
+	});
+	assert.equal(external.upstreamKind, "rcarmo.example.models");
+	assert.equal(external.providerType, "example");
+	assert.deepEqual(
+		exposedModels(external, [info("external-chat"), info("another-model")]).map(({ model }) => model),
+		["external-chat"],
+	);
 });
 
-test("auto id is reserved and non-provider kinds are unsupported", () => {
+test("auto id is reserved", () => {
 	const reserved = normalizeStewardConfig({
 		upstream: "u",
 		whitelist: [{ model: "auto" }, { model: "a" }],
@@ -72,10 +73,6 @@ test("auto id is reserved and non-provider kinds are unsupported", () => {
 		["a"],
 	);
 	assert.equal(reserved.routerModel, "");
-	assert.equal(supportedUpstreamKind("pi.providers.model-provider"), false);
-	assert.equal(supportedUpstreamKind("pi.providers."), false);
-	assert.equal(supportedUpstreamKind("pi.providers.anthropic.evil"), false);
-	assert.equal(supportedUpstreamKind("pi.radius.models"), true);
 });
 
 test("pass2: auto does not consume cap, order/fallback trimmed, defaults unshared", () => {

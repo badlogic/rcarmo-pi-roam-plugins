@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { BACKGROUND_CONTEXT as context, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { owner, TEST_MODEL_PROVIDER, testServer } from "@earendil-works/pi-roam/v1/testing";
+import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { openNativeBroker } from "../broker.server.ts";
+import { Fixture, KEY } from "./fixtures/customprovider/contract.ts";
+
+test("server-side broker helper scopes, streams and removes a custom-provider session", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "steward-helper-native-"));
+	let server: Awaited<ReturnType<typeof testServer>> | undefined;
+	t.after(async () => {
+		await server?.close(context);
+		await rm(dir, { recursive: true, force: true });
+	});
+	const staged = join(dir, "catalogue");
+	await stagePlugin(staged, "steward");
+	const fixture = resolve("plugins/steward/test/fixtures/customprovider");
+	server = await testServer({ plugins: [staged, fixture, TEST_MODEL_PROVIDER] }, context);
+	const by = await owner(server, context);
+	await server.host.root(
+		async (ctx) => {
+			const things = await ctx.get(Things, {});
+			const home = await things.pi({}, ctx);
+			const { thing: provider } = await makeThing(
+				things,
+				Fixture,
+				{ workspace: home, name: "Synthetic", input: {}, by: { kind: "person", person: by.person } },
+				ctx,
+			);
+			let checks = 0;
+			const secrets: string[] = [];
+			const broker = await openNativeBroker(
+				{
+					home,
+					person: by.person,
+					provider,
+					model: "custom-model" as never,
+					context: { messages: [{ role: "user", content: "synthetic helper", timestamp: 1 }] },
+				},
+				ctx,
+				{
+					onSecrets: (values) => secrets.push(...values),
+					host: server!.host,
+					verify: async () => {
+						checks++;
+					},
+				},
+			);
+			assert.equal(broker.identity.fingerprint, null);
+			const events = [];
+			for await (const event of broker.events) events.push(event);
+			assert.ok(JSON.stringify(events).includes("CUSTOM_NATIVE_API_EXECUTED"));
+			assert.ok(!JSON.stringify(events).includes(KEY));
+			assert.ok(checks >= 5);
+			assert.ok(secrets.includes(KEY));
+			await broker.close();
+			assert.deepEqual(await things.archivedOf({ workspaces: [broker.identity.session] }, ctx), []);
+		},
+		withAbortSignal(AbortSignal.timeout(45000), context),
+	);
+});

@@ -32,7 +32,7 @@ import { TransferPicker } from "../../shared/transfer-picker/transfer-picker.tsx
 import { StewardModels } from "./contract.ts";
 import { StewardIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
-import { normalizeStewardConfig, supportedUpstreamKind } from "./model.ts";
+import { normalizeStewardConfig } from "./model.ts";
 import {
 	capabilityHintFor,
 	cheapestOfferedModel,
@@ -166,9 +166,10 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 					},
 				]
 			: []),
-		...(candidates?.rows ?? [])
-			.filter((row) => supportedUpstreamKind(candidates?.kinds.find((k) => k.provider === row.provider)?.kind ?? ""))
-			.map((row) => ({ value: row.provider as string, label: `${row.name} (${row.providerName})` })),
+		...(candidates?.rows ?? []).map((row) => ({
+			value: row.provider as string,
+			label: `${row.name} (${row.providerName})`,
+		})),
 	];
 	const routerOptions = [
 		{ value: "", label: t("routerModelNone") },
@@ -209,6 +210,17 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 				<ValueRow label={t("maskingHeading")} value={t("maskedCount", status.masked, status.exposed)} />
 			</RowList>
 			<RowNote>{t("hideNote")}</RowNote>
+			{configure && config.upstream && candidatesReady && !upstreamMissingFromCandidates ? (
+				<RowNote>
+					{t("approvalHelp")}{" "}
+					<Button
+						pending={action.pending}
+						onClick={() => void action.run((ctx) => configure.setUpstream({ upstream: config.upstream }, ctx))}
+					>
+						{t("approveAgain")}
+					</Button>
+				</RowNote>
+			) : null}
 			<RowNote>{t("upstreamSwitchNote")}</RowNote>
 			{upstreamMissingFromCandidates ? <RowNote>{t("upstreamHiddenNote")}</RowNote> : null}
 			{configure && !candidatesReady ? (

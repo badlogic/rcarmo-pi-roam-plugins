@@ -134,59 +134,6 @@ export function normalizeStewardConfig(input: unknown): StewardConfig {
 	};
 }
 
-/**
- * Whether a provider kind can be wrapped: pi-ai built-in kinds and the compatible
- * endpoint (their request code is loadable by provider type / API in the worker),
- * plus Radius's models (provider type `radius`). Other plugins' kinds keep their
- * request code behind their own kind registration, which a wrapper cannot reach;
- * wrapping one is refused rather than faked. A steward never wraps a meta
- * provider (loop prevention).
- */
-const NON_PROVIDER_TYPES = new Set([
-	"auth-failed",
-	"change-model",
-	"config-revision",
-	"device",
-	"key-switched",
-	"keys",
-	"loading",
-	"model",
-	"model-provider",
-	"model-provider-account",
-	"model-provider-models",
-	"model-provider-prompt-cache",
-	"model-providers",
-	"models-keeper",
-	"needs-model",
-	"not-offered",
-	"owners-only",
-	"provider",
-	"provider-catalog",
-	"provider-setup",
-	"provider-variables",
-	"session-model-set",
-	"session-models",
-	"sign-in-again",
-	"stale",
-	"thinking-level",
-	"worker-definitions",
-]);
-
-export function supportedUpstreamKind(kind: string): boolean {
-	if (kind === STEWARD_KIND) return false;
-	if (kind === "pi.radius.models") return true;
-	if (!kind.startsWith("pi.providers.")) return false;
-	const type = providerTypeOfKind(kind);
-	return /^[a-z][a-z0-9-]*$/.test(type) && !NON_PROVIDER_TYPES.has(type);
-}
-
-/** The pi-ai provider type a supported kind delegates to, from its kind name. */
-export function providerTypeOfKind(kind: string): string {
-	if (kind === "pi.radius.models") return "radius";
-	if (kind.startsWith("pi.providers.")) return kind.slice("pi.providers.".length);
-	return "";
-}
-
 /** Whitelisted model ids as a set, for enforcement checks. */
 export function whitelistIds(config: StewardConfig): ReadonlySet<ModelId> {
 	return new Set(config.whitelist.map((item) => item.model));
