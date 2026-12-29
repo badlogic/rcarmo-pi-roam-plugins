@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.1] - 2026-12-29
+
+- Add a keyboard-accessible overview, Fit branch and reversible guidance for visible saved targets. Keep viewport navigation local and stop publishing a followed viewport to prevent follow loops.
+
 ## [0.2.0] - 2026-12-29
 
 - Refresh clean panes on disk changes and retain private drafts when a save conflicts. Follow viewers, inspect recent saved changes and see revision-bound cursors, highlights and callouts in the active session.

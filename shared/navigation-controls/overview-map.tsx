@@ -1,5 +1,5 @@
 // Adapted from Kurowire v0.16.1 controls/minimap.tsx. See ../kurowire-MIT.txt.
-import { type PointerEvent, useRef, useState } from "react";
+import { type PointerEvent, useMemo, useRef, useState } from "react";
 import { type Box, boundsOf, centreOf, type Placed, type Point } from "../viewport/geometry.ts";
 import styles from "./navigation-controls.module.css";
 import { OVERVIEW_SIZE, type OverviewProjection, projectOverview, validBox } from "./overview-projection.ts";
@@ -26,9 +26,9 @@ export function OverviewMap({
 }) {
 	const pointer = useRef<{ id: number; projection: OverviewProjection } | undefined>(undefined);
 	const [frozen, setFrozen] = useState<OverviewProjection>();
-	const content = marks.filter(validBox);
-	const home = boundsOf(content);
-	const projection = frozen ?? projectOverview(content, visible);
+	const content = useMemo(() => marks.filter(validBox), [marks]);
+	const home = useMemo(() => boundsOf(content), [content]);
+	const projection = frozen ?? (home && projectOverview([home], visible));
 	if (!home || !projection) return null;
 	const go = (event: PointerEvent<HTMLButtonElement>, mapping: OverviewProjection) => {
 		const rect = event.currentTarget.getBoundingClientRect();
