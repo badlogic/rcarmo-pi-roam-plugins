@@ -29,6 +29,7 @@ import {
 	useCommand,
 	useEvents,
 	useHeld,
+	useMe,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
@@ -45,7 +46,17 @@ import {
 	sidePart,
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+	Fragment,
+	type KeyboardEvent,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { cursorColor } from "../../shared/presence-cursor/presence-cursor.tsx";
@@ -248,9 +259,10 @@ type DaisyClient = Held<typeof DaisyAdmin, typeof PROGRESS_READ>["plain"];
 
 export function DaisySidePane(props: Partial<SidePartProps<undefined>> & { readonly session: SessionId }) {
 	const { t } = useMessages(messages);
+	const me = useMe();
 	const hold = useHeld(DaisyAdmin, {}, PROGRESS_READ);
 	const sessionHold = useHeld(DaisySession, { session: props.session }, SHARED_READ);
-	if (hold.kind === "unavailable") {
+	if (hold.kind === "unavailable" || (me && me.kind !== "person")) {
 		return (
 			<div className={styles.pane} data-daisy-pane="unavailable">
 				<div className={styles.paneInner}>
@@ -259,7 +271,7 @@ export function DaisySidePane(props: Partial<SidePartProps<undefined>> & { reado
 			</div>
 		);
 	}
-	if (hold.kind === "loading") {
+	if (hold.kind === "loading" || !me) {
 		return (
 			<div className={styles.pane} data-daisy-pane="loading">
 				<div className={styles.paneInner}>
@@ -279,6 +291,7 @@ export function DaisySidePane(props: Partial<SidePartProps<undefined>> & { reado
 	}
 	return (
 		<DaisyPaneView
+			key={JSON.stringify([props.session, me.person])}
 			session={props.session}
 			client={hold.held.plain}
 			progress={hold.held.data.progress}
@@ -308,6 +321,27 @@ type ScanSource = {
 };
 type ShowShare = (text: string, segmentId?: string) => ReactNode;
 const NO_ZOOM: readonly string[] = [];
+type TargetInput = {
+	readonly root: string;
+	readonly depth?: number | undefined;
+	readonly ignoreDefaults: boolean;
+	readonly extraIgnores: string;
+	readonly oneFileSystem: boolean;
+};
+const DEFAULT_TARGET: TargetInput = { root: "~", ignoreDefaults: true, extraIgnores: "", oneFileSystem: false };
+function scanOptions(input: TargetInput, defaultDepth: number) {
+	return {
+		root: input.root.trim() || "~",
+		depth: input.depth ?? defaultDepth,
+		ignoreDefaults: input.ignoreDefaults,
+		extraIgnores: input.extraIgnores
+			.split(",")
+			.map((pattern) => pattern.trim())
+			.filter(Boolean)
+			.slice(0, 50),
+		oneFileSystem: input.oneFileSystem,
+	};
+}
 
 export function DaisyPaneView({
 	session,
@@ -331,11 +365,13 @@ export function DaisyPaneView({
 	const [live] = usePreference(DaisyLivePreference);
 	const [kinds, setKinds] = useState<ReadonlyMap<string, DaisyTarget>>(new Map());
 	const [machine, setMachine] = useState<string>();
-	const [root, setRoot] = useState("~");
-	const [depth, setDepth] = useState<number | undefined>(undefined);
-	const [ignoreDefaults, setIgnoreDefaults] = useState(true);
-	const [extraIgnores, setExtraIgnores] = useState("");
-	const [oneFileSystem, setOneFileSystem] = useState(false);
+	const [committedTarget, setCommittedTarget] = useState(DEFAULT_TARGET);
+	const [draft, setDraft] = useState<TargetInput>();
+	const fields = draft ?? committedTarget;
+	const [requestedScan, setRequestedScan] = useState<{ from: ScanSource; key: string }>();
+	const presentAction = useAction(sessionClient);
+	const cancelAction = useAction(client);
+	const [cancelledAttempt, setCancelledAttempt] = useState<{ source: ScanSource; scanId: string }>();
 	const [retained, setRetained] = useState<{ source: ScanSource; result: ScanResult }>();
 	const [failure, setFailure] = useState<{ source: ScanSource; message: string }>();
 	const [pending, setPending] = useState<{ source: ScanSource; scanId: string }>();
@@ -357,31 +393,16 @@ export function DaisyPaneView({
 	const autoScanned = useRef<ScanSource>(undefined);
 	const inFlight = useRef<{ source: ScanSource; scanId: string }>(undefined);
 	const currentSource = useRef<ScanSource>(undefined);
+	const currentSessionClient = useRef<DaisySessionClient>(undefined);
 
 	const rows = machines.kind === "ready" ? machines.rows : [];
 	const selected = rows.find((row) => row.machine === machine);
 	const selectedMachine = selected?.machine;
 	const selectedAccess = selected?.access;
 	const canUse = selectedAccess === "use";
-	const effectiveDepth = depth ?? defaultDepth;
-	const extraList = useMemo(
-		() =>
-			extraIgnores
-				.split(",")
-				.map((pattern) => pattern.trim())
-				.filter(Boolean)
-				.slice(0, 50),
-		[extraIgnores],
-	);
-	const rawRoot = root.trim() || "~";
-	const viewKey = selectedMachine
-		? watchKey(selectedMachine, rawRoot, {
-				depth: effectiveDepth,
-				ignoreDefaults,
-				extraIgnores: extraList,
-				oneFileSystem,
-			})
-		: "";
+	const options = useMemo(() => scanOptions(committedTarget, defaultDepth), [committedTarget, defaultDepth]);
+	const { root: rawRoot, depth: effectiveDepth, ignoreDefaults, extraIgnores: extraList, oneFileSystem } = options;
+	const viewKey = selectedMachine ? watchKey(selectedMachine, rawRoot, options) : "";
 	// Use a new identity on every visit, including A → B → A. A previous visit's reply is not a cache.
 	const source = useMemo<ScanSource | undefined>(
 		() => (canUse && selectedMachine ? { client, session, machine: selectedMachine, key: viewKey } : undefined),
@@ -407,6 +428,7 @@ export function DaisyPaneView({
 		setRetained((before) => (before?.source === source ? before : undefined));
 		setFailure((before) => (before?.source === source ? before : undefined));
 		setPending((before) => (before?.source === source ? before : undefined));
+		setCancelledAttempt((before) => (before?.source === source ? before : undefined));
 		setHovered((before) => (before?.source === source ? before : undefined));
 		setSelection((before) =>
 			source && before?.session === session && before.key === source.key ? before : undefined,
@@ -421,15 +443,18 @@ export function DaisyPaneView({
 	}, [machine, firstMachine]);
 
 	const resetTargetOptions = useCallback(() => {
-		setRoot("~");
-		setDepth(undefined);
-		setIgnoreDefaults(true);
-		setExtraIgnores("");
-		setOneFileSystem(false);
+		setCommittedTarget(DEFAULT_TARGET);
+		setDraft(undefined);
 	}, []);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!canUse) resetTargetOptions();
 	}, [canUse, resetTargetOptions]);
+	useLayoutEffect(() => {
+		currentSessionClient.current = sessionClient;
+		return () => {
+			currentSessionClient.current = undefined;
+		};
+	}, [sessionClient]);
 
 	useEffect(() => {
 		let liveFlag = true;
@@ -455,11 +480,14 @@ export function DaisyPaneView({
 		};
 	}, []);
 
-	// Follow the shared view: adopt machine/root/options/zoom/selection as others present.
+	// A dirty target stays with its original machine. Defer the whole peer view until the
+	// draft is applied or discarded; never mix a draft path with a peer's machine/options.
 	useEffect(() => {
 		const view = shared?.view;
 		if (
 			!following ||
+			draft ||
+			presentAction.pending ||
 			!view ||
 			view.revision <= adoptedRevision.current ||
 			machines.kind !== "ready" ||
@@ -468,81 +496,107 @@ export function DaisyPaneView({
 			return;
 		adoptedRevision.current = view.revision;
 		setMachine(view.machine);
-		setRoot(view.root);
-		setDepth(view.depth);
-		setIgnoreDefaults(view.ignoreDefaults);
-		setExtraIgnores(view.extraIgnores.join(", "));
-		setOneFileSystem(view.oneFileSystem);
+		setCommittedTarget({ ...view, extraIgnores: view.extraIgnores.join(", ") });
 		setSelection({
 			session,
 			key: watchKey(view.machine, view.root, view),
 			path: view.selectedPath,
 			zoom: view.zoomPath,
 		});
-	}, [shared?.view, following, machines, session]);
+	}, [shared?.view, following, machines, session, draft, presentAction.pending]);
 
-	const present = useCallback(
-		(
-			patch: Partial<{
-				machine: string;
-				root: string;
-				depth: number;
-				ignoreDefaults: boolean;
-				extraIgnores: readonly string[];
-				oneFileSystem: boolean;
-				zoomPath: readonly string[];
-				selectedPath: string | null;
-			}>,
-		) => {
-			if (!following || !sessionClient || !selected) return;
-			const proposed = {
-				machine: patch.machine ?? selected.machine,
-				root: (patch.root ?? root).trim() || "~",
-				depth: patch.depth ?? effectiveDepth,
-				ignoreDefaults: patch.ignoreDefaults ?? ignoreDefaults,
-				extraIgnores: [...(patch.extraIgnores ?? extraList)],
-				oneFileSystem: patch.oneFileSystem ?? oneFileSystem,
-				zoomPath: [...(patch.zoomPath ?? zoomPath)],
-				selectedPath: patch.selectedPath !== undefined ? patch.selectedPath : selectedPath,
-			};
-			const target = rows.find((row) => row.machine === proposed.machine);
-			if (!target || target.access !== "use") return;
-			const view = shared?.view;
-			if (
-				view &&
-				view.machine === proposed.machine &&
-				view.root === proposed.root &&
-				view.depth === proposed.depth &&
-				view.ignoreDefaults === proposed.ignoreDefaults &&
-				view.oneFileSystem === proposed.oneFileSystem &&
-				view.selectedPath === proposed.selectedPath &&
-				JSON.stringify(view.extraIgnores) === JSON.stringify(proposed.extraIgnores) &&
-				JSON.stringify(view.zoomPath) === JSON.stringify(proposed.zoomPath)
-			) {
-				return;
+	const changeFollowing = (next: boolean) => {
+		if (presentAction.pending) return;
+		if (next) adoptedRevision.current = 0;
+		setFollowing(next);
+	};
+	const editTarget = (patch: Partial<TargetInput>) => {
+		if (!source || presentAction.pending) return;
+		setDraft((before) => {
+			const next = { ...(before ?? committedTarget), ...patch };
+			return next.root === committedTarget.root &&
+				(next.depth ?? defaultDepth) === effectiveDepth &&
+				next.ignoreDefaults === ignoreDefaults &&
+				next.extraIgnores === committedTarget.extraIgnores &&
+				next.oneFileSystem === oneFileSystem
+				? undefined
+				: next;
+		});
+	};
+
+	const present = (
+		next: ReturnType<typeof scanOptions>,
+		path: string | null,
+		zoom: readonly string[],
+		apply: () => void,
+	) => {
+		if (!source || currentSource.current !== source || presentAction.pending) return;
+		if (!following) {
+			apply();
+			return;
+		}
+		const view = shared?.view;
+		const sameView =
+			view &&
+			watchKey(view.machine, view.root, view) === watchKey(source.machine, next.root, next) &&
+			view.selectedPath === path &&
+			JSON.stringify(view.zoomPath) === JSON.stringify(zoom);
+		void presentAction.run(async (ctx) => {
+			if (!sessionClient) throw new Error(t("presentRefused"));
+			if (!sameView) {
+				let reply: Awaited<ReturnType<DaisySessionClient["setView"]>>;
+				try {
+					reply = await sessionClient.setView(
+						{
+							...next,
+							machine: source.machine,
+							zoomPath: [...zoom],
+							selectedPath: path,
+							revision: view?.revision ?? 0,
+						},
+						ctx,
+					);
+				} catch {
+					throw new Error(t("presentRefused"));
+				}
+				if (currentSource.current !== source || currentSessionClient.current !== sessionClient) return;
+				if (!reply.applied) throw new Error(t("presentStale"));
+				adoptedRevision.current = Math.max(adoptedRevision.current, reply.revision);
+			} else {
+				adoptedRevision.current = Math.max(adoptedRevision.current, view.revision);
 			}
-			void sessionClient
-				.setView({ ...proposed, revision: view?.revision ?? 0 }, BACKGROUND_CONTEXT)
-				.then(({ revision, applied }) => {
-					if (applied) adoptedRevision.current = Math.max(adoptedRevision.current, revision);
-				})
-				.catch(() => {});
-		},
-		[
-			following,
-			sessionClient,
-			selected,
-			rows,
-			root,
-			effectiveDepth,
-			ignoreDefaults,
-			extraList,
-			oneFileSystem,
-			zoomPath,
-			selectedPath,
-			shared?.view,
-		],
-	);
+			apply();
+		});
+	};
+	const commitTarget = (scan: boolean, preset?: string) => {
+		if (!source || scanning) return;
+		const next = preset === undefined ? fields : { ...fields, root: preset };
+		const nextOptions = scanOptions(next, defaultDepth);
+		const key = watchKey(source.machine, nextOptions.root, nextOptions);
+		const same = key === source.key;
+		present(nextOptions, same ? selectedPath : null, same ? zoomPath : NO_ZOOM, () => {
+			setCommittedTarget(next);
+			setDraft(undefined);
+			if (!same) setSelection(undefined);
+			if (scan) setRequestedScan({ from: source, key });
+		});
+	};
+	const onTargetKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+		if (event.nativeEvent.isComposing || event.repeat) return;
+		if (event.key === "Enter") {
+			event.preventDefault();
+			commitTarget(true);
+		} else if (event.key === "Escape" && draft && !presentAction.pending) {
+			event.stopPropagation();
+			setDraft(undefined);
+		}
+	};
+	const selectSegment = (path: string | null, zoom: readonly string[]) => {
+		if (!source || currentSource.current !== source || presentAction.pending) return;
+		const apply = () => setSelection({ session, key: source.key, path, zoom });
+		if (draft) apply();
+		else present(options, path, zoom, apply);
+	};
 
 	// Presence + update lease: heartbeat while open; hidden panes lapse server-side.
 	useEffect(() => {
@@ -633,10 +687,6 @@ export function DaisyPaneView({
 		};
 	}, [snapshotId, source, result?.scanId, client, keepResult]);
 
-	const currentPresent = useRef(present);
-	useLayoutEffect(() => {
-		currentPresent.current = present;
-	}, [present]);
 	const runScan = useCallback(async () => {
 		if (!source || currentSource.current !== source || inFlight.current?.source === source) return;
 		const scanId = `pane-${tab}-${++scanSeq.current}`;
@@ -660,7 +710,6 @@ export function DaisyPaneView({
 			);
 			if (currentSource.current === source && next.machine === source.machine) {
 				keepResult(source, next);
-				currentPresent.current({});
 			}
 		} catch (err) {
 			if (currentSource.current === source) {
@@ -672,6 +721,20 @@ export function DaisyPaneView({
 		}
 	}, [client, source, tab, rawRoot, effectiveDepth, ignoreDefaults, extraList, oneFileSystem, keepResult, t]);
 
+	// Run only after the committed source (and its access check) reaches the page.
+	useEffect(() => {
+		if (!requestedScan) return;
+		setRequestedScan(undefined);
+		if (
+			source?.client === requestedScan.from.client &&
+			source.session === requestedScan.from.session &&
+			source.key === requestedScan.key
+		) {
+			autoScanned.current = source;
+			void runScan();
+		}
+	}, [requestedScan, source, runScan]);
+
 	// Live panes scan once per visit; the server watcher/poller keeps it fresh after.
 	useEffect(() => {
 		if (!live || !visible || !source || scanning || result || autoScanned.current === source) return;
@@ -682,27 +745,49 @@ export function DaisyPaneView({
 		return () => clearTimeout(timer);
 	}, [live, visible, source, scanning, result, runScan]);
 
-	const cancel = useCallback(async () => {
-		if (!scanning || !source || currentSource.current !== source) return;
-		await client
-			.cancel({ workspace: source.session, machine: source.machine, scanId: scanning }, BACKGROUND_CONTEXT)
-			.catch(() => {});
-	}, [client, scanning, source]);
+	const cancel = () => {
+		if (!scanning || !source || currentSource.current !== source || cancelAction.pending) return;
+		setCancelledAttempt({ source, scanId: scanning });
+		void cancelAction.run(async (ctx) => {
+			// This can be a join. Only ever send our own request ID, not another scan's ID.
+			let cancelled = false;
+			try {
+				({ cancelled } = await client.cancel(
+					{ workspace: source.session, machine: source.machine, scanId: scanning },
+					ctx,
+				));
+			} catch {
+				// A transport or access failure is a refusal, not confirmation of cancellation.
+			}
+			if (!cancelled) throw new Error(t("cancelRefused"));
+		});
+	};
+	const cancelError =
+		source && cancelledAttempt?.source === source && (!scanning || cancelledAttempt.scanId === scanning)
+			? cancelAction.error
+			: undefined;
 
 	const send = usePaneSend(sendTarget);
-	const currentShare = useRef<{ result: ScanResult | undefined; selectedPath: string | null }>(undefined);
+	const resolvedRoot = result?.root;
+	// A newer snapshot from the same source can redraw the chart. The popup owns the
+	// reviewed text, note and retry ID; its captured guard still checks the exact opened ID.
+	const shareBinding = useMemo(
+		() => ({ source, sessionClient, resolvedRoot, selectedPath, key: uuidv7() }),
+		[source, sessionClient, resolvedRoot, selectedPath],
+	);
+	const currentShare = useRef<typeof shareBinding>(undefined);
 	useLayoutEffect(() => {
-		currentShare.current = { result, selectedPath };
+		currentShare.current = shareBinding;
 		return () => {
 			currentShare.current = undefined;
 		};
-	}, [result, selectedPath]);
+	}, [shareBinding]);
 	const showShare: ShowShare = (text, segmentId) => {
 		if (!result || !source) return null;
 		const stillCurrent = () =>
 			currentSource.current === source &&
-			currentShare.current?.result === result &&
-			(segmentId === undefined || currentShare.current.selectedPath === segmentId);
+			currentShare.current === shareBinding &&
+			(segmentId === undefined || shareBinding.selectedPath === segmentId);
 		const authorize = async (ctx: Context) => {
 			if (!stillCurrent()) return false;
 			const target = segmentId ?? result.root;
@@ -720,15 +805,17 @@ export function DaisyPaneView({
 				stillCurrent() &&
 				check?.scanId === result.scanId &&
 				check.machine === source.machine &&
+				check.root === result.root &&
 				check.segment.id === target
 			);
 		};
 		return (
-			<Fragment key={JSON.stringify([source.key, result.scanId, segmentId])}>
+			<Fragment key={shareBinding.key}>
 				{send({
 					source: t("paneTitle"),
 					t,
 					context: () => (stillCurrent() ? text : null),
+					captureOnPointerDown: false,
 					...(segmentId === undefined ? {} : { compact: true, triggerLabel: t("askSegmentLabel") }),
 					guard: { authorize, denied: t("shareUnavailable") },
 				})}
@@ -796,6 +883,7 @@ export function DaisyPaneView({
 							<select
 								aria-label={t("machineLabel")}
 								data-daisy-machine=""
+								disabled={presentAction.pending}
 								value={selected?.machine ?? ""}
 								onChange={(event) => {
 									setMachine(event.target.value);
@@ -827,28 +915,24 @@ export function DaisyPaneView({
 							<Input
 								data-daisy-root=""
 								placeholder={t("rootPlaceholder")}
-								value={canUse ? root : ""}
+								value={canUse ? fields.root : ""}
 								disabled={!canUse}
-								onChange={(event) => setRoot(event.target.value)}
+								readOnly={presentAction.pending}
+								onChange={(event) => editTarget({ root: event.target.value })}
+								onKeyDown={onTargetKeyDown}
 							/>
 						</Field.Root>
 						<Button
 							density="compact"
-							disabled={!canUse}
-							onClick={() => {
-								setRoot("~");
-								present({ root: "~", zoomPath: [], selectedPath: null });
-							}}
+							disabled={!canUse || Boolean(scanning) || presentAction.pending}
+							onClick={() => commitTarget(false, "~")}
 						>
 							{t("homePreset")}
 						</Button>
 						<Button
 							density="compact"
-							disabled={!canUse}
-							onClick={() => {
-								setRoot("/");
-								present({ root: "/", zoomPath: [], selectedPath: null });
-							}}
+							disabled={!canUse || Boolean(scanning) || presentAction.pending}
+							onClick={() => commitTarget(false, "/")}
 						>
 							{t("rootPreset")}
 						</Button>
@@ -860,9 +944,10 @@ export function DaisyPaneView({
 								aria-label={t("depthLabel")}
 								density="compact"
 								onValueChange={([next]) => {
-									if (next) setDepth(Math.min(MAX_DEPTH, Number(next)));
+									if (next) editTarget({ depth: Math.min(MAX_DEPTH, Number(next)) });
 								}}
-								value={[`${effectiveDepth}`]}
+								disabled={!canUse || presentAction.pending}
+								value={[`${fields.depth ?? defaultDepth}`]}
 							>
 								{[3, 6, 9, 12].map((value) => (
 									<SegmentedControl.Item key={value} value={`${value}`}>
@@ -872,14 +957,14 @@ export function DaisyPaneView({
 							</SegmentedControl.Root>
 						</Field.Root>
 						{scanning ? (
-							<Button data-daisy-cancel="" onClick={() => void cancel()}>
-								{t("cancelAction")}
+							<Button data-daisy-cancel="" pending={cancelAction.pending} onClick={cancel}>
+								{t(cancelAction.pending ? "cancelPending" : "cancelAction")}
 							</Button>
 						) : (
 							<Button
 								data-daisy-scan=""
-								disabled={!selected || selected.access !== "use"}
-								onClick={() => void runScan()}
+								disabled={!canUse || presentAction.pending}
+								onClick={() => commitTarget(true)}
 							>
 								{result ? t("rescanAction") : t("scanAction")}
 							</Button>
@@ -905,30 +990,42 @@ export function DaisyPaneView({
 							data={{ "data-daisy-follow-checkbox": "" }}
 							description={t("followDescription")}
 							label={t("followLabel")}
-							onChange={setFollowing}
+							disabled={presentAction.pending}
+							onChange={changeFollowing}
 						/>
 						<CheckRow
-							checked={ignoreDefaults}
+							checked={fields.ignoreDefaults}
+							disabled={!canUse || presentAction.pending}
 							description={t("ignoreDefaultsDescription")}
 							label={t("ignoreDefaultsLabel")}
-							onChange={setIgnoreDefaults}
+							onChange={(ignoreDefaults) => editTarget({ ignoreDefaults })}
 						/>
 						<CheckRow
-							checked={oneFileSystem}
+							checked={fields.oneFileSystem}
+							disabled={!canUse || presentAction.pending}
 							description={t("oneFileSystemDescription")}
 							label={t("oneFileSystemLabel")}
-							onChange={setOneFileSystem}
+							onChange={(oneFileSystem) => editTarget({ oneFileSystem })}
 						/>
 					</RowList>
 					<Field.Root>
 						<Field.Label>{t("extraIgnoresLabel")}</Field.Label>
 						<Input
 							placeholder={t("extraIgnoresPlaceholder")}
-							value={canUse ? extraIgnores : ""}
+							value={canUse ? fields.extraIgnores : ""}
 							disabled={!canUse}
-							onChange={(event) => setExtraIgnores(event.target.value)}
+							readOnly={presentAction.pending}
+							onChange={(event) => editTarget({ extraIgnores: event.target.value })}
+							onKeyDown={onTargetKeyDown}
 						/>
 					</Field.Root>
+					{presentAction.pending ? (
+						<p className={styles.meta}>
+							<output>{t("presentPending")}</output>
+						</p>
+					) : null}
+					{canUse && draft ? <RowNote>{t("targetDraft")}</RowNote> : null}
+					<ErrorLine text={canUse && following ? presentAction.error : undefined} />
 					<p className={styles.meta}>
 						{selected?.name} · {kinds.get(selected?.machine ?? "")?.kindLabel ?? t("kindMachine")} · {accessLabel}
 						{" · "}
@@ -964,9 +1061,10 @@ export function DaisyPaneView({
 
 				{scanning ? (
 					<LoadingStatus
-						label={`${t("scanning", root)}${activeHere ? ` ${t("scanEntries", activeHere.entries)}` : ""}`}
+						label={`${t("scanning", rawRoot)}${activeHere ? ` ${t("scanEntries", activeHere.entries)}` : ""}`}
 					/>
 				) : null}
+				<ErrorLine text={cancelError} />
 				<ErrorLine text={error ?? undefined} />
 
 				{source && result ? (
@@ -983,10 +1081,7 @@ export function DaisyPaneView({
 						sort={sort}
 						onSort={setSort}
 						showShare={showShare}
-						onSelectSegment={(path, nextZoom) => {
-							setSelection({ session, key: source.key, path, zoom: nextZoom });
-							present({ zoomPath: nextZoom, selectedPath: path });
-						}}
+						onSelectSegment={selectSegment}
 					/>
 				) : (
 					<RowNote>{t("emptyResult")}</RowNote>

@@ -39,6 +39,11 @@ export const messages = daisyPlugin.messages({
 		changedLabel: (count: number, delta: string) => `${count.toLocaleString()} segments changed (${delta})`,
 		followLabel: "Follow shared view",
 		followDescription: "Mirror the machine, folder, zoom and selection other people in this session present.",
+		presentPending: "Updating the shared view…",
+		presentStale:
+			"The shared view changed before this update was applied. Try again or turn off Follow to work locally.",
+		presentRefused: "Could not update the shared view. Check your access or turn off Follow to work locally.",
+		targetDraft: "Scan or press Enter to apply these changes. Until then, this pane keeps its current target.",
 		presentingLabel: (name: string) => `Shared view by ${name}`,
 		viewersLabel: (count: number) => (count === 1 ? "1 person here" : `${count} people here`),
 		viewerLookingAt: (name: string, segment: string) => `${name} · ${segment}`,
@@ -93,6 +98,9 @@ export const messages = daisyPlugin.messages({
 		scanAction: "Scan",
 		rescanAction: "Rescan",
 		cancelAction: "Cancel scan",
+		cancelPending: "Cancelling scan…",
+		cancelRefused:
+			"Could not cancel this scan. It may have finished, be running for someone else, or no longer be accessible.",
 		scanning: (root: string) => `Scanning ${root}…`,
 		scanEntries: (count: number) => `${count.toLocaleString()} entries seen`,
 		accessRead: "Read only: you need Use access to scan or see results.",

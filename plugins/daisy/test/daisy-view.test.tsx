@@ -18,6 +18,7 @@ import {
 	DaisyPollPreference,
 	DaisySession,
 	type DaisyShared,
+	type DaisyView,
 	type ScanArgs,
 	type ScanResult,
 	type SegmentDetailQueryArgs,
@@ -110,6 +111,7 @@ const sampleResult: ScanResult = {
 };
 
 const watchOptions = { depth: 6, ignoreDefaults: true, extraIgnores: [], oneFileSystem: false };
+type PresentedView = Omit<DaisyView, "byName" | "updatedAt">;
 const summaryTitle = "Send to Agent";
 const askTitle = "Ask Agent about segment";
 
@@ -133,7 +135,10 @@ function resultFor(scanId: string, root: string, machine: string, depth = 6): Sc
 async function mountDaisy(
 	t: TestContext,
 	options: {
+		readonly live?: boolean;
 		readonly scan?: (args: ScanArgs) => ScanResult | Promise<ScanResult>;
+		readonly beforePresent?: (args: PresentedView) => Promise<void>;
+		readonly cancel?: () => Promise<boolean>;
 		readonly authorize?: (args: SegmentDetailQueryArgs) => boolean | Promise<boolean>;
 		readonly send?: Parameters<typeof sendStandIn>[1];
 	} = {},
@@ -141,6 +146,15 @@ async function mountDaisy(
 	const machines = standInValue({ rows, moreAfter: false });
 	const scans: ScanArgs[] = [];
 	const reads: string[] = [];
+	const presented: PresentedView[] = [];
+	const cancels: { workspace: string; machine: string; scanId: string }[] = [];
+	const looks: {
+		machine: string;
+		root: string;
+		depth: number;
+		extraIgnores: readonly string[];
+		following: boolean;
+	}[] = [];
 	const guards: SegmentDetailQueryArgs[] = [];
 	const sent: Static<typeof Send>[] = [];
 	const retained = new Map<string, ScanResult>();
@@ -166,6 +180,15 @@ async function mountDaisy(
 		watching: false,
 		lastError: null,
 	});
+	const publishView = (view: PresentedView, byName = "Peer") =>
+		shared.set({
+			...shared.value,
+			view: { ...view, byName, updatedAt: sampleResult.scannedAt },
+			here:
+				byName === "Local viewer"
+					? shared.value.here
+					: shared.value.here.map((peer) => ({ ...peer, name: byName })),
+		});
 	const publish = (next: ScanResult, requestKey: string) => {
 		retained.set(next.scanId, next);
 		const {
@@ -212,7 +235,7 @@ async function mountDaisy(
 				[DaisyPanePreference, true],
 				[DaisyDepthPreference, 6],
 				[DaisyPollPreference, 0],
-				[DaisyLivePreference, false],
+				[DaisyLivePreference, options.live ?? false],
 			],
 			serve: [
 				sendStandIn(session, async (args, conversation) => {
@@ -253,7 +276,10 @@ async function mountDaisy(
 										retained.set(result.scanId, result);
 										return result;
 									},
-									cancel: async () => ({ cancelled: false }),
+									cancel: async (args) => {
+										cancels.push(args);
+										return { cancelled: (await options.cancel?.()) ?? false };
+									},
 									lastResult: async () => {
 										throw new Error("Read-only access must not request a private snapshot");
 									},
@@ -309,9 +335,19 @@ async function mountDaisy(
 							DaisySession,
 							(_params, _principal, _admitted, self) => ({
 								shared: shared.watch(self),
-								look: async () => ({ ok: true }),
+								look: async (args) => {
+									looks.push(args);
+									return { ok: true };
+								},
 								leave: async () => ({ ok: true }),
-								setView: async () => ({ revision: 1, applied: true }),
+								setView: async (args) => {
+									presented.push(args);
+									await options.beforePresent?.(args);
+									const revision = shared.value.view?.revision ?? 0;
+									if (args.revision !== revision) return { revision, applied: false };
+									publishView({ ...args, revision: revision + 1 }, "Local viewer");
+									return { revision: revision + 1, applied: true };
+								},
 							}),
 							{ admit: () => constant(allow({})) },
 						);
@@ -325,7 +361,20 @@ async function mountDaisy(
 	);
 	t.after(() => page.close(context));
 	page.render(<DaisySidePane session={session} conversation={ROOT_CONVERSATION} />);
-	return { ...page, scans, reads, guards, sent, machines, publish };
+	return {
+		...page,
+		scans,
+		reads,
+		guards,
+		sent,
+		machines,
+		publish,
+		publishView,
+		presented,
+		looks,
+		cancels,
+		evict: (scanId: string) => retained.delete(scanId),
+	};
 }
 
 it("scans the selected machine and draws the sunburst with largest entries", async (t) => {
@@ -496,4 +545,127 @@ it("checks the exact segment at submit, cancels a late guard and safely retries"
 	assert.deepEqual(JSON.parse(message.split("\n")[1]!), { source: "Daisy", context: text });
 	assert.match(message, /Review the folder size$/);
 	assert.doesNotMatch(message, /Cancelled draft|Projects/);
+});
+
+it("keeps target drafts out of live activity and peer adoption, then submits locally after a stale refusal", async (t) => {
+	const reply = Promise.withResolvers<void>();
+	t.after(() => reply.resolve());
+	const { screen, user, scans, presented, publishView, looks } = await mountDaisy(t, {
+		live: true,
+		beforePresent: () => reply.promise,
+	});
+	await screen.findByText(/100 MiB in \/home\/example/);
+	assert.equal(scans.length, 1);
+	const folder = screen.getByLabelText<HTMLInputElement>("Folder to scan");
+	const ignores = screen.getByLabelText<HTMLInputElement>("Extra folders to skip");
+	fireEvent.change(folder, { target: { value: "/fiction/draft" } });
+	fireEvent.change(ignores, { target: { value: "fictional-cache" } });
+	await user.click(screen.getByText("Stay on one filesystem"));
+	assert.equal(presented.length, 0);
+	assert.equal(scans.length, 1);
+	assert.ok(screen.queryByText(/100 MiB in \/home\/example/));
+
+	const peerView = { ...watchOptions, machine: thisDevice, root: "/fiction/peer", zoomPath: [], selectedPath: null };
+	publishView({ ...peerView, revision: 1 }, "Fixture peer one");
+	await screen.findByText(/Fixture peer one/);
+	assert.equal(folder.value, "/fiction/draft");
+	assert.ok(screen.queryByText(/100 MiB in \/home\/example/));
+	assert.equal(scans.length, 1);
+
+	fireEvent.keyDown(ignores, { key: "Enter" });
+	await screen.findByText("Updating the shared view…");
+	await waitFor(() => assert.equal(presented.length, 1));
+	assert.equal(presented[0]?.root, "/fiction/draft");
+	assert.equal(presented[0]?.revision, 1);
+	publishView({ ...peerView, revision: 2, root: "/fiction/new-peer" }, "Fixture peer two");
+	reply.resolve();
+	await screen.findByText(/The shared view changed before this update was applied/);
+	assert.equal(folder.value, "/fiction/draft");
+	assert.equal(ignores.value, "fictional-cache");
+	assert.equal(scans.length, 1);
+	assert.ok(screen.queryByText(/100 MiB in \/home\/example/));
+
+	await user.click(document.querySelector("[data-daisy-follow-checkbox]")!);
+	await waitFor(() => assert.ok(looks.some((look) => look.machine === thisDevice && !look.following)));
+	assert.ok(looks.every((look) => look.root === "~" && look.extraIgnores.length === 0));
+	await user.click(screen.getByRole("button", { name: "Rescan" }));
+	await screen.findByText(/100 MiB in \/fiction\/draft/);
+	assert.deepEqual(
+		scans.map(({ root, extraIgnores, oneFileSystem }) => [root, extraIgnores, oneFileSystem]),
+		[
+			["~", [], false],
+			["/fiction/draft", ["fictional-cache"], true],
+		],
+	);
+	assert.equal(presented.length, 1, "Follow off must not write the shared view");
+});
+
+it("reports cancel refusal for a joined scan and never tries the owner's ID", async (t) => {
+	const joined = Promise.withResolvers<void>();
+	const cancelReply = Promise.withResolvers<boolean>();
+	t.after(() => {
+		joined.resolve();
+		cancelReply.resolve(false);
+	});
+	const { screen, user, scans, cancels } = await mountDaisy(t, {
+		scan: async () => {
+			await joined.promise;
+			return resultFor("peer-owned-scan", "~", thisDevice);
+		},
+		cancel: () => cancelReply.promise,
+	});
+	await user.click(await screen.findByRole("button", { name: "Scan" }));
+	await user.click(await screen.findByRole("button", { name: "Cancel scan" }));
+	await screen.findByText("Cancelling scan…");
+	await waitFor(() => assert.equal(cancels.length, 1));
+	assert.deepEqual(cancels, [{ workspace: session, machine: thisDevice, scanId: scans[0]?.scanId }]);
+	cancelReply.resolve(false);
+	await screen.findByText(/Could not cancel this scan/);
+	joined.resolve();
+	await screen.findByText(/100 MiB in \/home\/example/);
+});
+
+it("keeps a reviewed snapshot and retry ID through live refresh, but refuses an evicted scan", async (t) => {
+	let attempts = 0;
+	const { screen, user, scans, guards, sent, publish, evict } = await mountDaisy(t, {
+		send: () => {
+			if (++attempts === 1) throw new Error("Fixture send interrupted");
+		},
+	});
+	await user.click(await screen.findByRole("button", { name: "Scan" }));
+	await screen.findByText(/100 MiB in \/home\/example/);
+	const trigger = () => screen.getByRole("button", { name: summaryTitle });
+	await user.click(trigger());
+	const note = await screen.findByLabelText<HTMLTextAreaElement>("Optional note");
+	await user.type(note, "Keep this reviewed note");
+	const key = watchKey(thisDevice, "~", watchOptions);
+	const next = { ...resultFor("fixture-new", "~", thisDevice), totalBytes: 120 * 1024 ** 2 };
+	publish(next, key);
+	await screen.findByText(/120 MiB in \/home\/example/);
+	const preview = () => document.querySelector("[data-pane-send-preview]")?.textContent;
+	assert.match(preview() ?? "", /100 MiB/);
+	assert.equal(note.value, "Keep this reviewed note");
+	await user.click(screen.getByRole("button", { name: "Send" }));
+	await screen.findByText("Fixture send interrupted");
+	assert.equal(guards[0]?.scanId, scans[0]?.scanId);
+	fireEvent.click(screen.getByRole("button", { name: "Send" }));
+	await waitFor(() => assert.equal(sent.length, 2));
+	assert.equal(guards[1]?.scanId, scans[0]?.scanId);
+	assert.equal(sent[1]?.requestId, sent[0]?.requestId);
+	assert.deepEqual(sent[1]?.parts, sent[0]?.parts);
+	assert.match(String(sent[1]?.parts[0]), /Keep this reviewed note$/);
+	await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+
+	// A pointer started before another refresh cannot bind the older text to the newer ID.
+	fireEvent.pointerDown(trigger(), { button: 0 });
+	publish({ ...next, scanId: "fixture-newest", totalBytes: 140 * 1024 ** 2 }, key);
+	await screen.findByText(/140 MiB in \/home\/example/);
+	fireEvent.click(trigger());
+	await screen.findByRole("dialog", { name: summaryTitle });
+	assert.match(preview() ?? "", /140 MiB/);
+	evict("fixture-newest");
+	await user.click(screen.getByRole("button", { name: "Send" }));
+	await screen.findByText(/This scan is no longer available to share/);
+	assert.equal(guards[2]?.scanId, "fixture-newest");
+	assert.equal(sent.length, 2);
 });
