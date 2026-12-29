@@ -1,0 +1,18 @@
+@import "../decision-form.module.css";
+.df {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-large, 20px);
+}
+.df > div {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+	min-inline-size: 0;
+}
+.df-out {
+	white-space: pre-line;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	overflow-wrap: anywhere;
+}
