@@ -64,3 +64,18 @@
 .identityPopup {
 	max-inline-size: min(28rem, var(--available-width));
 }
+
+.steps {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	list-style-position: inside;
+	padding: 0;
+	margin: 0;
+}
+.steps [aria-current="step"] {
+	color: var(--semantic-color-text-primary);
+	font-weight: 600;
+}

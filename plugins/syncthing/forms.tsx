@@ -9,13 +9,14 @@ import {
 	useAction,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Change, Folder, Settings, Snapshot, SyncService } from "./contract.ts";
 import { messages } from "./messages.ts";
 import styles from "./pane.module.css";
 export type Client = Held<typeof SyncService, readonly []>["plain"];
 export type Edit = Extract<Change, { kind: "settings" | "folder" | "peer" }>;
 const directions = ["sendreceive", "sendonly", "receiveonly"] as const;
+const folderSteps = ["folderStep", "versioning", "reviewStep"] as const;
 const policies = ["off", "trashcan", "simple", "staggered"] as const;
 export function recipients(s: Snapshot, f: Folder) {
 	return s.peers
@@ -94,11 +95,19 @@ export function Editor({
 	const [edit, set] = useState(initial);
 	const [listing, list] = useState<{ path: string; directories: string[] }>();
 	const [review, show] = useState<{ absolute: string; entries: number }>();
+	const [step, go] = useState<0 | 1 | 2>(0);
+	const stepHeading = useRef<HTMLHeadingElement>(null);
+	const focusedStep = useRef(-1);
 	const action = useAction();
 	const disabled = busy || action.pending;
+	useLayoutEffect(() => {
+		if (disabled || focusedStep.current === step || !stepHeading.current) return;
+		focusedStep.current = step;
+		stepHeading.current.focus();
+	}, [step, disabled]);
 	const f = edit.kind === "folder" ? edit.folder : undefined;
 	const update = (patch: Partial<Folder>) => {
-		if (edit.kind === "folder") set({ ...edit, folder: { ...edit.folder, ...patch } });
+		set((current) => (current.kind === "folder" ? { ...current, folder: { ...current.folder, ...patch } } : current));
 	};
 	const browse = (path: string) =>
 		void action.run(async (ctx) => {
@@ -118,16 +127,49 @@ export function Editor({
 					void save(edit);
 					return;
 				}
-				if (review) {
+				if (step === 2) {
+					if (!review) return;
 					void save({ ...edit, entries: review.entries }).then((saved) => {
-						if (!saved) show(undefined);
+						if (!saved) {
+							show(undefined);
+							go(1);
+						}
 					});
 					return;
 				}
-				void action.run(async (ctx) => show(await client.browse({ path: edit.folder.path }, ctx)));
+				void action.run(async (ctx) => {
+					const destination = await client.browse({ path: edit.folder.path }, ctx);
+					if (step === 0) go(1);
+					else {
+						show(destination);
+						go(2);
+					}
+				});
 			}}
 		>
 			<Stack gap="medium" inert={disabled}>
+				{f && (
+					<>
+						<ol className={styles.steps} aria-label={t("setupSteps")}>
+							{folderSteps.map((label, index) => (
+								<li key={label} aria-current={index === step ? "step" : undefined}>
+									{t(label)}
+								</li>
+							))}
+						</ol>
+						<h2 className={styles.heading} tabIndex={-1} ref={stepHeading}>
+							{step === 0
+								? t(
+										edit.kind === "folder" && edit.source === "offer"
+											? "incomingFolder"
+											: existing
+												? "editFolder"
+												: "addFolder",
+									)
+								: `${t(step === 1 ? "versioning" : "reviewTitle")} · ${f.label || f.id}`}
+						</h2>
+					</>
+				)}
 				{edit.kind === "settings" && <Network s={edit.settings} set={(settings) => set({ ...edit, settings })} />}
 				{edit.kind === "peer" && (
 					<>
@@ -165,17 +207,21 @@ export function Editor({
 				)}
 				{f &&
 					edit.kind === "folder" &&
-					(review ? (
+					(step === 2 && review ? (
 						<>
-							<strong>
-								{t("reviewTitle")} · {f.label || f.id}
-							</strong>
 							<div className={styles.code}>
 								{f.id}
 								<br />
 								{review.absolute}
 							</div>
-							{!existing && review.entries > 0 && <div role="alert">{t("merge", review.entries)}</div>}
+							{!existing && review.entries > 0 && (
+								<Stack gap="small">
+									<div role="alert">{t("merge", review.entries)}</div>
+									<Button type="button" hierarchy="tertiary" onClick={() => go(0)}>
+										{t("chooseAnother")}
+									</Button>
+								</Stack>
+							)}
 							<div>
 								{t(f.direction)} · {t("versioning")}: {t(f.policy)}
 							</div>
@@ -198,150 +244,177 @@ export function Editor({
 							<RowNote>{t("shareNote")}</RowNote>
 						</>
 					) : (
-						<>
-							{existing && edit.source === "offer" && <RowNote>{t("offerExisting")}</RowNote>}
-							<Field.Root>
-								<Field.Label>{t("label")}</Field.Label>
-								<Input value={f.label} maxLength={256} onValueChange={(label) => update({ label })} />
-							</Field.Root>
-							{edit.source === "new" ? (
+						step === 0 && (
+							<>
+								{existing && edit.source === "offer" && <RowNote>{t("offerExisting")}</RowNote>}
 								<Field.Root>
-									<Field.Label>{t("folderID")}</Field.Label>
-									<Input required maxLength={128} value={f.id} onValueChange={(id) => update({ id })} />
+									<Field.Label>{t("label")}</Field.Label>
+									<Input value={f.label} maxLength={256} onValueChange={(label) => update({ label })} />
 								</Field.Root>
-							) : (
-								<div className={styles.code}>
-									{t("folderID")}: {f.id}
-								</div>
-							)}
-							<div className={styles.code}>
-								{snapshot.root}/{f.path}
-							</div>
-							{!existing && (
-								<>
-									<RowNote>{t("pick")}</RowNote>
+								{edit.source === "new" ? (
 									<Field.Root>
-										<Field.Label>{t("path")}</Field.Label>
-										<Input
-											required
-											disabled={disabled}
-											value={f.path}
-											placeholder={t("placeholder")}
-											onValueChange={(path) => {
-												list(undefined);
-												update({ path });
-											}}
-										/>
+										<Field.Label>{t("folderID")}</Field.Label>
+										<Input required maxLength={128} value={f.id} onValueChange={(id) => update({ id })} />
 									</Field.Root>
-									<div className={styles.bar}>
-										<Button type="button" disabled={disabled} onClick={() => browse("")}>
-											{t("browse")}
-										</Button>
-										{listing?.path && (
-											<Button
-												type="button"
-												disabled={disabled}
-												onClick={() => browse(listing.path.split("/").slice(0, -1).join("/"))}
-											>
-												{t("up")}
-											</Button>
-										)}
+								) : (
+									<div className={styles.code}>
+										{t("folderID")}: {f.id}
 									</div>
-									{listing && (
-										<div className={styles.directory}>
-											<Stack gap="small">
-												{listing.directories.length === 0 && <RowNote>{t("empty")}</RowNote>}
-												{listing.directories.map((name) => (
-													<Button
-														type="button"
-														hierarchy="tertiary"
-														disabled={disabled}
-														key={name}
-														onClick={() => browse([listing.path, name].filter(Boolean).join("/"))}
-													>
-														{name}/
-													</Button>
-												))}
-											</Stack>
+								)}
+								<div className={styles.code}>
+									{snapshot.root}/{f.path}
+								</div>
+								{!existing && (
+									<>
+										<RowNote>{t("pick")}</RowNote>
+										<Field.Root>
+											<Field.Label>{t("path")}</Field.Label>
+											<Input
+												required
+												disabled={disabled}
+												value={f.path}
+												placeholder={t("placeholder")}
+												onValueChange={(path) => {
+													list(undefined);
+													update({ path });
+												}}
+											/>
+										</Field.Root>
+										<div className={styles.bar}>
+											<Button type="button" disabled={disabled} onClick={() => browse("")}>
+												{t("browse")}
+											</Button>
+											{listing?.path && (
+												<Button
+													type="button"
+													disabled={disabled}
+													onClick={() => browse(listing.path.split("/").slice(0, -1).join("/"))}
+												>
+													{t("up")}
+												</Button>
+											)}
 										</div>
-									)}
-								</>
-							)}
-							<strong>{t("peers")}</strong>
-							{!snapshot.peers.length ? (
-								<RowNote>{t("noPeers")}</RowNote>
-							) : (
+										{listing && (
+											<div className={styles.directory}>
+												<Stack gap="small">
+													{listing.directories.length === 0 && <RowNote>{t("empty")}</RowNote>}
+													{listing.directories.map((name) => (
+														<Button
+															type="button"
+															hierarchy="tertiary"
+															disabled={disabled}
+															key={name}
+															onClick={() => browse([listing.path, name].filter(Boolean).join("/"))}
+														>
+															{name}/
+														</Button>
+													))}
+												</Stack>
+											</div>
+										)}
+									</>
+								)}
+								<strong>{t("peers")}</strong>
+								{!snapshot.peers.length ? (
+									<RowNote>{t("noPeers")}</RowNote>
+								) : (
+									<RowList>
+										{snapshot.peers.map(({ peer }) => (
+											<CheckRow
+												key={peer.id}
+												label={`${peer.name} · ${peer.id.slice(0, 7)}`}
+												checked={f.peers.includes(peer.id)}
+												disabled={edit.from === peer.id}
+												onChange={(checked) =>
+													update({
+														peers: checked ? [...f.peers, peer.id] : f.peers.filter((p) => p !== peer.id),
+													})
+												}
+											/>
+										))}
+									</RowList>
+								)}
 								<RowList>
-									{snapshot.peers.map(({ peer }) => (
-										<CheckRow
-											key={peer.id}
-											label={`${peer.name} · ${peer.id.slice(0, 7)}`}
-											checked={f.peers.includes(peer.id)}
-											disabled={edit.from === peer.id}
-											onChange={(checked) =>
-												update({
-													peers: checked ? [...f.peers, peer.id] : f.peers.filter((p) => p !== peer.id),
-												})
-											}
-										/>
-									))}
+									<PickRow
+										presentation="dropdown"
+										label={t("direction")}
+										value={f.direction}
+										options={directions.map((value) => ({ value, label: t(value) }))}
+										onPick={(direction) => update({ direction })}
+									/>
 								</RowList>
-							)}
-							<RowList>
-								<PickRow
-									presentation="dropdown"
-									label={t("direction")}
-									value={f.direction}
-									options={directions.map((value) => ({ value, label: t(value) }))}
-									onPick={(direction) => update({ direction })}
-								/>
-							</RowList>
-							<RowNote>{t("directionHelp")}</RowNote>
-							<RowList>
-								<PickRow
-									presentation="dropdown"
-									label={t("versioning")}
-									value={f.policy}
-									options={policies.map((value) => ({ value, label: t(value) }))}
-									onPick={(policy) => update({ policy })}
-								/>
-							</RowList>
-							{f.policy === "off" ? (
-								<RowNote>{t("noArchive")}</RowNote>
-							) : (
-								<>
-									<RowNote>
-										{t(
-											f.policy === "staggered"
-												? "staggerHelp"
-												: f.policy === "simple"
-													? "simpleHelp"
-													: "trashHelp",
-										)}{" "}
-										{t("retention")}
-									</RowNote>
-									<Count label={t("days")} value={f.days} max={36500} onChange={(days) => update({ days })} />
-									{f.policy === "simple" && (
-										<Count
-											label={t("keep")}
-											value={f.keep}
-											min={1}
-											max={10000}
-											onChange={(keep) => update({ keep })}
-										/>
-									)}
-								</>
-							)}
-						</>
+								<RowNote>{t("directionHelp")}</RowNote>
+							</>
+						)
 					))}
+				{f && step === 1 && (
+					<>
+						<RowNote>{t("retention")}</RowNote>
+						<RowList>
+							<PickRow
+								presentation="dropdown"
+								label={t("versioning")}
+								value={f.policy}
+								options={policies.map((value) => ({ value, label: t(value) }))}
+								onPick={(policy) => update({ policy })}
+							/>
+						</RowList>
+						{f.policy === "off" ? (
+							<RowNote>{t("noArchive")}</RowNote>
+						) : (
+							<>
+								<RowNote>
+									{t(
+										f.policy === "staggered"
+											? "staggerHelp"
+											: f.policy === "simple"
+												? "simpleHelp"
+												: "trashHelp",
+									)}{" "}
+									{t("retentionAge")}
+								</RowNote>
+								<Count label={t("days")} value={f.days} max={36500} onChange={(days) => update({ days })} />
+								<RowNote>
+									{t("archiveLocation")}:{" "}
+									<code className={styles.code}>
+										{snapshot.root}/{f.path}/.stversions
+									</code>
+								</RowNote>
+								{f.policy === "simple" && (
+									<Count
+										label={t("keep")}
+										value={f.keep}
+										min={1}
+										max={10000}
+										onChange={(keep) => update({ keep })}
+									/>
+								)}
+							</>
+						)}
+					</>
+				)}
 				<ErrorLine text={action.error} />
 				{stale && <div role="alert">{t("stale")}</div>}
 				<div className={styles.bar}>
 					<Button type="submit" disabled={disabled || stale} pending={disabled}>
-						{t(f && !review ? "review" : edit.kind === "peer" && edit.source !== "edit" ? "acceptPeer" : "save")}
+						{t(
+							edit.kind === "folder"
+								? step === 0
+									? "nextVersioning"
+									: step === 1
+										? "review"
+										: edit.source === "offer"
+											? "acceptFolder"
+											: edit.source === "new"
+												? "saveShare"
+												: "save"
+								: edit.kind === "peer" && edit.source !== "edit"
+									? "acceptPeer"
+									: "save",
+						)}
 					</Button>
-					{review && (
-						<Button type="button" disabled={disabled} onClick={() => show(undefined)}>
+					{f && step !== 0 && (
+						<Button type="button" disabled={disabled} onClick={() => go(step === 2 ? 1 : 0)}>
 							{t("back")}
 						</Button>
 					)}

@@ -102,10 +102,16 @@ it("reviews a pending folder, warns before merge and keeps keyboard focus and th
 			assert.equal(field.value, "Photos 2026");
 			assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
 		}
+	await click("Choose versioning");
+	const days = await page.screen.findByRole<HTMLInputElement>("spinbutton", { name: "Maximum age (days)" });
+	assert.equal(days.value, "30");
+	await page.user.click(days);
+	await page.behavior.setViewport(PHONE, "dark");
+	assert.equal(document.activeElement === days, true);
 	await click("Review changes");
 	await page.screen.findByText(/contains 3 entries/);
 	assert.equal(changes.length, 0);
-	await click("Save");
+	await click("Accept folder");
 	await page.screen.findByText("Saved");
 	assert.deepEqual(changes, [
 		{
