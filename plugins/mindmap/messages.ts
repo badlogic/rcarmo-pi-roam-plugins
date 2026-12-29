@@ -13,6 +13,7 @@ export const messages = mindmapPlugin.messages({
 		typeaheadFolder: "Folder",
 		typeaheadNoMatches: "No matching mind maps",
 		missingFile: "Mind map file was not found.",
+		unsavedSwitchBlocked: "Save or discard your unsaved changes before opening another mind map in this tab.",
 		notMindmapFile: "Only .mindmap.yaml and .mindmap.yml files open in Mindmap. Use Files for general YAML.",
 		openInFiles: "Open in Files",
 		toggleSource: "YAML source",

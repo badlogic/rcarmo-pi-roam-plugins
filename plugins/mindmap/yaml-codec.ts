@@ -1,4 +1,4 @@
-import { isAlias, isMap, isPair, isScalar, isSeq, LineCounter, parseAllDocuments, stringify, type YAMLMap } from "yaml";
+import { Document, isAlias, isMap, isPair, isScalar, isSeq, LineCounter, parseAllDocuments, type YAMLMap } from "yaml";
 
 export const MINDMAP_LAYOUTS = ["horizontal-tree", "vertical-tree", "radial", "force-directed"] as const;
 export type MindmapLayout = (typeof MINDMAP_LAYOUTS)[number];
@@ -1196,6 +1196,41 @@ export function validateMindmapDocument(doc: MindmapDocument): readonly MindmapD
 }
 
 /**
+ * Force double-quoted scalar output whenever a multiline string contains whitespace-only lines,
+ * carriage returns, or trailing line spaces that YAML 1.2 block scalars (`|` / `|-` / `|+`) can alter.
+ */
+function quoteLossyBlockScalars(root: unknown): void {
+	const stack: unknown[] = [root];
+	while (stack.length > 0) {
+		const cur = stack.pop();
+		if (!cur) continue;
+		if (isScalar(cur)) {
+			if (typeof cur.value === "string" && (cur.value.includes("\n") || cur.value.includes("\r"))) {
+				if (
+					!/\S/.test(cur.value) ||
+					cur.value.includes("\r") ||
+					/^[ \t]+$/m.test(cur.value) ||
+					/[ \t]\n/.test(cur.value)
+				) {
+					cur.type = "QUOTE_DOUBLE";
+				}
+			}
+			continue;
+		}
+		if (isMap(cur) || isSeq(cur)) {
+			for (let i = cur.items.length - 1; i >= 0; i -= 1) {
+				stack.push(cur.items[i]);
+			}
+			continue;
+		}
+		if (isPair(cur)) {
+			stack.push(cur.value);
+			stack.push(cur.key);
+		}
+	}
+}
+
+/**
  * Serialize a valid `MindmapDocument` back to YAML while preserving its dialect,
  * exact node properties (`collapsed: false`, `image`, per-node `text`/`title` in shorthand),
  * exact source coordinates, document markers (`---` / `...`), BOM, and line endings.
@@ -1268,7 +1303,9 @@ export function serializeMindmapYaml(doc: MindmapDocument): string {
 		};
 	}
 
-	let yamlText = stringify(payload, {
+	const outYamlDoc = new Document(payload);
+	quoteLossyBlockScalars(outYamlDoc.contents);
+	let yamlText = outYamlDoc.toString({
 		indent: 2,
 		lineWidth: 0,
 	});

@@ -400,6 +400,35 @@ describe("mindmap YAML codec and suffix matching", () => {
 			assert.equal(emptyLabelParsed.document.links[0]!.label, "");
 			assert.match(serializeMindmapYaml(emptyLabelParsed.document), /label: ""/);
 		}
+
+		// Whitespace-only and trailing-space multiline strings (`" \n"`, `"  \n"`, `"\n "`, `" \n "`, `"\t\n"`, `"a\n \nb"`)
+		// round-trip verbatim across `text`/`title`, `image`, and `link.label` without YAML block-scalar space loss!
+		for (const tricky of [" \n", "  \n", "\n ", " \n ", "  \n  \n", "\t\n", "a\n \nb", " \na", "a\n "]) {
+			const trickyYaml = [
+				`title: ${JSON.stringify(tricky)}`,
+				`image: ${JSON.stringify(tricky)}`,
+				"children:",
+				"  - id: target",
+				"    title: Target",
+				"links:",
+				"  - from: root",
+				"    to: target",
+				`    label: ${JSON.stringify(tricky)}`,
+			].join("\n");
+			const parsedTricky = parseMindmapYaml(trickyYaml);
+			assert.equal(parsedTricky.ok, true, `Expected tricky multiline ${JSON.stringify(tricky)} to parse`);
+			if (parsedTricky.ok) {
+				const mutated = updateNodeText(parsedTricky.document, "target", "Target Renamed")!.document;
+				const reserialized = serializeMindmapYaml(mutated);
+				const reparsed = parseMindmapYaml(reserialized);
+				assert.equal(reparsed.ok, true);
+				if (reparsed.ok) {
+					assert.equal(reparsed.document.root.text, tricky);
+					assert.equal(reparsed.document.root.image, tricky);
+					assert.equal(reparsed.document.links[0]!.label, tricky);
+				}
+			}
+		}
 	});
 
 	it("reports diagnostics for malformed YAML, unrelated YAML, duplicate IDs, and inconsistent cross-references", () => {
@@ -719,6 +748,16 @@ describe("mindmap editing model, cycle-safe reparenting, history, layouts, and S
 			const switchedVertical = switchMindmapLayout(mDoc, "vertical-tree");
 			assert.ok(switchedVertical);
 			assert.deepEqual(findNode(switchedVertical.document.root, "keep-open")?.position, { x: 120, y: -45 });
+
+			// Pasting a subtree reassigns only the pasted subtree root's placement while preserving
+			// descendant `position` and `side` below the pasted root!
+			const withGrandPos = moveNodePosition(mDoc, "leaf", { x: 333, y: -222 })!.document;
+			const subClip = captureSubtreeClipboard(withGrandPos, "keep-open", false)!;
+			const pastedWithDescPos = pasteSubtree(withGrandPos, "root", subClip)!;
+			const pastedBranch = findNode(pastedWithDescPos.document.root, pastedWithDescPos.pastedId)!;
+			assert.equal(pastedBranch.position, undefined);
+			const pastedGrandLeaf = pastedBranch.children.find((c) => c.text === "Leaf");
+			assert.deepEqual(pastedGrandLeaf?.position, { x: 333, y: -222 });
 		}
 
 		// Fresh isolated process verification (zero prior allocations):

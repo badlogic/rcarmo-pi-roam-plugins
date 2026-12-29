@@ -637,21 +637,23 @@ export function cloneSubtreeWithFreshIds(
 		nextIndex += 1;
 		return chosen;
 	}
-	function cloneRec(n: MindmapNode): MindmapNode {
+	function cloneRec(n: MindmapNode, isSubtreeRoot: boolean): MindmapNode {
 		const id = nextId();
 		idMap.set(n.id, id);
 		return {
 			id,
 			text: n.text,
-			children: n.children.map(cloneRec),
+			children: n.children.map((child) => cloneRec(child, false)),
+			...(!isSubtreeRoot && n.side ? { side: n.side } : {}),
 			...(n.collapsed !== undefined ? { collapsed: n.collapsed } : {}),
 			...(n.image !== undefined ? { image: n.image } : {}),
+			...(!isSubtreeRoot && n.position ? { position: { x: n.position.x, y: n.position.y } } : {}),
 			...(n.textKey ? { textKey: n.textKey } : {}),
 			...(n.explicitEmptyChildren ? { explicitEmptyChildren: true } : {}),
 			instanceToken: Symbol(id),
 		};
 	}
-	return { cloned: cloneRec(source), idMap };
+	return { cloned: cloneRec(source, true), idMap };
 }
 
 export function pasteSubtree(

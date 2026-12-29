@@ -852,7 +852,7 @@ it("handles diagnostics, read-only branch expansion, delayed missing routes, non
 		assert.equal(openedSideCalls.length, 1);
 		assert.equal(openedSideCalls[0]!.token, FilePane);
 
-		// Read-only file with collapsed branch: allows local expansion by button & Space without writing!
+		// Read-only file with collapsed branch AND cross-reference: allows local expansion AND accessible cross-reference inspection!
 		mode = "readonly";
 		diskText = [
 			"version: 1",
@@ -866,6 +866,10 @@ it("handles diagnostics, read-only branch expansion, delayed missing routes, non
 			"      children:",
 			"        - id: hidden-leaf",
 			"          text: Hidden detail",
+			"links:",
+			"  - from: root",
+			"    to: locked-branch",
+			"    label: Inspectable reference",
 		].join("\n");
 		fireEvent.click(
 			[...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Reload from disk"))!,
@@ -876,6 +880,19 @@ it("handles diagnostics, read-only branch expansion, delayed missing routes, non
 		});
 		assert.ok(!document.querySelector("[data-mindmap-add-child]"));
 		assert.equal(document.querySelectorAll('[role="treeitem"]').length, 2);
+
+		// Accessible read-only cross-reference list is reachable via toolbar Links Popover!
+		const roLinksBtn = document.querySelector<HTMLElement>("[data-mindmap-links-trigger]");
+		assert.ok(roLinksBtn, "Read-only toolbar must expose Links trigger for screen-reader and keyboard users");
+		await page.user.click(roLinksBtn);
+		const roLinksList = await waitFor(() => {
+			const el = document.querySelector<HTMLElement>("[data-mindmap-readonly-links]");
+			assert.ok(el);
+			return el;
+		});
+		assert.match(roLinksList.textContent ?? "", /ReadOnly Map → Locked branch: Inspectable reference/);
+		assert.ok(!document.querySelector("[data-mindmap-add-link]"));
+		await page.user.click(roLinksBtn);
 
 		// Expand collapsed branch locally in read-only mode via button, then collapse via Space — zero saves!
 		fireEvent.click(document.querySelector<HTMLElement>('[data-node-collapse="locked-branch"]')!);
@@ -1939,7 +1956,8 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		await sleep(80);
 		assert.ok(document.querySelector('[data-node-id="a->a"]'), "Delayed A resolve must never replace active B");
 
-		// 1. Untouched empty `text: ""` on root: F2 -> Enter with no typing must NOT autosave `"Node"`!
+		// 1. Untouched empty `text: ""` on root: F2 -> Enter with no typing must NOT autosave `"Node"`,
+		// AND active IME composition (`isComposing: true` / `compositionStart`) ignores premature Enter & Escape!
 		const rootCard = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
 		rootCard.focus();
 		fireEvent.keyDown(rootCard, { key: "F2" });
@@ -1949,24 +1967,68 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 			return el;
 		});
 		assert.equal(rootEditor.value, "");
+		fireEvent.compositionStart(rootEditor);
+		fireEvent.change(rootEditor, { target: { value: "にほん" } });
+		fireEvent.keyDown(rootEditor, { key: "Enter", isComposing: true });
+		fireEvent.keyDown(rootEditor, { key: "Escape", isComposing: true });
+		assert.ok(
+			document.querySelector('[data-node-editor="root"]'),
+			"Composing Enter/Escape must not close inline editor",
+		);
+		assert.equal(savedB.length, 0);
+		fireEvent.compositionEnd(rootEditor);
+		// Restore `""` and press non-composing Enter -> untouched empty title remains a pure no-op!
+		fireEvent.change(rootEditor, { target: { value: "" } });
 		fireEvent.keyDown(rootEditor, { key: "Enter" });
 		await sleep(450);
 		assert.equal(savedB.length, 0, "Untouched empty title F2->Enter must be a no-op with zero saves");
 
-		// 2. Endpoint-bound new-link draft: typing on `root -> a` must NOT retarget when selecting `a->a`, and Discard clears it!
+		// 1b. Last toolbar Undo disabling focused Undo button moves focus to enabled Redo button (never BODY)!
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-child]")!);
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 4);
+		});
+		const initialUndoBtn = document.querySelector<HTMLButtonElement>("[data-mindmap-undo]")!;
+		const initialRedoBtn = document.querySelector<HTMLButtonElement>("[data-mindmap-redo]")!;
+		initialUndoBtn.focus();
+		fireEvent.click(initialUndoBtn);
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 3);
+		});
+		assert.equal(initialUndoBtn.disabled, true);
+		assert.equal(
+			document.activeElement === initialRedoBtn,
+			true,
+			"Last toolbar Undo must move focus to enabled Redo button instead of stranding BODY",
+		);
+		// Immediate Ctrl+Shift+Z on `document.activeElement` redoes cleanly, then undo again to return to 3 nodes!
+		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Z", ctrlKey: true, shiftKey: true });
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 4);
+		});
+		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "z", ctrlKey: true });
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 3);
+		});
+		savedB.length = 0;
+
+		// 2. Per-directed-pair `pendingNewLinkDrafts`: typing a second draft on `a->a -> root` MUST NOT overwrite
+		// the first draft on `root -> a`, and each pair can be discarded independently!
+		await page.user.click(document.querySelector<HTMLElement>('[data-node-id="root"]')!);
 		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
 		const draftInput = await waitFor(() => {
 			const el = document.querySelector<HTMLInputElement>("[data-mindmap-link-label-input]");
 			assert.ok(el);
 			return el;
 		});
-		fireEvent.change(draftInput, { target: { value: "bound-to-root" } });
+		const rootTargetSelect = document.querySelector<HTMLSelectElement>("[data-mindmap-link-target-select]")!;
+		fireEvent.change(rootTargetSelect, { target: { value: "a" } });
+		fireEvent.change(draftInput, { target: { value: "bound-to-root-a" } });
 		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
 
 		// Select `a->a` and reopen Links Popover:
-		// - `draftInput` is `""` (not retargeted!)
-		// - `[data-mindmap-discard-link-draft]` is offered and clears the draft
-		// - `a` IS offered in Target node (reciprocal `a->a -> a` allowed even though `a -> a->a` exists!)
+		// - `arrowLinkInput` is `""` (not retargeted!)
+		// - Type a SECOND draft `"bound-to-arrow-root"` on `a->a -> root` -> MUST NOT overwrite `"bound-to-root-a"`!
 		const arrowCard = document.querySelector<HTMLElement>('[data-node-id="a->a"]')!;
 		await page.user.click(arrowCard);
 		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
@@ -1977,17 +2039,45 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 			return el;
 		});
 		assert.equal(arrowLinkInput.value, "", "Pending link draft must not retarget to another selected source node");
-		const discardBtn = document.querySelector<HTMLButtonElement>("[data-mindmap-discard-link-draft]");
-		assert.ok(discardBtn, "Explicit Discard link draft button must be shown for off-pair pending draft");
-		await page.user.click(discardBtn);
+		const arrowTargetSelect = document.querySelector<HTMLSelectElement>("[data-mindmap-link-target-select]")!;
+		fireEvent.change(arrowTargetSelect, { target: { value: "root" } });
+		fireEvent.change(arrowLinkInput, { target: { value: "bound-to-arrow-root" } });
+		// Off-pair banner for `root -> a` is STILL present even after typing a second draft on `a->a -> root`!
+		assert.equal(document.querySelectorAll("[data-mindmap-pending-link-draft]").length, 1);
+
+		// Switch back to `root -> a` and verify `"bound-to-root-a"` was preserved!
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+		await page.user.click(document.querySelector<HTMLElement>('[data-node-id="root"]')!);
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+		await waitFor(() => {
+			assert.equal(
+				document.querySelector<HTMLInputElement>("[data-mindmap-link-label-input]")?.value,
+				"bound-to-root-a",
+			);
+		});
+		// Discard off-pair `a->a -> root` draft, then clear `root -> a` draft, and return to `a->a`!
+		const discardOffPair = document.querySelector<HTMLButtonElement>("[data-mindmap-discard-link-draft]")!;
+		await page.user.click(discardOffPair);
 		assert.ok(!document.querySelector("[data-mindmap-discard-link-draft]"));
+		fireEvent.change(document.querySelector<HTMLInputElement>("[data-mindmap-link-label-input]")!, {
+			target: { value: "" },
+		});
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
+		await page.user.click(arrowCard);
+		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
 
 		// Add reciprocal reverse link `a->a -> a` via keyboard Popover, then edit BOTH `a -> a->a` and `a->a -> a` labels and close Popover!
-		const targetSelect = document.querySelector<HTMLSelectElement>("[data-mindmap-link-target-select]")!;
+		const targetSelect = await waitFor(() => {
+			const el = document.querySelector<HTMLSelectElement>("[data-mindmap-link-target-select]");
+			assert.ok(el);
+			return el;
+		});
 		const targetValues = [...targetSelect.options].map((o) => o.value);
 		assert.ok(targetValues.includes("a"), "Reciprocal target 'a' must be selectable from 'a->a'");
 		fireEvent.change(targetSelect, { target: { value: "a" } });
-		fireEvent.change(arrowLinkInput, { target: { value: "reverse" } });
+		fireEvent.change(document.querySelector<HTMLInputElement>("[data-mindmap-link-label-input]")!, {
+			target: { value: "reverse" },
+		});
 		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-add-link]")!);
 
 		await waitFor(() => {
@@ -2117,14 +2207,109 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		assert.equal(readCount, readsBeforeLang);
 		assert.equal(nodeAEditor.value, "Unsaved draft kept on path mismatch");
 
-		// 6. Restored canonical route `pathA` after external symlink retarget `pathA -> pathB`:
-		// Must refuse canonical mismatch BEFORE mounting `MindmapDocumentHost`, never reading or saving `pathB`!
+		// 6. Same-mounted route changes while `B` is dirty (`B` -> valid `A` -> `B` AND `B` -> refused/retargeted `A` -> `B`):
+		// `B`'s mounted editor and `nodeAEditor` draft MUST stay mounted and intact across both valid and invalid routes!
 		simulateExternalDeletedB = false;
+		symlinkRetargetAToB = false;
+		readPaths.length = 0;
+
+		// 6a. Same-mounted route change to VALID `pathA` while `B` is dirty -> `B` stays mounted with draft intact!
+		activePiece = [machine, ...pathSegments(pathA)];
+		rerenderPicker();
+		await waitFor(() => {
+			assert.ok(document.body.textContent?.includes("Save or discard your unsaved changes"));
+		});
+		assert.equal(nodeAEditor.isConnected, true, "Dirty B editor must remain mounted when route changes to valid A");
+		assert.equal(nodeAEditor.value, "Unsaved draft kept on path mismatch");
+		assert.deepEqual(readPaths, [], "Frozen dirty B must not read A while pinned");
+
+		// Return route back to `pathB` -> warning clears and `B`'s draft is still intact!
+		activePiece = pieceB;
+		rerenderPicker();
+		await waitFor(() => {
+			assert.ok(!document.body.textContent?.includes("Save or discard your unsaved changes"));
+		});
+		assert.equal(nodeAEditor.isConnected, true);
+		assert.equal(nodeAEditor.value, "Unsaved draft kept on path mismatch");
+
+		// 6b. Same-mounted route change to REFUSED/RETARGETED `pathA -> pathB` while `B` is dirty -> `B` STILL stays mounted!
+		symlinkRetargetAToB = true;
+		activePiece = [machine, ...pathSegments(pathA)];
+		rerenderPicker();
+		await waitFor(() => {
+			assert.ok(document.body.textContent?.includes("Save or discard your unsaved changes"));
+		});
+		assert.equal(nodeAEditor.isConnected, true, "Dirty B editor must remain mounted when route changes to refused A");
+		assert.equal(nodeAEditor.value, "Unsaved draft kept on path mismatch");
+
+		// Return route back to `pathB` -> warning clears and `B`'s draft is STILL intact!
+		activePiece = pieceB;
+		rerenderPicker();
+		await waitFor(() => {
+			assert.ok(!document.body.textContent?.includes("Save or discard your unsaved changes"));
+		});
+		assert.equal(nodeAEditor.isConnected, true);
+		assert.equal(nodeAEditor.value, "Unsaved draft kept on path mismatch");
+
+		// 7. Standalone view (`!side || !tabs`) picker open while `B` is dirty -> refuses in-place replacement!
+		returnStaleOnSaveB = false;
+		page.render(
+			<div data-standalone-stage="">
+				<HostedMindmapPane piece={pieceB} />
+			</div>,
+		);
+		const standaloneCardA = await waitFor(
+			() => {
+				const el = document.querySelector<HTMLElement>('[data-standalone-stage] [data-node-id="a"]');
+				assert.ok(el);
+				return el;
+			},
+			{ timeout: 3000 },
+		);
+		standaloneCardA.focus();
+		fireEvent.keyDown(standaloneCardA, { key: "F2" });
+		const standaloneEditor = await waitFor(
+			() => {
+				const el = document.querySelector<HTMLTextAreaElement>('[data-standalone-stage] [data-node-editor="a"]');
+				assert.ok(el);
+				return el;
+			},
+			{ timeout: 3000 },
+		);
+		fireEvent.change(standaloneEditor, { target: { value: "Standalone dirty draft in B" } });
+
+		symlinkRetargetAToB = false;
+		await page.user.clear(liveFinderInput());
+		await page.user.type(liveFinderInput(), pathA);
+		await page.user.click(document.querySelector<HTMLElement>("[data-workspace-finder-open] button")!);
+		await waitFor(
+			() => {
+				assert.ok(document.body.textContent?.includes("Save or discard your unsaved changes"));
+			},
+			{ timeout: 3000 },
+		);
+		assert.equal(standaloneEditor.isConnected, true, "Standalone dirty B must not be replaced by picker Open");
+		assert.equal(standaloneEditor.value, "Standalone dirty draft in B");
+		assert.equal(liveFinderInput().value, pathB);
+
+		// 8. Clean restored route `pathA` after external symlink retarget `pathA -> pathB`:
+		// Cancel `standaloneEditor` so `B` is clean, then navigate to retargeted `pathA` ->
+		// Must refuse canonical mismatch BEFORE mounting `MindmapDocumentHost`, never reading or saving `pathB`!
+		fireEvent.keyDown(standaloneEditor, { key: "Escape" });
+		await waitFor(
+			() => {
+				assert.ok(!document.querySelector('[data-node-editor="a"]'));
+			},
+			{ timeout: 3000 },
+		);
 		symlinkRetargetAToB = true;
 		readPaths.length = 0;
 		const savesBeforeSymlinkRoute = savedB.length;
-		activePiece = [machine, ...pathSegments(pathA)];
-		rerenderPicker();
+		page.render(
+			<div data-clean-retarget-stage="">
+				<HostedMindmapPane piece={[machine, ...pathSegments(pathA)]} />
+			</div>,
+		);
 
 		await waitFor(
 			() => {

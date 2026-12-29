@@ -278,13 +278,39 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 	const [checkedRoute, setCheckedRoute] = useState<CheckedRouteRecord>();
 	const [loadErr, setLoadErr] = useState<string>();
 	const [resolvingRoute, setResolvingRoute] = useState(false);
+	const [pinnedDirty, setPinnedDirty] = useState<{
+		readonly spot: MindmapSpot;
+		readonly closeKey: string;
+	} | null>(null);
 
 	const unsavedRef = useRef(false);
+	const pinnedDirtyRef = useRef<{ readonly spot: MindmapSpot; readonly closeKey: string } | null>(null);
+	const activeVerifiedRef = useRef<{ readonly spot: MindmapSpot; readonly closeKey: string } | null>(null);
 	const replacing = useRef<{ from: PaneId; to: MindmapSpot } | null>(null);
 
 	const onUnsavedChange = useCallback((dirty: boolean) => {
 		unsavedRef.current = dirty;
+		if (dirty) {
+			const current = pinnedDirtyRef.current ?? activeVerifiedRef.current;
+			if (current) {
+				pinnedDirtyRef.current = current;
+				setPinnedDirty((prev) =>
+					prev &&
+					prev.spot.machine === current.spot.machine &&
+					prev.spot.path === current.spot.path &&
+					prev.closeKey === current.closeKey
+						? prev
+						: current,
+				);
+			}
+		} else if (pinnedDirtyRef.current !== null) {
+			pinnedDirtyRef.current = null;
+			setPinnedDirty(null);
+		}
 	}, []);
+
+	const currentRouteCloseKey = mindmapPaneKey(route.value);
+	usePaneCloseProtection(MindmapPane.part, currentRouteCloseKey, pinnedDirty !== null);
 
 	useEffect(() => {
 		const move = replacing.current;
@@ -311,15 +337,29 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 
 	useEffect(() => () => cancelPendingFinderOpen(), [cancelPendingFinderOpen]);
 
+	const isPinnedDirty = pinnedDirty !== null;
+
 	useEffect(() => {
 		void currentRequestKey;
 		cancelPendingFinderOpen();
-		setPathInput(routePath ?? "");
-		setLocalSpot(undefined);
-		setLoadErr(undefined);
-	}, [cancelPendingFinderOpen, currentRequestKey, routePath]);
+		const pinned = pinnedDirtyRef.current;
+		if (isPinnedDirty && pinned) {
+			setPathInput(pinned.spot.path);
+			const sameAsPinned = routeMachine === pinned.spot.machine && routePath === pinned.spot.path;
+			setLoadErr(sameAsPinned ? undefined : routeNavRef.current.t("unsavedSwitchBlocked"));
+			return;
+		}
+		if (routeMachine !== undefined && routePath !== undefined) {
+			setPathInput(routePath);
+			setLocalSpot(undefined);
+			setLoadErr(undefined);
+		} else if (!localSpot) {
+			setPathInput("");
+			setLoadErr(undefined);
+		}
+	}, [cancelPendingFinderOpen, currentRequestKey, isPinnedDirty, localSpot, routeMachine, routePath]);
 
-	const activeSpot = localSpot ?? route.value;
+	const activeSpot = pinnedDirty?.spot ?? localSpot ?? route.value;
 	const effectiveMachine = activeSpot?.machine ?? sessionMachine;
 	// Never pass a session folder belonging to a different machine.
 	const effectiveFolder =
@@ -327,9 +367,18 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 
 	const openTargetSpot = useCallback(
 		(spot: MindmapSpot) => {
-			setLoadErr(undefined);
-			setPathInput(spot.path);
+			const currentActive =
+				pinnedDirtyRef.current?.spot ?? activeVerifiedRef.current?.spot ?? localSpot ?? route.value;
+			const isSameTarget = currentActive !== undefined && mindmapPaneKey(currentActive) === mindmapPaneKey(spot);
+
 			if (!side || !tabs) {
+				if (unsavedRef.current && currentActive && !isSameTarget) {
+					setPathInput(currentActive.path);
+					setLoadErr(routeNavRef.current.t("unsavedSwitchBlocked"));
+					return;
+				}
+				setLoadErr(undefined);
+				setPathInput(spot.path);
 				setLocalSpot(spot);
 				setCheckedRoute({
 					requestKey: `${spot.machine}:${spot.path}`,
@@ -341,7 +390,9 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 			const existing = mindmapTabs(tabs, spot)[0];
 			const currentKey = mindmapPaneKey(route.value);
 			const nextKey = mindmapPaneKey(spot);
-			if (currentKey === nextKey) {
+			if (currentKey === nextKey && !unsavedRef.current) {
+				setLoadErr(undefined);
+				setPathInput(spot.path);
 				setCheckedRoute({
 					requestKey: `${spot.machine}:${spot.path}`,
 					kind: "mindmap",
@@ -351,9 +402,15 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 			}
 			// Never discard or close a tab that has unsaved edits; open the new file beside it.
 			if (unsavedRef.current) {
-				side.open(MindmapPane, spot);
+				if (currentActive) setPathInput(currentActive.path);
+				setLoadErr(undefined);
+				if (!isSameTarget) {
+					side.open(MindmapPane, spot);
+				}
 				return;
 			}
+			setLoadErr(undefined);
+			setPathInput(spot.path);
 			const sources = mindmapTabs(tabs, route.value);
 			const from = sources.length === 1 ? sources[0] : undefined;
 			if (!from) {
@@ -367,7 +424,7 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 				route.replace(spot);
 			}
 		},
-		[route, side, tabs],
+		[localSpot, route, side, tabs],
 	);
 
 	// Finder resolution never unmounts an already-open mind map on missing or non-mindmap inputs,
@@ -498,7 +555,7 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 	const hasClient = client !== undefined;
 	useEffect(() => {
 		const activeClient = clientRef.current;
-		if (!hasClient || !activeClient || !routeMachine || !routePath || localSpot) return;
+		if (!hasClient || !activeClient || !routeMachine || !routePath || localSpot || isPinnedDirty) return;
 		const reqKey = `${routeMachine}:${routePath}`;
 		// Freeze verified route target for the lifetime of `(session, routeMachine, routePath)` so
 		// language/theme/client re-renders never re-resolve and unmount an open draft after external disk deletion.
@@ -558,7 +615,7 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 				},
 			);
 		return () => controller.abort();
-	}, [hasClient, localSpot, routeMachine, routePath, session]);
+	}, [hasClient, isPinnedDirty, localSpot, routeMachine, routePath, session]);
 
 	if (hold.kind === "loading") {
 		return (
@@ -586,11 +643,15 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 	const readyClient = hold.held.plain;
 	const exactChecked =
 		currentRequestKey !== undefined && checkedRoute?.requestKey === currentRequestKey ? checkedRoute : undefined;
-	const verifiedSpot = localSpot ?? (exactChecked?.kind === "mindmap" ? exactChecked.spot : undefined);
-	const rejectedOtherSpot = !localSpot && exactChecked?.kind === "other-file" ? exactChecked.spot : undefined;
-	const verifiedCloseKey = verifiedSpot
-		? mindmapPaneKey(localSpot ? verifiedSpot : (route.value ?? verifiedSpot))
+	const candidateSpot = localSpot ?? (exactChecked?.kind === "mindmap" ? exactChecked.spot : undefined);
+	const candidateCloseKey = candidateSpot
+		? mindmapPaneKey(localSpot ? candidateSpot : (route.value ?? candidateSpot))
 		: "";
+	const verifiedSpot = pinnedDirty ? pinnedDirty.spot : candidateSpot;
+	const verifiedCloseKey = pinnedDirty ? pinnedDirty.closeKey : candidateCloseKey;
+	activeVerifiedRef.current = verifiedSpot ? { spot: verifiedSpot, closeKey: verifiedCloseKey } : null;
+	const rejectedOtherSpot =
+		!pinnedDirty && !localSpot && exactChecked?.kind === "other-file" ? exactChecked.spot : undefined;
 
 	return (
 		<section
@@ -1030,16 +1091,14 @@ function MindmapValidCanvas({
 	const [exportError, setExportError] = useState<string | undefined>();
 	const [showSource, setShowSource] = useState(false);
 
-	// Popover & endpoint-bound cross-link form draft states
+	// Popover & per-directed-pair cross-link form draft states
 	const movePopup = usePopup();
 	const linksPopup = usePopup();
 	const exportPopup = usePopup();
 	const [linkTargetChoice, setLinkTargetChoice] = useState("");
-	const [pendingNewLinkDraft, setPendingNewLinkDraft] = useState<{
-		readonly from: string;
-		readonly to: string;
-		readonly label: string;
-	} | null>(null);
+	const [pendingNewLinkDrafts, setPendingNewLinkDrafts] = useState<
+		Readonly<Record<string, { readonly from: string; readonly to: string; readonly label: string }>>
+	>({});
 	const [editingLinkLabels, setEditingLinkLabels] = useState<
 		Readonly<Record<string, { readonly from: string; readonly to: string; readonly value: string }>>
 	>({});
@@ -1048,7 +1107,11 @@ function MindmapValidCanvas({
 	const editorRootRef = useRef<HTMLDivElement>(null);
 	const nodeElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
 	const inlineTextareaRef = useRef<HTMLTextAreaElement>(null);
+	const isComposingRef = useRef(false);
+	const undoBtnRef = useRef<HTMLButtonElement>(null);
+	const redoBtnRef = useRef<HTMLButtonElement>(null);
 	const pendingNodeFocusRef = useRef<string | null>(null);
+	const pendingToolbarFocusRef = useRef<"undo" | "redo" | null>(null);
 
 	const layoutResult = useMemo(() => computeMindmapLayout(doc), [doc]);
 
@@ -1070,7 +1133,7 @@ function MindmapValidCanvas({
 	const writable = snapshot.writable;
 	// Retain close protection for any unfinished new or existing link label draft even if the Popover closes.
 	const hasPendingLinkDraft =
-		(pendingNewLinkDraft !== null && pendingNewLinkDraft.label.trim().length > 0) ||
+		Object.values(pendingNewLinkDrafts).some((entry) => entry.label.trim().length > 0) ||
 		Object.keys(editingLinkLabels).length > 0;
 	// Protect the tab whenever a write is in flight, even if Undo temporarily matches prior saved text.
 	const isUnsaved =
@@ -1112,11 +1175,21 @@ function MindmapValidCanvas({
 	}, [editingNodeId, layoutResult]);
 
 	useEffect(() => {
-		setPendingNewLinkDraft((prev) => {
-			if (!prev) return null;
-			if (!findNode(doc.root, prev.from) || !findNode(doc.root, prev.to)) return null;
-			if (doc.links.some((l) => l.from === prev.from && l.to === prev.to)) return null;
-			return prev;
+		setPendingNewLinkDrafts((prev) => {
+			const keys = Object.keys(prev);
+			if (keys.length === 0) return prev;
+			let changed = false;
+			const next: Record<string, { readonly from: string; readonly to: string; readonly label: string }> = {};
+			for (const [k, entry] of Object.entries(prev)) {
+				const validEndpoints = Boolean(findNode(doc.root, entry.from) && findNode(doc.root, entry.to));
+				const alreadyLinked = doc.links.some((l) => l.from === entry.from && l.to === entry.to);
+				if (validEndpoints && !alreadyLinked && entry.label.trim().length > 0) {
+					next[k] = entry;
+				} else {
+					changed = true;
+				}
+			}
+			return changed ? next : prev;
 		});
 		setEditingLinkLabels((prev) => {
 			const keys = Object.keys(prev);
@@ -1157,8 +1230,17 @@ function MindmapValidCanvas({
 		}
 	}, [layoutResult]);
 
-	// Restore focus to a target node card AND pan the viewport if the focused node is clipped.
+	// Restore focus to a target node card (or enabled Undo/Redo toolbar button when the clicked one became disabled)
+	// AND pan the viewport if the focused node is clipped.
 	useLayoutEffect(() => {
+		const toolbarTarget = pendingToolbarFocusRef.current;
+		if (toolbarTarget !== null) {
+			pendingToolbarFocusRef.current = null;
+			const btn = toolbarTarget === "redo" ? redoBtnRef.current : undoBtnRef.current;
+			if (btn && !btn.disabled) {
+				btn.focus({ preventScroll: true });
+			}
+		}
 		const focusId = pendingNodeFocusRef.current;
 		if (!focusId) return;
 		const el = nodeElementsRef.current.get(focusId);
@@ -1370,6 +1452,7 @@ function MindmapValidCanvas({
 		if (!writable || reloading || editingNodeId !== null) return;
 		const activeEl = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
 		const focusWasTreeItem = Boolean(activeEl?.closest('[role="treeitem"]'));
+		const focusWasUndoBtn = activeEl !== null && activeEl === undoBtnRef.current;
 		const res = undoHistory(history, doc);
 		if (!res.restored) return;
 		const checked = trySerializeValidDocument(res.restored);
@@ -1384,6 +1467,8 @@ function MindmapValidCanvas({
 		setSelectedNodeId(keepSel);
 		if (focusWasTreeItem) {
 			pendingNodeFocusRef.current = keepSel;
+		} else if (focusWasUndoBtn && res.history.undoStack.length === 0 && res.history.redoStack.length > 0) {
+			pendingToolbarFocusRef.current = "redo";
 		}
 		enqueueSerializedSave(checked.yaml);
 	}, [
@@ -1402,6 +1487,7 @@ function MindmapValidCanvas({
 		if (!writable || reloading || editingNodeId !== null) return;
 		const activeEl = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
 		const focusWasTreeItem = Boolean(activeEl?.closest('[role="treeitem"]'));
+		const focusWasRedoBtn = activeEl !== null && activeEl === redoBtnRef.current;
 		const res = redoHistory(history, doc);
 		if (!res.restored) return;
 		const checked = trySerializeValidDocument(res.restored);
@@ -1416,6 +1502,8 @@ function MindmapValidCanvas({
 		setSelectedNodeId(keepSel);
 		if (focusWasTreeItem) {
 			pendingNodeFocusRef.current = keepSel;
+		} else if (focusWasRedoBtn && res.history.redoStack.length === 0 && res.history.undoStack.length > 0) {
+			pendingToolbarFocusRef.current = "undo";
 		}
 		enqueueSerializedSave(checked.yaml);
 	}, [
@@ -2138,18 +2226,12 @@ function MindmapValidCanvas({
 		[applyMutation, doc, editingLinkLabels, linksPopup, reloading],
 	);
 
-	const activePairNewLinkLabel =
-		pendingNewLinkDraft && selectedNodeId === pendingNewLinkDraft.from && linkTargetChoice === pendingNewLinkDraft.to
-			? pendingNewLinkDraft.label
-			: "";
-	const hiddenPendingLinkDraft =
-		pendingNewLinkDraft !== null &&
-		pendingNewLinkDraft.label.trim().length > 0 &&
-		(availableLinkTargets.length === 0 ||
-			selectedNodeId !== pendingNewLinkDraft.from ||
-			linkTargetChoice !== pendingNewLinkDraft.to)
-			? pendingNewLinkDraft
-			: null;
+	const activePairKey = selectedNodeId && linkTargetChoice ? makeEdgeKey(selectedNodeId, linkTargetChoice) : null;
+	const activePairNewLinkLabel = activePairKey !== null ? (pendingNewLinkDrafts[activePairKey]?.label ?? "") : "";
+	const hiddenPendingLinkDrafts = Object.entries(pendingNewLinkDrafts).filter(
+		([pairKey, entry]) =>
+			entry.label.trim().length > 0 && (availableLinkTargets.length === 0 || pairKey !== activePairKey),
+	);
 
 	const actionsBlocked = reloading || editingNodeId !== null;
 
@@ -2227,217 +2309,252 @@ function MindmapValidCanvas({
 					) : null}
 				</div>
 
-				{writable ? (
-					<div className={styles.toolbarGroup}>
-						<IconButton
-							aria-label={t("undo")}
-							data-mindmap-undo=""
-							disabled={history.undoStack.length === 0 || actionsBlocked}
-							onClick={handleUndo}
-							title={t("undo")}
-						>
-							<UndoIcon />
-						</IconButton>
-						<IconButton
-							aria-label={t("redo")}
-							data-mindmap-redo=""
-							disabled={history.redoStack.length === 0 || actionsBlocked}
-							onClick={handleRedo}
-							title={t("redo")}
-						>
-							<RedoIcon />
-						</IconButton>
-						<Button
-							density="compact"
-							data-mindmap-add-child=""
-							disabled={!selectedNodeId || actionsBlocked}
-							hierarchy="secondary"
-							onClick={() => handleAddChild(true)}
-						>
-							<SubdirectoryArrowRightIcon />
-							{t("addChild")}
-						</Button>
-						<Button
-							density="compact"
-							data-mindmap-add-sibling=""
-							disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
-							hierarchy="secondary"
-							onClick={() => handleAddSibling(true)}
-						>
-							<AddIcon />
-							{t("addSibling")}
-						</Button>
-						<IconButton
-							aria-label={t("editNode")}
-							data-mindmap-edit-node=""
-							disabled={!selectedNodeId || actionsBlocked}
-							onClick={() => selectedNodeId && startEditing(selectedNodeId)}
-							title={t("editNode")}
-						>
-							<EditIcon />
-						</IconButton>
-						<IconButton
-							aria-label={t("deleteNode")}
-							data-mindmap-delete-node=""
-							disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
-							onClick={() => handleDeleteSelected(true)}
-							title={t("deleteNode")}
-						>
-							<DeleteIcon />
-						</IconButton>
-
-						<Popover.Root popup={movePopup}>
-							<Popover.Trigger
-								render={
-									<Button
-										density="compact"
-										data-mindmap-move-trigger=""
-										disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
-										hierarchy="secondary"
-									/>
-								}
+				<div className={styles.toolbarGroup}>
+					{writable ? (
+						<>
+							<IconButton
+								aria-label={t("undo")}
+								data-mindmap-undo=""
+								disabled={history.undoStack.length === 0 || actionsBlocked}
+								onClick={handleUndo}
+								ref={undoBtnRef}
+								title={t("undo")}
 							>
-								<MoveUpIcon />
-								{t("moveNode")}
-							</Popover.Trigger>
-							<Popover.Portal>
-								<Popover.Positioner align="start" side="bottom" sideOffset={4}>
-									<Popover.Popup aria-label={t("moveNodeHeading")} className={styles.popoverBody}>
-										<h4 className={styles.popoverHeading}>{t("moveNodeHeading")}</h4>
-										{moveTargets.length === 0 ? (
-											<RowNote>{t("noMoveTargets")}</RowNote>
-										) : (
-											<div className={styles.targetList}>
-												{moveTargets.map((entry) => (
-													<button
-														className={styles.targetOption}
-														data-mindmap-move-option={entry.node.id}
-														key={entry.node.id}
-														onClick={() => {
-															if (!selectedNodeId) return;
-															const moved = reparentNode(doc, selectedNodeId, entry.node.id);
-															if (moved.ok) {
-																movePopup.onOpenChange(false);
-																applyMutation(moved.document, moved.label, selectedNodeId, true);
-															}
-														}}
-														style={{
-															paddingInlineStart: `${8 + entry.depth * 12}px`,
-														}}
-														type="button"
-													>
-														{describeNodeTitle(entry.node)}
-													</button>
-												))}
-											</div>
-										)}
-									</Popover.Popup>
-								</Popover.Positioner>
-							</Popover.Portal>
-						</Popover.Root>
-
-						<Popover.Root popup={{ ...linksPopup, onOpenChange: handleLinksPopupOpenChange }}>
-							<Popover.Trigger
-								render={
-									<Button
-										density="compact"
-										data-mindmap-links-trigger=""
-										disabled={!selectedNodeId || actionsBlocked}
-										hierarchy="secondary"
-									/>
-								}
+								<UndoIcon />
+							</IconButton>
+							<IconButton
+								aria-label={t("redo")}
+								data-mindmap-redo=""
+								disabled={history.redoStack.length === 0 || actionsBlocked}
+								onClick={handleRedo}
+								ref={redoBtnRef}
+								title={t("redo")}
 							>
-								<LinkIcon />
-								{t("crossLinks")}
-							</Popover.Trigger>
-							<Popover.Portal>
-								<Popover.Positioner align="start" side="bottom" sideOffset={4}>
-									<Popover.Popup aria-label={t("crossLinksHeading")} className={styles.popoverBody}>
-										<h4 className={styles.popoverHeading}>{t("crossLinksHeading")}</h4>
-										<RowNote>{t("startPointerLink")}</RowNote>
-										{currentNodeLinks.length === 0 ? (
-											<RowNote>{t("noCrossLinks")}</RowNote>
-										) : (
-											<div className={styles.targetList}>
-												{currentNodeLinks.map((link) => {
-													const edgeKey = makeEdgeKey(link.from, link.to);
-													const fromTitle = describeNodeTitle(findNode(doc.root, link.from));
-													const toTitle = describeNodeTitle(findNode(doc.root, link.to));
-													const currentInputVal = editingLinkLabels[edgeKey]?.value ?? link.label ?? "";
-													return (
-														<div className={styles.linkRow} data-mindmap-link-row={edgeKey} key={edgeKey}>
-															<div className={styles.linkRowTop}>
-																<span>
-																	{fromTitle} → {toTitle}
-																</span>
-																<IconButton
-																	aria-label={t("removeCrossLink")}
-																	data-mindmap-remove-link={edgeKey}
-																	onClick={() => {
-																		setEditingLinkLabels((prev) => {
-																			const { [edgeKey]: _drop, ...rest } = prev;
-																			return rest;
-																		});
-																		const removed = removeCrossLink(doc, link.from, link.to);
-																		if (removed) {
-																			applyMutation(removed.document, removed.label);
-																		}
-																	}}
-																	title={t("removeCrossLink")}
-																>
-																	<DeleteIcon />
-																</IconButton>
-															</div>
-															<Input
-																aria-label={t("crossLinkLabel")}
-																data-mindmap-existing-link-label={edgeKey}
-																onBlur={() => commitPendingLinkLabel(link.from, link.to)}
-																onKeyDown={(e) => {
-																	if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-																		e.preventDefault();
-																		commitPendingLinkLabel(link.from, link.to);
+								<RedoIcon />
+							</IconButton>
+							<Button
+								density="compact"
+								data-mindmap-add-child=""
+								disabled={!selectedNodeId || actionsBlocked}
+								hierarchy="secondary"
+								onClick={() => handleAddChild(true)}
+							>
+								<SubdirectoryArrowRightIcon />
+								{t("addChild")}
+							</Button>
+							<Button
+								density="compact"
+								data-mindmap-add-sibling=""
+								disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
+								hierarchy="secondary"
+								onClick={() => handleAddSibling(true)}
+							>
+								<AddIcon />
+								{t("addSibling")}
+							</Button>
+							<IconButton
+								aria-label={t("editNode")}
+								data-mindmap-edit-node=""
+								disabled={!selectedNodeId || actionsBlocked}
+								onClick={() => selectedNodeId && startEditing(selectedNodeId)}
+								title={t("editNode")}
+							>
+								<EditIcon />
+							</IconButton>
+							<IconButton
+								aria-label={t("deleteNode")}
+								data-mindmap-delete-node=""
+								disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
+								onClick={() => handleDeleteSelected(true)}
+								title={t("deleteNode")}
+							>
+								<DeleteIcon />
+							</IconButton>
+
+							<Popover.Root popup={movePopup}>
+								<Popover.Trigger
+									render={
+										<Button
+											density="compact"
+											data-mindmap-move-trigger=""
+											disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
+											hierarchy="secondary"
+										/>
+									}
+								>
+									<MoveUpIcon />
+									{t("moveNode")}
+								</Popover.Trigger>
+								<Popover.Portal>
+									<Popover.Positioner align="start" side="bottom" sideOffset={4}>
+										<Popover.Popup aria-label={t("moveNodeHeading")} className={styles.popoverBody}>
+											<h4 className={styles.popoverHeading}>{t("moveNodeHeading")}</h4>
+											{moveTargets.length === 0 ? (
+												<RowNote>{t("noMoveTargets")}</RowNote>
+											) : (
+												<div className={styles.targetList}>
+													{moveTargets.map((entry) => (
+														<button
+															className={styles.targetOption}
+															data-mindmap-move-option={entry.node.id}
+															key={entry.node.id}
+															onClick={() => {
+																if (!selectedNodeId) return;
+																const moved = reparentNode(doc, selectedNodeId, entry.node.id);
+																if (moved.ok) {
+																	movePopup.onOpenChange(false);
+																	applyMutation(moved.document, moved.label, selectedNodeId, true);
+																}
+															}}
+															style={{
+																paddingInlineStart: `${8 + entry.depth * 12}px`,
+															}}
+															type="button"
+														>
+															{describeNodeTitle(entry.node)}
+														</button>
+													))}
+												</div>
+											)}
+										</Popover.Popup>
+									</Popover.Positioner>
+								</Popover.Portal>
+							</Popover.Root>
+						</>
+					) : null}
+
+					<Popover.Root popup={{ ...linksPopup, onOpenChange: handleLinksPopupOpenChange }}>
+						<Popover.Trigger
+							render={
+								<Button
+									density="compact"
+									data-mindmap-links-trigger=""
+									disabled={!selectedNodeId || actionsBlocked}
+									hierarchy="secondary"
+								/>
+							}
+						>
+							<LinkIcon />
+							{t("crossLinks")}
+						</Popover.Trigger>
+						<Popover.Portal>
+							<Popover.Positioner align="start" side="bottom" sideOffset={4}>
+								<Popover.Popup aria-label={t("crossLinksHeading")} className={styles.popoverBody}>
+									<h4 className={styles.popoverHeading}>{t("crossLinksHeading")}</h4>
+									{writable ? <RowNote>{t("startPointerLink")}</RowNote> : null}
+									{currentNodeLinks.length === 0 ? (
+										<RowNote>{t("noCrossLinks")}</RowNote>
+									) : !writable ? (
+										<ul className={styles.diagnosticsList} data-mindmap-readonly-links="">
+											{currentNodeLinks.map((link) => {
+												const edgeKey = makeEdgeKey(link.from, link.to);
+												const fromTitle = describeNodeTitle(findNode(doc.root, link.from));
+												const toTitle = describeNodeTitle(findNode(doc.root, link.to));
+												return (
+													<li data-mindmap-link-row={edgeKey} key={edgeKey}>
+														{fromTitle} → {toTitle}
+														{link.label ? `: ${link.label}` : ""}
+													</li>
+												);
+											})}
+										</ul>
+									) : (
+										<div className={styles.targetList}>
+											{currentNodeLinks.map((link) => {
+												const edgeKey = makeEdgeKey(link.from, link.to);
+												const fromTitle = describeNodeTitle(findNode(doc.root, link.from));
+												const toTitle = describeNodeTitle(findNode(doc.root, link.to));
+												const currentInputVal = editingLinkLabels[edgeKey]?.value ?? link.label ?? "";
+												return (
+													<div className={styles.linkRow} data-mindmap-link-row={edgeKey} key={edgeKey}>
+														<div className={styles.linkRowTop}>
+															<span>
+																{fromTitle} → {toTitle}
+															</span>
+															<IconButton
+																aria-label={t("removeCrossLink")}
+																data-mindmap-remove-link={edgeKey}
+																onClick={() => {
+																	setEditingLinkLabels((prev) => {
+																		const { [edgeKey]: _drop, ...rest } = prev;
+																		return rest;
+																	});
+																	const removed = removeCrossLink(doc, link.from, link.to);
+																	if (removed) {
+																		applyMutation(removed.document, removed.label);
 																	}
 																}}
-																onValueChange={(next) => {
-																	setEditingLinkLabels((prev) => ({
-																		...prev,
-																		[edgeKey]: {
-																			from: link.from,
-																			to: link.to,
-																			value: next,
-																		},
-																	}));
-																}}
-																placeholder={t("crossLinkLabel")}
-																value={currentInputVal}
-															/>
+																title={t("removeCrossLink")}
+															>
+																<DeleteIcon />
+															</IconButton>
 														</div>
-													);
-												})}
-											</div>
-										)}
+														<Input
+															aria-label={t("crossLinkLabel")}
+															data-mindmap-existing-link-label={edgeKey}
+															onBlur={() => commitPendingLinkLabel(link.from, link.to)}
+															onKeyDown={(e) => {
+																if (
+																	e.key === "Enter" &&
+																	!e.nativeEvent.isComposing &&
+																	e.keyCode !== 229
+																) {
+																	e.preventDefault();
+																	commitPendingLinkLabel(link.from, link.to);
+																}
+															}}
+															onValueChange={(next) => {
+																setEditingLinkLabels((prev) => ({
+																	...prev,
+																	[edgeKey]: {
+																		from: link.from,
+																		to: link.to,
+																		value: next,
+																	},
+																}));
+															}}
+															placeholder={t("crossLinkLabel")}
+															value={currentInputVal}
+														/>
+													</div>
+												);
+											})}
+										</div>
+									)}
 
-										{hiddenPendingLinkDraft ? (
-											<div className={styles.linkRow} data-mindmap-pending-link-draft="">
-												<RowNote>
-													{t(
-														"pendingLinkDraftNote",
-														describeNodeTitle(findNode(doc.root, hiddenPendingLinkDraft.from)),
-														describeNodeTitle(findNode(doc.root, hiddenPendingLinkDraft.to)),
-													)}
-												</RowNote>
-												<Button
-													density="compact"
-													data-mindmap-discard-link-draft=""
-													hierarchy="secondary"
-													onClick={() => setPendingNewLinkDraft(null)}
+									{writable
+										? hiddenPendingLinkDrafts.map(([pairKey, draft]) => (
+												<div
+													className={styles.linkRow}
+													data-mindmap-pending-link-draft={pairKey}
+													key={pairKey}
 												>
-													{t("discardLinkDraft")}
-												</Button>
-											</div>
-										) : null}
+													<RowNote>
+														{t(
+															"pendingLinkDraftNote",
+															describeNodeTitle(findNode(doc.root, draft.from)),
+															describeNodeTitle(findNode(doc.root, draft.to)),
+														)}
+													</RowNote>
+													<Button
+														density="compact"
+														data-mindmap-discard-link-draft={pairKey}
+														hierarchy="secondary"
+														onClick={() =>
+															setPendingNewLinkDrafts((prev) => {
+																const { [pairKey]: _drop, ...rest } = prev;
+																return rest;
+															})
+														}
+													>
+														{t("discardLinkDraft")}
+													</Button>
+												</div>
+											))
+										: null}
 
-										{availableLinkTargets.length === 0 ? (
+									{writable ? (
+										availableLinkTargets.length === 0 ? (
 											<RowNote>{t("noLinkTargets")}</RowNote>
 										) : (
 											<>
@@ -2463,18 +2580,22 @@ function MindmapValidCanvas({
 														data-mindmap-link-label-input=""
 														onValueChange={(next) => {
 															if (!selectedNodeId || !linkTargetChoice) return;
+															const pKey = makeEdgeKey(selectedNodeId, linkTargetChoice);
 															if (!next.trim()) {
-																setPendingNewLinkDraft((prev) =>
-																	prev && prev.from === selectedNodeId && prev.to === linkTargetChoice
-																		? null
-																		: prev,
-																);
-															} else {
-																setPendingNewLinkDraft({
-																	from: selectedNodeId,
-																	to: linkTargetChoice,
-																	label: next,
+																setPendingNewLinkDrafts((prev) => {
+																	if (!(pKey in prev)) return prev;
+																	const { [pKey]: _drop, ...rest } = prev;
+																	return rest;
 																});
+															} else {
+																setPendingNewLinkDrafts((prev) => ({
+																	...prev,
+																	[pKey]: {
+																		from: selectedNodeId,
+																		to: linkTargetChoice,
+																		label: next,
+																	},
+																}));
 															}
 														}}
 														placeholder={t("crossLinkLabel")}
@@ -2487,6 +2608,7 @@ function MindmapValidCanvas({
 													disabled={!selectedNodeId || !linkTargetChoice}
 													onClick={() => {
 														if (!selectedNodeId || !linkTargetChoice) return;
+														const pKey = makeEdgeKey(selectedNodeId, linkTargetChoice);
 														const added = addCrossLink(
 															doc,
 															selectedNodeId,
@@ -2494,24 +2616,24 @@ function MindmapValidCanvas({
 															activePairNewLinkLabel,
 														);
 														if (added && applyMutation(added.document, added.label)) {
-															setPendingNewLinkDraft((prev) =>
-																prev && prev.from === selectedNodeId && prev.to === linkTargetChoice
-																	? null
-																	: prev,
-															);
+															setPendingNewLinkDrafts((prev) => {
+																if (!(pKey in prev)) return prev;
+																const { [pKey]: _drop, ...rest } = prev;
+																return rest;
+															});
 														}
 													}}
 												>
 													{t("addCrossLink")}
 												</Button>
 											</>
-										)}
-									</Popover.Popup>
-								</Popover.Positioner>
-							</Popover.Portal>
-						</Popover.Root>
-					</div>
-				) : null}
+										)
+									) : null}
+								</Popover.Popup>
+							</Popover.Positioner>
+						</Popover.Portal>
+					</Popover.Root>
+				</div>
 
 				<div className={styles.toolbarSpacer} />
 
@@ -2833,8 +2955,17 @@ function MindmapValidCanvas({
 												onChange={(e) => {
 													if (!reloading) setEditingDraft(e.target.value);
 												}}
+												onCompositionEnd={() => {
+													isComposingRef.current = false;
+												}}
+												onCompositionStart={() => {
+													isComposingRef.current = true;
+												}}
 												onKeyDown={(e) => {
 													if (reloading) return;
+													if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
+														return;
+													}
 													if (e.key === "Escape") {
 														e.preventDefault();
 														e.stopPropagation();
@@ -2846,7 +2977,10 @@ function MindmapValidCanvas({
 													}
 												}}
 												readOnly={reloading}
-												ref={inlineTextareaRef}
+												ref={(el) => {
+													inlineTextareaRef.current = el;
+													if (!el) isComposingRef.current = false;
+												}}
 												value={editingDraft}
 											/>
 											<div className={styles.inlineEditorActions}>
