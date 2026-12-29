@@ -104,6 +104,7 @@ export function DecisionForm({
 	const canWrite = status.kind === "open" || status.kind === "stale";
 	const disabled = !canWrite;
 	const canSend = status.kind === "open";
+	const pending = status.kind === "pending";
 	const first = open[0]?.at;
 	useEffect(() => {
 		if (autoFocus && canWrite && first !== undefined) focusOn(form.current, first);
@@ -191,12 +192,12 @@ export function DecisionForm({
 			<output className={styles.note} data-decision-note="">
 				{note}
 			</output>
-			{canSend || status.kind === "stale" ? (
+			{canSend || pending || status.kind === "stale" ? (
 				<footer className={styles.foot}>
 					{onDecline === undefined ? null : (
 						<Button
 							data-decision-decline=""
-							disabled={status.kind === "stale"}
+							disabled={!canSend}
 							hierarchy="tertiary"
 							onClick={onDecline}
 							title={labels.declineHint}
@@ -227,7 +228,13 @@ export function DecisionForm({
 							{answered === 0 ? labels.allAsSuggested : labels.restAsSuggested}
 						</Button>
 					) : null}
-					<Button data-kurowire-send="" disabled={!canSend} hierarchy="primary" type="submit">
+					<Button
+						data-kurowire-send=""
+						disabled={!canSend && !pending}
+						pending={pending}
+						hierarchy="primary"
+						type="submit"
+					>
 						{labels.send(answered, open.length)}
 					</Button>
 				</footer>

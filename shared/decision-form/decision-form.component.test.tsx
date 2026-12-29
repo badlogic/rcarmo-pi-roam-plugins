@@ -15,10 +15,17 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 	function Fixture() {
 		const [reply, setReply] = useState(initial);
 		const [limited, setLimited] = useState(false);
+		const [pending, setPending] = useState(false);
 		return (
 			// biome-ignore lint/a11y/noStaticElementInteractions: observes bubbling to a host composer stand-in.
 			<div onKeyDown={(event) => parentKeys.push(event.key)}>
-				<button onClick={() => setLimited(!limited)} type="button">
+				<button
+					onClick={() => {
+						setLimited(!limited);
+						setPending(false);
+					}}
+					type="button"
+				>
 					Change review
 				</button>
 				<DecisionForm
@@ -27,9 +34,12 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 					{...(limited ? { left: ["first"] } : {})}
 					mode={limited ? "compact" : "full"}
 					onReply={setReply}
-					onSubmit={(reply) => outgoing.push(reply)}
+					onSubmit={(reply) => {
+						outgoing.push(reply);
+						setPending(true);
+					}}
 					reply={reply}
-					status={{ kind: "open" }}
+					status={{ kind: pending ? "pending" : "open" }}
 				/>
 			</div>
 		);
@@ -67,7 +77,15 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 	press(remaining, "Enter");
 	assert.equal(document.activeElement === form.querySelector("[data-kurowire-send]"), true);
 	assert.deepEqual(outgoing, [], "a partial multi-question decision still requires explicit Send");
-	await page.user.click(await page.screen.findByRole("button", { name: "Send" }));
+	const send = await page.screen.findByRole("button", { name: "Send" });
+	await page.user.click(send);
+	assert.equal(
+		form.querySelector("[data-kurowire-send]") === send,
+		true,
+		"pending keeps the person’s action in place",
+	);
+	assert.equal(remaining.disabled, true);
+	press(send, "Enter", { ctrlKey: true });
 	assert.deepEqual(outgoing, [{ each: { first: { picks: ["Run the tests"], words: "" } } }]);
 	await page.user.click(change);
 	assert.equal(form.querySelector<HTMLTextAreaElement>("[data-decision-general] textarea")?.value, initial.all);
