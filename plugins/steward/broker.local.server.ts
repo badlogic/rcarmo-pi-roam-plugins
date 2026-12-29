@@ -10,7 +10,7 @@ import { type Ctx, type PiRoamPrincipal, type Reference, withAbortSignal } from 
 import type { StewardBroker } from "./broker.contract.ts";
 import { LocalFrames, MAX_LOCAL_REQUEST_BYTES } from "./broker.local-wire.ts";
 
-type Input = { provider: string; model: string; context: unknown; stream?: boolean };
+type Input = { provider: string; model: string; kind: string; context: unknown; stream?: boolean };
 export async function localBrokerProof(
 	broker: Reference<typeof StewardBroker>,
 	input: Input,
@@ -60,24 +60,25 @@ export async function localBrokerProof(
 		const wanted = Buffer.from(challenge);
 		if (got.length !== wanted.length || !timingSafeEqual(got, wanted))
 			throw new Error("local broker authentication failed");
-		frames.write(input, MAX_LOCAL_REQUEST_BYTES);
-		let result: unknown;
-		if (input.stream) {
-			const events: unknown[] = [];
-			let size = 0;
-			for (;;) {
-				const frame = await frames.next(signal);
-				if (!frame || typeof frame !== "object") throw new Error("invalid local stream");
-				if ("done" in frame && frame.done === true) break;
-				if ("secrets" in frame && Array.isArray(frame.secrets)) continue;
-				if ("endpoint" in frame && typeof frame.endpoint === "string") continue;
-				if (!("event" in frame)) throw new Error("invalid local stream");
-				size += Buffer.byteLength(JSON.stringify(frame.event), "utf8");
-				if (size > 1_000_000 || events.length >= 512) throw new Error("local stream too large");
-				events.push(frame.event);
+		frames.write({ ...input, stream: true }, MAX_LOCAL_REQUEST_BYTES);
+		const events: unknown[] = [];
+		let size = 0;
+		let taskInput: unknown;
+		for (;;) {
+			const frame = await frames.next(signal);
+			if (!frame || typeof frame !== "object") throw new Error("invalid local stream");
+			if ("done" in frame && frame.done === true) {
+				taskInput = "taskInput" in frame ? frame.taskInput : undefined;
+				break;
 			}
-			result = events;
-		} else result = await frames.next(signal);
+			if ("secrets" in frame && Array.isArray(frame.secrets)) continue;
+			if ("endpoint" in frame && typeof frame.endpoint === "string") continue;
+			if (!("event" in frame)) throw new Error("invalid local stream");
+			size += Buffer.byteLength(JSON.stringify(frame.event), "utf8");
+			if (size > 1_000_000 || events.length >= 512) throw new Error("local stream too large");
+			events.push(frame.event);
+		}
+		const result = input.stream ? events : { response: events, taskInput };
 		const finished = await call;
 		if (!finished || typeof finished !== "object" || !("ok" in finished) || !finished.ok)
 			throw new Error("local broker unavailable");
@@ -99,6 +100,7 @@ export async function openLocalBrokerStream(
 		context: unknown;
 		options?: Record<string, unknown>;
 		allowFetch?: boolean;
+		kind: string;
 	},
 	ctx: Ctx<PiRoamPrincipal>,
 	verify: () => Promise<void>,

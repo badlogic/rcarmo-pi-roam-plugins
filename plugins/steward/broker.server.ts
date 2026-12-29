@@ -179,6 +179,7 @@ export async function openNativeBroker(
 				context: request.context,
 				options: sanitizeOptions(request.options),
 				allowFetch,
+				kind: providerAnswer.kind,
 			},
 			ctx,
 			hooks.verify,

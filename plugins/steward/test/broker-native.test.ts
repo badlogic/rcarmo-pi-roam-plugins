@@ -63,7 +63,7 @@ test("private native broker executes exactly the requested provider with no dura
 		const rows = await models.list!({}, ctx);
 		const row = rows.find((row) => row.models.length > 0);
 		assert.ok(row);
-		return { provider: row.provider, model: row.models[0]!.model };
+		return { provider: row.provider, model: row.models[0]!.model, kind: "pi.test-model-provider.faux" };
 	}, context);
 	const root = await (await harness.harness(context)).durable.root(context);
 	const beforeWork = await (await harness.harness(context)).durable.inspect(context);
@@ -147,6 +147,7 @@ test("server provisions a private broker session and reaches its native worker",
 				broker,
 				{
 					provider,
+					kind: "pi.test-model-provider.faux",
 					model: "faux-1",
 					context: { messages: [{ role: "user", content: "native synthetic message", timestamp: 1 }] },
 				},

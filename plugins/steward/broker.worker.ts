@@ -13,18 +13,33 @@ import {
 	type FacetHost,
 	type FacetSelf,
 	type JsonValue,
+	type KindName,
 	type PiRoamPrincipal,
 	type RegistryValue,
 	until,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import { defineExtension, defineTask, type TaskId, type TranscriptContext } from "@earendil-works/pi-roam/v1/worker";
-import { HarnessPlugins, type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
+import {
+	defineExtension,
+	defineTask,
+	type TaskId,
+	type TranscriptContext,
+	WorkerRuntime,
+} from "@earendil-works/pi-roam/v1/worker";
+import {
+	HarnessPlugins,
+	type InterfaceHeld,
+	type OpenHarness,
+	SessionHarness,
+	thingHarness,
+} from "@earendil-works/pi-roam/v1/worker/harness";
+import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
 import { StewardBroker } from "./broker.contract.ts";
+import { effectiveDispatch } from "./broker.effective.worker.ts";
 import { LocalFrames, MAX_LOCAL_REQUEST_BYTES } from "./broker.local-wire.ts";
-import { verifiedFetchApi } from "./fetch-observer.ts";
 import { stewardPlugin } from "./plugin.ts";
-import { jsonBytes, MAX_CONTEXT_BYTES, sanitizeOptions, secretsOfAuth } from "./proxy.ts";
+import { jsonBytes, MAX_CONTEXT_BYTES, sanitizeOptions } from "./proxy.ts";
 
 type Pending = {
 	provider: string;
@@ -32,7 +47,7 @@ type Pending = {
 	context: TranscriptContext;
 	options?: Record<string, unknown>;
 	allowFetch?: boolean;
-	response?: JsonValue;
+	kind: KindName;
 	failed?: "not-offered" | "runtime-failed";
 	stream?: {
 		events: { value: { event: JsonValue } | { secrets: string[] } | { endpoint: string }; bytes: number }[];
@@ -44,7 +59,21 @@ type Pending = {
 };
 
 export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) {
+	let held: readonly InterfaceHeld<typeof ModelProvider>[] = [];
+	thingHarness(_self, ModelProvider, (things) => {
+		held = things;
+		return {};
+	});
 	const pending = new Map<string, Pending>();
+	let dispatch:
+		| ((
+				request: Pending,
+				note: (values: readonly string[]) => void,
+				emit: (event: unknown) => void,
+				endpoint: (value: string) => void,
+				ctx: Context,
+		  ) => Promise<void>)
+		| undefined;
 	const Task = defineTask<{ id: string }, { phase: "run" }, null>({
 		name: stewardPlugin.id("broker-proof-task"),
 		version: 1,
@@ -84,52 +113,20 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 									throw new Error("secret limit");
 								if (fresh.length) enqueue({ secrets: fresh });
 							};
-							const auth = await runtime.models
-								.getAuth(model, { signal: ctx.abortSignal })
-								.catch(() => undefined);
-							ctx.abortSignal?.throwIfAborted();
-							noteSecrets(secretsOfAuth(auth));
-							for await (const event of runtime.models.streamSimple(model, request.context, {
-								...request.options,
-								signal: ctx.abortSignal,
-								transformHeaders: (headers) => {
-									noteSecrets(secretsOfAuth({ auth: { headers } }));
-									return headers;
+							if (!dispatch) throw new Error("provider code unavailable");
+							await dispatch(
+								request,
+								noteSecrets,
+								(event) => {
+									const raw =
+										event && typeof event === "object" && "type" in event && event.type === "error"
+											? { type: "error" }
+											: event;
+									enqueue({ event: JSON.parse(JSON.stringify(raw)) as JsonValue });
 								},
-								...(request.allowFetch && verifiedFetchApi(model.api)
-									? {
-											fetch: (
-												input: Parameters<typeof globalThis.fetch>[0],
-												init?: Parameters<typeof globalThis.fetch>[1],
-											) => {
-												const url = input instanceof Request ? input.url : String(input);
-												const headers = new Headers(input instanceof Request ? input.headers : undefined);
-												if (init?.headers)
-													new Headers(init.headers).forEach((value, key) => {
-														headers.set(key, value);
-													});
-												noteSecrets(
-													secretsOfAuth({
-														auth: { baseUrl: url, headers: Object.fromEntries(headers.entries()) },
-													}),
-												);
-												if (url.length > 16_384 || stream.events.length >= 512)
-													throw new Error("transport limit");
-												enqueue({ endpoint: url });
-												return globalThis.fetch(input, init);
-											},
-										}
-									: {}),
-							})) {
-								// Proof transport is server-only and unprojected: never forward it to a caller worker.
-								const raw = event.type === "error" ? { type: "error" } : event;
-								const text = JSON.stringify(raw);
-								enqueue({ event: JSON.parse(text) as JsonValue });
-							}
-						} else {
-							request.response = (await runtime.models.completeSimple(model, request.context, {
-								signal: ctx.abortSignal,
-							})) as unknown as JsonValue;
+								(value) => enqueue({ endpoint: value }),
+								ctx,
+							);
 						}
 					} catch {
 						request.failed = "runtime-failed";
@@ -146,62 +143,42 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 	let source: RegistryValue<OpenHarness | undefined> | undefined;
 	contribute(host, stewardPlugin.id("broker-proof"), (part) => {
 		const harness = part.registry(SessionHarness);
+		const runtime = part.registry(WorkerRuntime);
+		const codes = part.registry(ModelProviderCode);
 		part.contribute(HarnessPlugins, [
 			defineExtension({ name: stewardPlugin.id("broker-proof-extension"), tasks: [Task] }),
 		]);
 		part.open(
 			async () => {
 				source = harness;
+				dispatch = async (request, note, emit, endpoint, ctx) => {
+					if (!request.kind) throw new Error("provider kind unavailable");
+					await effectiveDispatch(
+						runtime.value,
+						codes,
+						{
+							provider: request.provider as never,
+							model: request.model as never,
+							kind: request.kind,
+							context: request.context,
+							options: request.options,
+							allowFetch: request.allowFetch === true,
+						},
+						{ secrets: note, event: emit, endpoint },
+						ctx,
+						() => held,
+					);
+				};
 				return harness;
 			},
 			async (value) => {
-				if (source === value) source = undefined;
+				if (source === value) {
+					source = undefined;
+					dispatch = undefined;
+				}
 			},
 		);
 	});
-	const perform = async (
-		{ provider, model, context }: { provider: string; model: string; context: unknown },
-		ctx: Context,
-	) => {
-		if (
-			pending.size >= 4 ||
-			jsonBytes(context) < 0 ||
-			jsonBytes(context) > MAX_CONTEXT_BYTES ||
-			!context ||
-			typeof context !== "object" ||
-			!("messages" in context) ||
-			!Array.isArray(context.messages)
-		)
-			throw new Error("broker request refused");
-		if (!source) throw new Error("broker not ready");
-		const open = await until(source, (value) => value !== undefined && !value.closing, ctx);
-		if (!open) throw new Error("broker not ready");
-		await open.ready(ctx);
-		const id = crypto.randomUUID();
-		const req: Pending = { provider, model, context: context as unknown as TranscriptContext };
-		pending.set(id, req);
-		let taskId: TaskId | undefined;
-		try {
-			const root = await open.durable.root(ctx);
-			const task = await root.commit(
-				(tx) =>
-					tx.createTask(
-						Task,
-						{ id },
-						{ ownership: { kind: "conversation" }, background: true, abandonOnRestart: true },
-					),
-				ctx,
-			);
-			taskId = task;
-			const settled = await open.durable.waitForTask(task, ctx);
-			if (settled.state.outcome.status !== "completed" || req.failed || !req.response)
-				throw new Error(`broker request failed: ${req.failed ?? settled.state.outcome.status}`);
-			return { response: req.response, taskInput: settled.input };
-		} finally {
-			pending.delete(id);
-			if (taskId) await open.durable.abortTask(taskId, BACKGROUND_CONTEXT).catch(() => {});
-		}
-	};
 	const startStream = async (
 		{
 			provider,
@@ -209,7 +186,8 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 			context,
 			options,
 			allowFetch,
-		}: { provider: string; model: string; context: unknown; options?: unknown; allowFetch?: boolean },
+			kind,
+		}: { provider: string; model: string; context: unknown; options?: unknown; allowFetch?: boolean; kind: string },
 		ctx: Context,
 	) => {
 		if (
@@ -234,6 +212,7 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 			context: context as unknown as TranscriptContext,
 			options: sanitizeOptions(options),
 			allowFetch: allowFetch === true,
+			kind: kind as KindName,
 			stream,
 		});
 		try {
@@ -281,7 +260,11 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 						!("model" in input) ||
 						!("context" in input) ||
 						typeof input.provider !== "string" ||
-						typeof input.model !== "string"
+						typeof input.model !== "string" ||
+						!("kind" in input) ||
+						typeof input.kind !== "string" ||
+						!("stream" in input) ||
+						input.stream !== true
 					)
 						throw new Error("invalid local request");
 					const args = {
@@ -290,8 +273,9 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 						context: input.context,
 						options: "options" in input ? input.options : undefined,
 						allowFetch: "allowFetch" in input && input.allowFetch === true,
+						kind: input.kind,
 					};
-					if ("stream" in input && input.stream === true) {
+					{
 						const { id } = await startStream(args, localCtx);
 						const req = pending.get(id);
 						const stream = req?.stream;
@@ -315,7 +299,7 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 							if (!open || !stream.task) throw new Error("local stream unavailable");
 							const settled = await open.durable.waitForTask(stream.task, localCtx);
 							if (settled.state.outcome.status !== "completed") throw new Error("local stream failed");
-							frames.write({ done: true });
+							frames.write({ done: true, taskInput: settled.input });
 						} finally {
 							pending.delete(id);
 							if (stream.expires) clearTimeout(stream.expires);
@@ -326,9 +310,6 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 								await open.durable.waitForTask(stream.task, cleanup);
 							}
 						}
-					} else {
-						const result = await perform(args, localCtx);
-						frames.write(result);
 					}
 					socket.end();
 					return { ok: true };

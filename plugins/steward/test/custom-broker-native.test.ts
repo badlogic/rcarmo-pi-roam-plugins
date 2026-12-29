@@ -125,6 +125,7 @@ test("private native broker executes a non-pi provider's custom request implemen
 			const broker = await ctx.get(StewardBroker, { session });
 			const args = {
 				provider,
+				kind: Fixture.name,
 				model: "custom-model",
 				context: { messages: [{ role: "user", content: "synthetic request", timestamp: 1 }] },
 			};
