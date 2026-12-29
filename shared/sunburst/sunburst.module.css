@@ -91,3 +91,20 @@
 	font: var(--semantic-typography-ui-secondary, inherit);
 	overflow-wrap: anywhere;
 }
+
+.segment[data-sunburst-selected] {
+	stroke: var(--semantic-color-text-primary, currentColor);
+	stroke-width: 2.5;
+}
+
+.segment[data-sunburst-changed] {
+	stroke-dasharray: 4 2;
+	stroke-width: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.segment,
+	.crumb {
+		transition: none;
+	}
+}

@@ -4,7 +4,7 @@ Draw a weighted tree as concentric rings: each segment's angle is its share of i
 
 1. Build a tree of `{ name, size, children?, kind?, id? }` nodes. `size` is each node's whole weight, including its children; leftover weight stays empty so shares stay honest.
 2. In the web facet, import `Sunburst` from `shared/sunburst/sunburst.tsx` and pass the tree plus caller-supplied `labels` (chart name, accessible summary, breadcrumb root, per-segment label, size formatter). Nothing user-visible is hard-coded.
-3. React to `onSelect(node, path)` when a segment is chosen and `onHover(node | null)` for hover or keyboard focus. Zoom and the breadcrumb are internal; selecting a segment zooms into it, and Escape or a breadcrumb crumb zooms back out.
+3. React to `onSelect(node, path)` when a segment is chosen and `onHover(node | null)` for hover or keyboard focus. Zoom and the breadcrumb are internal by default; selecting a segment zooms into it, and Escape or a breadcrumb crumb zooms back out. Pass `zoomPath` (node ids) to control zoom from outside — for shared or multiplayer state — plus `selectedId`, `highlightedIds` (changed segments, dashed) and `peerSegments` (other viewers' segments, outlined in their colour). Arrow keys move focus between segments; Home/End jump to the ends.
 
 ```tsx
 <Sunburst

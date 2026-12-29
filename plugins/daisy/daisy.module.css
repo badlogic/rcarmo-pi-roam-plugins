@@ -107,3 +107,49 @@
 	color: var(--semantic-color-text-secondary);
 	overflow-wrap: anywhere;
 }
+
+.segmentRow {
+	appearance: none;
+	border: 0;
+	background: none;
+	padding: 2px 4px;
+	border-radius: 4px;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	flex: 1 1 auto;
+	min-inline-size: 0;
+}
+
+.segmentRow:hover {
+	background: var(--semantic-color-background-hover, transparent);
+}
+
+.segmentRow:focus-visible {
+	outline: 2px solid var(--semantic-color-border-focus, currentColor);
+	outline-offset: 1px;
+}
+
+.segmentRow[aria-current="true"] {
+	font-weight: 600;
+}
+
+@media (max-width: 30rem) {
+	.paneInner {
+		padding: var(--semantic-dimension-space-padding-small, 8px);
+	}
+
+	.largest li {
+		flex-wrap: wrap;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.capacityUsed {
+		transition: none;
+	}
+}

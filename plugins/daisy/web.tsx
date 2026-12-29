@@ -2,7 +2,15 @@
 // controls, sunburst, largest entries), commands and personal preferences.
 
 import { Button, Field, Input, SegmentedControl, Stack } from "@earendil-works/elanor-react";
-import { BACKGROUND_CONTEXT, contribute, defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT,
+	callerKeyOf,
+	contribute,
+	defineFacet,
+	type SessionId,
+	Translations,
+	uuidv7,
+} from "@earendil-works/pi-roam/v1";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import {
 	CheckRow,
@@ -35,21 +43,28 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
+import { cursorColor } from "../../shared/presence-cursor/presence-cursor.tsx";
 import { type SendTarget, usePaneSend } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { Sunburst, type SunburstNode } from "../../shared/sunburst/sunburst.tsx";
 import {
 	DaisyAdmin,
 	DaisyDepthPreference,
+	DaisyLivePreference,
 	DaisyPaneClose,
 	DaisyPanePreference,
 	DaisyPollPreference,
+	DaisySession,
+	type DaisyShared,
 	type DaisyTarget,
 	flatToTree,
 	formatBytes,
 	largestEntries,
+	listSegments,
 	MAX_DEPTH,
 	messages,
 	type ScanResult,
+	type SegmentSort,
+	segmentInfos,
 	type TreeNode,
 } from "./contract.ts";
 import { DaisyPane } from "./contract.web.ts";
@@ -60,6 +75,7 @@ import { daisyPlugin } from "./plugin.ts";
 export { DaisyIcon } from "./icon.tsx";
 
 const PROGRESS_READ = ["progress"] as const;
+const SHARED_READ = ["shared"] as const;
 const CURRENT_PREFS = ["current"] as const;
 const CLOSE_READ = [] as const;
 
@@ -156,12 +172,21 @@ function DaisyPreferenceSection() {
 	const [enabled, setEnabled] = usePreference(DaisyPanePreference);
 	const [depth, setDepth] = usePreference(DaisyDepthPreference);
 	const [poll, setPoll] = usePreference(DaisyPollPreference);
+	const [live, setLive] = usePreference(DaisyLivePreference);
 	const action = useAction();
 	return (
 		<div data-daisy-settings="">
 			<Stack gap="medium">
 				<RowNote>{t("sectionLead")}</RowNote>
 				<RowList>
+					<CheckRow
+						checked={live}
+						data={{ "data-daisy-live-checkbox": "" }}
+						description={t("liveDescription")}
+						disabled={action.pending}
+						label={t("liveLabel")}
+						onChange={(next) => void action.run((ctx) => setLive(next, ctx))}
+					/>
 					<CheckRow
 						checked={enabled}
 						data={{ "data-daisy-pane-checkbox": "" }}
@@ -194,13 +219,17 @@ function DaisyPreferenceSection() {
 						aria-label={t("pollLabel")}
 						density="compact"
 						onValueChange={([next]) => {
-							if (next !== undefined) void action.run((ctx) => setPoll(Number(next) as 0 | 30 | 120, ctx));
+							if (next !== undefined)
+								void action.run((ctx) => setPoll(Number(next) as 0 | 15 | 30 | 60 | 120 | 300, ctx));
 						}}
 						value={[`${poll}`]}
 					>
 						<SegmentedControl.Item value="0">{t("pollOff")}</SegmentedControl.Item>
+						<SegmentedControl.Item value="15">{t("poll15")}</SegmentedControl.Item>
 						<SegmentedControl.Item value="30">{t("poll30")}</SegmentedControl.Item>
+						<SegmentedControl.Item value="60">{t("poll60")}</SegmentedControl.Item>
 						<SegmentedControl.Item value="120">{t("poll120")}</SegmentedControl.Item>
+						<SegmentedControl.Item value="300">{t("poll300")}</SegmentedControl.Item>
 					</SegmentedControl.Root>
 				</Field.Root>
 				<ErrorLine text={action.error} />
@@ -214,6 +243,7 @@ type DaisyClient = Held<typeof DaisyAdmin, typeof PROGRESS_READ>["plain"];
 export function DaisySidePane(props: Partial<SidePartProps<undefined>> & { readonly session: SessionId }) {
 	const { t } = useMessages(messages);
 	const hold = useHeld(DaisyAdmin, {}, PROGRESS_READ);
+	const sessionHold = useHeld(DaisySession, { session: props.session }, SHARED_READ);
 	if (hold.kind === "unavailable") {
 		return (
 			<div className={styles.pane} data-daisy-pane="unavailable">
@@ -246,6 +276,8 @@ export function DaisySidePane(props: Partial<SidePartProps<undefined>> & { reado
 			session={props.session}
 			client={hold.held.plain}
 			progress={hold.held.data.progress}
+			shared={sessionHold.kind === "ready" ? sessionHold.held.data.shared : undefined}
+			sessionClient={sessionHold.kind === "ready" ? sessionHold.held.plain : undefined}
 			sendTarget={props.conversation ? { session: props.session, conversation: props.conversation } : undefined}
 		/>
 	);
@@ -261,21 +293,28 @@ function toSunburst(node: TreeNode): SunburstNode {
 	};
 }
 
+type DaisySessionClient = Held<typeof DaisySession, typeof SHARED_READ>["plain"];
+
 export function DaisyPaneView({
 	session,
 	client,
 	progress,
+	shared,
+	sessionClient,
 	sendTarget,
 }: {
 	readonly session: SessionId;
 	readonly client: DaisyClient;
-	readonly progress: { readonly active: readonly { scanId: string; root: string; entries: number }[] };
+	readonly progress: { readonly active: readonly { scanId: string; phase: string; entries: number }[] };
+	readonly shared?: DaisyShared | undefined;
+	readonly sessionClient?: DaisySessionClient | undefined;
 	readonly sendTarget?: SendTarget | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const machines = useMachines(session);
 	const [defaultDepth] = usePreference(DaisyDepthPreference);
 	const [pollSeconds] = usePreference(DaisyPollPreference);
+	const [live] = usePreference(DaisyLivePreference);
 	const [kinds, setKinds] = useState<ReadonlyMap<string, DaisyTarget>>(new Map());
 	const [machine, setMachine] = useState<string>("");
 	const [root, setRoot] = useState("~");
@@ -284,49 +323,243 @@ export function DaisyPaneView({
 	const [extraIgnores, setExtraIgnores] = useState("");
 	const [oneFileSystem, setOneFileSystem] = useState(false);
 	const [result, setResult] = useState<ScanResult | null>(null);
+	const [resultKey, setResultKey] = useState("");
 	const [stale, setStale] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [scanning, setScanning] = useState<string | null>(null);
 	const [hover, setHover] = useState<SunburstNode | null>(null);
+	const [selectedPath, setSelectedPath] = useState<string | null>(null);
+	const [zoomPath, setZoomPath] = useState<readonly string[]>([]);
+	const [following, setFollowing] = useState(true);
+	const [search, setSearch] = useState("");
+	const [sort, setSort] = useState<SegmentSort>("size");
+	const [visible, setVisible] = useState(true);
+	const [now, setNow] = useState(() => Date.now());
 	const scanSeq = useRef(0);
+	const tab = useMemo(() => uuidv7(), []);
+	const adoptedRevision = useRef(0);
+	const autoScanned = useRef(new Set<string>());
 
 	const rows = machines.kind === "ready" ? machines.rows : [];
 	const selected = rows.find((row) => row.machine === machine) ?? rows[0];
+	const selectedMachine = selected?.machine;
+	const selectedAccess = selected?.access;
 	const effectiveDepth = depth ?? defaultDepth;
+	const extraList = useMemo(
+		() =>
+			extraIgnores
+				.split(",")
+				.map((pattern) => pattern.trim())
+				.filter(Boolean)
+				.slice(0, 50),
+		[extraIgnores],
+	);
+	const viewKey = selected
+		? JSON.stringify([selected.machine, root.trim() || "~", effectiveDepth, ignoreDefaults, extraList, oneFileSystem])
+		: "";
 
 	useEffect(() => {
-		let live = true;
+		let liveFlag = true;
 		client
 			.targets({ workspace: session }, BACKGROUND_CONTEXT)
 			.then((targets) => {
-				if (live) setKinds(new Map(targets.map((target) => [target.machine, target])));
+				if (liveFlag) setKinds(new Map(targets.map((target) => [target.machine, target])));
 			})
 			.catch(() => {});
 		return () => {
-			live = false;
+			liveFlag = false;
 		};
 	}, [client, session]);
 
+	useEffect(() => {
+		const onVisibility = () => setVisible(document.visibilityState === "visible");
+		onVisibility();
+		document.addEventListener("visibilitychange", onVisibility);
+		const tick = setInterval(() => setNow(Date.now()), 15_000);
+		return () => {
+			document.removeEventListener("visibilitychange", onVisibility);
+			clearInterval(tick);
+		};
+	}, []);
+
+	// Follow the shared view: adopt machine/root/options/zoom/selection as others present.
+	useEffect(() => {
+		const view = shared?.view;
+		if (!following || !view || !view.machine || view.revision <= adoptedRevision.current) return;
+		adoptedRevision.current = view.revision;
+		setMachine(view.machine);
+		setRoot(view.root);
+		setDepth(view.depth);
+		setIgnoreDefaults(view.ignoreDefaults);
+		setExtraIgnores(view.extraIgnores.join(", "));
+		setOneFileSystem(view.oneFileSystem);
+		setZoomPath(view.zoomPath);
+		setSelectedPath(view.selectedPath);
+	}, [shared?.view, following]);
+
+	const present = useCallback(
+		(
+			patch: Partial<{
+				machine: string;
+				root: string;
+				depth: number;
+				ignoreDefaults: boolean;
+				extraIgnores: readonly string[];
+				oneFileSystem: boolean;
+				zoomPath: readonly string[];
+				selectedPath: string | null;
+			}>,
+		) => {
+			if (!following || !sessionClient || !selected) return;
+			const proposed = {
+				machine: patch.machine ?? selected.machine,
+				root: (patch.root ?? root).trim() || "~",
+				depth: patch.depth ?? effectiveDepth,
+				ignoreDefaults: patch.ignoreDefaults ?? ignoreDefaults,
+				extraIgnores: [...(patch.extraIgnores ?? extraList)],
+				oneFileSystem: patch.oneFileSystem ?? oneFileSystem,
+				zoomPath: [...(patch.zoomPath ?? zoomPath)],
+				selectedPath: patch.selectedPath !== undefined ? patch.selectedPath : selectedPath,
+			};
+			const target = rows.find((row) => row.machine === proposed.machine);
+			if (!target || target.access !== "use") return;
+			const view = shared?.view;
+			if (
+				view &&
+				view.machine === proposed.machine &&
+				view.root === proposed.root &&
+				view.depth === proposed.depth &&
+				view.ignoreDefaults === proposed.ignoreDefaults &&
+				view.oneFileSystem === proposed.oneFileSystem &&
+				view.selectedPath === proposed.selectedPath &&
+				JSON.stringify(view.extraIgnores) === JSON.stringify(proposed.extraIgnores) &&
+				JSON.stringify(view.zoomPath) === JSON.stringify(proposed.zoomPath)
+			) {
+				return;
+			}
+			void sessionClient
+				.setView({ ...proposed, revision: view?.revision ?? 0 }, BACKGROUND_CONTEXT)
+				.then(({ revision, applied }) => {
+					if (applied) adoptedRevision.current = revision;
+				})
+				.catch(() => {});
+		},
+		[
+			following,
+			sessionClient,
+			selected,
+			rows,
+			root,
+			effectiveDepth,
+			ignoreDefaults,
+			extraList,
+			oneFileSystem,
+			zoomPath,
+			selectedPath,
+			shared?.view,
+		],
+	);
+
+	// Presence + update lease: heartbeat while open; hidden panes lapse server-side.
+	useEffect(() => {
+		if (!sessionClient || !selected) return;
+		const look = () => {
+			void sessionClient
+				.look(
+					{
+						tab,
+						machine: selected.machine,
+						root: root.trim() || "~",
+						depth: effectiveDepth,
+						ignoreDefaults,
+						extraIgnores: extraList,
+						oneFileSystem,
+						zoomPath: [...zoomPath],
+						selectedPath,
+						hoverPath: hover?.id ?? null,
+						following,
+						visible,
+						live,
+						pollSeconds,
+					},
+					BACKGROUND_CONTEXT,
+				)
+				.catch(() => {});
+		};
+		const debounce = setTimeout(look, 250);
+		const heartbeat = setInterval(look, 10_000);
+		return () => {
+			clearTimeout(debounce);
+			clearInterval(heartbeat);
+		};
+	}, [
+		sessionClient,
+		selected,
+		tab,
+		root,
+		effectiveDepth,
+		ignoreDefaults,
+		extraList,
+		oneFileSystem,
+		zoomPath,
+		selectedPath,
+		hover,
+		following,
+		visible,
+		live,
+		pollSeconds,
+	]);
+
+	useEffect(
+		() => () => {
+			void sessionClient?.leave({ tab }, BACKGROUND_CONTEXT).catch(() => {});
+		},
+		[sessionClient, tab],
+	);
+
+	// A newer shared snapshot (watch/poll/other viewer/agent) replaces ours.
+	useEffect(() => {
+		const snapshot = shared?.snapshot;
+		if (!snapshot || !selectedMachine || snapshot.machine !== selectedMachine) return;
+		if (result?.scanId === snapshot.scanId) return;
+		let liveFlag = true;
+		client
+			.result({ workspace: session, machine: snapshot.machine, scanId: snapshot.scanId }, BACKGROUND_CONTEXT)
+			.then((next) => {
+				if (liveFlag && next) {
+					setResult(next);
+					setResultKey(viewKey);
+					setStale(false);
+				}
+			})
+			.catch(() => {});
+		return () => {
+			liveFlag = false;
+		};
+	}, [shared?.snapshot, selectedMachine, result?.scanId, client, session, viewKey]);
+
 	// Read-only viewers see the last completed scan for the selected machine.
 	useEffect(() => {
-		if (!selected || selected.access === "use") return;
-		let live = true;
+		if (!selectedMachine || selectedAccess === "use") return;
+		let liveFlag = true;
 		client
-			.lastResult({ workspace: session, machine: selected.machine }, BACKGROUND_CONTEXT)
+			.lastResult({ workspace: session, machine: selectedMachine }, BACKGROUND_CONTEXT)
 			.then((last) => {
-				if (live && last) {
+				if (liveFlag && last) {
 					setResult(last);
+					setResultKey("");
 					setStale(true);
 				}
 			})
 			.catch(() => {});
 		return () => {
-			live = false;
+			liveFlag = false;
 		};
-	}, [client, session, selected]);
+	}, [client, session, selectedMachine, selectedAccess]);
 
 	const runScan = useCallback(async () => {
 		if (!selected || selected.access !== "use" || scanning) return;
+		const scanViewKey = viewKey;
 		const scanId = `pane-${Date.now().toString(36)}-${++scanSeq.current}`;
 		setScanning(scanId);
 		setError(null);
@@ -339,17 +572,15 @@ export function DaisyPaneView({
 					root: root.trim() || "~",
 					depth: effectiveDepth,
 					ignoreDefaults,
-					extraIgnores: extraIgnores
-						.split(",")
-						.map((pattern) => pattern.trim())
-						.filter(Boolean)
-						.slice(0, 50),
+					extraIgnores: extraList,
 					oneFileSystem,
 				},
 				BACKGROUND_CONTEXT,
 			);
 			setResult(next);
+			setResultKey(scanViewKey);
 			setStale(false);
+			present({});
 		} catch (err) {
 			setError(err instanceof Error ? err.message : t("scanFailed"));
 			if (result) setStale(true);
@@ -364,27 +595,40 @@ export function DaisyPaneView({
 		root,
 		effectiveDepth,
 		ignoreDefaults,
-		extraIgnores,
+		extraList,
 		oneFileSystem,
 		result,
 		t,
+		present,
+		viewKey,
 	]);
 
-	// Optional rescan polling; there is no live watch (daisy's SSE stream is dropped).
+	// Live panes scan once per target; the server watcher/poller keeps it fresh after.
 	useEffect(() => {
-		if (!pollSeconds || !result || scanning) return;
-		const timer = setInterval(() => void runScan(), pollSeconds * 1000);
-		return () => clearInterval(timer);
-	}, [pollSeconds, result, scanning, runScan]);
+		if (!live || !visible || !selected || selected.access !== "use" || scanning) return;
+		if (result && resultKey === viewKey && !stale) return;
+		if (autoScanned.current.has(viewKey)) return;
+		const timer = setTimeout(() => {
+			autoScanned.current.add(viewKey);
+			void runScan();
+		}, 600);
+		return () => clearTimeout(timer);
+	}, [live, visible, selected, scanning, result, resultKey, stale, viewKey, runScan]);
 
 	const cancel = useCallback(async () => {
-		if (!scanning) return;
-		await client.cancel({ scanId: scanning }, BACKGROUND_CONTEXT).catch(() => {});
-	}, [client, scanning]);
+		if (!scanning || !selected) return;
+		await client
+			.cancel({ workspace: session, machine: selected.machine, scanId: scanning }, BACKGROUND_CONTEXT)
+			.catch(() => {});
+	}, [client, scanning, selected, session]);
 
 	const send = usePaneSend(sendTarget);
 	const tree = useMemo(() => (result ? flatToTree(result.nodes) : undefined), [result]);
 	const activeHere = progress.active.find((scan) => scan.scanId === scanning);
+	const peers = (shared?.here ?? []).filter((row) => row.tab !== tab);
+	const peerSegments = peers
+		.filter((row) => row.selectedPath && row.machine === selected?.machine)
+		.map((row) => ({ id: row.selectedPath!, color: cursorColor(callerKeyOf(row.by)) }));
 
 	if (machines.kind === "loading") {
 		return (
@@ -417,6 +661,14 @@ export function DaisyPaneView({
 			: selected?.access === "read"
 				? t("accessReadLabel")
 				: t("accessNoneLabel");
+	const ageSeconds = result ? Math.max(0, Math.round((now - Date.parse(result.scannedAt)) / 1000)) : 0;
+	const freshnessLabel = !live
+		? t("liveOff")
+		: shared?.watching
+			? t("liveWatching")
+			: pollSeconds > 0
+				? t("livePolling", pollSeconds)
+				: t("liveOn");
 
 	return (
 		<div className={styles.pane} data-daisy-pane="ready">
@@ -434,6 +686,8 @@ export function DaisyPaneView({
 									setResult(null);
 									setStale(false);
 									setError(null);
+									setSelectedPath(null);
+									setZoomPath([]);
 								}}
 							>
 								{rows.map((row) => (
@@ -459,10 +713,22 @@ export function DaisyPaneView({
 								onChange={(event) => setRoot(event.target.value)}
 							/>
 						</Field.Root>
-						<Button density="compact" onClick={() => setRoot("~")}>
+						<Button
+							density="compact"
+							onClick={() => {
+								setRoot("~");
+								present({ root: "~", zoomPath: [], selectedPath: null });
+							}}
+						>
 							{t("homePreset")}
 						</Button>
-						<Button density="compact" onClick={() => setRoot("/")}>
+						<Button
+							density="compact"
+							onClick={() => {
+								setRoot("/");
+								present({ root: "/", zoomPath: [], selectedPath: null });
+							}}
+						>
 							{t("rootPreset")}
 						</Button>
 					</div>
@@ -518,6 +784,13 @@ export function DaisyPaneView({
 					</div>
 					<RowList>
 						<CheckRow
+							checked={following}
+							data={{ "data-daisy-follow-checkbox": "" }}
+							description={t("followDescription")}
+							label={t("followLabel")}
+							onChange={setFollowing}
+						/>
+						<CheckRow
 							checked={ignoreDefaults}
 							description={t("ignoreDefaultsDescription")}
 							label={t("ignoreDefaultsLabel")}
@@ -540,7 +813,35 @@ export function DaisyPaneView({
 					</Field.Root>
 					<p className={styles.meta}>
 						{selected?.name} · {kinds.get(selected?.machine ?? "")?.kindLabel ?? t("kindMachine")} · {accessLabel}
+						{" · "}
+						{freshnessLabel}
+						{shared?.updating || scanning ? ` · ${t("updatingLabel")}` : ""}
+						{result ? ` · ${t("updatedAgo", `${ageSeconds}s ago`)}` : ""}
 					</p>
+					{peers.length > 0 ? (
+						<div className={styles.badges} data-daisy-presence="">
+							<span className={styles.badge}>{t("viewersLabel", peers.length + 1)}</span>
+							{peers.map((row) => (
+								<span
+									key={row.tab}
+									className={styles.badge}
+									style={{ borderColor: cursorColor(callerKeyOf(row.by)) }}
+								>
+									{row.selectedPath
+										? t(
+												"viewerLookingAt",
+												row.name || "Someone",
+												row.selectedPath.split("/").pop() ?? row.selectedPath,
+											)
+										: row.name || "Someone"}
+								</span>
+							))}
+							{shared?.view?.byName ? (
+								<span className={styles.badge}>{t("presentingLabel", shared.view.byName)}</span>
+							) : null}
+						</div>
+					) : null}
+					{shared?.lastError ? <RowNote>{shared.lastError}</RowNote> : null}
 				</div>
 
 				{scanning ? (
@@ -551,7 +852,25 @@ export function DaisyPaneView({
 				<ErrorLine text={error ?? undefined} />
 
 				{result && tree ? (
-					<DaisyResultView result={result} stale={stale} hover={hover} onHover={setHover} />
+					<DaisyResultView
+						result={result}
+						stale={stale}
+						hover={hover}
+						onHover={setHover}
+						zoomPath={zoomPath}
+						selectedPath={selectedPath}
+						peerSegments={peerSegments}
+						search={search}
+						onSearch={setSearch}
+						sort={sort}
+						onSort={setSort}
+						sendTarget={sendTarget}
+						onSelectSegment={(path, nextZoom) => {
+							setSelectedPath(path);
+							setZoomPath(nextZoom);
+							present({ zoomPath: nextZoom, selectedPath: path });
+						}}
+					/>
 				) : (
 					<RowNote>{t("emptyResult")}</RowNote>
 				)}
@@ -565,25 +884,88 @@ export function DaisyResultView({
 	stale,
 	hover,
 	onHover,
+	zoomPath = [],
+	selectedPath,
+	peerSegments = [],
+	search = "",
+	onSearch,
+	sort = "size",
+	onSort,
+	sendTarget,
+	onSelectSegment,
 }: {
 	readonly result: ScanResult;
 	readonly stale?: boolean;
 	readonly hover?: SunburstNode | null;
 	readonly onHover?: (node: SunburstNode | null) => void;
+	readonly zoomPath?: readonly string[];
+	readonly selectedPath?: string | null;
+	readonly peerSegments?: readonly { readonly id: string; readonly color: string }[];
+	readonly search?: string;
+	readonly onSearch?: (value: string) => void;
+	readonly sort?: SegmentSort;
+	readonly onSort?: (value: SegmentSort) => void;
+	readonly sendTarget?: SendTarget | undefined;
+	readonly onSelectSegment?: (path: string | null, zoomPath: readonly string[]) => void;
 }) {
 	const { t } = useMessages(messages);
+	const send = usePaneSend(sendTarget);
+	const [copied, setCopied] = useState<string | null>(null);
+	const [shownState, setShownState] = useState({ key: "", value: 50 });
+	const shownKey = `${result.scanId}|${search}|${sort}`;
+	const shown = shownState.key === shownKey ? shownState.value : 50;
 	const tree = useMemo(() => flatToTree(result.nodes), [result]);
+	const previous = useMemo(() => {
+		const map = new Map<string, number>();
+		for (const node of result.nodes) map.set(node.path, node.size);
+		for (const change of result.changed) {
+			map.set(change.path, (map.get(change.path) ?? 0) - change.deltaBytes);
+		}
+		return map;
+	}, [result]);
+	const infos = useMemo(() => segmentInfos(result.nodes, previous), [result, previous]);
+	const segmentPage = useMemo(
+		() => listSegments(result.nodes, { query: search, sort, limit: shown }, previous),
+		[result, search, sort, shown, previous],
+	);
+	const segments = segmentPage.segments;
 	if (!tree) return null;
 	const largest = largestEntries(result.nodes, 15);
+	const selected = selectedPath ? infos.get(selectedPath) : undefined;
 	const usedPercent =
 		result.capacityBytes && result.freeBytes !== null
 			? Math.max(0, Math.min(100, (1 - result.freeBytes / result.capacityBytes) * 100))
 			: null;
+	const zoomFor = (path: string): string[] => {
+		const chain: string[] = [];
+		let cursor = result.nodes.find((node) => node.path === path);
+		while (cursor && cursor.depth > 0) {
+			chain.unshift(cursor.path);
+			cursor = cursor.parent >= 0 ? result.nodes[cursor.parent] : undefined;
+		}
+		return chain;
+	};
 	return (
 		<div data-daisy-result="">
 			<div className={styles.badges}>
 				<span className={styles.badge}>{result.method === "du" ? t("methodDu") : t("methodWalk")}</span>
+				<span className={styles.badge}>
+					{result.trigger === "watch"
+						? t("triggerWatch")
+						: result.trigger === "poll"
+							? t("triggerPoll")
+							: t("triggerManual")}
+				</span>
 				{stale ? <span className={styles.badge}>{t("staleLabel")}</span> : null}
+				{result.changedCount > 0 ? (
+					<span className={styles.badge}>
+						{t(
+							"changedLabel",
+							result.changedCount,
+							`${result.totalDeltaBytes >= 0 ? "+" : "−"}${formatBytes(Math.abs(result.totalDeltaBytes))}`,
+						)}
+					</span>
+				) : null}
 				{result.truncated ? <span className={styles.badge}>{t("truncatedLabel")}</span> : null}
 				{result.skipped > 0 ? <span className={styles.badge}>{t("skippedLabel", result.skipped)}</span> : null}
 			</div>
@@ -606,6 +988,14 @@ export function DaisyResultView({
 				root={toSunburst(tree)}
 				maxDepth={result.depth}
 				onHover={onHover}
+				zoomPath={zoomPath}
+				selectedId={selectedPath ?? undefined}
+				highlightedIds={result.changed.map((change) => change.path)}
+				peerSegments={peerSegments}
+				onSelect={(node, path) => {
+					const ids = path.map((step) => step.id ?? step.name);
+					onSelectSegment?.(node.id ?? null, ids);
+				}}
 				labels={{
 					chart: t("chartLabel", result.root),
 					summary: t(
@@ -617,23 +1007,103 @@ export function DaisyResultView({
 							.join(", "),
 					),
 					root: result.root,
-					segment: (node, fraction) =>
-						t("segmentLabel", node.name, formatBytes(node.size), `${Math.round(fraction * 1000) / 10}%`),
+					segment: (node, fraction) => {
+						const info = node.id ? infos.get(node.id) : undefined;
+						return `${t("segmentLabel", node.name, formatBytes(node.size), `${Math.round(fraction * 1000) / 10}%`)}${
+							info?.deltaBytes
+								? `, ${t("deltaLabel", `${info.deltaBytes >= 0 ? "+" : "−"}${formatBytes(Math.abs(info.deltaBytes))}`)}`
+								: ""
+						} — ${node.id ?? node.name}`;
+					},
 					formatSize: formatBytes,
 				}}
 			/>
 			<p className={styles.hoverDetail} aria-live="polite">
-				{hover ? t("hoverDetail", hover.id ?? hover.name, formatBytes(hover.size)) : ""}
+				{hover
+					? t("hoverDetail", hover.id ?? hover.name, formatBytes(hover.size))
+					: selected
+						? t("selectedSegment", selected.path, selected.sizeLabel, `${selected.shareRootPercent}%`)
+						: ""}
 			</p>
-			<h3>{t("largestTitle")}</h3>
+			{selected && sendTarget
+				? send({
+						source: t("paneTitle"),
+						t,
+						triggerLabel: t("askSegmentLabel"),
+						context: () =>
+							t(
+								"askSegment",
+								selected.path,
+								selected.sizeLabel,
+								`${selected.shareRootPercent}%`,
+								result.machineName,
+								result.root,
+								result.scanId,
+							),
+					})
+				: null}
+			<h3>{t("segmentsTitle")}</h3>
+			<div className={styles.row}>
+				<Field.Root className={styles.grow}>
+					<Field.Label>{t("searchSegmentsLabel")}</Field.Label>
+					<Input
+						data-daisy-search=""
+						placeholder={t("searchSegmentsPlaceholder")}
+						value={search}
+						onChange={(event) => onSearch?.(event.target.value)}
+					/>
+				</Field.Root>
+				<Field.Root>
+					<Field.Label>{t("sortLabel")}</Field.Label>
+					<SegmentedControl.Root
+						aria-label={t("sortLabel")}
+						density="compact"
+						onValueChange={([next]) => {
+							if (next) onSort?.(next as SegmentSort);
+						}}
+						value={[sort]}
+					>
+						<SegmentedControl.Item value="size">{t("sortSize")}</SegmentedControl.Item>
+						<SegmentedControl.Item value="name">{t("sortName")}</SegmentedControl.Item>
+						<SegmentedControl.Item value="delta">{t("sortDelta")}</SegmentedControl.Item>
+					</SegmentedControl.Root>
+				</Field.Root>
+			</div>
+			{segments.length === 0 ? <RowNote>{t("noSegments")}</RowNote> : null}
 			<ul className={styles.largest}>
-				{largest.map((node) => (
-					<li key={node.path}>
-						<span className={styles.largestPath}>{node.path}</span>
-						<span className={styles.largestSize}>{formatBytes(node.size)}</span>
+				{segments.map((segment) => (
+					<li key={segment.path} data-daisy-segment={segment.path}>
+						<button
+							type="button"
+							className={styles.segmentRow}
+							aria-current={segment.path === selectedPath ? "true" : undefined}
+							onClick={() => onSelectSegment?.(segment.path, zoomFor(segment.path))}
+						>
+							<span className={styles.largestPath}>{segment.path}</span>
+							<span className={styles.largestSize}>
+								{segment.sizeLabel} · {segment.shareRootPercent}%
+								{segment.deltaBytes
+									? ` · Δ ${segment.deltaBytes >= 0 ? "+" : "−"}${formatBytes(Math.abs(segment.deltaBytes))}`
+									: ""}
+							</span>
+						</button>
+						<Button
+							density="compact"
+							onClick={() => {
+								void navigator.clipboard?.writeText(segment.path).catch(() => {});
+								setCopied(segment.path);
+							}}
+						>
+							{copied === segment.path ? t("copiedPath") : t("copyPath")}
+						</Button>
 					</li>
 				))}
 			</ul>
+			{segments.length < segmentPage.total ? (
+				<Button density="compact" onClick={() => setShownState({ key: shownKey, value: shown + 50 })}>
+					{t("showMoreSegments", segmentPage.total - segments.length)}
+				</Button>
+			) : null}
 		</div>
 	);
 }

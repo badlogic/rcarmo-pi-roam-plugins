@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
 	arcPath,
 	layoutSunburst,
+	resolveZoomPath,
 	type SunburstNode,
 	sunburstColor,
 	sunburstDepth,
@@ -95,5 +96,28 @@ describe("sunburstNodeAt", () => {
 		const big = tree.children![0]!;
 		assert.equal(sunburstNodeAt(tree, [big]).name, "big");
 		assert.equal(sunburstNodeAt(tree, [{ name: "missing", size: 1 }]).name, "root");
+	});
+});
+
+describe("resolveZoomPath", () => {
+	it("resolves controlled zoom ids and stops at the deepest match", () => {
+		const withIds: SunburstNode = {
+			name: "root",
+			id: "/r",
+			size: 100,
+			children: [
+				{ name: "a", id: "/r/a", size: 60, children: [{ name: "b", id: "/r/a/b", size: 40 }] },
+				{ name: "c", id: "/r/c", size: 40 },
+			],
+		};
+		assert.deepEqual(
+			resolveZoomPath(withIds, ["/r/a", "/r/a/b"]).map((node) => node.name),
+			["a", "b"],
+		);
+		assert.deepEqual(
+			resolveZoomPath(withIds, ["/r/a", "/gone"]).map((node) => node.name),
+			["a"],
+		);
+		assert.deepEqual(resolveZoomPath(withIds, []), []);
 	});
 });

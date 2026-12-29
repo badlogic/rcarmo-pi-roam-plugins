@@ -137,3 +137,16 @@ export function sunburstNodeAt(root: SunburstNode, path: readonly SunburstNode[]
 	}
 	return node;
 }
+
+/** Resolves a zoom id path against a tree; stops at the deepest match. */
+export function resolveZoomPath(root: SunburstNode, ids: readonly string[]): SunburstNode[] {
+	const path: SunburstNode[] = [];
+	let node = root;
+	for (const id of ids) {
+		const next = node.children?.find((child) => child.id === id);
+		if (!next) break;
+		path.push(next);
+		node = next;
+	}
+	return path;
+}

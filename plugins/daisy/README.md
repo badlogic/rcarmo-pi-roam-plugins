@@ -8,19 +8,25 @@ Open **Daisy** in a session to see what is using storage on This device or any o
 
 Choose **+ → Daisy** in a session or run **Open Daisy pane** from `Cmd+K` / `Ctrl+K`. Select a machine, enter a folder (`~` for the machine account's home, or an absolute path), and choose **Scan**. Click a sunburst segment to zoom into it; the breadcrumb zooms back out. Hover or keyboard-focus a segment for its path and size. The largest entries are listed under the chart.
 
-Scanning needs **Use** access to the machine. With **Read** access you can view the last completed scan but not start a new one. A machine last seen unavailable can still be scanned; Daisy tries to connect again and says so plainly when it cannot. One scan runs per machine at a time, and **Cancel scan** stops it.
+Scanning needs **Use** access to the machine. With **Read** access you can view the last completed scan but not start a new one. A machine last seen unavailable can still be scanned; Daisy tries to connect again and says so plainly when it cannot. One scan runs per machine at a time — concurrent requests for the same folder join it — and **Cancel scan** stops it.
+
+## Live updates and multiplayer
+
+With **Live updates** on (the default), This device is watched for filesystem changes and rescanned automatically after a short debounce; remote machines are polled on the interval in **Your preferences → Daisy** (30 seconds by default), with backoff when a machine is unreachable. Updates are shared: one watcher or poller per machine, folder and options serves every open pane, hidden panes stop costing scans, and changed segments are highlighted with their size delta.
+
+Everyone viewing the session sees presence chips for the other Daisy panes and an outline on the segment each person selected. **Follow shared view** mirrors the machine, folder, zoom and selection being presented; turn it off to explore independently. Changing the shared view needs **Use** access on its machine, and people without access to a machine never see its paths or sizes. A late joiner immediately gets the current shared view and latest snapshot.
 
 ## How sizes are measured
 
 On POSIX machines Daisy runs `du` on the machine itself, so sizes are allocated disk usage and `df` supplies capacity and free space when available. `du` reports directories, so a folder's own files appear as its `(other)` segment. On Windows machines, or when `du` cannot run, Daisy walks the folder tree instead and sizes are apparent file sizes; the pane labels which method produced the result. Symbolic links are never followed.
 
-By default Daisy skips build and cache folders — `node_modules`, `.git`, `.svn`, `dist`, `__pycache__` and similar, the default ignore list from the original [daisy](https://github.com/rcarmo/daisy) — and Pi Roam's own hidden data folders. Add your own names or patterns (`*.iso`, `backups`) in the pane, or turn the defaults off. Depth, the one-filesystem option (`du -x`), and an optional rescan interval are in the pane and in **Your preferences → Daisy**. There is no live filesystem watch; rescans are manual or on the interval you choose.
+By default Daisy skips build and cache folders — `node_modules`, `.git`, `.svn`, `dist`, `__pycache__` and similar, the default ignore list from the original [daisy](https://github.com/rcarmo/daisy) — and Pi Roam's own hidden data folders. Add your own names or patterns (`*.iso`, `backups`) in the pane, or turn the defaults off. Depth and the one-filesystem option (`du -x`) are in the pane; the live-update toggle and remote rescan interval are in **Your preferences → Daisy**.
 
 Scans are bounded: depth at most 12, at most 20,000 retained entries (small folders fold into `(other)`), capped output and a ten-minute limit. Partial results — unreadable folders, truncation, skipped entries — are labelled in the pane rather than hidden.
 
 ## Ask the agent
 
-In Code Mode, `rcarmo__daisy__storage__targets` lists the machines Daisy can scan in the session's workspace, and `rcarmo__daisy__storage__scan` returns a summary: total, method, capacity, warnings and the largest entries. The agent needs **Work** access on the machine, and the tools are read-only. `rcarmo__daisy__pane__open` and `rcarmo__daisy__pane__close` control the pane. In the pane, **Send to Agent** shares a reviewed text summary of the displayed scan.
+In Code Mode, `rcarmo__daisy__storage__targets` lists the machines Daisy can scan in the session's workspace, and `rcarmo__daisy__storage__scan` returns a snapshot summary: `scanId`, total, method, capacity, warnings, change counts and the largest segments. `rcarmo__daisy__storage__segments` lists segments of a snapshot (filter by parent or search text, sort, paginate) and `rcarmo__daisy__storage__segment` describes one segment by id — its path — with children and largest descendants. Segment ids, paths and sizes are exactly what the pane shows for that `scanId`. The agent needs **Work** access on the machine, and the tools are read-only. `rcarmo__daisy__pane__open` and `rcarmo__daisy__pane__close` control the pane. In the pane, **Send to Agent** shares a reviewed summary, and **Ask Agent about segment** sends the selected segment with its snapshot id so the agent inspects the same data.
 
 ## Installation
 

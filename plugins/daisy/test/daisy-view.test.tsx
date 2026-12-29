@@ -12,8 +12,10 @@ import { fixturePage, standInValue } from "../../../shared/test/component.ts";
 import {
 	DaisyAdmin,
 	DaisyDepthPreference,
+	DaisyLivePreference,
 	DaisyPanePreference,
 	DaisyPollPreference,
+	DaisySession,
 	type ScanResult,
 } from "../contract.ts";
 import daisyWeb, { DaisySidePane } from "../web.tsx";
@@ -94,6 +96,11 @@ const sampleResult: ScanResult = {
 	truncated: false,
 	skipped: 2,
 	warnings: [],
+	trigger: "manual",
+	previousScanId: null,
+	changedCount: 1,
+	totalDeltaBytes: 5 * 1024 ** 2,
+	changed: [{ path: "/home/example/Videos", deltaBytes: 5 * 1024 ** 2 }],
 };
 
 async function mountDaisy(t: TestContext) {
@@ -111,6 +118,7 @@ async function mountDaisy(t: TestContext) {
 				[DaisyPanePreference, true],
 				[DaisyDepthPreference, 6],
 				[DaisyPollPreference, 0],
+				[DaisyLivePreference, false],
 			],
 			serve: [
 				sendStandIn(session),
@@ -145,6 +153,52 @@ async function mountDaisy(t: TestContext) {
 									},
 									cancel: async () => ({ cancelled: false }),
 									lastResult: async () => null,
+									result: async () => sampleResult,
+									segments: async () => ({
+										scanId: "fixture-1",
+										machine: thisDevice,
+										machineName: "This device",
+										root: "/home/example",
+										scannedAt: sampleResult.scannedAt,
+										total: 0,
+										offset: 0,
+										segments: [],
+									}),
+									segment: async () => null,
+								};
+							},
+							{ admit: () => constant(allow({})) },
+						);
+						host.serve(
+							DaisySession,
+							(_params, _principal, _admitted, self) => {
+								const cell = self.writable({
+									view: null,
+									here: [
+										{
+											tab: "peer-tab",
+											by: { kind: "person", person: "peer" } as never,
+											name: "Peer",
+											machine: thisDevice,
+											root: "~",
+											zoomPath: [],
+											selectedPath: "/home/example/Videos",
+											hoverPath: null,
+											following: true,
+											visible: true,
+											updatedAt: "2026-12-29T10:00:00.000Z",
+										},
+									],
+									snapshot: null,
+									updating: false,
+									watching: false,
+									lastError: null,
+								});
+								return {
+									shared: self.derive([cell], ([value]) => value),
+									look: async () => ({ ok: true }),
+									leave: async () => ({ ok: true }),
+									setView: async () => ({ revision: 1, applied: true }),
 								};
 							},
 							{ admit: () => constant(allow({})) },
@@ -170,13 +224,19 @@ it("scans the selected machine and draws the sunburst with largest entries", asy
 	assert.equal(scans.length, 1);
 	assert.ok(document.querySelector("[data-sunburst]") !== null);
 	assert.ok(document.querySelector('[data-sunburst-segment="Videos"]') !== null);
-	await screen.findByText("Largest entries");
+	await screen.findByText("Segments");
 	await screen.findByText("/home/example/Videos");
 	// Zoom into Videos, then back out through the breadcrumb.
 	fireEvent.click(document.querySelector('[data-sunburst-segment="Videos"]')!);
 	await waitFor(() =>
 		assert.ok(document.querySelector('[data-sunburst] [aria-current="true"]')?.textContent === "Videos"),
 	);
+	// Presence: the peer viewer chip is shown; search filters the segment list.
+	await screen.findByText(/people here/);
+	const search = screen.getByLabelText("Search segments");
+	fireEvent.change(search, { target: { value: "Videos" } });
+	await waitFor(() => assert.equal(document.querySelector('[data-daisy-segment="/home/example/Projects"]'), null));
+	assert.ok(document.querySelector('[data-daisy-segment="/home/example/Videos"]') !== null);
 	assert.deepEqual(errors, []);
 });
 

@@ -300,3 +300,205 @@ export function capFlatNodes(nodes: readonly FlatNode[], limit = MAX_NODES): Fla
 	});
 	return out;
 }
+
+/**
+ * One segment as the pane and the agent tools both describe it. The segment id is
+ * the node's path within its scan snapshot, so a person and an agent referring to
+ * the same snapshot (`scanId`) always mean the same segment by the same id.
+ */
+export interface SegmentInfo {
+	readonly id: string;
+	readonly path: string;
+	readonly name: string;
+	readonly kind: NodeKind;
+	readonly depth: number;
+	readonly sizeBytes: number;
+	readonly sizeLabel: string;
+	/** Share of the scanned root, 0–100, one decimal. */
+	readonly shareRootPercent: number;
+	/** Share of the parent segment, 0–100, one decimal (100 at the root). */
+	readonly shareParentPercent: number;
+	readonly childrenCount: number;
+	readonly partial: boolean;
+	/** Size change against the previous snapshot of the same root, when known. */
+	readonly deltaBytes?: number | undefined;
+}
+
+const percent = (part: number, whole: number) =>
+	whole > 0 ? Math.round(Math.min(1, Math.max(0, part / whole)) * 1000) / 10 : 0;
+
+/** Builds segment descriptions for every node, keyed by path. */
+export function segmentInfos(
+	nodes: readonly FlatNode[],
+	previous?: ReadonlyMap<string, number> | undefined,
+): Map<string, SegmentInfo> {
+	const root = nodes.find((node) => node.depth === 0);
+	const total = root?.size ?? 0;
+	const childrenCount = new Map<number, number>();
+	for (const node of nodes) {
+		if (node.parent >= 0) childrenCount.set(node.parent, (childrenCount.get(node.parent) ?? 0) + 1);
+	}
+	const out = new Map<string, SegmentInfo>();
+	nodes.forEach((node, index) => {
+		const parent = node.parent >= 0 ? nodes[node.parent] : undefined;
+		const before = previous?.get(node.path);
+		out.set(node.path, {
+			id: node.path,
+			path: node.path,
+			name: node.name,
+			kind: node.kind,
+			depth: node.depth,
+			sizeBytes: node.size,
+			sizeLabel: formatBytes(node.size),
+			shareRootPercent: percent(node.size, total),
+			shareParentPercent: parent ? percent(node.size, parent.size) : 100,
+			childrenCount: childrenCount.get(index) ?? 0,
+			partial: node.partial,
+			...(before !== undefined && before !== node.size ? { deltaBytes: node.size - before } : {}),
+		});
+	});
+	return out;
+}
+
+export type SegmentSort = "size" | "name" | "path" | "delta";
+
+export interface SegmentQuery {
+	/** Only direct children of this segment path. */
+	readonly parentPath?: string | undefined;
+	/** Case-insensitive substring match on path or name. */
+	readonly query?: string | undefined;
+	readonly sort?: SegmentSort | undefined;
+	readonly offset?: number | undefined;
+	readonly limit?: number | undefined;
+	/** Include the root segment itself (default false: segments below the root). */
+	readonly includeRoot?: boolean | undefined;
+}
+
+export interface SegmentPage {
+	readonly total: number;
+	readonly offset: number;
+	readonly segments: SegmentInfo[];
+}
+
+export const MAX_SEGMENT_PAGE = 200;
+
+/** Lists segments of a snapshot with the same ids/sizes the pane draws. */
+export function listSegments(
+	nodes: readonly FlatNode[],
+	query: SegmentQuery = {},
+	previous?: ReadonlyMap<string, number> | undefined,
+): SegmentPage {
+	const infos = segmentInfos(nodes, previous);
+	const parentIndex =
+		query.parentPath === undefined ? undefined : nodes.findIndex((node) => node.path === query.parentPath);
+	const needle = query.query?.trim().toLowerCase();
+	let rows = nodes
+		.map((node, index) => ({ node, index, info: infos.get(node.path)! }))
+		.filter(({ node }) => query.includeRoot || node.depth > 0)
+		.filter(({ node }) => parentIndex === undefined || node.parent === parentIndex)
+		.filter(
+			({ node }) => !needle || node.path.toLowerCase().includes(needle) || node.name.toLowerCase().includes(needle),
+		);
+	const sort = query.sort ?? "size";
+	rows = rows.sort((a, b) => {
+		if (sort === "name") return a.node.name.localeCompare(b.node.name) || b.node.size - a.node.size;
+		if (sort === "path") return a.node.path.localeCompare(b.node.path);
+		if (sort === "delta")
+			return Math.abs(b.info.deltaBytes ?? 0) - Math.abs(a.info.deltaBytes ?? 0) || b.node.size - a.node.size;
+		return b.node.size - a.node.size || a.node.path.localeCompare(b.node.path);
+	});
+	const offset = Math.max(0, Math.floor(query.offset ?? 0));
+	const limit = Math.min(MAX_SEGMENT_PAGE, Math.max(1, Math.floor(query.limit ?? 50)));
+	return {
+		total: rows.length,
+		offset,
+		segments: rows.slice(offset, offset + limit).map((row) => row.info),
+	};
+}
+
+export interface SegmentDetail {
+	readonly segment: SegmentInfo;
+	readonly parent?: SegmentInfo | undefined;
+	/** Direct children, largest first (bounded). */
+	readonly children: SegmentInfo[];
+	/** Largest descendants at any depth, excluding the segment itself (bounded). */
+	readonly largestDescendants: SegmentInfo[];
+}
+
+/** Describes one segment by id/path, with children and largest descendants. */
+export function segmentDetail(
+	nodes: readonly FlatNode[],
+	idOrPath: string,
+	previous?: ReadonlyMap<string, number> | undefined,
+	limit = 25,
+): SegmentDetail | undefined {
+	const index = nodes.findIndex((node) => node.path === idOrPath);
+	if (index < 0) return undefined;
+	const infos = segmentInfos(nodes, previous);
+	const node = nodes[index]!;
+	const bounded = Math.min(MAX_SEGMENT_PAGE, Math.max(1, Math.floor(limit)));
+	const children = nodes
+		.filter((child) => child.parent === index)
+		.sort((a, b) => b.size - a.size)
+		.slice(0, bounded)
+		.map((child) => infos.get(child.path)!);
+	const prefix = node.path.endsWith("/") ? node.path : `${node.path}/`;
+	const largestDescendants = nodes
+		.filter(
+			(child) => child.path !== node.path && (child.path.startsWith(prefix) || isDescendant(nodes, child, index)),
+		)
+		.sort((a, b) => b.size - a.size)
+		.slice(0, bounded)
+		.map((child) => infos.get(child.path)!);
+	const parent = node.parent >= 0 ? infos.get(nodes[node.parent]!.path) : undefined;
+	return {
+		segment: infos.get(node.path)!,
+		...(parent ? { parent } : {}),
+		children,
+		largestDescendants,
+	};
+}
+
+function isDescendant(nodes: readonly FlatNode[], node: FlatNode, ancestorIndex: number): boolean {
+	let cursor = node.parent;
+	let guard = 0;
+	while (cursor >= 0 && guard++ < 128) {
+		if (cursor === ancestorIndex) return true;
+		cursor = nodes[cursor]?.parent ?? -1;
+	}
+	return false;
+}
+
+export interface SnapshotDiff {
+	/** Paths whose size changed, appeared or vanished, largest change first (bounded). */
+	readonly changed: { readonly path: string; readonly deltaBytes: number }[];
+	readonly changedCount: number;
+	readonly totalDeltaBytes: number;
+}
+
+/** Compares two snapshots of the same root by segment path. */
+export function diffSnapshots(previous: readonly FlatNode[], next: readonly FlatNode[], limit = 200): SnapshotDiff {
+	const before = new Map(previous.map((node) => [node.path, node.size]));
+	const after = new Map(next.map((node) => [node.path, node.size]));
+	const changed: { path: string; deltaBytes: number }[] = [];
+	for (const [path, size] of after) {
+		const delta = size - (before.get(path) ?? 0);
+		if (delta !== 0) changed.push({ path, deltaBytes: delta });
+	}
+	for (const [path, size] of before) {
+		if (!after.has(path) && size !== 0) changed.push({ path, deltaBytes: -size });
+	}
+	changed.sort((a, b) => Math.abs(b.deltaBytes) - Math.abs(a.deltaBytes));
+	const prevTotal = previous.find((node) => node.depth === 0)?.size ?? 0;
+	const nextTotal = next.find((node) => node.depth === 0)?.size ?? 0;
+	return {
+		changed: changed.slice(0, Math.max(0, Math.floor(limit))),
+		changedCount: changed.length,
+		totalDeltaBytes: nextTotal - prevTotal,
+	};
+}
+
+/** Previous sizes by path, for delta annotation of the next snapshot. */
+export function sizesByPath(nodes: readonly FlatNode[]): Map<string, number> {
+	return new Map(nodes.map((node) => [node.path, node.size]));
+}

@@ -10,6 +10,7 @@ import styles from "./sunburst.module.css";
 import {
 	arcPath,
 	layoutSunburst,
+	resolveZoomPath,
 	type SunburstNode,
 	type SunburstSegment,
 	sunburstColor,
@@ -17,6 +18,7 @@ import {
 } from "./sunburst.ts";
 
 export type { SunburstNode, SunburstSegment } from "./sunburst.ts";
+export { resolveZoomPath } from "./sunburst.ts";
 
 /** Caller-supplied words. Nothing user-visible is hard-coded in the component. */
 export interface SunburstLabels {
@@ -43,18 +45,56 @@ export interface SunburstProps {
 	readonly onSelect?: ((node: SunburstNode, path: readonly SunburstNode[]) => void) | undefined;
 	/** The hovered or focused segment changed; `null` when none. */
 	readonly onHover?: ((node: SunburstNode | null) => void) | undefined;
+	/**
+	 * Controlled zoom: node ids from below the root to the zoom focus. When given,
+	 * the caller owns zoom (e.g. shared/multiplayer state); selection still reports
+	 * through `onSelect` and the caller feeds the new path back.
+	 */
+	readonly zoomPath?: readonly string[] | undefined;
+	/** Segment id to draw as selected (thicker outline). */
+	readonly selectedId?: string | undefined;
+	/** Segment ids to mark as changed (dashed outline). */
+	readonly highlightedIds?: readonly string[] | undefined;
+	/** Other viewers' segments: id plus the colour to outline them with. */
+	readonly peerSegments?: readonly { readonly id: string; readonly color: string }[] | undefined;
 }
 
-export function Sunburst({ root, labels, maxDepth = 6, size = 420, onSelect, onHover }: SunburstProps) {
+export function Sunburst({
+	root,
+	labels,
+	maxDepth = 6,
+	size = 420,
+	onSelect,
+	onHover,
+	zoomPath,
+	selectedId,
+	highlightedIds,
+	peerSegments,
+}: SunburstProps) {
 	// Zoom path as node identities from the root; reset when the tree itself changes.
-	const [zoom, setZoom] = useState<readonly SunburstNode[]>([]);
+	// A controlled `zoomPath` (ids) wins and survives tree replacement by identity.
+	const [localZoom, setLocalZoom] = useState<readonly SunburstNode[]>([]);
+	const [focusedId, setFocusedId] = useState<string | undefined>(undefined);
 	const [zoomRoot, setZoomRoot] = useState(root);
 	if (zoomRoot !== root) {
 		setZoomRoot(root);
-		setZoom([]);
+		setLocalZoom([]);
 	}
+	const zoom = zoomPath ? resolveZoomPath(root, zoomPath) : localZoom;
+	const setZoom = (next: readonly SunburstNode[]) => {
+		if (!zoomPath) setLocalZoom(next);
+	};
+	const highlighted = new Set(highlightedIds ?? []);
+	const peerColor = new Map((peerSegments ?? []).map((peer) => [peer.id, peer.color]));
 	const focus = zoom.at(-1) ?? root;
 	const segments = useMemo(() => layoutSunburst(focus, { maxDepth }), [focus, maxDepth]);
+	const segmentIdOf = (node: SunburstNode) => node.id ?? node.name;
+	const focusableId = segments.some((segment) => segmentIdOf(segment.node) === focusedId)
+		? focusedId
+		: segments[0]
+			? segmentIdOf(segments[0].node)
+			: undefined;
+	const centreName = focus.name.length > 28 ? `${focus.name.slice(0, 27)}…` : focus.name;
 	const rings = Math.max(1, sunburstDepth(segments));
 	const centre = size / 2;
 	const inner = size * 0.16;
@@ -112,14 +152,26 @@ export function Sunburst({ root, labels, maxDepth = 6, size = 420, onSelect, onH
 							className={styles.segment}
 							d={arcPath(centre, centre, r0, r1, segment.startAngle, segment.endAngle)}
 							fill={sunburstColor(segment.startAngle, segment.depth)}
-							tabIndex={0}
+							data-sunburst-selected={segment.node.id === selectedId ? "" : undefined}
+							data-sunburst-changed={
+								segment.node.id !== undefined && highlighted.has(segment.node.id) ? "" : undefined
+							}
+							style={
+								segment.node.id !== undefined && peerColor.has(segment.node.id)
+									? { stroke: peerColor.get(segment.node.id), strokeWidth: 2.5 }
+									: undefined
+							}
+							tabIndex={segmentIdOf(segment.node) === focusableId ? 0 : -1}
 							role="button"
 							aria-label={label}
 							data-sunburst-segment={segment.node.name}
 							onClick={() => choose(segment)}
 							onMouseEnter={() => onHover?.(segment.node)}
 							onMouseLeave={() => onHover?.(null)}
-							onFocus={() => onHover?.(segment.node)}
+							onFocus={() => {
+								setFocusedId(segmentIdOf(segment.node));
+								onHover?.(segment.node);
+							}}
 							onBlur={() => onHover?.(null)}
 							onKeyDown={(event) => {
 								if (event.key === "Enter" || event.key === " ") {
@@ -128,6 +180,33 @@ export function Sunburst({ root, labels, maxDepth = 6, size = 420, onSelect, onH
 								} else if (event.key === "Escape" && zoom.length > 0) {
 									event.preventDefault();
 									zoomTo(zoom.length - 1);
+								} else if (
+									event.key === "ArrowRight" ||
+									event.key === "ArrowDown" ||
+									event.key === "ArrowLeft" ||
+									event.key === "ArrowUp" ||
+									event.key === "Home" ||
+									event.key === "End"
+								) {
+									// Roving focus across the drawn segments in layout order.
+									event.preventDefault();
+									const chart = event.currentTarget.closest("svg");
+									const paths = chart
+										? [...chart.querySelectorAll<SVGPathElement>("[data-sunburst-segment]")]
+										: [];
+									const index = paths.indexOf(event.currentTarget);
+									const next =
+										event.key === "Home"
+											? paths[0]
+											: event.key === "End"
+												? paths.at(-1)
+												: paths[
+														(index +
+															(event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1) +
+															paths.length) %
+															paths.length
+													];
+									next?.focus();
 								}
 							}}
 						>
@@ -139,7 +218,7 @@ export function Sunburst({ root, labels, maxDepth = 6, size = 420, onSelect, onH
 					{labels.formatSize(focus.size)}
 				</text>
 				<text className={styles.centreName} x={centre} y={centre + 16} textAnchor="middle">
-					{focus.name}
+					{centreName}
 				</text>
 			</svg>
 			<p className={styles.summary}>{labels.summary}</p>
