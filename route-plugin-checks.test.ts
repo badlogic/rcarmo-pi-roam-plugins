@@ -8,6 +8,7 @@ import { workspaceVersionChanges } from "./scripts/lib/workspace-lock-impact.ts"
 import {
 	changedFilesForEvent,
 	diffRange,
+	needsSharedComponentChecks,
 	planPluginChecks,
 	selectPluginsForChangedFiles,
 } from "./scripts/route-plugin-checks.ts";
@@ -106,6 +107,19 @@ describe("route-plugin-checks", () => {
 				},
 			});
 		}
+	});
+
+	test("routes standalone shared suite changes without starting plugin suites", () => {
+		const consumers = new Map([["shared/viewport", new Set(["plugins/alpha"])]]);
+		for (const file of ["shared/viewport/geometry.test.ts", "scripts/test-shared-components.ts"]) {
+			expect(planPluginChecks("push", [file], slugs, consumers).plugins).toBe("");
+			expect(needsSharedComponentChecks([file], false)).toBe(true);
+		}
+		expect(needsSharedComponentChecks(["shared/viewport/camera.ts"], false)).toBe(true);
+		expect(needsSharedComponentChecks(["shared/README.md"], false)).toBe(false);
+		expect(needsSharedComponentChecks(["plugins/beta/server.ts"], false)).toBe(false);
+		expect(needsSharedComponentChecks(["NODE_VERSION"], true)).toBe(true);
+		expect(needsSharedComponentChecks(undefined, false)).toBe(true);
 	});
 
 	test("separates a verified empty diff from an unavailable diff and a manual run", () => {
@@ -628,6 +642,12 @@ describe("publication workflow", () => {
 		expect(
 			build?.steps.find(({ name }) => name === "Build the catalogue and run repository and site tests")?.if,
 		).toBeUndefined();
+		expect(build?.steps.find(({ name }) => name === "Run shared component tests")?.if).toBe(
+			"needs.routes.outputs.shared_checks == 'true'",
+		);
+		expect(build?.steps.find(({ uses }) => uses?.startsWith("actions/setup-node@"))?.if).toContain(
+			"needs.routes.outputs.shared_checks == 'true'",
+		);
 		expect(plugins?.if).toBe("needs.routes.outputs.plugins != ''");
 		expect(plugins?.strategy?.matrix).toBe(`\${{ fromJSON(needs.routes.outputs.test_matrix) }}`);
 		expect(plugins?.steps.find(({ name }) => name === "Run plugin test suites")?.env?.SELECTED_PLUGINS).toBe(

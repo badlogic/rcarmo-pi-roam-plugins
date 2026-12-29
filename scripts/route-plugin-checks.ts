@@ -81,12 +81,12 @@ export function selectPluginsForChangedFiles(
 	};
 	for (const file of changedFiles) {
 		if (globalInputs.has(file) || file.startsWith(".github/actions/")) return [...allSlugs];
-		if (siteFile(file)) {
-			// Prose normally has no consumer, but an explicitly read fixture still counts.
+		if (siteFile(file) || /^shared\/.*\.test\.[cm]?[jt]sx?$/.test(file)) {
+			// An explicitly imported test or prose fixture still counts.
 			visit(file);
 			continue;
 		}
-		if (file === "catalog.json") continue;
+		if (file === "catalog.json" || file === "scripts/test-shared-components.ts") continue;
 		const unit = dependencyUnit(file);
 		let hasConsumer = false;
 		for (let key = file; key.includes("/"); key = posix.dirname(key)) {
@@ -135,6 +135,17 @@ export function planPluginChecks(
 			.join(","),
 	}));
 	return { plugins: plugins.join(","), siteOnly, matrix: { include } };
+}
+
+/** Standalone shared suites can have changes without any affected plugin suite. */
+export function needsSharedComponentChecks(files: readonly string[] | undefined, fullPluginRun: boolean): boolean {
+	return (
+		!files ||
+		fullPluginRun ||
+		files.some(
+			(file) => file === "scripts/test-shared-components.ts" || (file.startsWith("shared/") && !siteFile(file)),
+		)
+	);
 }
 
 export function diffRange(event: string, base: string, head: string): string | undefined {
@@ -222,16 +233,13 @@ if (import.meta.main) {
 	const dependencies = files?.length ? await readPluginDependencies(root, slugs, files) : undefined;
 	const missingGraph = !!files?.length && !dependencies;
 	if (missingGraph) console.log("Cannot read plugin dependencies; running all plugin checks.");
-	const { plugins, siteOnly, matrix } = planPluginChecks(
-		EVENT_NAME,
-		missingGraph ? undefined : files,
-		slugs,
-		dependencies,
-	);
+	const routedFiles = missingGraph ? undefined : files;
+	const { plugins, siteOnly, matrix } = planPluginChecks(EVENT_NAME, routedFiles, slugs, dependencies);
+	const sharedChecks = needsSharedComponentChecks(routedFiles, !siteOnly && plugins === slugs.join(","));
 	if (GITHUB_OUTPUT) {
 		await Bun.write(
 			GITHUB_OUTPUT,
-			`plugins=${plugins}\nsite_only=${siteOnly}\ntest_matrix=${JSON.stringify(matrix)}\n`,
+			`plugins=${plugins}\nsite_only=${siteOnly}\nshared_checks=${sharedChecks}\ntest_matrix=${JSON.stringify(matrix)}\n`,
 		);
 	}
 	console.log(siteOnly ? "No affected plugin suites: repository tests and static build" : `Plugin checks: ${plugins}`);
