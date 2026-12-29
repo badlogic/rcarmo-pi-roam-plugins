@@ -6,6 +6,7 @@
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-small, 8px);
 	min-inline-size: 0;
+	color-scheme: light dark;
 }
 
 .breadcrumb {
@@ -20,6 +21,8 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 2px;
+	min-inline-size: 0;
+	max-inline-size: 100%;
 }
 
 .crumbSep {
@@ -35,11 +38,14 @@
 	color: var(--semantic-color-text-primary, inherit);
 	font: inherit;
 	cursor: pointer;
+	min-inline-size: 0;
+	max-inline-size: 100%;
 	overflow-wrap: anywhere;
+	text-align: start;
 }
 
 .crumb:hover {
-	background: var(--semantic-color-background-hover, transparent);
+	background: var(--semantic-color-background-fill-ghost-hover, color-mix(in srgb, currentColor 12%, transparent));
 }
 
 .crumb[aria-current="true"] {
@@ -47,7 +53,7 @@
 }
 
 .crumb:focus-visible {
-	outline: 2px solid var(--semantic-color-border-focus, currentColor);
+	outline: 2px solid var(--semantic-color-focus-ring, currentColor);
 	outline-offset: 1px;
 }
 
@@ -60,7 +66,7 @@
 }
 
 .segment {
-	stroke: var(--semantic-color-background-canvas, transparent);
+	stroke: var(--semantic-color-background-canvas, Canvas);
 	stroke-width: 1;
 	cursor: pointer;
 }
@@ -73,15 +79,31 @@
 	stroke-width: 1.5;
 }
 
+.centre {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-content: center;
+	block-size: 100%;
+	text-align: center;
+	overflow: hidden;
+}
+
+.centreSize,
+.centreName {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
 .centreSize {
-	fill: var(--semantic-color-text-primary, currentColor);
+	color: var(--semantic-color-text-primary, inherit);
 	font: var(--semantic-typography-ui-primary, inherit);
 	font-weight: 600;
 	font-variant-numeric: tabular-nums;
 }
 
 .centreName {
-	fill: var(--semantic-color-text-secondary, currentColor);
+	color: var(--semantic-color-text-secondary, inherit);
 	font: var(--semantic-typography-ui-secondary, inherit);
 }
 

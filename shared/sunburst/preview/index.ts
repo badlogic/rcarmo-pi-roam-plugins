@@ -33,7 +33,7 @@ export default {
 	summary: "Draw a weighted tree as concentric rings, with zoom and a breadcrumb.",
 	entry: "Pure: [`layoutSunburst`](sunburst.ts). Web: [`Sunburst`](sunburst.tsx).",
 	caption:
-		"Select a segment to zoom into it; the breadcrumb zooms back out. Angles are shares of the parent, so Videos is 42% of this fictional home folder.",
+		"Static example: angles show shares of the parent, so Videos is 42% of this fictional home folder. In Daisy, select a segment to zoom in or use the breadcrumb to zoom out.",
 	html: render(
 		h(Sunburst, {
 			root: tree,

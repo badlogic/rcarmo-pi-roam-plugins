@@ -5,14 +5,13 @@
 // Provenance: interaction model adapted from rcarmo/daisy (MIT, © Rui Carmo) at
 // 011ae038cccc00defc0875079e435082452267f1 (`public/sunburst.js`).
 
-import { useMemo, useState } from "react";
+import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "./sunburst.module.css";
 import {
 	arcPath,
 	layoutSunburst,
 	resolveZoomPath,
 	type SunburstNode,
-	type SunburstSegment,
 	sunburstColor,
 	sunburstDepth,
 } from "./sunburst.ts";
@@ -59,6 +58,16 @@ export interface SunburstProps {
 	readonly peerSegments?: readonly { readonly id: string; readonly color: string }[] | undefined;
 }
 
+type ZoomTrigger = HTMLButtonElement | SVGPathElement;
+type ZoomFocus = {
+	readonly trigger: ZoomTrigger;
+	readonly destination: string;
+	readonly returnPath: readonly SunburstNode[];
+};
+
+const segmentIdOf = (node: SunburstNode) => node.id ?? node.name;
+const pathKey = (path: readonly SunburstNode[]) => JSON.stringify(path.map(segmentIdOf));
+
 export function Sunburst({
 	root,
 	labels,
@@ -75,40 +84,69 @@ export function Sunburst({
 	// A controlled `zoomPath` (ids) wins and survives tree replacement by identity.
 	const [localZoom, setLocalZoom] = useState<readonly SunburstNode[]>([]);
 	const [focusedId, setFocusedId] = useState<string | undefined>(undefined);
+	const [zoomFocus, setZoomFocus] = useState<ZoomFocus>();
 	const [zoomRoot, setZoomRoot] = useState(root);
+	const chartRef = useRef<SVGSVGElement>(null);
+	const currentCrumbRef = useRef<HTMLButtonElement>(null);
 	if (zoomRoot !== root) {
 		setZoomRoot(root);
 		setLocalZoom([]);
 	}
 	const zoom = zoomPath ? resolveZoomPath(root, zoomPath) : localZoom;
-	const setZoom = (next: readonly SunburstNode[]) => {
-		if (!zoomPath) setLocalZoom(next);
-	};
+	const zoomKey = pathKey(zoom);
 	const highlighted = new Set(highlightedIds ?? []);
 	const peerColor = new Map((peerSegments ?? []).map((peer) => [peer.id, peer.color]));
 	const focus = zoom.at(-1) ?? root;
 	const segments = useMemo(() => layoutSunburst(focus, { maxDepth }), [focus, maxDepth]);
-	const segmentIdOf = (node: SunburstNode) => node.id ?? node.name;
 	const focusableId = segments.some((segment) => segmentIdOf(segment.node) === focusedId)
 		? focusedId
 		: segments[0]
 			? segmentIdOf(segments[0].node)
 			: undefined;
-	const centreName = focus.name.length > 28 ? `${focus.name.slice(0, 27)}…` : focus.name;
 	const rings = Math.max(1, sunburstDepth(segments));
 	const centre = size / 2;
 	const inner = size * 0.16;
 	const ringWidth = (centre - inner - 2) / rings;
 
-	const choose = (segment: SunburstSegment) => {
-		const path = [...zoom, ...segment.path];
-		setZoom(path);
-		onSelect?.(segment.node, path);
-	};
-	const zoomTo = (depth: number) => {
-		const path = zoom.slice(0, depth);
-		setZoom(path);
+	useLayoutEffect(() => {
+		if (!zoomFocus) return;
+		// Only an accepted keyboard choice in this commit can move focus. A later
+		// controlled update might have come from another viewer instead.
+		setZoomFocus(undefined);
+		if (zoomFocus.destination !== zoomKey) return;
+		const { trigger, returnPath } = zoomFocus;
+		const { activeElement, body } = trigger.ownerDocument;
+		if (activeElement !== trigger && (activeElement !== body || trigger.isConnected)) return;
+		const paths = chartRef.current?.querySelectorAll<SVGPathElement>("[data-sunburst-segment]");
+		let index = -1;
+		for (let depth = returnPath.length; depth > 0 && index < 0; depth--) {
+			const key = pathKey(returnPath.slice(0, depth));
+			index = segments.findIndex((segment) => pathKey(segment.path) === key);
+		}
+		(paths?.[index] ?? paths?.[0] ?? currentCrumbRef.current)?.focus();
+	}, [zoomFocus, zoomKey, segments]);
+
+	const choose = (path: readonly SunburstNode[], trigger?: ZoomTrigger) => {
+		const destination = pathKey(path);
+		if (trigger && destination !== zoomKey) {
+			setZoomFocus({ trigger, destination, returnPath: zoom.slice(path.length) });
+		}
+		if (!zoomPath) setLocalZoom(path);
 		onSelect?.(path.at(-1) ?? root, path);
+	};
+	const zoomTo = (depth: number, trigger?: ZoomTrigger) => choose(zoom.slice(0, depth), trigger);
+	const handleEscape = (event: KeyboardEvent<ZoomTrigger>) => {
+		if (event.key !== "Escape" || zoom.length === 0 || event.defaultPrevented) return;
+		if (event.altKey || event.ctrlKey || event.metaKey) return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (!event.repeat) zoomTo(zoom.length - 1, event.currentTarget);
+	};
+	const breadcrumbKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+		if (event.altKey || event.ctrlKey || event.metaKey) return;
+		// Keep the button's native keyboard click, but not a parent key shortcut.
+		if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+		else handleEscape(event);
 	};
 
 	return (
@@ -118,7 +156,9 @@ export function Sunburst({
 					type="button"
 					className={styles.crumb}
 					aria-current={zoom.length === 0 ? "true" : undefined}
-					onClick={() => zoomTo(0)}
+					ref={zoom.length === 0 ? currentCrumbRef : undefined}
+					onClick={(event) => zoomTo(0, event.detail === 0 ? event.currentTarget : undefined)}
+					onKeyDown={breadcrumbKeyDown}
 				>
 					{labels.root}
 				</button>
@@ -131,7 +171,9 @@ export function Sunburst({
 							type="button"
 							className={styles.crumb}
 							aria-current={index === zoom.length - 1 ? "true" : undefined}
-							onClick={() => zoomTo(index + 1)}
+							ref={index === zoom.length - 1 ? currentCrumbRef : undefined}
+							onClick={(event) => zoomTo(index + 1, event.detail === 0 ? event.currentTarget : undefined)}
+							onKeyDown={breadcrumbKeyDown}
 						>
 							{node.name}
 						</button>
@@ -139,7 +181,13 @@ export function Sunburst({
 				))}
 			</nav>
 			{/* biome-ignore lint/a11y/useSemanticElements: an SVG chart group has no fieldset equivalent. */}
-			<svg className={styles.chart} viewBox={`0 0 ${size} ${size}`} role="group" aria-label={labels.chart}>
+			<svg
+				ref={chartRef}
+				className={styles.chart}
+				viewBox={`0 0 ${size} ${size}`}
+				role="group"
+				aria-label={labels.chart}
+			>
 				<title>{labels.summary}</title>
 				{segments.map((segment) => {
 					const r0 = inner + (segment.depth - 1) * ringWidth;
@@ -165,7 +213,9 @@ export function Sunburst({
 							role="button"
 							aria-label={label}
 							data-sunburst-segment={segment.node.name}
-							onClick={() => choose(segment)}
+							onClick={(event) =>
+								choose([...zoom, ...segment.path], event.detail === 0 ? event.currentTarget : undefined)
+							}
 							onMouseEnter={() => onHover?.(segment.node)}
 							onMouseLeave={() => onHover?.(null)}
 							onFocus={() => {
@@ -174,12 +224,13 @@ export function Sunburst({
 							}}
 							onBlur={() => onHover?.(null)}
 							onKeyDown={(event) => {
+								if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
 								if (event.key === "Enter" || event.key === " ") {
 									event.preventDefault();
-									choose(segment);
-								} else if (event.key === "Escape" && zoom.length > 0) {
-									event.preventDefault();
-									zoomTo(zoom.length - 1);
+									event.stopPropagation();
+									if (!event.repeat) choose([...zoom, ...segment.path], event.currentTarget);
+								} else if (event.key === "Escape") {
+									handleEscape(event);
 								} else if (
 									event.key === "ArrowRight" ||
 									event.key === "ArrowDown" ||
@@ -214,12 +265,18 @@ export function Sunburst({
 						</path>
 					);
 				})}
-				<text className={styles.centreSize} x={centre} y={centre - 4} textAnchor="middle">
-					{labels.formatSize(focus.size)}
-				</text>
-				<text className={styles.centreName} x={centre} y={centre + 16} textAnchor="middle">
-					{centreName}
-				</text>
+				{/* The label box fits inside the circular hole, including its corners. */}
+				<foreignObject
+					x={centre - inner * 0.86}
+					y={centre - inner * 0.45}
+					width={inner * 1.72}
+					height={inner * 0.9}
+				>
+					<div className={styles.centre}>
+						<div className={styles.centreSize}>{labels.formatSize(focus.size)}</div>
+						<div className={styles.centreName}>{focus.name}</div>
+					</div>
+				</foreignObject>
 			</svg>
 			<p className={styles.summary}>{labels.summary}</p>
 		</div>
