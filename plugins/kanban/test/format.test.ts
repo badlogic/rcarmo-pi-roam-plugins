@@ -1228,6 +1228,57 @@ describe("board-ops revision-bound IDs, atomic batch change & AST diff", () => {
 		assert.equal(serializeKanbanMarkdown(dupDoc), dupRaw);
 	});
 
+	it("bounds generated separators and handles unclosed brackets without synthesizing links", () => {
+		const gap = " ".repeat(35000);
+		const doc = parseKanbanMarkdown(`## A\n- [ ] One\n${gap}\n- [ ] Two\n`);
+		const added = applyKanbanOperations(
+			doc,
+			REV_A,
+			Array.from({ length: 64 }, () => ({ op: "add_card" as const, lane: { index: 0 }, title: "abc" })),
+		);
+		assert.equal(added.markdown.split(gap).length, 2);
+		assert.throws(
+			() =>
+				applyKanbanOperations(parseKanbanMarkdown(`## A\n- [ ] ${"é".repeat(1048575)}\n`), REV_A, [
+					{ op: "add_lane", title: "More" },
+				]),
+			/byte/,
+		);
+		assert.equal(
+			readKanbanOutline(parseKanbanMarkdown(`## A\n- [ ] ${"[".repeat(32768)}\n`), REV_A).lanes[0]?.cards[0]?.links
+				.length,
+			0,
+		);
+	});
+	it("reports exact reordered and edited card, marker and duplicate lane changes", () => {
+		const doc = parseKanbanMarkdown("## Inbox\n- [/] First\n- [ ] Second\n- [ ] Third\n");
+		const card = { id: readKanbanOutline(doc, REV_A).lanes[0]!.cards[0]!.id };
+		const moved = applyKanbanOperations(doc, REV_A, [
+			{ op: "move_card", card, toLane: { index: 0 }, toIndex: 2 },
+			{ op: "edit_card", card, title: "Revised" },
+		]);
+		assert.deepEqual(
+			moved.diff.items.map((i) => [i.kind, i.titleExcerpt]),
+			[
+				["card_moved", "Revised"],
+				["card_edited", "Revised"],
+			],
+		);
+		assert.equal(
+			diffKanbanBoards(doc, parseKanbanMarkdown("## Inbox\n- [!] First\n- [ ] Second\n- [ ] Third\n")).items[0]
+				?.kind,
+			"card_edited",
+		);
+		assert.equal(diffKanbanBoards(doc, addLane(doc, "Inbox")).items[0]?.kind, "lane_added");
+		const multi = parseKanbanMarkdown("## A\n- [ ] First\n  continuation\n");
+		assert.throws(
+			() =>
+				applyKanbanOperations(multi, REV_A, [
+					{ op: "delete_card", card: { index: 0, lane: { index: 0 }, expectedTitle: "First" } },
+				]),
+			/expectedTitle/,
+		);
+	});
 	it("computes truthful structural diffs for completion, rename, move, edit and delete", () => {
 		const before = parseKanbanMarkdown("## Inbox\n\n- [ ] Alpha\n- [ ] Beta\n\n## Next\n\n- [ ] Gamma\n");
 		const step1 = applyKanbanOperations(before, REV_A, [

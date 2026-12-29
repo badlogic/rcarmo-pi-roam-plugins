@@ -1207,18 +1207,20 @@ function insertGapAt(
 	insertIndex: number,
 	fallbackGap = "\n",
 ): string[] {
+	// Keep the original separator once. Never multiply large runs of source trivia.
+	const fresh = (gap: string) => (gap.length > 128 ? "\n" : gap);
 	if (itemCountBeforeInsert <= 0) return [];
 	if (separators.length === 0) {
-		return [fallbackGap];
+		return [fresh(fallbackGap)];
 	}
 	if (insertIndex <= 0) {
-		return [separators[0] ?? fallbackGap, ...separators];
+		return [fresh(separators[0] ?? fallbackGap), ...separators];
 	}
 	if (insertIndex >= itemCountBeforeInsert) {
-		return [...separators, separators.at(-1) ?? fallbackGap];
+		return [...separators, fresh(separators.at(-1) ?? fallbackGap)];
 	}
 	const gap = separators[insertIndex - 1] ?? fallbackGap;
-	return [...separators.slice(0, insertIndex - 1), gap, gap, ...separators.slice(insertIndex)];
+	return [...separators.slice(0, insertIndex - 1), gap, fresh(gap), ...separators.slice(insertIndex)];
 }
 
 function preferredBoardCardGap(board: KanbanBoardDocument, lane?: KanbanLane): string {

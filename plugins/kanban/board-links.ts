@@ -236,7 +236,8 @@ export type CardInlineToken =
 	| { readonly offset: number; readonly kind: "boardLink"; readonly target: string; readonly label: string }
 	| { readonly offset: number; readonly kind: "externalLink"; readonly href: string; readonly label: string };
 
-const INLINE_TOKEN_RE = /`([^`]+)`|\[\[([^\]]+)\]\]|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
+const INLINE_TOKEN_RE =
+	/`([^`]+)`|\[\[([^[\]]+)\]\]|\[([^[\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
 
 /**
  * Tokenise a single line of card text into safe inline AST nodes without raw HTML parsing.

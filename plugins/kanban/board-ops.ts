@@ -25,6 +25,7 @@ import {
 } from "./board-format.ts";
 import { type CardInlineToken, tokenizeCardInline } from "./board-links.ts";
 
+export const KANBAN_MAX_BYTES = 2 * 1024 * 1024;
 export const MAX_KANBAN_BATCH_OPS = 64;
 export const MAX_CARD_TITLE_CHARS = 16_384;
 export const MAX_LANE_TITLE_CHARS = 240;
@@ -353,9 +354,7 @@ function resolveActiveCardStrict(
 	}
 	const card = lane.cards[sel.index]!;
 	if (sel.expectedTitle !== undefined) {
-		const expectedNorm = normalizeCardTitle(sel.expectedTitle);
-		const firstLine = card.title.split("\n")[0] ?? "";
-		if (card.title !== expectedNorm && firstLine !== expectedNorm) {
+		if (card.title !== sel.expectedTitle) {
 			throw new Error(`${opLabel}: card at index ${sel.index} in lane "${lane.title}" did not match expectedTitle.`);
 		}
 	}
@@ -389,9 +388,7 @@ function resolveArchiveCardStrict(
 	}
 	const card = doc.archive[sel.archiveIndex]!;
 	if (sel.expectedTitle !== undefined) {
-		const expectedNorm = normalizeCardTitle(sel.expectedTitle);
-		const firstLine = card.title.split("\n")[0] ?? "";
-		if (card.title !== expectedNorm && firstLine !== expectedNorm) {
+		if (card.title !== sel.expectedTitle) {
 			throw new Error(`${opLabel}: archive card at index ${sel.archiveIndex} did not match expectedTitle.`);
 		}
 	}
@@ -409,6 +406,7 @@ function validateLaneTitleBounds(rawTitle: string, opLabel: string): string {
 	if (rawTitle.length > MAX_LANE_TITLE_CHARS) {
 		throw new Error(`${opLabel}: lane title exceeds ${MAX_LANE_TITLE_CHARS} characters.`);
 	}
+	if (/\p{Cs}/u.test(rawTitle)) throw new Error(`${opLabel}: invalid Unicode title.`);
 	if (rawTitle.includes("\0")) throw new Error(`${opLabel}: invalid lane title.`);
 	const clean = normalizeLaneTitle(rawTitle);
 	if (!clean) {
@@ -421,6 +419,7 @@ function validateCardTitleBounds(rawTitle: string, opLabel: string): string {
 	if (rawTitle.length > MAX_CARD_TITLE_CHARS) {
 		throw new Error(`${opLabel}: card title exceeds ${MAX_CARD_TITLE_CHARS} characters.`);
 	}
+	if (/\p{Cs}/u.test(rawTitle)) throw new Error(`${opLabel}: invalid Unicode title.`);
 	if (rawTitle.includes("\0")) {
 		throw new Error(`${opLabel}: card title must not contain NUL bytes.`);
 	}
@@ -435,6 +434,7 @@ export interface AppliedKanbanBatch {
 	readonly doc: KanbanBoardDocument;
 	readonly markdown: string;
 	readonly appliedCount: number;
+	readonly diff: BoardDiffSummary;
 	readonly touchedAnchors: readonly SemanticBoardAnchor[];
 }
 
@@ -458,6 +458,7 @@ export function applyKanbanOperations(
 	const revPrefix = revisionPrefix(revision);
 	let doc = assignRevisionIds(initialDoc, revision);
 	const touchedAnchors: SemanticBoardAnchor[] = [];
+	const moved = new Set<string>();
 	const seenClientIds = new Set<string>();
 	const base = doc;
 	function checkTitle(sel: LaneSelector) {
@@ -527,6 +528,7 @@ export function applyKanbanOperations(
 						`${opLabel}: toIndex ${op.toIndex} is out of range (0..${Math.max(0, doc.lanes.length - 1)}).`,
 					);
 				}
+				moved.add(lane.id);
 				doc = moveLane(doc, lane.id, op.toIndex);
 				lanesOrderMutated = true;
 				touchedAnchors.push({
@@ -663,6 +665,7 @@ export function applyKanbanOperations(
 				) {
 					throw new Error(`${opLabel}: toIndex ${op.toIndex} is out of range (0..${maxIndex}).`);
 				}
+				moved.add(card.id);
 				doc = moveCard(doc, {
 					cardId: card.id,
 					fromLaneId: fromLane.id,
@@ -781,6 +784,8 @@ export function applyKanbanOperations(
 	}
 
 	const markdown = serializeKanbanMarkdown(doc);
+	if (markdown.length > KANBAN_MAX_BYTES || new TextEncoder().encode(markdown).byteLength > KANBAN_MAX_BYTES)
+		throw new Error("Board exceeds the byte limit.");
 	const verified = parseKanbanMarkdown(markdown);
 	if (!verified.editable) {
 		throw new Error(verified.unsupportedReason ?? "Resulting board Markdown is not lossless-editable.");
@@ -790,6 +795,7 @@ export function applyKanbanOperations(
 		doc,
 		markdown,
 		appliedCount: operations.length,
+		diff: diffKanbanBoards(base, doc, moved),
 		touchedAnchors: touchedAnchors.slice(0, 12),
 	};
 }
@@ -816,6 +822,7 @@ export interface BoardChangeItem {
 	readonly kind: BoardChangeKind;
 	readonly laneTitle?: string | undefined;
 	readonly fromLaneTitle?: string | undefined;
+	readonly laneIndex?: number | undefined;
 	readonly cardIndex?: number | undefined;
 	readonly titleExcerpt?: string | undefined;
 	readonly beforeExcerpt?: string | undefined;
@@ -839,291 +846,185 @@ export function cardFirstLineExcerpt(title: string, maxChars = 80): string {
 	return truncateExcerpt(first || title, maxChars);
 }
 
-interface IndexedCardEntry {
-	readonly section: "lane" | "archive";
-	readonly laneTitle: string;
-	readonly laneIndex: number;
-	readonly cardIndex: number;
-	readonly title: string;
-	readonly checked: boolean;
+interface Entry {
+	card: KanbanCard;
+	laneIndex: number;
+	cardIndex: number;
+	laneTitle: string;
+	laneKey: string;
 }
 
-function collectIndexedCards(doc: KanbanBoardDocument): IndexedCardEntry[] {
-	const out: IndexedCardEntry[] = [];
-	for (let l = 0; l < doc.lanes.length; l += 1) {
-		const lane = doc.lanes[l]!;
-		for (let c = 0; c < lane.cards.length; c += 1) {
-			const card = lane.cards[c]!;
-			out.push({
-				section: "lane",
-				laneTitle: lane.title,
-				laneIndex: l,
-				cardIndex: c,
-				title: card.title,
-				checked: card.checked,
-			});
-		}
-	}
-	for (let a = 0; a < doc.archive.length; a += 1) {
-		const card = doc.archive[a]!;
-		out.push({
-			section: "archive",
-			laneTitle: "Archive",
-			laneIndex: -1,
-			cardIndex: a,
-			title: card.title,
-			checked: card.checked,
-		});
-	}
-	return out;
-}
-
-/**
- * Computes a truthful, bounded structural diff between `before` and `after` parsed boards.
- * Works identically for human saves, agent `change` batches, and anonymous external disk edits.
- */
-export function diffKanbanBoards(before: KanbanBoardDocument, after: KanbanBoardDocument): BoardDiffSummary {
+// A server-validated batch retains IDs across edits. Disk snapshots do not: match exact
+// occurrences, then unambiguous title/slot changes, never claim a particular reordered
+// item when several explanations fit. IDs and private draft text never go into the file.
+export function diffKanbanBoards(
+	before: KanbanBoardDocument,
+	after: KanbanBoardDocument,
+	moved?: ReadonlySet<string>,
+): BoardDiffSummary {
 	const items: BoardChangeItem[] = [];
-	// Without persistent IDs, duplicate lane names and very large diffs are ambiguous or expensive.
-	// Never fabricate card moves or spend quadratic work on these; keep the revision event.
-	for (const doc of [before, after]) {
+	let totalChanges = 0;
+	const add = (item: BoardChangeItem) => {
+		totalChanges++;
+		if (items.length < MAX_DIFF_ITEMS) items.push(item);
+	};
+	if (!before.editable || !after.editable) return { totalChanges, summary: "Board changed; review source", items };
+	function lanes(doc: KanbanBoardDocument) {
+		const counts = new Map<string, number>();
+		return doc.lanes.map((lane, index) => {
+			const n = counts.get(lane.title) ?? 0;
+			counts.set(lane.title, n + 1);
+			return { lane, index, key: moved ? lane.id : `${n}:${lane.title}` };
+		});
+	}
+	const left = lanes(before),
+		right = lanes(after);
+	const byKey = new Map(left.map((row) => [row.key, row]));
+	const newKeys = new Set(right.map((row) => row.key));
+	// A single changed heading at the same position, with identical card content.
+	if (!moved && left.length === right.length) {
+		const missing = left.filter((row) => !newKeys.has(row.key)),
+			fresh = right.filter((row) => !byKey.has(row.key));
+		const a = missing[0],
+			b = fresh[0];
 		if (
-			!doc.editable ||
-			doc.lanes.length > 500 ||
-			doc.lanes.reduce((sum, l) => sum + l.cards.length, doc.archive.length) > 2000 ||
-			new Set(doc.lanes.map((l) => l.title)).size !== doc.lanes.length ||
-			doc.lanes.some((l) => l.title.length > MAX_LANE_TITLE_CHARS)
+			missing.length === 1 &&
+			fresh.length === 1 &&
+			a &&
+			b &&
+			a.index === b.index &&
+			a.lane.cards.length === b.lane.cards.length &&
+			a.lane.cards.every((c, i) => c.title === b.lane.cards[i]?.title)
+		) {
+			b.key = a.key;
+			newKeys.add(a.key);
+		}
+	}
+	let lastLane = -1;
+	for (const row of right) {
+		const old = byKey.get(row.key);
+		const laneTitle = truncateExcerpt(row.lane.title);
+		const laneIndex = row.index;
+		if (!old) {
+			add({ kind: "lane_added", laneTitle, laneIndex });
+			continue;
+		}
+		if (old.lane.title !== row.lane.title)
+			add({ kind: "lane_renamed", fromLaneTitle: truncateExcerpt(old.lane.title), laneTitle, laneIndex });
+		if (moved ? moved.has(row.key) && old.index !== row.index : old.index < lastLane)
+			add({ kind: "lane_reordered", ...(moved ? { laneTitle, laneIndex } : {}) });
+		lastLane = old.index;
+	}
+	for (const row of left)
+		if (!newKeys.has(row.key)) add({ kind: "lane_deleted", laneTitle: truncateExcerpt(row.lane.title) });
+	function entries(doc: KanbanBoardDocument, rows: typeof left) {
+		const result: Entry[] = [];
+		for (const { lane, index, key } of rows) {
+			const laneTitle = truncateExcerpt(lane.title);
+			lane.cards.forEach(
+				(card, cardIndex) => void result.push({ card, cardIndex, laneIndex: index, laneTitle, laneKey: key }),
+			);
+		}
+		doc.archive.forEach(
+			(card, cardIndex) =>
+				void result.push({ card, cardIndex, laneIndex: -1, laneTitle: "Archive", laneKey: "archive" }),
+		);
+		return result;
+	}
+	const previous = entries(before, left),
+		next = entries(after, right);
+	const unused = new Set(previous);
+	const matched = new Map<Entry, Entry>();
+	// Reverse buckets plus pop preserve source order, including repeated titles.
+	function pair(key: (entry: Entry) => string, unique = false) {
+		const buckets = new Map<string, Entry[]>();
+		const repeated = new Set<string>();
+		const seen = new Set<string>();
+		for (let i = previous.length - 1; i >= 0; i--) {
+			const entry = previous[i]!;
+			if (!unused.has(entry)) continue;
+			const k = key(entry);
+			const list = buckets.get(k);
+			if (list) list.push(entry);
+			else buckets.set(k, [entry]);
+		}
+		if (unique)
+			for (const e of next) {
+				if (matched.has(e)) continue;
+				const k = key(e);
+				if (seen.has(k)) repeated.add(k);
+				seen.add(k);
+			}
+		for (const e of next) {
+			if (matched.has(e)) continue;
+			const k = key(e);
+			const list = buckets.get(k);
+			if (!list?.length || (unique && (list.length !== 1 || repeated.has(k)))) continue;
+			const old = list.pop()!;
+			unused.delete(old);
+			matched.set(e, old);
+		}
+	}
+	if (moved) pair((e) => e.card.id);
+	else {
+		// Use small integer lane keys: a long heading must not be copied per card.
+		const keys = new Map([...byKey.keys(), ...newKeys].map((k, i) => [k, i]));
+		pair((e) => `${keys.get(e.laneKey)}:${e.card.checkChar}:${e.card.title}`);
+		pair((e) => `${keys.get(e.laneKey)}:${e.card.title}`, true);
+		pair((e) => e.card.title, true);
+		pair((e) => `${keys.get(e.laneKey)}:${e.cardIndex}`);
+	}
+	const lastIndex = new Map<string, number>();
+	for (const e of next) {
+		const old = matched.get(e);
+		const target = {
+			laneTitle: e.laneTitle,
+			laneIndex: e.laneIndex,
+			cardIndex: e.cardIndex,
+			titleExcerpt: cardFirstLineExcerpt(e.card.title),
+		};
+		if (!old) {
+			add({ kind: "card_added", ...target });
+			continue;
+		}
+		if (old.laneKey !== e.laneKey)
+			add({
+				kind: e.laneIndex === -1 ? "card_archived" : old.laneIndex === -1 ? "card_restored" : "card_moved",
+				fromLaneTitle: old.laneTitle,
+				...target,
+			});
+		else {
+			if (moved?.has(e.card.id) && old.cardIndex !== e.cardIndex)
+				add({ kind: "card_moved", fromLaneTitle: e.laneTitle, ...target });
+			if (!moved && (lastIndex.get(e.laneKey) ?? -1) > old.cardIndex)
+				add({ kind: "card_moved", fromLaneTitle: e.laneTitle, laneTitle: e.laneTitle, laneIndex: e.laneIndex });
+			lastIndex.set(e.laneKey, old.cardIndex);
+			if (old.card.checked !== e.card.checked)
+				add({ kind: e.card.checked ? "card_completed" : "card_reopened", ...target });
+		}
+		if (
+			old.card.title !== e.card.title ||
+			(old.card.checked === e.card.checked && old.card.checkChar !== e.card.checkChar)
 		)
-			return { summary: "Board changed; review source", items: [], totalChanges: 0 };
-	}
-
-	// 1. Lane-level diff
-	const beforeTitles = before.lanes.map((l) => l.title);
-	const afterTitles = after.lanes.map((l) => l.title);
-	const renamedOldToNew = new Map<string, string>();
-
-	if (
-		beforeTitles.length === afterTitles.length &&
-		beforeTitles.length > 0 &&
-		beforeTitles.some((t, idx) => t !== afterTitles[idx])
-	) {
-		const sortedBefore = [...beforeTitles].sort();
-		const sortedAfter = [...afterTitles].sort();
-		const sameMultiset = sortedBefore.every((t, idx) => t === sortedAfter[idx]);
-		if (sameMultiset) {
-			items.push({ kind: "lane_reordered", laneTitle: afterTitles[0] });
-		} else {
-			for (let i = 0; i < beforeTitles.length; i += 1) {
-				if (
-					beforeTitles[i] !== afterTitles[i] &&
-					!afterTitles.includes(beforeTitles[i]!) &&
-					!beforeTitles.includes(afterTitles[i]!)
-				) {
-					renamedOldToNew.set(beforeTitles[i]!, afterTitles[i]!);
-					items.push({
-						kind: "lane_renamed",
-						fromLaneTitle: beforeTitles[i],
-						laneTitle: afterTitles[i],
-						beforeExcerpt: truncateExcerpt(beforeTitles[i]!, 120),
-						afterExcerpt: truncateExcerpt(afterTitles[i]!, 120),
-					});
-				}
-			}
-		}
-	}
-
-	const mappedBeforeSet = new Set(beforeTitles.map((t) => renamedOldToNew.get(t) ?? t));
-	const afterTitleSet = new Set(afterTitles);
-	for (const title of afterTitles) {
-		if (!mappedBeforeSet.has(title)) {
-			items.push({ kind: "lane_added", laneTitle: title, titleExcerpt: truncateExcerpt(title, 120) });
-		}
-	}
-	for (const title of beforeTitles) {
-		const mapped = renamedOldToNew.get(title) ?? title;
-		if (!afterTitleSet.has(mapped)) {
-			items.push({ kind: "lane_deleted", laneTitle: title, titleExcerpt: truncateExcerpt(title, 120) });
-		}
-	}
-
-	// 2. Card-level diff
-	const beforeCards = collectIndexedCards(before).map((entry) => ({
-		...entry,
-		effectiveLane: entry.section === "lane" ? (renamedOldToNew.get(entry.laneTitle) ?? entry.laneTitle) : "Archive",
-	}));
-	const afterCards = collectIndexedCards(after);
-
-	const usedBefore = new Uint8Array(beforeCards.length);
-	const usedAfter = new Uint8Array(afterCards.length);
-
-	// Pass A: exact unchanged cards in the same effective lane & checked state
-	const beforeExactBuckets = new Map<string, number[]>();
-	for (let i = 0; i < beforeCards.length; i += 1) {
-		const b = beforeCards[i]!;
-		const key = `${b.section}\0${b.effectiveLane}\0${b.checked ? 1 : 0}\0${b.title}`;
-		const list = beforeExactBuckets.get(key);
-		if (list) list.push(i);
-		else beforeExactBuckets.set(key, [i]);
-	}
-	for (let j = 0; j < afterCards.length; j += 1) {
-		const a = afterCards[j]!;
-		const key = `${a.section}\0${a.laneTitle}\0${a.checked ? 1 : 0}\0${a.title}`;
-		const list = beforeExactBuckets.get(key);
-		if (list && list.length > 0) {
-			const bIdx = list.shift()!;
-			usedBefore[bIdx] = 1;
-			usedAfter[j] = 1;
-		}
-	}
-
-	// Pass B: same lane + same title with checkbox toggled (`card_completed` / `card_reopened`)
-	for (let j = 0; j < afterCards.length; j += 1) {
-		if (usedAfter[j]) continue;
-		const a = afterCards[j]!;
-		if (a.section !== "lane") continue;
-		for (let i = 0; i < beforeCards.length; i += 1) {
-			if (usedBefore[i]) continue;
-			const b = beforeCards[i]!;
-			if (
-				b.section === "lane" &&
-				b.effectiveLane === a.laneTitle &&
-				b.title === a.title &&
-				b.checked !== a.checked
-			) {
-				usedBefore[i] = 1;
-				usedAfter[j] = 1;
-				items.push({
-					kind: a.checked ? "card_completed" : "card_reopened",
-					laneTitle: a.laneTitle,
-					cardIndex: a.cardIndex,
-					titleExcerpt: cardFirstLineExcerpt(a.title),
-				});
-				break;
-			}
-		}
-	}
-
-	// Pass C: exact title moved across lanes, archived, or restored
-	const beforeTitleBuckets = new Map<string, number[]>();
-	for (let i = 0; i < beforeCards.length; i += 1) {
-		if (usedBefore[i]) continue;
-		const title = beforeCards[i]!.title;
-		const list = beforeTitleBuckets.get(title);
-		if (list) list.push(i);
-		else beforeTitleBuckets.set(title, [i]);
-	}
-	for (let j = 0; j < afterCards.length; j += 1) {
-		if (usedAfter[j]) continue;
-		const a = afterCards[j]!;
-		const list = beforeTitleBuckets.get(a.title);
-		if (!list || list.length === 0) continue;
-		const bIdx = list.shift()!;
-		const b = beforeCards[bIdx]!;
-		usedBefore[bIdx] = 1;
-		usedAfter[j] = 1;
-		if (b.section === "lane" && a.section === "archive") {
-			items.push({
-				kind: "card_archived",
-				fromLaneTitle: b.laneTitle,
-				laneTitle: "Archive",
-				cardIndex: a.cardIndex,
-				titleExcerpt: cardFirstLineExcerpt(a.title),
+			add({
+				kind: "card_edited",
+				...target,
+				beforeExcerpt: truncateExcerpt(`[${old.card.checkChar}] ${old.card.title}`),
+				afterExcerpt: truncateExcerpt(`[${e.card.checkChar}] ${e.card.title}`),
 			});
-		} else if (b.section === "archive" && a.section === "lane") {
-			items.push({
-				kind: "card_restored",
-				fromLaneTitle: "Archive",
-				laneTitle: a.laneTitle,
-				cardIndex: a.cardIndex,
-				titleExcerpt: cardFirstLineExcerpt(a.title),
-			});
-		} else if (b.effectiveLane !== a.laneTitle) {
-			items.push({
-				kind: "card_moved",
-				fromLaneTitle: b.laneTitle,
-				laneTitle: a.laneTitle,
-				cardIndex: a.cardIndex,
-				titleExcerpt: cardFirstLineExcerpt(a.title),
-			});
-		}
 	}
-
-	// Pass D: same-lane positional card text edits (when card at same lane/index changed text)
-	for (let j = 0; j < afterCards.length; j += 1) {
-		if (usedAfter[j]) continue;
-		const a = afterCards[j]!;
-		if (a.section !== "lane") continue;
-		for (let i = 0; i < beforeCards.length; i += 1) {
-			if (usedBefore[i]) continue;
-			const b = beforeCards[i]!;
-			if (b.section === "lane" && b.effectiveLane === a.laneTitle && b.cardIndex === a.cardIndex) {
-				usedBefore[i] = 1;
-				usedAfter[j] = 1;
-				items.push({
-					kind: "card_edited",
-					laneTitle: a.laneTitle,
-					cardIndex: a.cardIndex,
-					titleExcerpt: cardFirstLineExcerpt(a.title),
-					beforeExcerpt: truncateExcerpt(b.title),
-					afterExcerpt: truncateExcerpt(a.title),
-				});
-				break;
-			}
-		}
-	}
-
-	// Pass E: remaining added / deleted cards, plus same-lane reorder check
-	for (let j = 0; j < afterCards.length; j += 1) {
-		if (usedAfter[j]) continue;
-		const a = afterCards[j]!;
-		items.push({
-			kind: "card_added",
-			laneTitle: a.laneTitle,
-			cardIndex: a.cardIndex,
-			titleExcerpt: cardFirstLineExcerpt(a.title),
-		});
-	}
-	for (let i = 0; i < beforeCards.length; i += 1) {
-		if (usedBefore[i]) continue;
-		const b = beforeCards[i]!;
-		items.push({
+	for (const old of unused)
+		add({
 			kind: "card_deleted",
-			laneTitle: b.laneTitle,
-			cardIndex: b.cardIndex,
-			titleExcerpt: cardFirstLineExcerpt(b.title),
-			beforeExcerpt: truncateExcerpt(b.title),
+			laneTitle: old.laneTitle,
+			titleExcerpt: cardFirstLineExcerpt(old.card.title),
+			beforeExcerpt: truncateExcerpt(old.card.title),
 		});
-	}
-
-	// Detect same-lane card reorder when no structural card/lane items fired
-	if (items.length === 0) {
-		for (let l = 0; l < Math.min(before.lanes.length, after.lanes.length); l += 1) {
-			const bLane = before.lanes[l]!;
-			const aLane = after.lanes[l]!;
-			if (bLane.title === aLane.title && bLane.cards.length === aLane.cards.length) {
-				const movedIdx = aLane.cards.findIndex((c, idx) => c.title !== bLane.cards[idx]?.title);
-				if (movedIdx !== -1) {
-					items.push({
-						kind: "card_moved",
-						fromLaneTitle: aLane.title,
-						laneTitle: aLane.title,
-						cardIndex: movedIdx,
-						titleExcerpt: cardFirstLineExcerpt(aLane.cards[movedIdx]!.title),
-					});
-					break;
-				}
-			}
-		}
-	}
-
-	const totalChanges = items.length;
-	const boundedItems = items.slice(0, MAX_DIFF_ITEMS);
-	const summary = truncateExcerpt(summarizeDiffItems(items), 300);
-
 	return {
+		items,
 		totalChanges,
-		summary,
-		items: boundedItems,
+		summary:
+			totalChanges > 1 ? `Applied ${totalChanges} board changes` : truncateExcerpt(summarizeDiffItems(items), 300),
 	};
 }
 
@@ -1151,6 +1052,7 @@ function summarizeDiffItems(items: readonly BoardChangeItem[]): string {
 			case "card_reopened":
 				return `Reopened "${one.titleExcerpt}"`;
 			case "card_moved":
+				if (!one.titleExcerpt) return `Cards reordered in ${one.laneTitle}`;
 				return one.fromLaneTitle === one.laneTitle
 					? `Reordered "${one.titleExcerpt}" in ${one.laneTitle}`
 					: `Moved "${one.titleExcerpt}" to ${one.laneTitle}`;
