@@ -163,6 +163,19 @@
         "@earendil-works/pi-roam": "^1.10.0",
       },
     },
+    "plugins/mindmap": {
+      "name": "@rcarmo/pi-roam-plugin-mindmap",
+      "version": "0.2.0",
+      "dependencies": {
+        "yaml": "2.9.1",
+      },
+      "devDependencies": {
+        "@earendil-works/pi-roam": "^1.12.0",
+      },
+      "peerDependencies": {
+        "@earendil-works/pi-roam": "^1.10.0",
+      },
+    },
     "plugins/notify": {
       "name": "@rcarmo/pi-roam-plugin-notify",
       "version": "0.4.12",
@@ -658,6 +671,8 @@
     "@rcarmo/pi-roam-plugin-images": ["@rcarmo/pi-roam-plugin-images@workspace:plugins/images"],
 
     "@rcarmo/pi-roam-plugin-kanban": ["@rcarmo/pi-roam-plugin-kanban@workspace:plugins/kanban"],
+
+    "@rcarmo/pi-roam-plugin-mindmap": ["@rcarmo/pi-roam-plugin-mindmap@workspace:plugins/mindmap"],
 
     "@rcarmo/pi-roam-plugin-notify": ["@rcarmo/pi-roam-plugin-notify@workspace:plugins/notify"],
 
@@ -1180,6 +1195,8 @@
     "xml-name-validator": ["xml-name-validator@5.0.0", "", {}, "sha512-EvGK8EJ3DhaHfbRlETOWAS5pO9MZITeauHKJyb8wyajUfQUenkIg2MvLDTZ4T/TgIcm3HU0TFBgWWboAZ30UHg=="],
 
     "xmlchars": ["xmlchars@2.2.0", "", {}, "sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw=="],
+
+    "yaml": ["yaml@2.9.1", "", { "bin": { "yaml": "bin.mjs" } }, "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw=="],
 
     "yauzl": ["yauzl@3.4.0", "", { "dependencies": { "pend": "~1.2.0" } }, "sha512-jIH9yLR9wqr0wOS0TpBvo/g/2UgZH5qePVbjgRliiF0BYvOZyaBknKsF+x9Iht0O6sqgnB93rCICdOZFecJuDw=="],
 

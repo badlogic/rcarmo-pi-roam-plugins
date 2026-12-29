@@ -497,6 +497,53 @@
       "contributors": []
     },
     {
+      "slug": "mindmap",
+      "pluginName": "rcarmo.mindmap",
+      "packageName": "@rcarmo/pi-roam-plugin-mindmap",
+      "title": "Mindmap",
+      "version": "0.2.0",
+      "description": "Open .mindmap.yaml and .mindmap.yml files in a visual mind map editor with cross-references, four layouts, keyboard and drag editing, and SVG/PNG export.",
+      "icon": "call_split",
+      "iconSvg": "plugins/mindmap/icon.svg",
+      "default": "off",
+      "path": "plugins/mindmap",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.chrome",
+        "pi.coding",
+        "pi.commands",
+        "pi.environments",
+        "pi.files",
+        "pi.harness",
+        "pi.layout",
+        "pi.preferences",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "tags": [
+        "diagrams",
+        "editor",
+        "mindmap",
+        "yaml"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/mindmap/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.mindmap"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "notify",
       "pluginName": "rcarmo.notify",
       "packageName": "@rcarmo/pi-roam-plugin-notify",
