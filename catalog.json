@@ -1015,7 +1015,7 @@
       "pluginName": "rcarmo.viewer",
       "packageName": "@rcarmo/pi-roam-plugin-viewer",
       "title": "Viewer",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "description": "3D STEP/IGES/STL and glTF CAD viewport, vector SVG stage, capability-confined Three.js HTML scenes, and live-reloading preview pane.",
       "icon": "open_in_full",
       "iconSvg": "plugins/viewer/icon.svg",
@@ -1053,7 +1053,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.viewer"
       },
-      "updatedAt": "2026-12-26",
+      "updatedAt": "2026-12-29",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
