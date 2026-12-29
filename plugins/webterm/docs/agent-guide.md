@@ -16,9 +16,9 @@ A pane opened for an unavailable ID waits for a person to choose a window. Only 
 2. Get permission before capturing scrollback with `rcarmo__webterm__terminal__read({ terminal })`. Pass the returned byte `cursor` on the next read. Redact secrets before sharing.
 3. Check the active program before sending input, and confirm before taking over a person’s shell. Use `rcarmo__webterm__terminal__send({ terminal, text })` or pass `keys` such as `["Enter"]`. Check output before retrying. `sent: true` cannot establish command success.
 
-Confirm the exact window before `rcarmo__webterm__terminal__close({ terminal })`: this terminates the shell.
+Confirm the exact window before `rcarmo__webterm__terminal__close({ terminal })`: this terminates the shell. If the machine cannot confirm the close, `close` refuses and the window stays listed. Retry only the same ID.
 
-Ghostty keeps at most 12 ended windows per session. Older ended windows disappear from the list and can no longer be read or exported. Losing a terminal attachment does not prove that the remote process stopped.
+Each session admits up to 12 active windows, including pending opens and shells whose exit is unconfirmed. Ghostty keeps the 12 most recently ended windows and removes older ones after the machine confirms cleanup. A slow or oversized socket operation can disconnect the pane without stopping the shell. Chunk large input and check output before retrying.
 
 ## Upload files
 

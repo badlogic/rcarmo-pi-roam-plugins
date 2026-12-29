@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.12] - 2026-12-29
+
+- Reserve a window number and count it towards the session limit as soon as an open starts.
+- Keep a window listed if its machine cannot confirm the shell closed. Losing a terminal connection does not count as a confirmed exit.
+- Reject oversized input and disconnect slow terminal sockets without stopping their shells.
+
 ## [0.1.11] - 2026-12-27
 
 - Disconnect the terminal when session or machine access is lost or can no longer be checked. Watching a terminal leaves the active driver in control.
