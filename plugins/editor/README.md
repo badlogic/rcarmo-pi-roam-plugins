@@ -14,7 +14,7 @@ To browse a folder, type its path and choose **Open**. The picker adds a trailin
 
 Choosing a file replaces the current Editor tab. If the file is already open, Editor switches to that tab. Apply or cancel any open property edit, then **Save** or **Revert** your changes before switching files.
 
-**Read** access to the machine lets you view permitted files with line numbers and search with **Find** (`Mod+F`). `Mod` means `Cmd` on macOS and `Ctrl` elsewhere. Editing requires **Use** access and a UTF-8 file no larger than 2 MiB.
+**Read** access to the machine lets you view permitted files with line numbers and search with **Find** (`Mod+F`). `Mod` means `Cmd` on macOS and `Ctrl` elsewhere. Editing requires **Use** access, write permission on the file and a UTF-8 file no larger than 2 MiB. Reopening the file checks its current write permission.
 
 ## Save or discard changes
 
