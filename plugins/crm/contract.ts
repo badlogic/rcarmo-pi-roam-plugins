@@ -27,7 +27,8 @@ import { crmPlugin } from "./plugin.ts";
 
 const Empty = obj({});
 const Approval = { apply: lit(true) };
-const Reviewed = { ...Approval, previewHash: str({ pattern: "^[a-f0-9]{64}$" }) };
+export const PreviewHash = str({ pattern: "^[a-f0-9]{64}$" });
+const Reviewed = { ...Approval, previewHash: PreviewHash };
 const Text = str({ max: 4096 });
 const Query = str({ min: 1, max: 512 });
 const RowId = int({ min: 1, max: Number.MAX_SAFE_INTEGER });
@@ -132,11 +133,11 @@ export const input = {
 		obj({ query: Query, until: Query, notes: opt(Text) }),
 	]),
 	triage: obj({ status: opt(Status), limit: Limit }),
-	applyTriage: obj({ ...Approval, status: opt(Status) }),
+	applyTriage: obj({ ...Reviewed, status: opt(Status), limit: Limit }),
 	duplicates: obj({ limit: Limit }),
 	applyDuplicates: obj({ ...Reviewed, limit: Limit }),
 	orgs: obj({ limit: Limit }),
-	applyOrgs: obj(Approval),
+	applyOrgs: obj({ ...Reviewed, limit: Limit }),
 	messages: obj({ limit: Limit }),
 	applyMessages: obj({ ...Reviewed, limit: Limit }),
 	dropPreview: obj({ messageId: RowId }),
@@ -154,7 +155,7 @@ export const input = {
 		includeData: opt(bool()),
 	}),
 	importMail: obj({ path: opt(str({ max: 1024 })) }),
-	graphSync: obj({ apply: opt(bool()) }),
+	graphSync: union([obj({ apply: opt(lit(false)) }), obj(Reviewed)]),
 	reindex: Empty,
 };
 
@@ -272,8 +273,9 @@ export const ContactKind = crmPlugin.thing("contact", {
 	version: 1,
 	make: { atLeast: editor },
 	input: PinInput,
+	state: { archiveReadable: bool() },
 	methods: { record: method(Empty, Result) },
-	ticks: { read: { label: messages.message("readRecord"), atLeast: viewer, gives: ["record"] } },
+	ticks: { read: { label: messages.message("readRecord"), atLeast: viewer, gives: ["record", "archiveReadable"] } },
 });
 export type ContactId = IdOf<typeof ContactKind>;
 export const ContactId = str<ContactId>();
@@ -282,8 +284,9 @@ export const OrgKindThing = crmPlugin.thing("org", {
 	version: 1,
 	make: { atLeast: editor },
 	input: PinInput,
+	state: { archiveReadable: bool() },
 	methods: { record: method(Empty, Result) },
-	ticks: { read: { label: messages.message("readRecord"), atLeast: viewer, gives: ["record"] } },
+	ticks: { read: { label: messages.message("readRecord"), atLeast: viewer, gives: ["record", "archiveReadable"] } },
 });
 export type OrgId = IdOf<typeof OrgKindThing>;
 export const OrgId = str<OrgId>();

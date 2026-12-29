@@ -7,7 +7,8 @@ Use this workflow to register selected Outlook correspondence in the CRM. The se
 - Begin with `rcarmo__crm__archive__graph_sync({ archive, request: {} })`.
 - Review the selected count, rule totals and message preview before exporting.
 - Set a conservative `maxMessages`; the sync fails closed if rules match more.
-- `apply=true` downloads original RFC 822 MIME, writes an idempotent manifest,
+- Review all selected headers; apply refuses more than 100 matches. Ask the operator to narrow the rules or date range if `previewTruncated` is true.
+- `apply: true` with the returned `previewHash` downloads original RFC 822 MIME, writes an idempotent manifest,
   imports the `.eml` files through the existing parser, and records identities.
 - Do not put access or refresh tokens in configuration. Use `$ENV` or a
   local executable that writes only an access token to stdout.
@@ -20,7 +21,7 @@ Use this workflow to register selected Outlook correspondence in the CRM. The se
 
 ## Configuration
 
-Ask the server operator to create `graph.json` at the archive’s **Graph configuration** path in Settings. Find `archive` with `pi__things__workspace__things({ kind: "rcarmo__crm__archive" })`. The agent cannot choose a config file or token provider.
+Ask the server operator to create `graph.json` in the archive’s private `graph` folder on the server. Find `archive` with `pi__things__workspace__things({ kind: "rcarmo__crm__archive" })`. The agent cannot choose a config file or token provider.
 
 ```json
 {
@@ -61,12 +62,12 @@ Ask the server operator to create `graph.json` at the archive’s **Graph config
    ```
 
 2. Check the selected total, per-rule counts and preview. Narrow rules if the
-   result contains unrelated mail.
+   result contains unrelated mail or has `previewTruncated: true`. A changed selection requires a fresh preview.
 
 3. Export and import:
 
    ```text
-   await tools.rcarmo__crm__archive__graph_sync({ archive, request: { apply: true } })
+   await tools.rcarmo__crm__archive__graph_sync({ archive, request: { apply: true, previewHash } })
    ```
 
 4. Check `export.failed` and `import.total.failed`. Both must be zero.
@@ -82,5 +83,4 @@ Ask the server operator to create `graph.json` at the archive’s **Graph config
 
 6. Use `brief`, `thread`, `roster`, `due`, and `next` for relationship work.
 
-A repeated sync is safe. Existing Graph IDs with checksum-matched `.eml` files are
-skipped, and the CRM also deduplicates on MIME SHA-256 and Message-ID.
+A repeated sync is safe. A previously exported file is reused only when its checksum and the Graph revision markers match the manifest. The CRM also deduplicates on MIME SHA-256 and Message-ID.

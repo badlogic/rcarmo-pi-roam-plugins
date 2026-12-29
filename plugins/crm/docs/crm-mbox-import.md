@@ -35,7 +35,7 @@ Omit `path` to scan the entire staged folder. Check `seen`, `imported`, `duplica
 
 ### 4. Review reconciliation proposals
 
-Call the archive tools `triage`, `duplicates`, `messages` and `orgs` with `{ archive, request: {} }`. Review the proposals and apply only with the person’s approval. To apply, call the matching `apply_*` tool with `{ archive, request: { apply: true } }`. For `apply_duplicates` and `apply_messages`, also include the preview’s `previewHash` and the same optional `limit` in `request`. These two tools apply only the displayed proposals. Repeat the preview for the next batch. `apply_orgs` and `apply_triage` recompute all proposals, so review the full set first. If a batch is ambiguous, leave it pending. Message duplicate reconciliation prefers the sent copy with a Message-ID.
+Call the archive tools `triage`, `duplicates`, `messages` and `orgs` with `{ archive, request: {} }`. After the person reviews a batch, call the matching `apply_*` tool with `{ archive, request: { apply: true, previewHash } }`. Include the same optional `limit` and, for triage, `status`. Apply changes only the displayed records. For `orgs`, the preview lists the contacts and the destination for each group; it skips ambiguous matches. Preview again for the next batch or if the targets change. Message duplicate reconciliation prefers the sent copy with a Message-ID.
 
 Do not use `forget`, `drop` or direct SQL during normal import.
 

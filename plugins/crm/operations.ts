@@ -23,7 +23,7 @@ import {
 	proposeMessageDuplicates,
 	proposeOrgs,
 } from "./enrich.ts";
-import { syncGraphMail } from "./graph-sync.ts";
+import { GRAPH_PREVIEW_LIMIT, syncGraphMail } from "./graph-sync.ts";
 import { importFile, parseMessage } from "./mail-import.ts";
 
 type Args<K extends keyof typeof input> = Static<(typeof input)[K]>;
@@ -166,14 +166,20 @@ export function triage(crm: CrmStore, { status, limit }: Args<"triage">) {
 	const proposed = Object.fromEntries(
 		["active", "cold", "unreviewed"].map((s) => [s, evidence.filter((e) => e.proposed === s).length]),
 	);
-	const eligible = evidence.filter((e) => e.status === "unreviewed" && (!status || e.proposed === status));
-	return { proposed, ...preview(eligible, limit) };
+	const eligible = evidence.filter(
+		(e) => e.status === "unreviewed" && e.proposed !== e.status && (!status || e.proposed === status),
+	);
+	const batch = preview(eligible, limit);
+	const keys = batch.proposals.map(({ id }) => crm.recordKey("contact", id));
+	return { proposed, ...batch, previewHash: fingerprint(crm, "triage", status ?? null, batch.proposals, keys) };
 }
 
 export const stages = () => STAGES;
 // A row number may be reused after deletion. Compare the reviewed targets inside the write transaction.
-function fingerprint(...values: unknown[]) {
-	return createHash("sha256").update(JSON.stringify(values)).digest("hex");
+function fingerprint(crm: CrmStore, ...values: unknown[]) {
+	return createHash("sha256")
+		.update(JSON.stringify([crm.previewScope, ...values]))
+		.digest("hex");
 }
 function verifyPreview(expected: string, actual: string) {
 	if (actual !== expected) throw new Error("CRM targets changed. Preview again before applying.");
@@ -184,24 +190,71 @@ export function duplicates(crm: CrmStore, { limit }: Args<"duplicates">) {
 		crm.recordKey("contact", keep.id),
 		crm.recordKey("contact", drop.id),
 	]);
-	return { ...batch, previewHash: fingerprint("duplicates", batch.proposals, keys) };
+	return { ...batch, previewHash: fingerprint(crm, "duplicates", batch.proposals, keys) };
 }
-export const orgs = (crm: CrmStore, { limit }: Args<"orgs">) => preview(proposeOrgs(crm), limit);
+export function orgs(crm: CrmStore, { limit = 200 }: Args<"orgs">) {
+	const candidates = proposeOrgs(crm);
+	const nameCounts = new Map<string, number>();
+	for (const { name } of candidates) nameCounts.set(name.toLowerCase(), (nameCounts.get(name.toLowerCase()) ?? 0) + 1);
+	const lookup = crm.db.query<{ id: number; name: string; kind: string; domain: string | null }, [string]>(
+		"SELECT id, name, kind, domain FROM orgs WHERE name = ? COLLATE NOCASE",
+	);
+	const proposals = [];
+	let remaining = limit;
+	let total = 0;
+	let totalContacts = 0;
+	let conflicts = 0;
+	for (const candidate of candidates) {
+		const existingOrg = lookup.get(candidate.name);
+		if (
+			nameCounts.get(candidate.name.toLowerCase()) !== 1 ||
+			(existingOrg?.domain && existingOrg.domain.toLowerCase() !== candidate.domain)
+		) {
+			conflicts++;
+			continue;
+		}
+		total++;
+		totalContacts += candidate.members.length;
+		if (!remaining) continue;
+		const members = candidate.members.slice(0, remaining);
+		remaining -= members.length;
+		proposals.push({ ...candidate, contacts: members.length, members, existingOrg });
+	}
+	const keys = proposals.map(({ members, existingOrg }) => [
+		members.map(({ id }) => crm.recordKey("contact", id)),
+		existingOrg && crm.recordKey("org", existingOrg.id),
+	]);
+	return {
+		applied: false,
+		total,
+		totalContacts,
+		conflicts,
+		proposals,
+		previewHash: fingerprint(crm, "orgs", proposals, keys),
+	};
+}
 export function messages(crm: CrmStore, { limit }: Args<"messages">) {
 	const batch = preview(proposeMessageDuplicates(crm), limit);
-	return { ...batch, previewHash: fingerprint("messages", batch.proposals) };
+	return { ...batch, previewHash: fingerprint(crm, "messages", batch.proposals) };
 }
-export const applyTriage = (crm: CrmStore, { status }: Args<"applyTriage">) => ({
-	applied: true,
-	changed: crm.applyTriage(undefined, status),
-});
+export const applyTriage = (crm: CrmStore, args: Args<"applyTriage">) =>
+	crm.db.transaction(() => {
+		const batch = triage(crm, args);
+		verifyPreview(args.previewHash, batch.previewHash);
+		return { applied: true, changed: crm.applyTriageProposals(batch.proposals) };
+	})();
 export const applyDuplicates = (crm: CrmStore, args: Args<"applyDuplicates">) =>
 	crm.db.transaction(() => {
 		const batch = duplicates(crm, args);
 		verifyPreview(args.previewHash, batch.previewHash);
 		return { applied: true, merged: applyMerges(crm, batch.proposals) };
 	})();
-export const applyOrgsInArchive = (crm: CrmStore) => ({ applied: true, linked: applyOrgs(crm, proposeOrgs(crm)) });
+export const applyOrgsInArchive = (crm: CrmStore, args: Args<"applyOrgs">) =>
+	crm.db.transaction(() => {
+		const batch = orgs(crm, args);
+		verifyPreview(args.previewHash, batch.previewHash);
+		return { applied: true, linked: applyOrgs(crm, batch.proposals) };
+	})();
 export const applyMessages = (crm: CrmStore, args: Args<"applyMessages">) =>
 	crm.db.transaction(() => {
 		const batch = messages(crm, args);
@@ -216,7 +269,7 @@ export function dropPreview(crm: CrmStore, { messageId }: Args<"dropPreview">) {
 		)
 		.get(messageId);
 	if (!message) throw new Error("CRM message not found");
-	return { applied: false, message, previewHash: fingerprint("drop", message) };
+	return { applied: false, message, previewHash: fingerprint(crm, "drop", message) };
 }
 
 export function drop(crm: CrmStore, { messageId, previewHash }: Args<"drop">) {
@@ -236,7 +289,7 @@ export function forgetPreview(crm: CrmStore, args: Args<"forgetPreview">) {
 		contact,
 		addresses,
 		messages: targets.length,
-		previewHash: fingerprint("forget", crm.recordKey("contact", contact.id), contact, addresses, targets),
+		previewHash: fingerprint(crm, "forget", crm.recordKey("contact", contact.id), contact, addresses, targets),
 	};
 }
 
@@ -337,18 +390,23 @@ export async function importMail(crm: CrmStore, root: string, { path }: Args<"im
 	return ingestFiles(crm, stagedFiles(folder, nonblank(path), signal), folder, signal);
 }
 
-export async function graphSync(
-	crm: CrmStore,
-	root: string,
-	{ apply = false }: Args<"graphSync">,
-	signal?: AbortSignal,
-) {
+export async function graphSync(crm: CrmStore, root: string, args: Args<"graphSync">, signal?: AbortSignal) {
+	const apply = args.apply === true;
 	const graph = join(root, "graph");
 	const exported = await syncGraphMail("graph.json", {
 		root: graph,
 		apply,
 		signal,
 		requireIdentity: apply && !crm.identities().length,
+		beforeExport: apply
+			? (selectionHash, selected) => {
+					if (selected > GRAPH_PREVIEW_LIMIT)
+						throw new Error(
+							`More than ${GRAPH_PREVIEW_LIMIT} Graph messages matched. Ask the server operator to narrow the selection before applying.`,
+						);
+					verifyPreview(args.previewHash, selectionHash);
+				}
+			: undefined,
 	});
 	const {
 		apply: applied,
@@ -362,6 +420,7 @@ export async function graphSync(
 		failures,
 		preview,
 		manifestPath,
+		previewHash,
 	} = exported;
 	const safeExport = {
 		apply: applied,
@@ -373,9 +432,17 @@ export async function graphSync(
 		failed,
 		failures,
 		preview,
+		previewHash,
+		previewTruncated: selected > preview.length,
 		manifest: relative(graph, manifestPath),
 	};
-	if (!apply) return { ...safeExport, note: "No MIME downloaded or imported. Review the selection before apply." };
+	if (!apply)
+		return {
+			...safeExport,
+			note: safeExport.previewTruncated
+				? `No MIME downloaded or imported. Ask the operator to narrow the selection to ${GRAPH_PREVIEW_LIMIT} messages or fewer before applying.`
+				: "No MIME downloaded or imported. Review the selection before applying.",
+		};
 	if (exported.failed)
 		return { export: safeExport, imported: false, note: "Some MIME exports failed. Nothing was imported." };
 	signal?.throwIfAborted();

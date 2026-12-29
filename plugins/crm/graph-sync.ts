@@ -4,12 +4,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, isAbsolute, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { confinedPath } from "./archive-paths.ts";
+import { archiveErrorText, confinedPath } from "./archive-paths.ts";
 
 const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
 const FOLDERS = ["sentitems", "inbox"] as const;
 const PAGE_SIZE = 50;
 const MAX_PAGES = 2_000;
+export const GRAPH_PREVIEW_LIMIT = 100;
 const runTokenProvider = promisify(execFile);
 
 export type GraphMailFolder = (typeof FOLDERS)[number];
@@ -107,6 +108,7 @@ export interface GraphSyncResult {
 	failed: number;
 	files: string[];
 	failures: { id: string; subject: string; error: string }[];
+	previewHash: string;
 	preview: Array<{ folder: GraphMailFolder; at: string | null; subject: string; scopes: string[] }>;
 }
 
@@ -120,6 +122,8 @@ export interface GraphSyncOptions {
 	/** Operator-staged root, for the server entry point. */
 	root?: string;
 	requireIdentity?: boolean;
+	/** Validate the reviewed selection before creating any files or downloading MIME. */
+	beforeExport?: (previewHash: string, selected: number) => void;
 }
 
 export function readGraphSyncConfig(configPath: string): GraphSyncConfig {
@@ -260,11 +264,32 @@ export async function syncGraphMail(configPath: string, options: GraphSyncOption
 		}
 	}
 
-	const rows = [...deduped.values()].sort((a, b) => messageTime(a.message).localeCompare(messageTime(b.message)));
+	const rows = [...deduped.values()].sort(
+		(a, b) =>
+			messageTime(a.message).localeCompare(messageTime(b.message)) || a.message.id.localeCompare(b.message.id),
+	);
 	const byScope: Record<string, number> = Object.create(null);
 	for (const row of rows) for (const scope of row.scopes) byScope[scope] = (byScope[scope] ?? 0) + 1;
 	const manifestPath = confinedPath(outputDir, "manifest.json", true);
 	const mailDir = confinedPath(outputDir, "mail", true);
+	const previewHash = createHash("sha256")
+		.update(
+			JSON.stringify([
+				"crm-graph-selection",
+				outputDir,
+				config.identities,
+				rows.map(({ folder, message, scopes }) => [
+					folder,
+					message.id,
+					message["@odata.etag"],
+					message.lastModifiedDateTime,
+					messageTime(message),
+					message.subject,
+					scopes,
+				]),
+			]),
+		)
+		.digest("hex");
 	const result: GraphSyncResult = {
 		apply,
 		configPath: absoluteConfig,
@@ -278,7 +303,8 @@ export async function syncGraphMail(configPath: string, options: GraphSyncOption
 		failed: 0,
 		files: [],
 		failures: [],
-		preview: rows.slice(0, 100).map(({ folder, message, scopes }) => ({
+		previewHash,
+		preview: rows.slice(0, GRAPH_PREVIEW_LIMIT).map(({ folder, message, scopes }) => ({
 			folder,
 			at: message.sentDateTime ?? message.receivedDateTime ?? null,
 			subject: message.subject ?? "",
@@ -286,6 +312,8 @@ export async function syncGraphMail(configPath: string, options: GraphSyncOption
 		})),
 	};
 	if (!apply) return result;
+	options.beforeExport?.(previewHash, rows.length);
+	options.signal?.throwIfAborted();
 
 	mkdirSync(mailDir, { recursive: true, mode: 0o700 });
 	const manifest = loadManifest(manifestPath, config.since);
@@ -301,6 +329,8 @@ export async function syncGraphMail(configPath: string, options: GraphSyncOption
 		result.files.push(file);
 		if (
 			existing &&
+			existing.etag === (message["@odata.etag"] ?? null) &&
+			existing.lastModifiedDateTime === (message.lastModifiedDateTime ?? null) &&
 			existsSync(file) &&
 			createHash("sha256").update(readFileSync(file)).digest("hex") === existing.sha256
 		) {
@@ -329,7 +359,7 @@ export async function syncGraphMail(configPath: string, options: GraphSyncOption
 			result.failures.push({
 				id: message.id,
 				subject: message.subject ?? "",
-				error: error instanceof Error ? error.message : String(error),
+				error: archiveErrorText(error),
 			});
 		}
 	}

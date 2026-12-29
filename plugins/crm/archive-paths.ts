@@ -51,3 +51,16 @@ export function stagedFiles(root: string, target = ".", signal?: AbortSignal): s
 	if (!files.length) throw new Error("No .eml or mbox files found in the staged folder");
 	return files.sort();
 }
+
+/** Keep syscall, SQLite and parser diagnostics out of tool results. */
+export function archiveErrorText(error: unknown): string {
+	if (!(error instanceof Error)) return "CRM operation failed";
+	const { code, path, syscall } = error as NodeJS.ErrnoException;
+	if (code?.startsWith("ERR_SQLITE")) return "CRM could not access its database. Ask the server operator to check it.";
+	if (path !== undefined || syscall !== undefined) {
+		return "CRM could not access a staged file or private storage. Ask the server operator to check it.";
+	}
+	if (error instanceof SyntaxError)
+		return "CRM could not read the staged data. Ask the server operator to check its format.";
+	return error.message;
+}

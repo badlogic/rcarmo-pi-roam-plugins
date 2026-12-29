@@ -44,7 +44,7 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 - [Pane read cache](pane-read-cache/README.md): share matching reports, histories and pending reads across authorised pane instances.
 - [Rail slots](rail-slot/README.md): mount a dock or a single footer control in the Coding rail.
 - [Saved connection guard](saved-connection/README.md): guard server transport attempts and replies against connection edits in Proxmox and Portainer.
-- [Worker write target](write-target/README.md): `resolveWriteTarget` prepares new or replacement files in Draw.io and Office.
+- [Worker write target](write-target/README.md): `resolveWriteTarget` prepares new or replacement files in Draw.io, Office, Images and CRM. CRM also previews the target without creating folders.
 
 ### Publish a component
 

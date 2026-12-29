@@ -1,3 +1,9 @@
+## [0.2.0] - 2026-12-29
+
+- Require matching previews for contact triage, organisation reconciliation, Graph imports and attachment writes. CRM refuses changed targets and writes only the displayed batch. Graph apply refuses selections above 100 messages.
+- Preserve organisations when forgetting their last contact and keep private storage paths out of errors.
+- Show a selectable archive ID in Settings and clear linked record snapshots when Archive Read is withdrawn.
+
 ## [0.1.3]
 
 - Fail closed on calendar MIME parts instead of returning parser-normalized attachment bytes and hashes.

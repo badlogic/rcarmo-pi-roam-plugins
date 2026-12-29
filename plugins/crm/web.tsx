@@ -1,9 +1,8 @@
 // Use native Thing Settings for privacy guidance and live linked records.
-import { Button, EmptyState, Stack } from "@earendil-works/elanor-react";
+import { Button, CopyButton, EmptyState, Field, Input, Stack } from "@earendil-works/elanor-react";
 import { defineFacet, type JsonValue, type Static, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	ErrorLine,
-	InputRow,
 	type MakeProps,
 	NotAvailable,
 	RowHeading,
@@ -24,6 +23,7 @@ import { messages } from "./messages.ts";
 import styles from "./web.module.css";
 
 const READ = [] as const;
+const LINK_READ = ["archiveReadable"] as const;
 
 function CrmEmpty({ text }: { readonly text: string }) {
 	return (
@@ -37,26 +37,41 @@ function CrmEmpty({ text }: { readonly text: string }) {
 	);
 }
 
+// Keep linked Settings independent of the order and shape of database columns.
+const RECORD_FIELDS = [
+	["name", "recordName"],
+	["email", "recordEmail"],
+	["role", "recordRole"],
+	["domain", "recordDomain"],
+	["kind", "recordKind"],
+	["status", "recordStatus"],
+	["tier", "recordTier"],
+	["notes", "recordNotes"],
+	["snooze_until", "recordSnoozedUntil"],
+	["source", "recordSource"],
+	["created_at", "recordCreated"],
+	["org_id", "recordOrgNumber"],
+	["id", "rowId"],
+] as const;
+
 function RecordValue({ value }: { readonly value: JsonValue }) {
 	const { t } = useMessages(messages);
-	const entries: [string, JsonValue][] =
-		value !== null && typeof value === "object" ? Object.entries(value) : [["value", value]];
-	const fields = entries.filter(([, item]) => item != null);
+	const record = value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+	const fields = RECORD_FIELDS.flatMap(([field, label]) => {
+		const item = record?.[field];
+		return typeof item === "number" || typeof item === "string" ? [{ field, label, item }] : [];
+	});
 	if (!fields.length) return <CrmEmpty text={t("noFields")} />;
 	return (
 		<>
 			<RowHeading>{t("recordFields")}</RowHeading>
 			<RowList data={{ "data-crm-record": "" }}>
-				{fields.map(([field, item]) => (
+				{fields.map(({ field, label, item }) => (
 					<ValueRow
 						key={field}
 						data={{ "data-crm-record-field": "" }}
-						label={field === "value" ? t("recordValue") : field.replaceAll("_", " ")}
-						value={
-							<span className={styles.recordValue}>
-								{typeof item === "object" ? (JSON.stringify(item) ?? String(item)) : String(item)}
-							</span>
-						}
+						label={t(label)}
+						value={<span className={styles.recordValue}>{item}</span>}
 					/>
 				))}
 			</RowList>
@@ -64,11 +79,28 @@ function RecordValue({ value }: { readonly value: JsonValue }) {
 	);
 }
 
-function ArchiveSettings() {
+function ArchiveSettings({ held, thing }: ThingSettingsProps<typeof ArchiveKind, typeof READ>) {
 	const { t } = useMessages(messages);
 	return (
 		<Stack gap="small" align="stretch">
 			<RowNote>{t("archiveNote")}</RowNote>
+			{held.can.read && (
+				<RowList>
+					<ValueRow
+						label={t("archiveId")}
+						control={
+							<Stack gap="small" align="start">
+								<span className={styles.selectable} data-selectable="">
+									{thing}
+								</span>
+								<CopyButton value={thing} copiedLabel={t("archiveIdCopied")}>
+									{t("copyArchiveId")}
+								</CopyButton>
+							</Stack>
+						}
+					/>
+				</RowList>
+			)}
 			<RowNote>{t("operatorNote")}</RowNote>
 		</Stack>
 	);
@@ -78,7 +110,7 @@ function PinMake({ onState }: MakeProps<Static<typeof PinInput>>) {
 	const { t } = useMessages(messages);
 	const [archive, setArchive] = useState("");
 	const [row, setRow] = useState("");
-	const number = Number(row);
+	const number = /^[0-9]+$/.test(row.trim()) ? Number(row) : NaN;
 	useMakeState(
 		onState,
 		() =>
@@ -89,50 +121,34 @@ function PinMake({ onState }: MakeProps<Static<typeof PinInput>>) {
 		[archive, number, t],
 	);
 	return (
-		<RowList>
-			<InputRow label={t("archiveId")} value={archive} onChange={setArchive} />
-			<InputRow label={t("rowId")} value={row} onChange={setRow} />
-		</RowList>
+		<Stack gap="small" align="stretch">
+			<Field.Root>
+				<Field.Label>{t("archiveId")}</Field.Label>
+				<Input value={archive} onValueChange={setArchive} required />
+			</Field.Root>
+			<Field.Root>
+				<Field.Label>{t("rowId")}</Field.Label>
+				<Input value={row} onValueChange={setRow} inputMode="numeric" required />
+			</Field.Root>
+		</Stack>
 	);
 }
 
-function ContactSettings({ held }: ThingSettingsProps<typeof ContactKind, typeof READ>) {
-	return <RecordSettings read={held.can.read} />;
+type RecordRead = NonNullable<ThingSettingsProps<typeof ContactKind, typeof LINK_READ>["held"]["can"]["read"]>;
+
+function ContactSettings({ held, thing, workspace }: ThingSettingsProps<typeof ContactKind, typeof LINK_READ>) {
+	return <RecordSettings key={`${workspace}:${thing}`} read={held.data.archiveReadable ? held.can.read : undefined} />;
 }
-function OrgSettings({ held }: ThingSettingsProps<typeof OrgKindThing, typeof READ>) {
-	return <RecordSettings read={held.can.read} />;
+function OrgSettings({ held, thing, workspace }: ThingSettingsProps<typeof OrgKindThing, typeof LINK_READ>) {
+	return <RecordSettings key={`${workspace}:${thing}`} read={held.data.archiveReadable ? held.can.read : undefined} />;
 }
-function RecordSettings({
-	read,
-}: {
-	read: ThingSettingsProps<typeof ContactKind, typeof READ>["held"]["can"]["read"];
-}) {
+function RecordSettings({ read }: { read?: RecordRead }) {
 	const { t } = useMessages(messages);
-	const action = useAction(read);
-	const [value, setValue] = useState<JsonValue>();
 	return (
 		<Stack gap="small" align="stretch">
 			<RowNote>{t("pinNote")}</RowNote>
 			{read ? (
-				<>
-					<Button
-						data-crm-read-record=""
-						pending={action.pending}
-						onClick={() =>
-							void action.run(async (ctx) => {
-								setValue(undefined);
-								setValue((await read.record({}, ctx)).data);
-							})
-						}
-					>
-						{value === undefined ? t("openRecord") : t("refresh")}
-					</Button>
-					<LoadingStatus label={action.pending ? t("loadingRecord") : undefined} />
-					<ErrorLine text={action.error} />
-					{value === undefined && !action.pending && <RowNote>{t("recordPrompt")}</RowNote>}
-					{value === null && <CrmEmpty text={t("noRecord")} />}
-					{value !== undefined && value !== null && <RecordValue value={value} />}
-				</>
+				<RecordSnapshot read={read} />
 			) : (
 				<>
 					<NotAvailable />
@@ -140,6 +156,41 @@ function RecordSettings({
 				</>
 			)}
 		</Stack>
+	);
+}
+
+// A separate mount per Thing and readable visit: a pending read cannot repopulate a revoked or switched view.
+function RecordSnapshot({ read }: { read: RecordRead }) {
+	const { t } = useMessages(messages);
+	const action = useAction(read);
+	const [value, setValue] = useState<JsonValue>();
+	async function refresh() {
+		const answer = await action.run((ctx) => read.record({}, ctx));
+		if (answer.kind === "done") setValue(answer.value.data);
+		if (answer.kind === "failed") setValue(undefined);
+	}
+	return (
+		<>
+			<Button data-crm-read-record="" pending={action.pending} onClick={() => void refresh()}>
+				{value === undefined ? t("openRecord") : t("refresh")}
+			</Button>
+			<LoadingStatus label={action.pending ? t("loadingRecord") : undefined} />
+			<ErrorLine text={action.error ? t("recordReadFailed") : undefined} />
+			<output className={styles.announcement}>
+				{!action.pending && !action.error && value !== undefined
+					? t(value === null ? "noRecord" : "recordLoaded")
+					: ""}
+			</output>
+			{!action.pending &&
+				!action.error &&
+				(value === undefined ? (
+					<RowNote>{t("recordPrompt")}</RowNote>
+				) : value === null ? (
+					<CrmEmpty text={t("noRecord")} />
+				) : (
+					<RecordValue value={value} />
+				))}
+		</>
 	);
 }
 
@@ -157,13 +208,13 @@ export default defineFacet((_host, self) => {
 		icon: CrmIcon,
 		views: [],
 		make: { component: PinMake },
-		settings: { component: ContactSettings, read: READ },
+		settings: { component: ContactSettings, read: LINK_READ },
 	});
 	thingPage(self, OrgKindThing, {
 		title: messages.message("org"),
 		icon: CrmIcon,
 		views: [],
 		make: { component: PinMake },
-		settings: { component: OrgSettings, read: READ },
+		settings: { component: OrgSettings, read: LINK_READ },
 	});
 });

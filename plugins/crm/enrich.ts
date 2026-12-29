@@ -552,46 +552,49 @@ export interface OrgProposal {
 	name: string;
 	kind: "company" | "search_firm";
 	contacts: number;
+	members: { id: number; name: string; email: string }[];
 }
 
 /** Which organisations the archive implies, and who belongs to them. */
 export function proposeOrgs(store: CrmStore): OrgProposal[] {
 	const rows = store.db
-		.query<{ email: string }, []>(
-			`SELECT id, email FROM contacts
-       WHERE kind = 'person' AND email IS NOT NULL AND org_id IS NULL`,
+		.query<OrgProposal["members"][number], []>(
+			`SELECT id, name, email FROM contacts
+       WHERE kind = 'person' AND email IS NOT NULL AND org_id IS NULL ORDER BY id`,
 		)
 		.all();
 
-	const byDomain = new Map<string, number>();
-	for (const { email } of rows) {
-		const domain = domainOf(email);
-		if (isFreeMail(domain) || isRelay(domain)) continue;
-		byDomain.set(domain, (byDomain.get(domain) ?? 0) + 1);
+	const byDomain = new Map<string, OrgProposal["members"]>();
+	for (const row of rows) {
+		const domain = domainOf(row.email);
+		if (!domain || isFreeMail(domain) || isRelay(domain)) continue;
+		const group = byDomain.get(domain);
+		if (group) group.push(row);
+		else byDomain.set(domain, [row]);
 	}
 
 	return [...byDomain.entries()]
-		.map(([domain, contacts]) => ({
+		.map(([domain, members]) => ({
 			domain,
 			name: orgNameForDomain(domain) ?? prettify(labelOf(domain)),
 			kind: SEARCH_FIRMS.has(labelOf(domain)) ? ("search_firm" as const) : ("company" as const),
-			contacts,
+			contacts: members.length,
+			members,
 		}))
-		.sort((a, b) => b.contacts - a.contacts || a.name.localeCompare(b.name));
+		.sort((a, b) => b.contacts - a.contacts || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain));
 }
 
 export function applyOrgs(store: CrmStore, proposals: OrgProposal[]): number {
 	let linked = 0;
 	const run = store.db.transaction(() => {
+		const lookup = store.db.query<{ id: number }, [string]>("SELECT id FROM orgs WHERE name = ? COLLATE NOCASE");
+		const link = store.db.prepare(
+			"UPDATE contacts SET org_id = ? WHERE id = ? AND org_id IS NULL AND kind = 'person' AND email = ?",
+		);
 		for (const p of proposals) {
-			const orgId = store.upsertOrg(p.name, p.kind, { domain: p.domain });
-			linked += store.db
-				.prepare(
-					`UPDATE contacts SET org_id = ?
-           WHERE org_id IS NULL AND kind = 'person'
-             AND lower(substr(email, instr(email, '@') + 1)) = ?`,
-				)
-				.run(orgId, p.domain).changes;
+			// An inference may link to an existing organisation, but must not overwrite its curated fields.
+			const orgId = lookup.get(p.name)?.id ?? store.upsertOrg(p.name, p.kind, { domain: p.domain });
+			for (const member of p.members) linked += link.run(orgId, member.id, member.email).changes;
 		}
 	});
 	run();
