@@ -2,7 +2,7 @@
 
 Wrap an upstream model provider in a place, hide the upstream there, and expose selected models. An optional Auto model routes among whitelisted models only.
 
-![Illustration of Steward Settings with Available and Whitelisted model lists, model order and router model](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/steward-settings.png)
+![Steward Settings showing the upstream provider, the Available and Whitelisted model lists, and Auto routing with a router model, a fallback and the model order](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/steward-settings.png)
 
 ## How it works
 
