@@ -1957,6 +1957,8 @@ export function KanbanBoardEditor({
 					items={items ?? undefined}
 					views={live.revision === loaded.snapshot.revision ? live.here : NO_PEERS}
 					tab={liveTab}
+					scope={JSON.stringify([loaded.workspace, loaded.snapshot.machine, loaded.snapshot.path])}
+					editing={hasOpenForm}
 					revision={loaded.snapshot.revision}
 					onLocate={reveal}
 					pulse={live.activity[0]?.seq}

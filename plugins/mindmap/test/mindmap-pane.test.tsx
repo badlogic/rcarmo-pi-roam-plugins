@@ -469,13 +469,15 @@ it("edits nodes and cross-links safely, preserves Tab navigation, aborts pointer
 			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saved");
 		});
 		const writesBeforeZoom = savedWrites.length;
-		const zoomBefore = document.querySelector("[data-mindmap-zoom]")?.textContent;
-		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-in]")!);
+		const zoomBefore = document.querySelector("[data-mindmap-zoom-controls] output")?.textContent;
+		fireEvent.click(
+			document.querySelector<HTMLElement>('[data-mindmap-zoom-controls] button[aria-label="Zoom in"]')!,
+		);
 		await waitFor(() => {
-			const zoomAfter = document.querySelector("[data-mindmap-zoom]")?.textContent;
+			const zoomAfter = document.querySelector("[data-mindmap-zoom-controls] output")?.textContent;
 			assert.notEqual(zoomAfter, zoomBefore);
 		});
-		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-fit]")!);
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-controls] button:nth-of-type(3)")!);
 		assert.equal(savedWrites.length, writesBeforeZoom);
 
 		// Export SVG and Export PNG in real Chromium
@@ -653,10 +655,12 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		assert.equal(document.querySelectorAll('[role="treeitem"]').length, MINDMAP_MAX_DEPTH + 1);
 
 		// Zoom in, select d-1, enter inline editing, and type an unsaved draft
-		const initialZoom = document.querySelector("[data-mindmap-zoom]")?.textContent;
-		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-in]")!);
+		const initialZoom = document.querySelector("[data-mindmap-zoom-controls] output")?.textContent;
+		fireEvent.click(
+			document.querySelector<HTMLElement>('[data-mindmap-zoom-controls] button[aria-label="Zoom in"]')!,
+		);
 		const zoomedLabel = await waitFor(() => {
-			const current = document.querySelector("[data-mindmap-zoom]")?.textContent;
+			const current = document.querySelector("[data-mindmap-zoom-controls] output")?.textContent;
 			assert.ok(current && current !== initialZoom);
 			return current;
 		});
@@ -678,14 +682,16 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-scheme"), "dark");
 		});
 		assert.ok(readCanvasBrightness() < 80);
-		assert.equal(document.querySelector("[data-mindmap-zoom]")?.textContent, zoomedLabel);
+		assert.equal(document.querySelector("[data-mindmap-zoom-controls] output")?.textContent, zoomedLabel);
 		assert.equal(textarea.value, "Draft preserved across live scheme switch");
 		assert.equal(document.activeElement === textarea, true);
 
 		// Cancel edit, zoom in to ~150% on 390px phone, and ArrowRight down the chain: focus-following pan keeps the focused node visible!
 		fireEvent.keyDown(textarea, { key: "Escape" });
 		for (let i = 0; i < 12; i += 1) {
-			fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-in]")!);
+			fireEvent.click(
+				document.querySelector<HTMLElement>('[data-mindmap-zoom-controls] button[aria-label="Zoom in"]')!,
+			);
 		}
 		const rootEl = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
 		rootEl.focus();
@@ -1644,7 +1650,7 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 			{ timeout: 3000 },
 		);
 
-		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-fit]")!);
+		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-controls] button:nth-of-type(3)")!);
 		await waitFor(() => {
 			const vpRect = document.querySelector<HTMLElement>("[data-mindmap-viewport]")!.getBoundingClientRect();
 			const eastRect = document.querySelector<HTMLElement>('[data-node-id="far-east"]')!.getBoundingClientRect();
@@ -1653,9 +1659,13 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 		});
 
 		const readZoomPct = () =>
-			Number.parseFloat((document.querySelector("[data-mindmap-zoom]")?.textContent ?? "0").replace("%", ""));
+			Number.parseFloat(
+				(document.querySelector("[data-mindmap-zoom-controls] output")?.textContent ?? "0").replace("%", ""),
+			);
 		const fittedPct = readZoomPct();
-		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-out]")!);
+		fireEvent.click(
+			document.querySelector<HTMLElement>('[data-mindmap-zoom-controls] button[aria-label="Zoom out"]')!,
+		);
 		await sleep(50);
 		const zoomedOutPct = readZoomPct();
 		assert.ok(zoomedOutPct <= fittedPct, `Expected Zoom Out (${zoomedOutPct}%) <= Fit (${fittedPct}%)`);

@@ -1,0 +1,66 @@
+@import "../guide-bar.module.css";
+.gn {
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-medium, 12px);
+}
+.gn-stage {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-medium, 12px);
+}
+.gn-map {
+	position: relative;
+	aspect-ratio: 2 / 1;
+	overflow: hidden;
+	border: 1px solid var(--semantic-color-border-primary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-surface);
+}
+.gn-node {
+	position: absolute;
+	padding: 2px 8px;
+	border: 1px solid var(--semantic-color-border-primary);
+	border-radius: var(--semantic-dimension-radius-small);
+	font: var(--semantic-typography-ui-tertiary);
+}
+.gn-view {
+	position: absolute;
+	left: var(--x, 0%);
+	top: var(--y, 0%);
+	width: var(--w, 50%);
+	height: var(--h, 50%);
+	box-sizing: border-box;
+	border: 2px solid var(--semantic-color-text-information, currentColor);
+	border-radius: var(--semantic-dimension-radius-small);
+	transition:
+		left 240ms,
+		top 240ms,
+		width 240ms,
+		height 240ms;
+}
+.gn-board {
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-x-small, 6px);
+	max-block-size: 9rem;
+	overflow: auto;
+	margin: 0;
+	padding: var(--semantic-dimension-space-padding-small, 6px);
+	border: 1px solid var(--semantic-color-border-primary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	list-style: none;
+}
+.gn-board li {
+	padding: 6px 10px;
+	border: 1px solid var(--semantic-color-border-primary);
+	border-radius: var(--semantic-dimension-radius-small);
+	scroll-margin-block: 4px;
+}
+.gn-board li[data-lit] {
+	border-color: var(--semantic-color-text-information, currentColor);
+	box-shadow: inset 0 0 0 1px var(--semantic-color-text-information, currentColor);
+}
+@media (prefers-reduced-motion: reduce) {
+	.gn-view {
+		transition: none;
+	}
+}
