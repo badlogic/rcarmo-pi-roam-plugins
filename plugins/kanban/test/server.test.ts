@@ -75,6 +75,7 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 		const plainMdPath = join(teamDir, "README.md");
 		const unsupportedPath = join(teamDir, "malformed.kanban.md");
 		const outsideBoard = join(outsideDir, "secret.kanban.md");
+		const outsideSymlinkBoard = join(outsideDir, "outside-link.kanban.md");
 		const missingOutsideBoard = join(outsideDir, "missing-secret.kanban.md");
 		const formatSwapLink = join(teamDir, "disguised.kanban.md");
 		const escapeLink = join(teamDir, "escaped.kanban.md");
@@ -86,6 +87,7 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 			writeFile(plainMdPath, "# Plain Markdown\n\nNot a board.\n", "utf8"),
 			writeFile(unsupportedPath, "## Backlog\n\nUnindented prose inside lane.\n\n- [ ] Task\n", "utf8"),
 			writeFile(outsideBoard, "## Secret\n\n- [ ] Classified\n", "utf8"),
+			symlink(outsideBoard, outsideSymlinkBoard),
 			symlink(plainMdPath, formatSwapLink),
 			symlink(outsideBoard, escapeLink),
 			symlink(missingOutsideBoard, danglingEscapeLink),
@@ -288,6 +290,23 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 					/symbolic link.*retarget/i,
 				);
 
+				// Following relative links from retargeted `baseBoardPath` (`team/board-a -> shared/backlog`) ALSO refuses
+				// to rebase relative links onto `shared/`!
+				await unlink(retargetA);
+				await symlink(linkedPath, retargetA);
+				await assert.rejects(
+					service.resolveTarget(
+						{
+							workspace,
+							machine,
+							baseBoardPath: snapA.path,
+							target: "backlog",
+						},
+						call,
+					),
+					/Base board canonical target changed through a symbolic link/,
+				);
+
 				// Parent-directory symlink retargeting inside allowed workspace (`sub-a -> sub-b`)
 				const subA = join(teamDir, "sub-a");
 				const subB = join(teamDir, "sub-b");
@@ -353,6 +372,41 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 					service.openBoard({ workspace, machine, path: outsideBoard }, call),
 					/outside this place's folders/,
 				);
+				// Unauthorized `expectedCanonicalPath` must NOT probe outside paths before `reachablePath` authorization:
+				// outside symlink, outside regular file, and outside missing file all yield identical errors!
+				for (const unauthorizedCandidate of [outsideSymlinkBoard, outsideBoard, missingOutsideBoard]) {
+					await assert.rejects(
+						service.openBoard(
+							{
+								workspace,
+								machine,
+								path: unauthorizedCandidate,
+								expectedCanonicalPath: unauthorizedCandidate,
+							},
+							call,
+						),
+						/outside this place's folders/,
+					);
+				}
+				const mismatchErrors: string[] = [];
+				for (const unauthorizedExpected of [outsideSymlinkBoard, outsideBoard, missingOutsideBoard]) {
+					try {
+						await service.openBoard(
+							{
+								workspace,
+								machine,
+								path: boardPath,
+								expectedCanonicalPath: unauthorizedExpected,
+							},
+							call,
+						);
+					} catch (err) {
+						mismatchErrors.push(err instanceof Error ? err.message : String(err));
+					}
+				}
+				assert.equal(mismatchErrors.length, 3);
+				assert.equal(mismatchErrors[0], mismatchErrors[1]);
+				assert.equal(mismatchErrors[1], mismatchErrors[2]);
 				// Outside missing paths and dangling symlinks receive the exact same outside-folders refusal (no existence oracle)
 				await assert.rejects(
 					service.resolveTarget({ workspace, machine, target: outsideBoard }, call),

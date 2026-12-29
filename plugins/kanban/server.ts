@@ -251,6 +251,12 @@ export default defineFacet((host) => {
 						requireKanbanPath(baseBoardPath, "Base board path");
 						const canonicalBase = await reachablePath(machineHost, reach, workspace, baseBoardPath, callCtx);
 						requireKanbanPath(canonicalBase, "Base board path");
+						if (canonicalBase !== baseBoardPath) {
+							throw invalid(
+								"args",
+								"Base board canonical target changed through a symbolic link; refusing to resolve relative link.",
+							);
+						}
 
 						const resolvedLink = resolveBoardLinkTargetPath(canonicalBase, target);
 						if (!resolvedLink.ok) {
@@ -353,10 +359,6 @@ export default defineFacet((host) => {
 							throw invalid("args", "Expected canonical board path must be a full path.");
 						}
 						requireKanbanPath(expectedCanonicalPath);
-						const entryInfo = await machineHost.env.fileInfo(expectedCanonicalPath, callCtx);
-						if (entryInfo.ok && entryInfo.value.kind === "symlink") {
-							throw invalid("args", "Board path was replaced by a symbolic link; refusing to retarget.");
-						}
 					}
 
 					const resolvedPath = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx);

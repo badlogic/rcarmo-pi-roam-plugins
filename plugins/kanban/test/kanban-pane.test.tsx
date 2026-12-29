@@ -14,11 +14,12 @@ import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { AgentKind, ROOT_MAIN } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { useHostedRoute, useMessages, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { FilePane, FileViewers } from "@earendil-works/pi-roam/v1/web/files";
 import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type SessionSide, SessionSideProvider } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
+import { useEffect, useState } from "react";
 import {
 	sidePaneId,
 	TabNameReporters,
@@ -34,6 +35,7 @@ import {
 	KanbanPaneClose,
 	KanbanService,
 	type KanbanSpot,
+	messages,
 	parseKanbanMarkdown,
 	type SaveBoardResult,
 } from "../contract.ts";
@@ -118,9 +120,15 @@ function makeSnapshot(
 
 function LocationProbe() {
 	const loc = useConversationLocation(session, ROOT_CONVERSATION);
+	const { t } = useMessages(messages);
+	const [tGen, setTGen] = useState(0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: intentionally counts new `t` identities across live language switches
+	useEffect(() => {
+		setTGen((n) => n + 1);
+	}, [t]);
 	const folder = loc.kind === "ready" ? (loc.chosen?.folder ?? "") : "";
 	const mach = loc.kind === "ready" ? (loc.chosen?.machine ?? "") : "";
-	return <span data-observed-folder={folder} data-observed-machine={mach} hidden />;
+	return <span data-observed-folder={folder} data-observed-machine={mach} data-observed-t-gen={String(tGen)} hidden />;
 }
 
 function HostedKanban({
@@ -878,9 +886,23 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 	};
 
 	let openBoardCalls = 0;
+	let resolveTargetCalls = 0;
 	let allowResolve = true;
-	let boardMarkdown = "## Only Active Lane\n\n- [ ] Card A\n- [ ] Card B\n\n---\n\n## Archive\n\n- [x] Old\n";
+	let routeBehavior: "normal" | "missing" | "retarget" | "refused" = "normal";
+	let boardMarkdown =
+		"## Only Active Lane\n\n- [ ] Card A [[slow-link]]\n- [ ] Card B\n\n---\n\n## Archive\n\n- [x] Old\n";
+	const slowCandidateTypeGate = Promise.withResolvers<{
+		kind: "board";
+		machine: typeof machine;
+		resolvedPath: string;
+	}>();
+	const slowCandidateOpenGate = Promise.withResolvers<{
+		kind: "board";
+		machine: typeof machine;
+		resolvedPath: string;
+	}>();
 	const slowAGate = Promise.withResolvers<{ kind: "board"; machine: typeof machine; resolvedPath: string }>();
+	const slowLinkGate = Promise.withResolvers<{ kind: "board"; machine: typeof machine; resolvedPath: string }>();
 	const delayedCGate = Promise.withResolvers<{ kind: "board"; machine: typeof machine; resolvedPath: string }>();
 	const sentPayloads: unknown[] = [];
 
@@ -930,15 +952,46 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 								findFiles: async () => ({
 									machine,
 									rootFolder: "/workspace",
-									items: [],
+									items: [
+										{
+											path: "/workspace/boards/team/slow-cand-type.kanban.md",
+											displayPath: "boards/team/slow-cand-type.kanban.md",
+											kind: "file" as const,
+										},
+										{
+											path: "/workspace/boards/team/slow-cand-open.kanban.md",
+											displayPath: "boards/team/slow-cand-open.kanban.md",
+											kind: "file" as const,
+										},
+									],
 									truncated: false,
 								}),
 								resolveTarget: async ({ target }) => {
-									if (!allowResolve || target.endsWith("refused.kanban.md")) {
+									resolveTargetCalls += 1;
+									if (!allowResolve || target.endsWith("refused.kanban.md") || routeBehavior === "refused") {
 										throw forbidden("Access revoked.");
+									}
+									if (routeBehavior === "missing" && target === INITIAL_BOARD_PATH) {
+										return { kind: "missing" as const, machine, resolvedPath: INITIAL_BOARD_PATH };
+									}
+									if (routeBehavior === "retarget" && target === INITIAL_BOARD_PATH) {
+										return {
+											kind: "board" as const,
+											machine,
+											resolvedPath: "/workspace/boards/team/retargeted-b.kanban.md",
+										};
+									}
+									if (target.endsWith("slow-cand-type.kanban.md")) {
+										return slowCandidateTypeGate.promise;
+									}
+									if (target.endsWith("slow-cand-open.kanban.md")) {
+										return slowCandidateOpenGate.promise;
 									}
 									if (target.endsWith("slow-a.kanban.md")) {
 										return slowAGate.promise;
+									}
+									if (target === "slow-link") {
+										return slowLinkGate.promise;
 									}
 									if (target.endsWith("delayed-c.kanban.md")) {
 										return delayedCGate.promise;
@@ -1011,7 +1064,7 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 	});
 
 	// 4. Live conversation folder & machine change must NOT re-run openBoard or clear an open card edit form!
-	await page.user.click(within(document.body).getByRole("button", { name: "Actions for card Card A" }));
+	await page.user.click(within(document.body).getByRole("button", { name: "Actions for card Card A [[slow-link]]" }));
 	await page.user.click(await within(document.body).findByRole("menuitem", { name: "Edit card" }));
 	const cardATextarea = await waitFor(() => {
 		const el = document.querySelector<HTMLTextAreaElement>("[data-kanban-card-textarea]");
@@ -1037,7 +1090,7 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 	assert.equal(openBoardCalls, callsAfterMount);
 	assert.match(
 		document.querySelector<HTMLTextAreaElement>("[data-kanban-card-textarea]")?.value ?? "",
-		/Card A — unsaved form text/,
+		/Card A \[\[slow-link\]\] — unsaved form text/,
 	);
 
 	// 5. Form contention: pressing `e` on Card B's grip refuses replacement, warns, and keeps Card A's textarea focused & intact!
@@ -1049,7 +1102,7 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 	});
 	assert.match(
 		document.querySelector<HTMLTextAreaElement>("[data-kanban-card-textarea]")?.value ?? "",
-		/Card A — unsaved form text/,
+		/Card A \[\[slow-link\]\] — unsaved form text/,
 	);
 	assert.equal(document.activeElement === cardATextarea, true);
 
@@ -1058,7 +1111,72 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 	await waitFor(() => {
 		assert.equal(document.querySelector("[data-kanban-card-textarea]") === null, true);
 	});
-	assert.equal(document.activeElement?.getAttribute("aria-label"), "Card Card A");
+	assert.equal(document.activeElement?.getAttribute("aria-label"), "Card Card A [[slow-link]]");
+
+	// 5b. Live language changes while dirty under external delete, symlink retarget, and access refusal must NEVER
+	// re-run restored-route resolution or unmount/discard the unsaved draft!
+	const cardBCheck = within(document.body).getByRole("checkbox", { name: 'Mark "Card B" complete' });
+	await page.user.click(cardBCheck);
+	await waitFor(() => {
+		assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
+	});
+	const readTGen = () =>
+		Number(document.querySelector("[data-observed-t-gen]")?.getAttribute("data-observed-t-gen") ?? "0");
+	let prevTGen = await waitFor(() => {
+		const gen = readTGen();
+		assert.equal(gen >= 1, true);
+		return gen;
+	});
+	const resolveCallsBeforeLang = resolveTargetCalls;
+
+	routeBehavior = "missing";
+	page.setLanguage("en-GB");
+	prevTGen = await waitFor(() => {
+		const gen = readTGen();
+		assert.equal(gen > prevTGen, true);
+		return gen;
+	});
+	assert.equal(resolveTargetCalls, resolveCallsBeforeLang);
+	assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"), INITIAL_BOARD_PATH);
+	assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
+
+	routeBehavior = "retarget";
+	page.setLanguage("en-AU");
+	prevTGen = await waitFor(() => {
+		const gen = readTGen();
+		assert.equal(gen > prevTGen, true);
+		return gen;
+	});
+	assert.equal(resolveTargetCalls, resolveCallsBeforeLang);
+	assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"), INITIAL_BOARD_PATH);
+	assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
+
+	routeBehavior = "refused";
+	page.setLanguage("en-US");
+	await waitFor(() => {
+		assert.equal(readTGen() > prevTGen, true);
+	});
+	assert.equal(resolveTargetCalls, resolveCallsBeforeLang);
+	assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"), INITIAL_BOARD_PATH);
+	assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
+	routeBehavior = "normal";
+
+	// Even an external route update to a refused target while dirty freezes the guarded board until the user reverts!
+	const refusedPiece = [machine, ...pathSegments("/workspace/boards/team/refused.kanban.md")];
+	await page.render(<HostedKanban piece={refusedPiece} width="100%" />);
+	await waitFor(() => {
+		assert.match(document.body.textContent ?? "", /Access revoked/);
+	});
+	assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"), INITIAL_BOARD_PATH);
+	assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
+
+	// Restore original piece, wait for route verification to settle, and revert so the board is clean again
+	await page.render(<HostedKanban piece={piece} width="100%" />);
+	await page.loaded();
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-revert]")!);
+	await waitFor(() => {
+		assert.equal(document.querySelector('[data-kanban-status="dirty"]') === null, true);
+	});
 
 	// 6. SendToAgent live source access guard: open preview while readable, revoke source access, click Send -> refused!
 	await page.user.click(within(document.body).getByRole("button", { name: /Send to agent/i }));
@@ -1075,15 +1193,17 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 	allowResolve = true;
 	await page.user.keyboard("{Escape}");
 
-	// 7. Same-machine route change to a refused target clears the previous board instead of leaving stale content below the error!
-	const refusedPiece = [machine, ...pathSegments("/workspace/boards/team/refused.kanban.md")];
+	// 7. Same-machine route change to a refused target on a CLEAN board clears the previous board instead of leaving stale content!
 	await page.render(<HostedKanban piece={refusedPiece} width="100%" />);
 	await waitFor(() => {
 		assert.match(document.body.textContent ?? "", /Access revoked/);
 	});
 	assert.equal(document.querySelector("[data-kanban-board]") === null, true);
 
-	// 8. Picker race: slow resolveTarget for A finishing AFTER user opened B must NOT switch the editor back to A!
+	// 8. Unified cross-source navigation ordering, onChange cancellation & LoadingStatus cleanup:
+	// - Clicking a slow dropdown candidate sets LoadingStatus; typing a new query immediately cancels it & clears LoadingStatus!
+	// - Clicking a slow dropdown candidate and superseding via typed Open clears LoadingStatus once the newer Open finishes!
+	// - Clicking a slow board link (`[[slow-link]]`) and opening another board via picker cancels the older link!
 	locationCell.set({ machine, folder: "/workspace/boards" as FolderPath });
 	await page.render(<HostedKanban key="picker-race" piece={[]} width="100%" />);
 	await waitFor(() => {
@@ -1091,6 +1211,40 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 	});
 	const finderInput = document.querySelector<HTMLInputElement>('input[aria-label="Find a .kanban.md board…"]')!;
 	const openPickerBtn = within(document.body).getByRole("button", { name: "Open" });
+
+	// 8a. Pick slow-cand-type, then type a new query -> LoadingStatus clears immediately and late slow-cand-type cannot navigate!
+	finderInput.focus();
+	await page.user.keyboard("{ArrowDown}");
+	const candTypeOpt = await within(document.body).findByRole("option", {
+		name: /slow-cand-type\.kanban\.md/,
+	});
+	await page.user.click(candTypeOpt);
+	await waitFor(() => {
+		assert.match(document.body.textContent ?? "", /Loading board/);
+	});
+	await page.user.type(finderInput, "x");
+	await waitFor(() => {
+		assert.doesNotMatch(document.body.textContent ?? "", /Loading board/);
+	});
+	slowCandidateTypeGate.resolve({
+		kind: "board",
+		machine,
+		resolvedPath: "/workspace/boards/team/slow-cand-type.kanban.md",
+	});
+	await Promise.resolve();
+	assert.equal(document.querySelector("[data-kanban-board]") === null, true);
+
+	// 8b. Pick slow-cand-open, supersede with typed slow-a then fast-b -> LoadingStatus clears reliably!
+	await page.user.clear(finderInput);
+	finderInput.focus();
+	await page.user.keyboard("{ArrowDown}");
+	const candOpenOpt = await within(document.body).findByRole("option", {
+		name: /slow-cand-open\.kanban\.md/,
+	});
+	await page.user.click(candOpenOpt);
+	await waitFor(() => {
+		assert.match(document.body.textContent ?? "", /Loading board/);
+	});
 
 	await page.user.clear(finderInput);
 	await page.user.type(finderInput, "/workspace/boards/team/slow-a.kanban.md");
@@ -1105,7 +1259,15 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 			"/workspace/boards/team/fast-b.kanban.md",
 		);
 	});
+	await waitFor(() => {
+		assert.doesNotMatch(document.body.textContent ?? "", /Loading board/);
+	});
 
+	slowCandidateOpenGate.resolve({
+		kind: "board",
+		machine,
+		resolvedPath: "/workspace/boards/team/slow-cand-open.kanban.md",
+	});
 	slowAGate.resolve({
 		kind: "board",
 		machine,
@@ -1117,14 +1279,38 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 		"/workspace/boards/team/fast-b.kanban.md",
 	);
 
-	// 9. Delayed picker resolution completing AFTER user dirties the currently open board must NOT discard the new draft!
+	// 8c. Click slow board link `[[slow-link]]`, supersede with picker `fast-d.kanban.md` -> late `slow-link` cannot override!
+	await page.user.click(within(document.body).getByRole("button", { name: "Open board slow-link" }));
 	const nextFinderInput = document.querySelector<HTMLInputElement>('input[aria-label="Find a .kanban.md board…"]')!;
+	await page.user.clear(nextFinderInput);
+	await page.user.type(nextFinderInput, "/workspace/boards/team/fast-d.kanban.md");
+	await page.user.click(within(document.body).getByRole("button", { name: "Open" }));
+	await waitFor(() => {
+		assert.equal(
+			document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"),
+			"/workspace/boards/team/fast-d.kanban.md",
+		);
+	});
+	slowLinkGate.resolve({
+		kind: "board",
+		machine,
+		resolvedPath: "/workspace/boards/team/slow-link.kanban.md",
+	});
+	await Promise.resolve();
+	assert.equal(
+		document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"),
+		"/workspace/boards/team/fast-d.kanban.md",
+	);
+
+	// 9. Delayed picker resolution completing AFTER user dirties the currently open board must NOT discard the new draft!
 	await page.user.clear(nextFinderInput);
 	await page.user.type(nextFinderInput, "/workspace/boards/team/delayed-c.kanban.md");
 	await page.user.click(within(document.body).getByRole("button", { name: "Open" }));
 
-	// Make current board (`fast-b.kanban.md`) dirty while `delayed-c` is still resolving
-	const cardACheck = within(document.body).getByRole("checkbox", { name: 'Mark "Card A" complete' });
+	// Make current board (`fast-d.kanban.md`) dirty while `delayed-c` is still resolving
+	const cardACheck = within(document.body).getByRole("checkbox", {
+		name: 'Mark "Card A [[slow-link]]" complete',
+	});
 	await page.user.click(cardACheck);
 	await waitFor(() => {
 		assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
@@ -1140,7 +1326,7 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 	});
 	assert.equal(
 		document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"),
-		"/workspace/boards/team/fast-b.kanban.md",
+		"/workspace/boards/team/fast-d.kanban.md",
 	);
 	assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
 });

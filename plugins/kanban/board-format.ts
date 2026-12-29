@@ -142,7 +142,7 @@ function advanceCardCodeFence(
 	contentLine: string,
 ): { readonly nextFence: CardCodeFence | null; readonly insideContent: boolean } {
 	if (currentFence === null) {
-		const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(contentLine);
+		const openMatch = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(contentLine);
 		if (openMatch) {
 			const fenceSeq = openMatch[1]!;
 			const info = openMatch[2]!;
@@ -280,7 +280,7 @@ function parseLaneCardLines(
 		}
 
 		// Task item at column 0: `- [ ] Title`, `- [x] Title`, `- [X] Title`, `- [/] Title`, `- [🟢] Title`, or `- [ ]`
-		const taskMatch = /^- \[([^\r\n\]]+)\](?: (.*))?$/.exec(line);
+		const taskMatch = /^- \[([^\r\n\]]+)\](?: ([^\r\n]*))?$/.exec(line);
 		if (taskMatch && isSingleCodePoint(taskMatch[1]!)) {
 			if (current) {
 				finishCurrent();
@@ -609,7 +609,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 
 		// Refuse non-canonical CommonMark ATX H2 headings (`##`, `##  Title`, `##\tTitle`, ` ## Title`) outside fences
 		// rather than silently swallowing them into preamble!
-		if (/^ {0,3}##(?:[ \t]+.*|[ \t]*)$/.test(line)) {
+		if (/^ {0,3}##(?:[ \t]+[^\r\n]*|[ \t]*)$/.test(line)) {
 			return nonEditableDoc(
 				hasBom,
 				eol,
@@ -708,14 +708,14 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 	let idx = firstLaneIdx;
 	while (idx < laneLinesEnd) {
 		const headerLine = bodyLines[idx]!;
-		const headerMatch = /^## (\S.*)$/.exec(headerLine);
+		const headerMatch = /^## (\S[^\r\n]*)$/.exec(headerLine);
 		if (!headerMatch) {
 			unsupportedReason ??= `Line ${lineOffset + idx + 1}: expected a "## " lane heading.`;
 			break;
 		}
 		const laneTitle = headerMatch[1]!.trim();
 		let nextLaneIdx = idx + 1;
-		while (nextLaneIdx < laneLinesEnd && !/^## (?:\S.*)?$/.test(bodyLines[nextLaneIdx]!)) {
+		while (nextLaneIdx < laneLinesEnd && !/^## (?:\S[^\r\n]*)?$/.test(bodyLines[nextLaneIdx]!)) {
 			nextLaneIdx += 1;
 		}
 		if (nextLaneIdx < laneLinesEnd && /^##\s*$/.test(bodyLines[nextLaneIdx]!)) {
@@ -764,7 +764,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 			cursor += 1;
 		}
 		if (cursor < bodyLines.length) {
-			const archiveHeader = /^## (\S.*)$/.exec(bodyLines[cursor]!);
+			const archiveHeader = /^## (\S[^\r\n]*)$/.exec(bodyLines[cursor]!);
 			if (!archiveHeader || archiveHeader[1]!.trim().toLowerCase() !== "archive") {
 				unsupportedReason = `Line ${lineOffset + cursor + 1}: expected "## Archive" after "---" separator, found "${bodyLines[cursor]!.slice(0, 48)}".`;
 			} else {
@@ -851,7 +851,7 @@ function serializeCardListWithSeparators(cards: readonly KanbanCard[], separator
 }
 
 function serializeLaneBlock(lane: KanbanLane): string {
-	const cleanTitle = lane.title.replace(/[\r\n]+/g, " ").trim();
+	const cleanTitle = lane.title.replace(/[\r\n\u2028\u2029]+/g, " ").trim();
 	if (!cleanTitle) {
 		throw new Error("Lane title must not be empty.");
 	}
@@ -934,7 +934,7 @@ export function serializeKanbanMarkdown(board: KanbanBoardDocument): string {
 // ---------------------------------------------------------------------------
 
 export function normalizeLaneTitle(raw: string): string {
-	return raw.replace(/[\r\n]+/g, " ").trim();
+	return raw.replace(/[\r\n\u2028\u2029]+/g, " ").trim();
 }
 
 export function normalizeCardTitle(raw: string): string {
@@ -1257,7 +1257,7 @@ export function renameLane(board: KanbanBoardDocument, laneId: string, rawTitle:
 	const lanes = board.lanes.map((lane) => {
 		if (lane.id !== laneId || lane.title === title) return lane;
 		changed = true;
-		const trailingHeadingWs = lane.rawHeadingLine ? (/(\s*)$/.exec(lane.rawHeadingLine)?.[1] ?? "") : "";
+		const trailingHeadingWs = lane.rawHeadingLine ? (/([ \t]*)$/.exec(lane.rawHeadingLine)?.[1] ?? "") : "";
 		return {
 			...lane,
 			title,

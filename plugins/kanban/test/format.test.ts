@@ -830,6 +830,7 @@ describe("board-format parser & serializer", () => {
 			"#hash-start\n---\n  indented",
 			"Snippet\n```txt\nstart\n   \nend\n```",
 			"Script\n```sh\n#!/bin/sh\n# comment\n---\necho OK\n```",
+			"Line\u2028sep and para\u2029sep\n  cont\u2028line",
 		];
 
 		const assertInvariants = (doc: ReturnType<typeof parseKanbanMarkdown>) => {
@@ -903,6 +904,44 @@ describe("board-format parser & serializer", () => {
 				assertInvariants(doc);
 			}
 		}
+	});
+
+	it("preserves U+2028 and U+2029 in cards/existing source and normalises lane headings", () => {
+		const base = parseKanbanMarkdown("## Backlog\n\n- [ ] Seed\n");
+		assert.equal(base.editable, true);
+		const laneId = base.lanes[0]!.id;
+
+		// addCard + updateCardTitle with U+2028/U+2029 serialize and re-parse losslessly
+		const added = addCard(base, laneId, "Alpha\u2028Beta\u2029Gamma\n```js\u2028info\nx = 1;\n```");
+		assert.ok(added.cardId);
+		const serializedAdded = serializeKanbanMarkdown(added.board);
+		const reparsedAdded = parseKanbanMarkdown(serializedAdded);
+		assert.equal(reparsedAdded.editable, true);
+		assert.equal(reparsedAdded.lanes[0]!.cards[1]!.title, "Alpha\u2028Beta\u2029Gamma\n```js\u2028info\nx = 1;\n```");
+
+		const updated = updateCardTitle(
+			reparsedAdded,
+			reparsedAdded.lanes[0]!.id,
+			reparsedAdded.lanes[0]!.cards[0]!.id,
+			"Edited\u2029first\n  second\u2028line",
+		);
+		const reparsedUpdated = parseKanbanMarkdown(serializeKanbanMarkdown(updated));
+		assert.equal(reparsedUpdated.editable, true);
+		assert.equal(reparsedUpdated.lanes[0]!.cards[0]!.title, "Edited\u2029first\n  second\u2028line");
+
+		// addLane + renameLane normalize U+2028/U+2029 to spaces
+		const withLane = addLane(reparsedUpdated, "Sprint\u2028One\u2029Two");
+		assert.equal(withLane.lanes[1]!.title, "Sprint One Two");
+		const renamed = renameLane(withLane, withLane.lanes[1]!.id, "Phase\u2029A\u2028B");
+		assert.equal(renamed.lanes[1]!.title, "Phase A B");
+		assert.equal(parseKanbanMarkdown(serializeKanbanMarkdown(renamed)).editable, true);
+
+		// Existing source containing U+2028/U+2029 in lane headers, card lines and archive round-trips cleanly
+		const existingUnicodeSource =
+			"## Lane\u2028Title\n\n- [ ] Task\u2028One\u2029Two\n  cont\u2029three\n\n---\n\n## Archive\t\n\n- [x] Done\u2028Item\n";
+		const parsedExisting = parseKanbanMarkdown(existingUnicodeSource);
+		assert.equal(parsedExisting.editable, true);
+		assert.equal(serializeKanbanMarkdown(parsedExisting), existingUnicodeSource);
 	});
 });
 
