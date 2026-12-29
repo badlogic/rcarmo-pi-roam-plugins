@@ -5,7 +5,7 @@ import { allow, constant, BACKGROUND_CONTEXT as context, invalid } from "@earend
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { Settings, useThing } from "@earendil-works/pi-roam/v1/web";
-import { waitFor } from "@testing-library/dom";
+import { waitFor, within } from "@testing-library/dom";
 import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
 import { RepositoryKind, type RepositorySummary, ResticDraft } from "../contract.ts";
 import web, { RepositoryScreen } from "../web.tsx";
@@ -218,14 +218,30 @@ it("inspects snapshots read-only and pins restores and pruning to their reviewed
 	assert.equal(page.screen.queryByRole("checkbox", { name: /Select .* for restore/ }) === null, true);
 	await page.user.click(page.screen.getByRole("button", { name: "Close file browser" }));
 	assert.equal(document.activeElement === opener, true);
-	await page.user.click(page.screen.getByRole("combobox", { name: "From snapshot" }));
-	await page.user.click(await page.screen.findByRole("option", { name: /^c7126ebb/ }));
-	const to = page.screen.getByRole("combobox", { name: "To snapshot" });
-	to.focus();
-	await page.user.keyboard("{Enter}");
-	await page.screen.findByRole("option", { name: /^a4f2c83d/ });
-	await page.user.keyboard("{Home}{Enter}");
-	await waitFor(() => assert.match(to.textContent ?? "", /^a4f2c83d/));
+	const pickSnapshot = async (label: string, name: RegExp) => {
+		const trigger = page.screen.getByRole("combobox", { name: label });
+		await page.user.click(trigger);
+		// The previous picker's closing popup may still have the same options.
+		// Use this trigger's list and wait until the option can receive the click.
+		const option = await waitFor(() => {
+			assert.equal(trigger.getAttribute("aria-expanded"), "true");
+			const list = document.getElementById(trigger.getAttribute("aria-controls") ?? "");
+			assert.ok(list !== null);
+			const item = within(list).getByRole("option", { name });
+			const { left, top, width, height } = item.getBoundingClientRect();
+			assert.ok(
+				width > 0 && height > 0 && item.contains(document.elementFromPoint(left + width / 2, top + height / 2)),
+			);
+			return item;
+		});
+		await page.user.click(option);
+		await waitFor(() => {
+			assert.equal(trigger.getAttribute("aria-expanded"), "false");
+			assert.match(trigger.textContent ?? "", name);
+		});
+	};
+	await pickSnapshot("From snapshot", /^c7126ebb/);
+	await pickSnapshot("To snapshot", /^a4f2c83d/);
 	await page.user.click(page.screen.getByRole("button", { name: "Compare snapshots" }));
 	await page.screen.findByText(/cannot fetch the comparison/);
 	assert.equal(page.screen.queryByRole("region", { name: /Changes from/ }) === null, true);
