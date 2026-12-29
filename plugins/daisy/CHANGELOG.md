@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.4] - 2026-12-29
+
+- Use the shared workspace typeahead for **Folder to scan**. Matches stay on the selected machine; picking a folder does not start a scan.
+
+
 ## [0.1.3] - 2026-12-29
 
 - Browse with Pi Roam’s folder picker and reuse the dashboard’s scan and freshness controls.

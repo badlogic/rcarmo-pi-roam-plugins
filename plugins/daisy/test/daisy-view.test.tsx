@@ -31,9 +31,11 @@ import {
 } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { fixturePage, type StandIn, standInValue } from "../../../shared/test/component.ts";
+import type { FindFilesInput, FindFilesResult } from "../../../shared/workspace-finder/schema.ts";
 import {
 	DaisyAdmin,
 	DaisyDepthPreference,
+	DaisyFolderFinder,
 	DaisyLivePreference,
 	DaisyPaneClose,
 	DaisyPanePreference,
@@ -163,6 +165,7 @@ async function mountDaisy(
 		readonly closeTest?: boolean;
 		readonly withFiles?: boolean;
 		readonly folderPicker?: (props: PickerProps) => void;
+		readonly matches?: (input: FindFilesInput) => FindFilesResult | Promise<FindFilesResult>;
 		readonly machineList?: "empty" | "unavailable" | "failed";
 		readonly scan?: (args: ScanArgs) => ScanResult | Promise<ScanResult>;
 		readonly beforePresent?: (args: PresentedView) => Promise<void>;
@@ -306,6 +309,19 @@ async function mountDaisy(
 										options.machineList === "unavailable" ? deny("Machine list not granted") : allow({}),
 									),
 							},
+						);
+						host.serve(
+							DaisyFolderFinder,
+							() => ({
+								findFiles: async (args) =>
+									options.matches?.(args) ?? {
+										machine: args.machine!,
+										rootFolder: "/fixture",
+										items: [],
+										truncated: false,
+									},
+							}),
+							{ admit: () => constant(allow({})) },
 						);
 						host.serve(
 							DaisyAdmin,
@@ -620,7 +636,7 @@ it("distinguishes scanning and failure from idle, keeping the previous result on
 
 	await openSetup({ screen, user });
 	fireEvent.change(screen.getByLabelText("Folder to scan"), { target: { value: "/fixture/new" } });
-	await screen.findByText(/Scan or press Enter to apply these changes/);
+	await screen.findByText(/Choose Scan folder to apply these changes/);
 	assert.ok(screen.queryByText(/100 MiB in/));
 	await user.click(screen.getByRole("button", { name: "Scan folder" }));
 	await waitFor(() => assert.equal(scans.length, 3));
@@ -1026,13 +1042,15 @@ it("does not close a Daisy pane with unapplied options on an agent request", asy
 	await openSetup({ screen, user });
 	const folder = await screen.findByLabelText<HTMLInputElement>("Folder to scan");
 	fireEvent.change(folder, { target: { value: "/fixture/private-draft" } });
-	await screen.findByText(/Scan or press Enter to apply these changes/);
+	await screen.findByText(/Choose Scan folder to apply these changes/);
 	requestClose();
 	// The clean area receives the same event, so it can confirm delivery without a fixed delay.
 	await waitFor(() => assert.deepEqual(cleanClosed, [[closeTab]]));
 	assert.deepEqual(closed, []);
 	assert.equal(folder.value, "/fixture/private-draft");
 	folder.focus();
+	await user.keyboard("{Escape}");
+	await waitFor(() => assert.equal(folder.getAttribute("aria-expanded"), "false"));
 	await user.keyboard("{Escape}");
 	await waitFor(() => assert.equal(folder.value, "~"));
 	requestClose();
@@ -1184,7 +1202,7 @@ it("posts the current segment reference to chat and gives a grouped segment its 
 	const { screen, user, scans, sent, guards } = await mountDaisy(t, { withFiles: true });
 	await user.click(await screen.findByRole("button", { name: "Scan" }));
 	await screen.findByRole("button", { name: "Open in Files: /home/example" });
-	assert.ok(!screen.queryByRole("button", { name: /^Open in Terminal/ }), "Ghostty is not active in this fixture");
+	assert.ok(!screen.queryByRole("button", { name: /^Open in Ghostty/ }), "Ghostty is not active in this fixture");
 	for (const [index, name] of ["Videos", "(other)"].entries()) {
 		fireEvent.click(document.querySelector(`[data-sunburst-segment="${name}"]`)!, { detail: 1 });
 		await waitFor(() =>
@@ -1210,4 +1228,55 @@ it("posts the current segment reference to chat and gives a grouped segment its 
 		await waitFor(() => assert.ok(!document.querySelector("[data-sunburst-up]")));
 	}
 	assert.equal(sent.length, 2);
+});
+
+it("uses WorkspacePathFinder to complete folders on the chosen machine, and only scans on submit", async (t) => {
+	const requests: FindFilesInput[] = [];
+	const folder = "/fixture/Projects";
+	const nested = `${folder}/Media`;
+	const { screen, user, behavior, scans, presented } = await mountDaisy(t, {
+		matches: (input) => {
+			requests.push(input);
+			const primary = input.query === "proj" ? folder : input.query === `${folder}/` ? nested : null;
+			return {
+				machine: input.machine!,
+				rootFolder: "/fixture",
+				truncated: false,
+				items: primary
+					? [
+							{ path: `${primary}.txt`, displayPath: `${primary}.txt`, kind: "file" },
+							{ path: primary, displayPath: `${primary}/`, kind: "directory" },
+						]
+					: [],
+			};
+		},
+	});
+	const phone = { width: 390, height: 800, phone: true };
+	await behavior.setViewport(phone, "light");
+	await openSetup({ screen, user });
+	const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Folder to scan" });
+	assert.equal(input.hasAttribute("data-workspace-finder-input"), true);
+	await user.click(input);
+	fireEvent.change(input, { target: { value: "proj" } });
+	await waitFor(() => assert.equal(input.value, "proj"));
+	await waitFor(() => assert.ok(requests.some(({ query }) => query === "proj")));
+	await screen.findByRole("option", { name: /Projects\// });
+	await captureDaisyPane();
+	assert.ok(!screen.queryByRole("option", { name: /Projects\.txt/ }));
+	assert.ok(
+		requests.some(
+			({ workspace, machine, query }) => workspace === session && machine === thisDevice && query === "proj",
+		),
+	);
+	await behavior.setViewport(phone, "dark");
+	assert.equal(document.activeElement === input, true);
+	await user.keyboard("{Tab}");
+	await screen.findByRole("option", { name: /Projects\/Media\// });
+	await user.keyboard("{Enter}");
+	await waitFor(() => assert.equal(input.value, nested));
+	assert.equal(input.getAttribute("aria-expanded"), "false");
+	assert.equal(scans.length, 0);
+	assert.equal(presented.length, 0);
+	await user.click(screen.getByRole("button", { name: "Scan folder" }));
+	await waitFor(() => assert.equal(scans[0]?.root, nested));
 });
