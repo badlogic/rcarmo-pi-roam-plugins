@@ -4,6 +4,7 @@
 
 - Use native machine and preference controls. Keep the main scan actions in the toolbar and group advanced scan options separately.
 - Keep folder and scan option edits local until applied. Report refused shared-view updates and cancellations. Keep a reviewed Send to Agent preview on its original scan during a live refresh.
+- Derive chart fills and outlines from Elanor’s active palette. A segment keeps its colour role when its size or position changes.
 - Replace the in-pane segment list with **Open in Files** for the current folder. The agent’s segment tools are unchanged.
 - Click the centre of the sunburst to go up one level. Keep keyboard focus after zooming, label the zoom percentage against its actual denominator and distinguish partial totals from truncated detail. Draw a full ring when a single segment fills it.
 

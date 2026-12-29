@@ -96,8 +96,33 @@ for (const width of [390, 1280]) {
 		assert.equal(activeSegment(), "Videos");
 		await page.user.keyboard("{ArrowRight}");
 		assert.equal(activeSegment(), "Projects");
+		const rootLeaf = [...chart().querySelectorAll<SVGPathElement>("[data-sunburst-segment]")].find(
+			(path) => path.getAttribute("data-sunburst-segment") === leafName,
+		);
+		assert.ok(rootLeaf);
+		const role = rootLeaf.getAttribute("fill");
+		const geometry = rootLeaf.getAttribute("d");
+		const fill = getComputedStyle(rootLeaf).fill;
+		const token = role?.match(/--semantic-color-background-fill-data-viz-[1-6]00/)?.[0];
+		assert.ok(token);
+		const schemeRoot = document.documentElement;
+		const previous = schemeRoot.style.getPropertyValue(token);
+		try {
+			schemeRoot.style.setProperty(token, "oklch(62% 0.18 145)");
+			await waitFor(() => assert.notEqual(getComputedStyle(rootLeaf).fill, fill));
+			assert.equal(rootLeaf.getAttribute("d"), geometry);
+			assert.equal(activeSegment(), "Projects");
+		} finally {
+			if (previous) schemeRoot.style.setProperty(token, previous);
+			else schemeRoot.style.removeProperty(token);
+		}
 		await page.user.keyboard("{Enter}");
 		await waitFor(() => assert.equal(activeSegment(), leafName));
+		assert.equal(
+			document.activeElement?.getAttribute("fill"),
+			role,
+			"drilling in keeps the segment's path role and shade",
+		);
 		await page.user.keyboard(" ");
 		await waitFor(() => assert.equal(activeCrumb(), leafName));
 
@@ -222,4 +247,66 @@ it("returns focus through an uncontrolled keyboard zoom, but not a pointer zoom"
 	await waitFor(() => assert.equal(currentCrumb()?.textContent, "Root"));
 	assert.equal(activeSegment(), "Leaf", "keyboard centre activation returns focus to the originating segment");
 	assert.deepEqual(zooms, ["Leaf", "Root", "Leaf", "Root"]);
+});
+
+it("uses Elanor surface, selection, presence and live focus colours for segment outlines", async (t) => {
+	const page = await mount(900, "light");
+	t.after(() => page.close(context));
+	const tokens = {
+		"--semantic-color-background-surface": "rgb(245, 240, 235)",
+		"--semantic-color-border-primary": "rgb(22, 38, 48)",
+		"--semantic-color-border-information": "rgb(15, 97, 140)",
+		"--semantic-color-text-message-sender-1": "rgb(122, 64, 101)",
+		"--semantic-color-focus-ring": "rgb(18, 123, 92)",
+	} as const;
+	const style = document.documentElement.style;
+	for (const [key, value] of Object.entries(tokens)) {
+		const previous = style.getPropertyValue(key);
+		t.after(() => {
+			if (previous) style.setProperty(key, previous);
+			else style.removeProperty(key);
+		});
+		style.setProperty(key, value);
+	}
+	const video = `${root}/Videos`;
+	function render(changed: boolean) {
+		page.render(
+			<>
+				<button type="button">Before chart</button>
+				<DaisyResultView
+					result={changed ? { ...result, changed: [{ path: leaf, deltaBytes: 2 }] } : result}
+					selectedPath={folder}
+					peerSegments={[{ id: video, color: "var(--semantic-color-text-message-sender-1)" }]}
+				/>
+			</>,
+		);
+	}
+	const path = (name: string) => {
+		const element = [...chart().querySelectorAll<SVGPathElement>("[data-sunburst-segment]")].find(
+			(segment) => segment.getAttribute("data-sunburst-segment") === name,
+		);
+		assert.ok(element);
+		return element;
+	};
+	const stroke = (name: string) => getComputedStyle(path(name)).stroke;
+	render(false);
+	const before = await page.screen.findByRole("button", { name: "Before chart" });
+	assert.equal(stroke(leafName), tokens["--semantic-color-background-surface"]);
+	assert.equal(stroke("Projects"), tokens["--semantic-color-border-information"]);
+	assert.equal(stroke("Videos"), tokens["--semantic-color-text-message-sender-1"]);
+	render(true);
+	await waitFor(() => assert.equal(stroke(leafName), tokens["--semantic-color-border-primary"]));
+	assert.notEqual(getComputedStyle(path(leafName)).strokeDasharray, "none");
+
+	before.focus();
+	await page.user.tab(); // Root breadcrumb.
+	await page.user.tab(); // First segment, also selected by a peer.
+	assert.equal(activeSegment(), "Videos");
+	assert.equal(stroke("Videos"), tokens["--semantic-color-focus-ring"]);
+	style.setProperty("--semantic-color-focus-ring", "rgb(185, 71, 22)");
+	await waitFor(() => assert.equal(stroke("Videos"), "rgb(185, 71, 22)"));
+	assert.equal(activeSegment(), "Videos");
+	await page.user.keyboard("{ArrowRight}");
+	assert.equal(stroke("Videos"), tokens["--semantic-color-text-message-sender-1"]);
+	assert.equal(stroke("Projects"), "rgb(185, 71, 22)");
 });

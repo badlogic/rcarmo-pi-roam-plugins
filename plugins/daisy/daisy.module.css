@@ -100,7 +100,10 @@
 
 .capacityUsed {
 	block-size: 100%;
-	background: var(--semantic-color-background-fill-primary-information);
+	background: var(
+		--semantic-color-background-fill-data-viz-100,
+		var(--semantic-color-background-fill-primary-information)
+	);
 }
 
 .segmentActions {

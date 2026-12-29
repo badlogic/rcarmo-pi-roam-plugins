@@ -87,10 +87,21 @@ describe("arcPath and colour", () => {
 		);
 	});
 
-	it("follows daisy's HSL ramp", () => {
-		assert.equal(sunburstColor(0, 1), "hsl(0 60% 50%)");
-		assert.equal(sunburstColor(180, 3), "hsl(180 40% 60%)");
-		assert.equal(sunburstColor(-90, 1), "hsl(270 60% 50%)");
+	it("assigns stable Elanor colour roles and shades deeper paths toward the surface", () => {
+		const paths = Array.from({ length: 60 }, (_, i) => `/home/example/folder-${i}`);
+		const slots = paths.map((path) => sunburstColor(path, 1));
+		assert.equal(new Set(slots).size, 6);
+		assert.ok(slots.every((slot) => /^var\(--semantic-color-background-fill-data-viz-[1-6]00,/.test(slot)));
+		assert.deepEqual(
+			paths.toReversed().map((path) => sunburstColor(path, 1)),
+			slots.toReversed(),
+		);
+		const path = paths[3]!;
+		assert.equal(
+			sunburstColor(path, 2),
+			`color-mix(in oklch, ${slots[3]} 90%, var(--semantic-color-background-surface, Canvas))`,
+		);
+		assert.equal(sunburstColor(path, 12), sunburstColor(path, 4));
 	});
 });
 

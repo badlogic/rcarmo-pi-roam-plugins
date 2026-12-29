@@ -5,7 +5,7 @@
 // Provenance: interaction model adapted from rcarmo/daisy (MIT, © Rui Carmo) at
 // 011ae038cccc00defc0875079e435082452267f1 (`public/sunburst.js`).
 
-import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "./sunburst.module.css";
 import {
 	arcPath,
@@ -196,22 +196,23 @@ export function Sunburst({
 					const r0 = inner + (segment.depth - 1) * ringWidth;
 					const r1 = r0 + ringWidth - 1;
 					const label = labels.segment(segment.node, segment.fraction);
+					const peer = segment.node.id === undefined ? undefined : peerColor.get(segment.node.id);
 					return (
 						// biome-ignore lint/a11y/useSemanticElements: an SVG segment cannot be a <button>.
 						<path
 							key={`${segment.depth}-${segment.node.id ?? segment.node.name}-${segment.startAngle}`}
 							className={styles.segment}
 							d={arcPath(centre, centre, r0, r1, segment.startAngle, segment.endAngle)}
-							fill={sunburstColor(segment.startAngle, segment.depth)}
+							fill={sunburstColor(
+								segment.node.id ?? pathKey([root, ...zoom, ...segment.path]),
+								zoom.length + segment.depth,
+							)}
 							data-sunburst-selected={segment.node.id === selectedId ? "" : undefined}
 							data-sunburst-changed={
 								segment.node.id !== undefined && highlighted.has(segment.node.id) ? "" : undefined
 							}
-							style={
-								segment.node.id !== undefined && peerColor.has(segment.node.id)
-									? { stroke: peerColor.get(segment.node.id), strokeWidth: 2.5 }
-									: undefined
-							}
+							data-sunburst-peer={peer !== undefined ? "" : undefined}
+							style={peer === undefined ? undefined : ({ "--sunburst-peer-stroke": peer } as CSSProperties)}
 							tabIndex={segmentIdOf(segment.node) === focusableId ? 0 : -1}
 							role="button"
 							aria-label={label}
