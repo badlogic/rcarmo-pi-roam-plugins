@@ -1,21 +1,12 @@
 // A controlled form for a decision: question rows, one's own words, suggestions, and an explicit Send.
 //
-// Adapted from pasevin/kurowire v0.16.1 (869974225e197ad592db5c8f6eea120a32da1650), MIT: questions/form.tsx (`MatterForm`,
-// `Question`, `Words`, `Foot`, `onKey`, `focusOn`). The full notice is in shared/kurowire-MIT.txt.
-//
-// Kept: the number keys that pick, Enter that goes on, a letter that begins one's own words, Ctrl/⌘+Enter that sends, Escape
-// that gives the keys back, the choice as a pressed button with an unseen native control, the suggested light.
-//
-// Changed: `useReply` (held service, drafts kept on a server, `send` through a request) is replaced by a controlled `reply`
-// and callbacks; nothing here stores, sends or reads who may answer. `place.ts` polling, file links, the grid's request, the
-// `Skip` that stood for both deferring and declining (now `onDefer` and `onDecline`, each shown only if given), and the Pi
-// Roam host controls are gone. Keys the form handles do not reach a parent such as a composer.
+// Kurowire v0.16.1 interaction excerpts and MIT provenance are in upstream/. Pi owns the controlled draft boundary,
+// labels and controls. Nothing here opens a request, sends an agent message or writes shared state.
 
 import { Button } from "@earendil-works/elanor-react";
-import { type FocusEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { type ComponentProps, type FocusEvent, useEffect, useId, useRef, useState } from "react";
 import styles from "./decision-form.module.css";
 import {
-	checkReply,
 	type Decision,
 	type DecisionQuestion,
 	EMPTY_REPLY,
@@ -24,11 +15,16 @@ import {
 	isSaid,
 	MAX,
 	NOTHING,
+	prepareSubmission,
 	type Reply,
 	type ReplyIssue,
 	type Said,
+	type SubmittedReply,
+	saidAt,
 	withSuggested,
 } from "./decisions.ts";
+import { focusOn, onKey, questionActions } from "./upstream/forms.ts";
+import { Words as UpstreamWords } from "./upstream/words.tsx";
 
 /** Translated text. The caller supplies every word. */
 export interface DecisionLabels {
@@ -61,7 +57,7 @@ export interface DecisionFormProps {
 	readonly reply: Reply;
 	readonly onReply: (reply: Reply) => void;
 	/** The only way an answer leaves: the person pressed Send or used Ctrl/⌘+Enter with a valid reply. */
-	readonly onSubmit: (reply: Reply, answered: readonly string[]) => void;
+	readonly onSubmit: (reply: SubmittedReply, answered: readonly string[]) => void;
 	/** Leave it open for later. Shown only if given. Not consent. */
 	readonly onDefer?: () => void;
 	/** Say that no answer comes. Shown only if given. Not consent either. */
@@ -100,21 +96,20 @@ export function DecisionForm({
 	const left = leftIds ?? questions.map(({ id }) => id);
 	const form = useRef<HTMLFormElement>(null);
 	const [issue, setIssue] = useState<ReplyIssue>();
-	const [first] = left;
-	useEffect(() => {
-		if (autoFocus) {
-			focusOn(form.current, first);
-		}
-	}, [autoFocus, first]);
 	const open = questions.filter(({ id }) => left.includes(id));
-	const many = open.length > 1 && mode === "full";
+	const multiple = open.length > 1;
+	const many = multiple && mode === "full";
 	// A reply that was accepted is final for this person: a quorum request may stay open, but nothing is sent twice.
 	const canWrite = status.kind === "open" || status.kind === "stale";
 	const disabled = !canWrite;
 	const canSend = status.kind === "open";
+	const first = open[0]?.id;
+	useEffect(() => {
+		if (autoFocus && canWrite && first !== undefined) focusOn(form.current, 0);
+	}, [autoFocus, canWrite, first]);
 	// What was typed here is private: a form that is read-only or settled shows the questions, never a draft.
 	const shown = status.kind === "read-only" || status.kind === "settled" ? EMPTY_REPLY : reply;
-	const answered = open.filter(({ id }) => isSaid(reply.each[id])).length;
+	const answered = open.filter(({ id }) => isSaid(saidAt(shown.each, id))).length;
 	const say = (id: string, said: Said) => {
 		setIssue(undefined);
 		onReply({ ...reply, each: { ...reply.each, [id]: said } });
@@ -123,15 +118,15 @@ export function DecisionForm({
 		if (!canSend) {
 			return;
 		}
-		const checked = checkReply(decision, reply, left);
+		const checked = prepareSubmission(decision, reply, left, many);
 		if (!checked.ok) {
 			setIssue(checked.issue);
 			if (checked.issue === "empty") {
-				focusOn(form.current, open[0]?.id);
+				focusOn(form.current, open.length ? 0 : undefined);
 			}
 			return;
 		}
-		onSubmit(reply, checked.answered);
+		onSubmit(checked.reply, checked.answered);
 	};
 	const suggestions = hasSuggestion(decision, reply, left);
 	const note = status.kind === "settled" ? labels.settled(status.mine, status.outcome) : statusNote(status, labels);
@@ -147,14 +142,17 @@ export function DecisionForm({
 					setIssue(undefined);
 				}
 			}}
-			onKeyDown={(event) => formKey(event, send)}
+			onKeyDown={(event) => {
+				onKey(event, send);
+				if (event.defaultPrevented) event.stopPropagation();
+			}}
 			onSubmit={(event) => {
 				event.preventDefault();
 				send();
 			}}
 			ref={form}
 		>
-			<div className={styles.scroll}>
+			<div className={styles.scroll} data-decision-scroll="">
 				{mode === "full" ? <h3 className={styles.heading}>{decision.about}</h3> : null}
 				{explanation === undefined ? null : <p className={styles.quiet}>{explanation}</p>}
 				<ol className={styles.questions}>
@@ -166,9 +164,9 @@ export function DecisionForm({
 							labels={labels}
 							many={many}
 							one={one}
-							onNext={() => (many ? focusOn(form.current, open[n + 1]?.id) : send())}
+							onNext={() => (multiple ? focusOn(form.current, n + 1 < open.length ? n + 1 : undefined) : send())}
 							onSay={(said) => say(one.id, said)}
-							said={shown.each[one.id] ?? NOTHING}
+							said={saidAt(shown.each, one.id) ?? NOTHING}
 						/>
 					))}
 				</ol>
@@ -176,6 +174,7 @@ export function DecisionForm({
 					<Words
 						disabled={disabled}
 						label={labels.toAll}
+						general
 						onEnter={() => focusOn(form.current, undefined)}
 						onWrite={(all) => onReply({ ...reply, all })}
 						placeholder={labels.toAllPlaceholder}
@@ -227,7 +226,7 @@ export function DecisionForm({
 							{answered === 0 ? labels.allAsSuggested : labels.restAsSuggested}
 						</Button>
 					) : null}
-					<Button data-decision-send="" disabled={!canSend} hierarchy="primary" type="submit">
+					<Button data-kurowire-send="" disabled={!canSend} hierarchy="primary" type="submit">
 						{labels.send(answered, open.length)}
 					</Button>
 				</footer>
@@ -250,31 +249,6 @@ function statusNote(status: FormStatus, labels: DecisionLabels): string {
 	}
 }
 
-/** Puts the keys on question `id`; `undefined`: on the button that sends. */
-function focusOn(form: HTMLFormElement | null, id: string | undefined): void {
-	const field =
-		id === undefined
-			? form?.querySelector<HTMLElement>("[data-decision-send]")
-			: [...(form?.querySelectorAll<HTMLElement>("[data-question]") ?? [])]
-					.find((row) => row.dataset.question === id)
-					?.querySelector<HTMLElement>("input, textarea");
-	field?.focus();
-}
-
-/** Ctrl/⌘+Enter sends; Escape gives the keys back. Both stay in the form: a parent composer never sees them. */
-function formKey(event: KeyboardEvent, send: () => void): void {
-	if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-		event.preventDefault();
-		event.stopPropagation();
-		send();
-	} else if (event.key === "Escape") {
-		event.stopPropagation();
-		(document.activeElement as HTMLElement | null)?.blur();
-	}
-}
-
-const LETTER = /^\p{L}$/u;
-
 function Row({
 	at,
 	one: { id: questionId, question, because, choices, several = false, suggested = [] },
@@ -296,34 +270,10 @@ function Row({
 }) {
 	const id = useId();
 	const [writing, setWriting] = useState(false);
-	const pick = (choice: string) => {
-		const has = said.picks.includes(choice);
-		const others = several ? said.picks.filter((each) => each !== choice) : [];
-		onSay({ ...said, picks: has ? others : [...others, choice] });
-	};
-	const onKeyDown = (event: KeyboardEvent) => {
-		if (event.metaKey || event.ctrlKey || event.altKey || event.target instanceof HTMLTextAreaElement) {
-			return;
-		}
-		const choice = choices?.[Number(event.key) - 1];
-		if (choice !== undefined) {
-			event.preventDefault();
-			event.stopPropagation();
-			pick(choice);
-			// The arrows go on from there.
-			event.currentTarget.querySelectorAll<HTMLElement>("input")[Number(event.key) - 1]?.focus();
-		} else if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
-			event.preventDefault();
-			event.stopPropagation();
-			onNext();
-		} else if (LETTER.test(event.key) && !event.shiftKey) {
-			// What one begins to write goes into the field that opens.
-			setWriting(true);
-		}
-	};
+	const { pick, key } = questionActions(said, choices, several, onSay, onNext, () => setWriting(true));
 	return (
-		<li className={styles.question} data-question={questionId}>
-			<fieldset aria-labelledby={id} onKeyDown={onKeyDown}>
+		<li className={styles.question} data-question={at} data-question-id={questionId}>
+			<fieldset aria-labelledby={id} onKeyDown={disabled ? undefined : key}>
 				<p className={styles.words} id={id}>
 					{many ? <span className={styles.number}>{at + 1}</span> : null}
 					<span>{question}</span>
@@ -382,53 +332,13 @@ function Row({
 	);
 }
 
-/** A field for one's own words, bounded: Enter goes on, with Shift it begins a new line. */
-function Words({
-	label,
-	placeholder,
-	words,
-	disabled,
-	focus = false,
-	onWrite,
-	onEnter,
-	onLeave,
-}: {
-	readonly label: string;
-	readonly placeholder: string;
-	readonly words: string;
-	readonly disabled: boolean;
-	readonly focus?: boolean;
-	readonly onWrite: (words: string) => void;
-	readonly onEnter: () => void;
-	readonly onLeave?: () => void;
-}) {
-	return (
-		<textarea
-			aria-label={label}
-			className={styles.field}
-			data-words={words === "" ? undefined : ""}
-			disabled={disabled}
-			maxLength={MAX.words}
-			onBlur={onLeave}
-			onChange={({ target }) => onWrite(target.value)}
-			onKeyDown={(event) => {
-				if (
-					event.key === "Enter" &&
-					!(event.shiftKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing)
-				) {
-					event.preventDefault();
-					event.stopPropagation();
-					onEnter();
-				}
-			}}
-			placeholder={placeholder}
-			ref={(field) => {
-				if (focus && field !== null && document.activeElement !== field) {
-					field.focus();
-				}
-			}}
-			rows={1}
-			value={words}
-		/>
+/** Bind text length and expose the general field to the local catalogue fixture. */
+function Words({ general, onWrite, ...props }: ComponentProps<typeof UpstreamWords> & { general?: boolean }) {
+	return general ? (
+		<div data-decision-general="">
+			<UpstreamWords {...props} onWrite={(words) => onWrite(words.slice(0, MAX.words))} />
+		</div>
+	) : (
+		<UpstreamWords {...props} onWrite={(words) => onWrite(words.slice(0, MAX.words))} />
 	);
 }

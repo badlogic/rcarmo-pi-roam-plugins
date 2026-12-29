@@ -1,6 +1,6 @@
 # Decision form
 
-`DecisionForm` asks a person one to six questions with choices, notes and suggestions, and returns the draft only when they press Send. It owns no permissions, storage, network calls or delivery. The caller supplies the draft, the status and what happens on submit, defer or decline.
+`DecisionForm` asks a person one to six questions with choices, notes and suggestions, and returns a projected answer only when they press Send. It owns no permissions, storage, network calls or delivery. The caller supplies the draft, the status and what happens on submit, defer or decline.
 
 Adapted from [pasevin/kurowire v0.16.1](https://github.com/pasevin/kurowire/tree/869974225e197ad592db5c8f6eea120a32da1650) (MIT; notice in [`../kurowire-MIT.txt`](../kurowire-MIT.txt)). See [Source and changes](#source-and-changes).
 
@@ -16,7 +16,7 @@ const [reply, setReply] = useState(EMPTY_REPLY);          // private to this vie
   decision={{ about, questions }}                          // stable question ids
   reply={reply} onReply={setReply}
   status={formStatus({ mayAnswer, iReplied, settled, outcome, submitting, current })}
-  onSubmit={(reply, answered) => submit(reply)}            // the only way an answer leaves
+  onSubmit={(answer, answered) => review(answer, answered)}            // stage a choice for review
   onDefer={() => close()}                                  // optional; leaves it open
   onDecline={() => decline()}                              // optional; explicit
   mode="compact" error={error} labels={labels} />
@@ -27,14 +27,14 @@ const [reply, setReply] = useState(EMPTY_REPLY);          // private to this vie
 - **Suggestions** fill only questions nothing was said to, and only open ones. They never overwrite an answer and never send.
 - **Defer and decline.** Each button appears only if its callback is given. Defer leaves the item open. Decline is an explicit, separate choice. `declineText` says that it is neither a yes nor a no. Neither counts as consent.
 - **Keys.** A number picks, Enter goes on, a letter begins one's own words, Ctrl/⌘+Enter sends and Escape gives the keys back. Keys the form handles don't reach a parent such as a composer.
-- **Bounds.** `MAX` and `MOST` limit text and counts. `checkDecision` validates the asking side, `checkReply` the draft, and `clampReply` bounds a stored draft.
+- **Bounds.** `MAX` and `MOST` limit text and counts. `checkDecision` validates the question set, `prepareSubmission` filters and validates visible answers, and `clampReply` bounds a restored draft.
 - **Stable ids.** A reply is keyed by question id, so a reordered checklist doesn't misplace an answer.
 
 ### What the plugin does
 
 - **Authority.** Say who can answer. `formStatus` turns the owner's facts into one state: `open`, `pending`, `read-only`, `replied`, `settled` or `stale`. Recheck `mayAnswer` after a refresh or reconnect before the form is enabled.
 - **Replied is not settled.** A quorum request stays `replied` after my response: the form is disabled and cannot submit again. A first-response request becomes `settled` when somebody else answers: the form is disabled, shows the outcome the owner permits and never submits again or shows the other draft.
-- **Drafts.** A `read-only` or `settled` form shows the questions without any draft values. Keep `reply` per person, request and view. This component never publishes typing. A second tab has its own draft.
+- **Drafts.** Send projects only visibly answered, open questions. An overall answer is absent if its field is hidden. Projection leaves the private draft intact. A `read-only` or `settled` form shows the questions without any draft values. Keep `reply` per person, request and view. This component never publishes typing. A second tab has its own draft.
 - **Delivery.** `replyText` and `declineText` return text for the caller to place. If the answer goes to a conversation, say so in the explanation: readers of that conversation see it.
 - **Errors.** Pass a refusal or failure as `error`. The form keeps the draft.
 
@@ -43,25 +43,30 @@ const [reply, setReply] = useState(EMPTY_REPLY);          // private to this vie
 - No request, queue, server draft or partial-answer protocol. No transcript insertion or polling for where to appear.
 - No file links or "meanwhile" line from the original.
 - The star for a suggestion is a plain character. Pass no icon dependency.
-- Tests are pure. The React markup is covered by the preview build, and a browser fixture is each consumer's job.
+- The catalogue specimen exercises the static form controls and previews text. The browser test exercises the React form’s keyboard and focus behaviour.
 
 ## Test
 
 ```sh
-bun scripts/test-shared-components.ts
+bun run test:shared
 ```
 
-[`decision-form.test.ts`](decision-form.test.ts) covers the reply text, suggestions, id stability, validation, decline versus defer, and `formStatus` for a first-response request, a quorum request, a viewer and a stale draft. Fixtures: a proposed [checklist ordering and a goal blocker](fixtures.ts).
+[`decision-form.test.ts`](decision-form.test.ts) covers the reply text, suggestions, id stability, validation, decline versus defer, visible-field projection, and `formStatus` for a first-response request, a quorum request, a viewer and a stale draft. [`decision-form.component.test.tsx`](decision-form.component.test.tsx) covers choice keys, Enter, Shift-letter, focus, parent key isolation and hidden draft values. Fixtures: a proposed [checklist ordering and a goal blocker](fixtures.ts).
 
 ## Source and changes
 
 Source commit: `869974225e197ad592db5c8f6eea120a32da1650` (v0.16.1).
 
-| Original | Kept | Changed |
-| --- | --- | --- |
-| `questions/kept.ts` | `MAX`, `MOST`, `isSaid`, `answeredBy`, `lineOf`, `replyText`, `skipText`, `checkMatter`. | Schemas, request declaration and `invalid` removed. Replies are keyed by id. `skipText` becomes `declineText`. Validation returns a list. |
-| `questions/form.tsx` | `MatterForm`, `Question`, `Words`, `Foot`, `withSuggested`, `onKey`, `focusOn` and the key handling. | Controlled draft and callbacks. Skip split into Defer and Decline. `ErrorLine`, `FileLinks`, `bringIntoSight` removed. |
-| `questions/held.ts` | The lifecycle idea: a local draft that survives until sent, and a pending state. | The service, server drafts, `pagehide` writes and the request are left to the caller. |
-| `questions/questions.module.css` | The form, row, choice and foot rules. | Kurowire tokens replaced by Pi semantic tokens with `light-dark` fallbacks. |
+| Source | Copied behaviour |
+| --- | --- |
+| [`questions/kept.ts`](https://github.com/pasevin/kurowire/blob/869974225e197ad592db5c8f6eea120a32da1650/questions/kept.ts) | [Limits, answered-field detection and answer formatting](upstream/kept.ts). |
+| [`questions/form.tsx`](https://github.com/pasevin/kurowire/blob/869974225e197ad592db5c8f6eea120a32da1650/questions/form.tsx) | [Suggestion filling](upstream/suggestions.ts), [choice toggle, row and form keys, focus](upstream/forms.ts) and [the free-text field](upstream/words.tsx). |
+| [`questions/place.ts`](https://github.com/pasevin/kurowire/blob/869974225e197ad592db5c8f6eea120a32da1650/questions/place.ts) | [Scroll calculation for the focused row](upstream/forms.ts) with a form-local scroll selector. No placement service or polling. |
 
-`formStatus`, `checkDecision`, `checkReply`, `clampReply`, `hasSuggestion` and the status notes are new.
+The excerpts retain the MIT notice and their original function bodies. The adapter maps stable IDs to the original positional inputs. It scopes handled keys to the form, bounds draft text, and owns status, visibility and the Send boundary. No Kurowire runtime dependency or server draft code is included.
+
+## Adoption gate
+
+These two specimens are synthetic. Plan can already publish a person’s reviewed checklist through its existing revision-checked save or native submission. It has no proposal record containing alternative orders. Goals can already record or clear a blocker through its existing checkpoint and goal controls. Its blocked state has no structured choices from the agent. Neither current path delivers a private choice back to a later agent turn.
+
+Before adoption, agree on who creates the proposal, where a private answer goes and how the person reviews the resulting edit. Plan should still require its normal save or submission; Goals should still require its normal resume or checkpoint. Keep this branch unmerged until both workflows exist. Do not add a tool, durable delivery path or permission change without a design decision.

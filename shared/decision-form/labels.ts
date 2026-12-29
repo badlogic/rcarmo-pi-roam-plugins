@@ -23,7 +23,9 @@ export const PREVIEW_LABELS: DecisionLabels = {
 			? "Pick something, or write"
 			: issue === "too-long"
 				? "That is too long"
-				: "That is not a choice",
+				: issue === "choice-count"
+					? "Check how many choices are selected"
+					: "That is not a choice",
 	readOnly: "Whoever may answer this can reply to it.",
 	replied: "You replied. It stays open for others.",
 	settled: (mine, outcome) => outcome ?? (mine ? "Settled by your reply." : "Another person answered first."),

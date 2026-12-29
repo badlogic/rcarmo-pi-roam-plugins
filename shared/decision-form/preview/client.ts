@@ -5,6 +5,7 @@ import {
 	type Reply,
 	replyText,
 	type Said,
+	saidAt,
 	withSuggested,
 } from "../decisions.ts";
 import { BLOCKER, CHECKLIST } from "../fixtures.ts";
@@ -13,15 +14,17 @@ const DECISIONS: Record<string, Decision> = { checklist: CHECKLIST, blocker: BLO
 
 /** Reads the draft from the form's own controls: it lives in this view and goes nowhere. */
 function read(form: HTMLElement, decision: Decision): Reply {
-	const each: Record<string, Said> = {};
-	for (const { id } of decision.questions) {
-		const row = [...form.querySelectorAll<HTMLElement>("[data-question]")].find((r) => r.dataset.question === id);
-		const picks = [...(row?.querySelectorAll<HTMLInputElement>("input:checked") ?? [])].map(
-			(input) => input.closest<HTMLElement>("[data-choice]")!.dataset.choice!,
-		);
-		each[id] = { picks, words: row?.querySelector("textarea")?.value ?? "" };
-	}
-	return { each, all: "" };
+	const rows = [...form.querySelectorAll<HTMLElement>("[data-question-id]")];
+	const each = Object.fromEntries(
+		decision.questions.map(({ id }): [string, Said] => {
+			const row = rows.find((element) => element.dataset.questionId === id);
+			const picks = [...(row?.querySelectorAll<HTMLInputElement>("input:checked") ?? [])].map(
+				(input) => input.closest<HTMLElement>("[data-choice]")!.dataset.choice!,
+			);
+			return [id, { picks, words: row?.querySelector("textarea")?.value ?? "" }];
+		}),
+	);
+	return { each, all: form.querySelector<HTMLTextAreaElement>("[data-decision-general] textarea")?.value ?? "" };
 }
 
 export default function mount(root: HTMLElement) {
@@ -47,8 +50,8 @@ export default function mount(root: HTMLElement) {
 		});
 		form.querySelector("[data-decision-suggested]")?.addEventListener("click", () => {
 			const filled = withSuggested(decision, read(form, decision), ids);
-			for (const row of form.querySelectorAll<HTMLElement>("[data-question]")) {
-				const suggested = filled.each[row.dataset.question!]?.picks ?? [];
+			for (const row of form.querySelectorAll<HTMLElement>("[data-question-id]")) {
+				const suggested = saidAt(filled.each, row.dataset.questionId!)?.picks ?? [];
 				const unanswered = !row.querySelector(":checked");
 				for (const input of row.querySelectorAll<HTMLInputElement>("input")) {
 					const choice = input.closest<HTMLElement>("[data-choice]")!.dataset.choice!;

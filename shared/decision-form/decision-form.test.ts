@@ -10,6 +10,7 @@ import {
 	hasSuggestion,
 	MAX,
 	NOTHING,
+	prepareSubmission,
 	type Reply,
 	replyText,
 	withSuggested,
@@ -69,6 +70,10 @@ test("a reply is checked for emptiness, length and choices that are not there, n
 		issue: "too-long",
 	});
 	assert.deepEqual(checkReply(CHECKLIST, picks("first", "Run the tests")), { ok: true, answered: ["first"] });
+	assert.deepEqual(checkReply(CHECKLIST, picks("first", "Run the tests", "Write the notes")), {
+		ok: false,
+		issue: "choice-count",
+	});
 	const clamped = clampReply(CHECKLIST, {
 		each: { first: { picks: ["Nope", "Write the notes"], words: "y".repeat(MAX.words + 5) }, ghost: NOTHING },
 		all: "",
@@ -76,6 +81,37 @@ test("a reply is checked for emptiness, length and choices that are not there, n
 	assert.deepEqual(clamped.each.first?.picks, ["Write the notes"]);
 	assert.equal(clamped.each.first?.words.length, MAX.words);
 	assert.equal("ghost" in clamped.each, false);
+});
+
+test("only visible answers leave the private draft, even when IDs name Object properties", () => {
+	const decision = {
+		about: "Review",
+		questions: [
+			{ id: "__proto__", question: "First?", choices: ["Yes", "No"], suggested: ["Yes"] },
+			{ id: "constructor", question: "Second?" },
+			{ id: "closed", question: "Closed?" },
+		],
+	};
+	const inherited = Object.create({ constructor: { picks: [], words: "Not mine" } });
+	const prior = { picks: ["Invalid and hidden"], words: "Private" };
+	const draft = { each: { ...inherited, closed: prior }, all: "General" };
+	assert.deepEqual(answeredBy({ each: inherited, all: "" }, ["constructor", "__proto__"]), []);
+	assert.deepEqual(checkReply(decision, { each: inherited, all: "" }), { ok: false, issue: "empty" });
+	const filled = withSuggested(decision, draft, ["__proto__"]);
+	const opened = prepareSubmission(decision, filled, ["__proto__"], false);
+	assert.deepEqual(opened, {
+		ok: true,
+		answered: ["__proto__"],
+		reply: { each: { ["__proto__"]: { picks: ["Yes"], words: "" } } },
+	});
+	assert.equal(filled.each.closed, prior);
+	assert.equal(filled.all, "General");
+	assert.deepEqual(prepareSubmission(decision, draft, ["constructor"], false), { ok: false, issue: "empty" });
+	assert.deepEqual(prepareSubmission(decision, draft, ["constructor", "__proto__"], true), {
+		ok: true,
+		answered: ["__proto__", "constructor"],
+		reply: { each: {}, all: "General" },
+	});
 });
 
 test("a decision that can't be answered as asked is refused with the reason", () => {

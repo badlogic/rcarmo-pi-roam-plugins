@@ -28,6 +28,8 @@
 	display: flex;
 	flex-direction: column;
 	gap: 14px;
+	max-block-size: min(36rem, 60dvh);
+	overflow-y: auto;
 }
 .heading {
 	font: inherit;
@@ -205,8 +207,8 @@
 	border-color: var(--accent);
 	background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
-.scroll > .field {
-	flex: none;
+[data-decision-general] > .field {
+	inline-size: 100%;
 }
 .error {
 	margin-block-start: 8px;
