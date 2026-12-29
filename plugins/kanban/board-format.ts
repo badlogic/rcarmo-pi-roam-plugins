@@ -942,10 +942,26 @@ export function normalizeCardTitle(raw: string): string {
 		.replace(/(?:\n[ \t]*)+$/, "");
 }
 
+function continuationFenceFlags(lines: readonly string[]): boolean[] {
+	const flags: boolean[] = [];
+	let fence: CardCodeFence | null = null;
+	for (let i = 1; i < lines.length; i += 1) {
+		const content = lines[i]!;
+		if (content === "") {
+			flags.push(fence !== null);
+		} else {
+			const step = advanceCardCodeFence(fence, content);
+			fence = step.nextFence;
+			flags.push(step.insideContent);
+		}
+	}
+	return flags;
+}
+
 /**
- * Reconcile edited `nextTitle` against `oldCard.rawLines`, retaining unchanged prefix and suffix
- * raw continuation lines (such as `"  "` blank lines or literal code lines) whenever re-parsing
- * reproduces `nextTitle` identically.
+ * Reconcile edited `nextTitle` against `oldCard.rawLines` using Longest Common Subsequence (LCS)
+ * over continuation lines, retaining every verified matching prefix, interior and suffix raw line
+ * (such as unescaped `  ## details`, `  ---`, or exact `"  "` blank lines) across multi-line edits.
  */
 function buildEditedCardRawLines(oldCard: KanbanCard, nextTitle: string): readonly string[] {
 	const fresh = serializeFreshCardLines(oldCard.checked, oldCard.checkChar, nextTitle);
@@ -954,31 +970,79 @@ function buildEditedCardRawLines(oldCard: KanbanCard, nextTitle: string): readon
 	const newLines = nextTitle.split("\n");
 	if (oldCard.rawLines.length !== oldLines.length) return fresh;
 
-	let prefixLen = 0;
-	while (prefixLen < oldLines.length && prefixLen < newLines.length && oldLines[prefixLen] === newLines[prefixLen]) {
-		prefixLen += 1;
+	const line0 = newLines[0] === oldLines[0] ? oldCard.rawLines[0]! : fresh[0]!;
+	const oldCont = oldLines.slice(1);
+	const newCont = newLines.slice(1);
+	const oldRawCont = oldCard.rawLines.slice(1);
+	const freshCont = fresh.slice(1);
+	const m = oldCont.length;
+	const n = newCont.length;
+
+	if (n === 0) {
+		const single = [line0];
+		const check = parseLaneCardLines(single, 1, "edited card");
+		return !check.error && check.cards.length === 1 && check.cards[0]!.title === nextTitle ? single : fresh;
 	}
 
-	let suffixLen = 0;
-	while (
-		oldLines.length - 1 - suffixLen >= Math.max(1, prefixLen) &&
-		newLines.length - 1 - suffixLen >= Math.max(1, prefixLen) &&
-		oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
-	) {
-		suffixLen += 1;
+	const matchedOldForNew = new Array<number | undefined>(n);
+	let p = 0;
+	while (p < m && p < n && oldCont[p] === newCont[p]) {
+		matchedOldForNew[p] = p;
+		p += 1;
 	}
 
-	const candidate: string[] = [prefixLen >= 1 ? oldCard.rawLines[0]! : fresh[0]!];
-	for (let i = 1; i < prefixLen; i += 1) {
-		candidate.push(oldCard.rawLines[i]!);
+	let s = 0;
+	while (s < m - p && s < n - p && oldCont[m - 1 - s] === newCont[n - 1 - s]) {
+		matchedOldForNew[n - 1 - s] = m - 1 - s;
+		s += 1;
 	}
-	const middleEnd = newLines.length - suffixLen;
-	for (let i = Math.max(1, prefixLen); i < middleEnd; i += 1) {
-		candidate.push(fresh[i]!);
+
+	const mMid = m - p - s;
+	const nMid = n - p - s;
+	if (mMid > 0 && nMid > 0 && mMid * nMid <= 262_144) {
+		const cols = nMid + 1;
+		const dp = new Uint32Array((mMid + 1) * cols);
+		for (let i = mMid - 1; i >= 0; i -= 1) {
+			const rowOff = i * cols;
+			const nextRowOff = (i + 1) * cols;
+			const oldVal = oldCont[p + i]!;
+			for (let j = nMid - 1; j >= 0; j -= 1) {
+				if (oldVal === newCont[p + j]!) {
+					dp[rowOff + j] = dp[nextRowOff + j + 1]! + 1;
+				} else {
+					const down = dp[nextRowOff + j]!;
+					const right = dp[rowOff + j + 1]!;
+					dp[rowOff + j] = down >= right ? down : right;
+				}
+			}
+		}
+
+		let i = 0;
+		let j = 0;
+		while (i < mMid && j < nMid) {
+			if (oldCont[p + i] === newCont[p + j]) {
+				matchedOldForNew[p + j] = p + i;
+				i += 1;
+				j += 1;
+			} else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) {
+				i += 1;
+			} else {
+				j += 1;
+			}
+		}
 	}
-	for (let i = Math.max(1, middleEnd); i < newLines.length; i += 1) {
-		const oldIdx = oldLines.length - (newLines.length - i);
-		candidate.push(oldCard.rawLines[oldIdx]!);
+
+	const oldInsideFence = continuationFenceFlags(oldLines);
+	const newInsideFence = continuationFenceFlags(newLines);
+
+	const candidate: string[] = [line0];
+	for (let j = 0; j < n; j += 1) {
+		const oldIdx = matchedOldForNew[j];
+		if (oldIdx !== undefined && oldInsideFence[oldIdx] === newInsideFence[j]) {
+			candidate.push(oldRawCont[oldIdx]!);
+		} else {
+			candidate.push(freshCont[j]!);
+		}
 	}
 
 	const verified = parseLaneCardLines(candidate, 1, "edited card");

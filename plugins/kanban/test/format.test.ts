@@ -669,6 +669,42 @@ describe("board-format parser & serializer", () => {
 			"\nSample\nUpdated end",
 		);
 		assert.equal(serializeKanbanMarkdown(modifiedEmptyHead), "## Backlog\n- [ ]\n  Sample\n  Updated end\n");
+
+		// 10. Two simultaneous edits in a single Apply (changing BOTH first and last lines) preserve untouched interior raw lines
+		// such as unescaped `  ## details` AND exact `  ` 2-space blank lines inside fenced snippets!
+		const interiorHeadingRaw = "## Backlog\n- [ ] Sample\n  ## details\n  echo OK\n";
+		const parsedInterior = parseKanbanMarkdown(interiorHeadingRaw);
+		const interiorCard = parsedInterior.lanes[0]!.cards[0]!;
+		const dualEdited = updateCardTitle(
+			parsedInterior,
+			parsedInterior.lanes[0]!.id,
+			interiorCard.id,
+			"Renamed\n## details\necho DONE",
+		);
+		assert.equal(serializeKanbanMarkdown(dualEdited), "## Backlog\n- [ ] Renamed\n  ## details\n  echo DONE\n");
+
+		const interiorTwoSpaceBlankRaw = [
+			"## Backlog",
+			"- [ ] Sample",
+			"  ```sh",
+			"  #!/bin/sh",
+			"  ",
+			"  echo OK",
+			"  ```",
+			"",
+		].join("\n");
+		const parsedTwoSpace = parseKanbanMarkdown(interiorTwoSpaceBlankRaw);
+		const twoSpaceCard = parsedTwoSpace.lanes[0]!.cards[0]!;
+		const dualEditedTwoSpace = updateCardTitle(
+			parsedTwoSpace,
+			parsedTwoSpace.lanes[0]!.id,
+			twoSpaceCard.id,
+			"Renamed\n```sh\n#!/bin/sh\n\necho DONE\n```",
+		);
+		assert.equal(
+			serializeKanbanMarkdown(dualEditedTwoSpace),
+			["## Backlog", "- [ ] Renamed", "  ```sh", "  #!/bin/sh", "  ", "  echo DONE", "  ```", ""].join("\n"),
+		);
 	});
 
 	it("maintains separator invariants and round-trip fixed points across 400 seeded multi-step operation sequences", () => {
