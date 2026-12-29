@@ -42,7 +42,7 @@ export function fnv1aHex(input: string): string {
 }
 
 function revisionPrefix(revision: string): string {
-	return revision.slice(0, 8).toLowerCase();
+	return revision;
 }
 
 export function makeLaneRevisionId(revision: string, laneIndex: number, title: string): string {
@@ -191,7 +191,12 @@ export type ArchiveCardSelector =
 	| { readonly archiveIndex: number; readonly expectedTitle?: string | undefined };
 
 export type KanbanOperation =
-	| { readonly op: "add_lane"; readonly title: string; readonly atIndex?: number | undefined }
+	| {
+			readonly op: "add_lane";
+			readonly title: string;
+			readonly atIndex?: number | undefined;
+			readonly clientId?: string | undefined;
+	  }
 	| { readonly op: "rename_lane"; readonly lane: LaneSelector; readonly title: string }
 	| { readonly op: "move_lane"; readonly lane: LaneSelector; readonly toIndex: number }
 	| { readonly op: "delete_lane"; readonly lane: LaneSelector; readonly allowNonEmpty?: boolean | undefined }
@@ -202,6 +207,7 @@ export type KanbanOperation =
 			readonly atIndex?: number | undefined;
 			readonly checked?: boolean | undefined;
 			readonly checkChar?: string | undefined;
+			readonly clientId?: string | undefined;
 	  }
 	| { readonly op: "edit_card"; readonly card: ActiveCardSelector; readonly title: string }
 	| {
@@ -237,7 +243,8 @@ export interface SemanticBoardAnchor {
 }
 
 function verifyIdMatchesRevision(id: string, revPrefix: string, label: string): void {
-	const m = /^(?:lane|card|arch)-([0-9a-f]{8})-/.exec(id);
+	if (/^new:[A-Za-z0-9_-]{1,64}$/.test(id)) return;
+	const m = /^(?:lane|card|arch)-([0-9a-f]{64})-/.exec(id);
 	if (!m) {
 		throw new Error(`Invalid ${label} id "${id}". Read the board first and pass an id from that revision.`);
 	}
@@ -248,10 +255,28 @@ function verifyIdMatchesRevision(id: string, revPrefix: string, label: string): 
 	}
 }
 
+function validateClientId(
+	clientId: string | undefined,
+	seenClientIds: Set<string>,
+	opLabel: string,
+): string | undefined {
+	if (clientId === undefined) return undefined;
+	if (!/^[A-Za-z0-9_-]{1,64}$/.test(clientId)) {
+		throw new Error(`${opLabel}: clientId must match ^[A-Za-z0-9_-]{1,64}$.`);
+	}
+	const fullId = `new:${clientId}`;
+	if (seenClientIds.has(fullId)) {
+		throw new Error(`${opLabel}: duplicate clientId "${clientId}" in batch.`);
+	}
+	seenClientIds.add(fullId);
+	return fullId;
+}
+
 function resolveLaneStrict(
 	doc: KanbanBoardDocument,
 	sel: LaneSelector,
 	revPrefix: string,
+	lanesOrderMutated: boolean,
 	opLabel: string,
 ): { readonly lane: KanbanLane; readonly laneIndex: number } {
 	if ("id" in sel) {
@@ -263,6 +288,11 @@ function resolveLaneStrict(
 		return { lane: doc.lanes[idx]!, laneIndex: idx };
 	}
 	if ("index" in sel) {
+		if (lanesOrderMutated) {
+			throw new Error(
+				`${opLabel}: lane positions shifted earlier in this batch; reference lanes by id or title instead of intermediate index ${sel.index}.`,
+			);
+		}
 		if (!Number.isInteger(sel.index) || sel.index < 0 || sel.index >= doc.lanes.length) {
 			throw new Error(
 				`${opLabel}: lane index ${sel.index} is out of range (0..${Math.max(0, doc.lanes.length - 1)}).`,
@@ -294,6 +324,8 @@ function resolveActiveCardStrict(
 	doc: KanbanBoardDocument,
 	sel: ActiveCardSelector,
 	revPrefix: string,
+	lanesOrderMutated: boolean,
+	cardOrderMutatedLanes: ReadonlySet<string>,
 	opLabel: string,
 ): { readonly lane: KanbanLane; readonly laneIndex: number; readonly card: KanbanCard; readonly cardIndex: number } {
 	if ("id" in sel) {
@@ -308,7 +340,12 @@ function resolveActiveCardStrict(
 		throw new Error(`${opLabel}: card id "${sel.id}" was not found in active lanes.`);
 	}
 
-	const { lane, laneIndex } = resolveLaneStrict(doc, sel.lane, revPrefix, opLabel);
+	const { lane, laneIndex } = resolveLaneStrict(doc, sel.lane, revPrefix, lanesOrderMutated, opLabel);
+	if (cardOrderMutatedLanes.has(lane.id)) {
+		throw new Error(
+			`${opLabel}: card positions in lane "${lane.title}" shifted earlier in this batch; target cards by id from read.`,
+		);
+	}
 	if (!Number.isInteger(sel.index) || sel.index < 0 || sel.index >= lane.cards.length) {
 		throw new Error(
 			`${opLabel}: card index ${sel.index} is out of range in lane "${lane.title}" (0..${Math.max(0, lane.cards.length - 1)}).`,
@@ -329,6 +366,7 @@ function resolveArchiveCardStrict(
 	doc: KanbanBoardDocument,
 	sel: ArchiveCardSelector,
 	revPrefix: string,
+	archiveOrderMutated: boolean,
 	opLabel: string,
 ): { readonly card: KanbanCard; readonly archiveIndex: number } {
 	if ("id" in sel) {
@@ -338,6 +376,11 @@ function resolveArchiveCardStrict(
 			throw new Error(`${opLabel}: archive card id "${sel.id}" was not found.`);
 		}
 		return { card: doc.archive[idx]!, archiveIndex: idx };
+	}
+	if (archiveOrderMutated) {
+		throw new Error(
+			`${opLabel}: archive positions shifted earlier in this batch; target archived cards by id from read.`,
+		);
 	}
 	if (!Number.isInteger(sel.archiveIndex) || sel.archiveIndex < 0 || sel.archiveIndex >= doc.archive.length) {
 		throw new Error(
@@ -357,7 +400,7 @@ function resolveArchiveCardStrict(
 
 function assertValidCheckChar(checkChar: string | undefined, opLabel: string): void {
 	if (checkChar === undefined) return;
-	if ([...checkChar].length !== 1 || checkChar === "]" || /[\r\n\t ]/.test(checkChar)) {
+	if ([...checkChar].length !== 1 || checkChar === "]" || /[\s\p{Cc}\p{Cs}]/u.test(checkChar)) {
 		throw new Error(`${opLabel}: checkChar must be a single non-whitespace character.`);
 	}
 }
@@ -366,6 +409,7 @@ function validateLaneTitleBounds(rawTitle: string, opLabel: string): string {
 	if (rawTitle.length > MAX_LANE_TITLE_CHARS) {
 		throw new Error(`${opLabel}: lane title exceeds ${MAX_LANE_TITLE_CHARS} characters.`);
 	}
+	if (rawTitle.includes("\0")) throw new Error(`${opLabel}: invalid lane title.`);
 	const clean = normalizeLaneTitle(rawTitle);
 	if (!clean) {
 		throw new Error(`${opLabel}: lane title must not be empty.`);
@@ -414,11 +458,29 @@ export function applyKanbanOperations(
 	const revPrefix = revisionPrefix(revision);
 	let doc = assignRevisionIds(initialDoc, revision);
 	const touchedAnchors: SemanticBoardAnchor[] = [];
+	const seenClientIds = new Set<string>();
+	const base = doc;
+	function checkTitle(sel: LaneSelector) {
+		if (!("title" in sel)) return;
+		const title = normalizeLaneTitle(sel.title);
+		const original = base.lanes.filter((l) => l.title === title);
+		if (
+			original.length &&
+			(original.length !== 1 || !doc.lanes.some((l) => l.title === title && l.id === original[0]?.id))
+		)
+			throw new Error(`Lane title "${title}" is ambiguous or has changed; use an id.`);
+	}
+	let lanesOrderMutated = false;
+	const cardOrderMutatedLanes = new Set<string>();
+	let archiveOrderMutated = false;
 
 	for (let stepIdx = 0; stepIdx < operations.length; stepIdx += 1) {
 		const op = operations[stepIdx]!;
 		const opLabel = `Operation #${stepIdx + 1} (${op.op})`;
 
+		if ("lane" in op) checkTitle(op.lane);
+		if ("toLane" in op && op.toLane) checkTitle(op.toLane);
+		if ("card" in op && "lane" in op.card) checkTitle(op.card.lane);
 		switch (op.op) {
 			case "add_lane": {
 				const cleanTitle = validateLaneTitleBounds(op.title, opLabel);
@@ -428,9 +490,12 @@ export function applyKanbanOperations(
 				) {
 					throw new Error(`${opLabel}: atIndex ${op.atIndex} is out of range (0..${doc.lanes.length}).`);
 				}
-				const laneId = `lane-${revPrefix}-new-${stepIdx}-${fnv1aHex(cleanTitle)}`;
+				const laneId =
+					validateClientId(op.clientId, seenClientIds, opLabel) ??
+					`lane-${revPrefix}-new-${stepIdx}-${fnv1aHex(cleanTitle)}`;
 				const targetIdx = op.atIndex ?? doc.lanes.length;
 				doc = addLane(doc, cleanTitle, { atIndex: targetIdx, id: laneId });
+				lanesOrderMutated = true;
 				touchedAnchors.push({
 					kind: "lane",
 					targetId: laneId,
@@ -443,7 +508,7 @@ export function applyKanbanOperations(
 			}
 			case "rename_lane": {
 				const cleanTitle = validateLaneTitleBounds(op.title, opLabel);
-				const { lane, laneIndex } = resolveLaneStrict(doc, op.lane, revPrefix, opLabel);
+				const { lane, laneIndex } = resolveLaneStrict(doc, op.lane, revPrefix, lanesOrderMutated, opLabel);
 				doc = renameLane(doc, lane.id, cleanTitle);
 				touchedAnchors.push({
 					kind: "lane",
@@ -456,13 +521,14 @@ export function applyKanbanOperations(
 				break;
 			}
 			case "move_lane": {
-				const { lane } = resolveLaneStrict(doc, op.lane, revPrefix, opLabel);
+				const { lane } = resolveLaneStrict(doc, op.lane, revPrefix, lanesOrderMutated, opLabel);
 				if (!Number.isInteger(op.toIndex) || op.toIndex < 0 || op.toIndex >= doc.lanes.length) {
 					throw new Error(
 						`${opLabel}: toIndex ${op.toIndex} is out of range (0..${Math.max(0, doc.lanes.length - 1)}).`,
 					);
 				}
 				doc = moveLane(doc, lane.id, op.toIndex);
+				lanesOrderMutated = true;
 				touchedAnchors.push({
 					kind: "lane",
 					targetId: lane.id,
@@ -474,7 +540,7 @@ export function applyKanbanOperations(
 				break;
 			}
 			case "delete_lane": {
-				const { lane, laneIndex } = resolveLaneStrict(doc, op.lane, revPrefix, opLabel);
+				const { lane, laneIndex } = resolveLaneStrict(doc, op.lane, revPrefix, lanesOrderMutated, opLabel);
 				if (lane.cards.length > 0 && op.allowNonEmpty !== true) {
 					throw new Error(
 						`${opLabel}: lane "${lane.title}" still has ${lane.cards.length} card(s); set allowNonEmpty: true to delete it.`,
@@ -494,12 +560,13 @@ export function applyKanbanOperations(
 					ry: 0.08,
 				});
 				doc = deleteLane(doc, lane.id);
+				lanesOrderMutated = true;
 				break;
 			}
 			case "add_card": {
 				const cleanTitle = validateCardTitleBounds(op.title, opLabel);
 				assertValidCheckChar(op.checkChar, opLabel);
-				const { lane, laneIndex } = resolveLaneStrict(doc, op.lane, revPrefix, opLabel);
+				const { lane, laneIndex } = resolveLaneStrict(doc, op.lane, revPrefix, lanesOrderMutated, opLabel);
 				if (
 					op.atIndex !== undefined &&
 					(!Number.isInteger(op.atIndex) || op.atIndex < 0 || op.atIndex > lane.cards.length)
@@ -507,7 +574,9 @@ export function applyKanbanOperations(
 					throw new Error(`${opLabel}: atIndex ${op.atIndex} is out of range (0..${lane.cards.length}).`);
 				}
 				const targetCardIdx = op.atIndex ?? lane.cards.length;
-				const cardId = `card-${revPrefix}-new-${stepIdx}-${fnv1aHex(cleanTitle)}`;
+				const cardId =
+					validateClientId(op.clientId, seenClientIds, opLabel) ??
+					`card-${revPrefix}-new-${stepIdx}-${fnv1aHex(cleanTitle)}`;
 				const added = addCard(doc, lane.id, cleanTitle, {
 					atIndex: targetCardIdx,
 					checked: op.checked,
@@ -515,6 +584,7 @@ export function applyKanbanOperations(
 					id: cardId,
 				});
 				doc = added.board;
+				cardOrderMutatedLanes.add(lane.id);
 				touchedAnchors.push({
 					kind: "card",
 					targetId: cardId,
@@ -528,7 +598,14 @@ export function applyKanbanOperations(
 			}
 			case "edit_card": {
 				const cleanTitle = validateCardTitleBounds(op.title, opLabel);
-				const { lane, laneIndex, card, cardIndex } = resolveActiveCardStrict(doc, op.card, revPrefix, opLabel);
+				const { lane, laneIndex, card, cardIndex } = resolveActiveCardStrict(
+					doc,
+					op.card,
+					revPrefix,
+					lanesOrderMutated,
+					cardOrderMutatedLanes,
+					opLabel,
+				);
 				doc = updateCardTitle(doc, lane.id, card.id, cleanTitle);
 				touchedAnchors.push({
 					kind: "card",
@@ -543,7 +620,14 @@ export function applyKanbanOperations(
 			}
 			case "set_checked": {
 				assertValidCheckChar(op.checkChar, opLabel);
-				const { lane, laneIndex, card, cardIndex } = resolveActiveCardStrict(doc, op.card, revPrefix, opLabel);
+				const { lane, laneIndex, card, cardIndex } = resolveActiveCardStrict(
+					doc,
+					op.card,
+					revPrefix,
+					lanesOrderMutated,
+					cardOrderMutatedLanes,
+					opLabel,
+				);
 				doc = setCardChecked(doc, lane.id, card.id, op.checked, op.checkChar);
 				touchedAnchors.push({
 					kind: "card",
@@ -557,8 +641,21 @@ export function applyKanbanOperations(
 				break;
 			}
 			case "move_card": {
-				const { lane: fromLane, card } = resolveActiveCardStrict(doc, op.card, revPrefix, opLabel);
-				const { lane: toLane, laneIndex: toLaneIdx } = resolveLaneStrict(doc, op.toLane, revPrefix, opLabel);
+				const { lane: fromLane, card } = resolveActiveCardStrict(
+					doc,
+					op.card,
+					revPrefix,
+					lanesOrderMutated,
+					cardOrderMutatedLanes,
+					opLabel,
+				);
+				const { lane: toLane, laneIndex: toLaneIdx } = resolveLaneStrict(
+					doc,
+					op.toLane,
+					revPrefix,
+					lanesOrderMutated,
+					opLabel,
+				);
 				const maxIndex = fromLane.id === toLane.id ? Math.max(0, toLane.cards.length - 1) : toLane.cards.length;
 				if (
 					op.toIndex !== undefined &&
@@ -572,6 +669,8 @@ export function applyKanbanOperations(
 					toLaneId: toLane.id,
 					...(op.toIndex !== undefined ? { toIndex: op.toIndex } : {}),
 				});
+				cardOrderMutatedLanes.add(fromLane.id);
+				cardOrderMutatedLanes.add(toLane.id);
 				const updatedDest = doc.lanes[toLaneIdx];
 				const landedIdx = updatedDest?.cards.findIndex((c) => c.id === card.id) ?? 0;
 				touchedAnchors.push({
@@ -586,7 +685,14 @@ export function applyKanbanOperations(
 				break;
 			}
 			case "archive_card": {
-				const { lane, laneIndex, card, cardIndex } = resolveActiveCardStrict(doc, op.card, revPrefix, opLabel);
+				const { lane, laneIndex, card, cardIndex } = resolveActiveCardStrict(
+					doc,
+					op.card,
+					revPrefix,
+					lanesOrderMutated,
+					cardOrderMutatedLanes,
+					opLabel,
+				);
 				touchedAnchors.push({
 					kind: "card",
 					targetId: card.id,
@@ -597,21 +703,32 @@ export function applyKanbanOperations(
 					ry: 0.4,
 				});
 				doc = archiveCard(doc, lane.id, card.id);
+				cardOrderMutatedLanes.add(lane.id);
+				archiveOrderMutated = true;
 				break;
 			}
 			case "restore_card": {
-				const { card } = resolveArchiveCardStrict(doc, op.card, revPrefix, opLabel);
-				const dest = op.toLane ? resolveLaneStrict(doc, op.toLane, revPrefix, opLabel) : undefined;
+				const { card } = resolveArchiveCardStrict(doc, op.card, revPrefix, archiveOrderMutated, opLabel);
+				if (!op.toLane && lanesOrderMutated) throw new Error(`${opLabel}: lane positions shifted; specify toLane.`);
+				const dest = op.toLane
+					? resolveLaneStrict(doc, op.toLane, revPrefix, lanesOrderMutated, opLabel)
+					: undefined;
 				if (
-					dest &&
 					op.atIndex !== undefined &&
-					(!Number.isInteger(op.atIndex) || op.atIndex < 0 || op.atIndex > dest.lane.cards.length)
+					(!Number.isInteger(op.atIndex) ||
+						op.atIndex < 0 ||
+						op.atIndex > (dest?.lane ?? doc.lanes[0])!.cards.length)
 				) {
-					throw new Error(`${opLabel}: atIndex ${op.atIndex} is out of range (0..${dest.lane.cards.length}).`);
+					throw new Error(
+						`${opLabel}: atIndex ${op.atIndex} is out of range (0..${(dest?.lane ?? doc.lanes[0])!.cards.length}).`,
+					);
 				}
 				doc = restoreArchivedCard(doc, card.id, dest?.lane.id, op.atIndex);
 				const landedLaneIdx = dest ? dest.laneIndex : 0;
 				const landedLane = doc.lanes[landedLaneIdx];
+				if (landedLane) cardOrderMutatedLanes.add(landedLane.id);
+				else lanesOrderMutated = true;
+				archiveOrderMutated = true;
 				const landedCardIdx = landedLane
 					? Math.max(
 							0,
@@ -630,7 +747,14 @@ export function applyKanbanOperations(
 				break;
 			}
 			case "delete_card": {
-				const { lane, laneIndex, card, cardIndex } = resolveActiveCardStrict(doc, op.card, revPrefix, opLabel);
+				const { lane, laneIndex, card, cardIndex } = resolveActiveCardStrict(
+					doc,
+					op.card,
+					revPrefix,
+					lanesOrderMutated,
+					cardOrderMutatedLanes,
+					opLabel,
+				);
 				touchedAnchors.push({
 					kind: "card",
 					targetId: card.id,
@@ -641,12 +765,14 @@ export function applyKanbanOperations(
 					ry: 0.4,
 				});
 				doc = deleteCard(doc, lane.id, card.id);
+				cardOrderMutatedLanes.add(lane.id);
 				break;
 			}
 			case "delete_archived_card": {
-				const { card } = resolveArchiveCardStrict(doc, op.card, revPrefix, opLabel);
+				const { card } = resolveArchiveCardStrict(doc, op.card, revPrefix, archiveOrderMutated, opLabel);
 				touchedAnchors.push({ kind: "archive", targetId: card.id, rx: 0.5, ry: 0.5 });
 				doc = deleteArchivedCard(doc, card.id);
+				archiveOrderMutated = true;
 				break;
 			}
 		}
@@ -756,6 +882,18 @@ function collectIndexedCards(doc: KanbanBoardDocument): IndexedCardEntry[] {
  */
 export function diffKanbanBoards(before: KanbanBoardDocument, after: KanbanBoardDocument): BoardDiffSummary {
 	const items: BoardChangeItem[] = [];
+	// Without persistent IDs, duplicate lane names and very large diffs are ambiguous or expensive.
+	// Never fabricate card moves or spend quadratic work on these; keep the revision event.
+	for (const doc of [before, after]) {
+		if (
+			!doc.editable ||
+			doc.lanes.length > 500 ||
+			doc.lanes.reduce((sum, l) => sum + l.cards.length, doc.archive.length) > 2000 ||
+			new Set(doc.lanes.map((l) => l.title)).size !== doc.lanes.length ||
+			doc.lanes.some((l) => l.title.length > MAX_LANE_TITLE_CHARS)
+		)
+			return { summary: "Board changed; review source", items: [], totalChanges: 0 };
+	}
 
 	// 1. Lane-level diff
 	const beforeTitles = before.lanes.map((l) => l.title);
@@ -978,7 +1116,7 @@ export function diffKanbanBoards(before: KanbanBoardDocument, after: KanbanBoard
 
 	const totalChanges = items.length;
 	const boundedItems = items.slice(0, MAX_DIFF_ITEMS);
-	const summary = summarizeDiffItems(items);
+	const summary = truncateExcerpt(summarizeDiffItems(items), 300);
 
 	return {
 		totalChanges,
@@ -989,7 +1127,7 @@ export function diffKanbanBoards(before: KanbanBoardDocument, after: KanbanBoard
 
 function summarizeDiffItems(items: readonly BoardChangeItem[]): string {
 	if (items.length === 0) {
-		return "Updated board formatting";
+		return "Board file updated";
 	}
 	if (items.length === 1) {
 		const one = items[0]!;

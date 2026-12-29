@@ -1033,7 +1033,54 @@ describe("board-links wiki & relative link resolution", () => {
 
 describe("board-ops revision-bound IDs, atomic batch change & AST diff", () => {
 	const REV_A = "a1b2c3d4".repeat(8);
-	const REV_B = "f0e1d2c3".repeat(8);
+	it("rejects shifted duplicate selectors even with expectedTitle, invalid markers, and out-of-range default restores", () => {
+		const doc = parseKanbanMarkdown(
+			"## Inbox\n\n- [ ] Same\n- [ ] Same\n\n---\n\n## Archive\n\n- [x] Same\n- [x] Same\n",
+		);
+		const card = { lane: { index: 0 }, index: 0, expectedTitle: "Same" };
+		const archived = { archiveIndex: 0, expectedTitle: "Same" };
+		assert.throws(
+			() =>
+				applyKanbanOperations(doc, REV_A, [
+					{ op: "delete_card", card },
+					{ op: "delete_card", card },
+				]),
+			/shifted/,
+		);
+		assert.throws(
+			() =>
+				applyKanbanOperations(doc, REV_A, [
+					{ op: "delete_archived_card", card: archived },
+					{ op: "restore_card", card: archived },
+				]),
+			/shifted/,
+		);
+		assert.throws(
+			() =>
+				applyKanbanOperations(doc, REV_A, [
+					{ op: "add_lane", title: "Other", atIndex: 0 },
+					{ op: "delete_card", card },
+				]),
+			/shifted/,
+		);
+		assert.throws(
+			() => applyKanbanOperations(doc, REV_A, [{ op: "restore_card", card: archived, atIndex: 5 }]),
+			/range/,
+		);
+		for (const checkChar of ["\u00a0", "\0", "]", "\n"])
+			assert.throws(
+				() => applyKanbanOperations(doc, REV_A, [{ op: "set_checked", card, checked: true, checkChar }]),
+				/checkChar/,
+			);
+		assert.throws(
+			() =>
+				applyKanbanOperations(doc, REV_A, [
+					{ op: "add_lane", title: "Other", clientId: "a" },
+					{ op: "add_lane", title: "Else", clientId: "a" },
+				]),
+			/duplicate/,
+		);
+	});
 
 	it("assigns deterministic revision-bound IDs, extracts board links, and executes atomic multi-op batches", () => {
 		const raw = [
@@ -1113,12 +1160,35 @@ describe("board-ops revision-bound IDs, atomic batch change & AST diff", () => {
 		const dupDoc = parseKanbanMarkdown(dupRaw);
 		const outline = readKanbanOutline(dupDoc, REV_A);
 
-		// Stale revision ID rejected
+		// Stale revision ID rejected even when two revisions share the exact same first 8 hex characters!
+		const revSamePrefixDifferentTail = `${REV_A.slice(0, 8)}${"9".repeat(56)}`;
 		assert.throws(
 			() =>
-				applyKanbanOperations(dupDoc, REV_B, [{ op: "delete_card", card: { id: outline.lanes[0]!.cards[0]!.id } }]),
+				applyKanbanOperations(dupDoc, revSamePrefixDifferentTail, [
+					{ op: "delete_card", card: { id: outline.lanes[0]!.cards[0]!.id } },
+				]),
 			/Stale card id/,
 		);
+
+		// Positional index after an earlier card-order mutation in the same lane is rejected unless expectedTitle or id is used!
+		const multiCardDoc = parseKanbanMarkdown("## Inbox\n\n- [ ] One\n- [ ] Two\n");
+		assert.throws(
+			() =>
+				applyKanbanOperations(multiCardDoc, REV_A, [
+					{ op: "delete_card", card: { lane: { title: "Inbox" }, index: 0 } },
+					{ op: "set_checked", card: { lane: { title: "Inbox" }, index: 0 }, checked: true },
+				]),
+			/shifted earlier in this batch/,
+		);
+
+		// Newly created items in a batch can be referenced unambiguously via clientId -> id: "new:<clientId>"
+		const batchClient = applyKanbanOperations(multiCardDoc, REV_A, [
+			{ op: "add_lane", title: "QA", clientId: "qa-lane" },
+			{ op: "add_card", lane: { id: "new:qa-lane" }, title: "Smoke test", clientId: "smoke-card" },
+			{ op: "set_checked", card: { id: "new:smoke-card" }, checked: true },
+		]);
+		assert.equal(batchClient.doc.lanes[1]!.title, "QA");
+		assert.equal(batchClient.doc.lanes[1]!.cards[0]!.checked, true);
 
 		// Ambiguous duplicate lane title rejected instead of silently picking lane 0
 		assert.throws(
