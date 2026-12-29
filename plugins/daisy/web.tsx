@@ -1,17 +1,7 @@
 // Web facet for `rcarmo.daisy`: the Daisy session side pane (machine picker, scan
 // controls, sunburst, largest entries), commands and personal preferences.
 
-import {
-	Button,
-	EmptyState,
-	Field,
-	IconButton,
-	Input,
-	ProgressiveDisclosure,
-	Search,
-	SegmentedControl,
-	Stack,
-} from "@earendil-works/elanor-react";
+import { Button, EmptyState, Field, Input, ProgressiveDisclosure, Stack } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
@@ -27,7 +17,6 @@ import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/p
 import {
 	CheckRow,
 	ChevronRightIcon,
-	CloseSmallIcon,
 	type Command,
 	command,
 	ErrorLine,
@@ -48,7 +37,7 @@ import {
 import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
-import { FilePane, FilesPane } from "@earendil-works/pi-roam/v1/web/files";
+import { FilesPane } from "@earendil-works/pi-roam/v1/web/files";
 import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { preferenceSection, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import {
@@ -90,11 +79,9 @@ import {
 	flatToTree,
 	formatBytes,
 	largestEntries,
-	listSegments,
 	MAX_DEPTH,
 	messages,
 	type ScanResult,
-	type SegmentSort,
 	segmentInfos,
 	type TreeNode,
 } from "./contract.ts";
@@ -420,8 +407,11 @@ export function DaisyPaneView({
 		zoom: readonly string[];
 	}>();
 	const [following, setFollowing] = useState(true);
-	const [search, setSearch] = useState("");
-	const [sort, setSort] = useState<SegmentSort>("size");
+	const [queuedZoom, setQueuedZoom] = useState<{
+		source: ScanSource;
+		path: string | null;
+		zoom: readonly string[];
+	}>();
 	const [visible, setVisible] = useState(true);
 	const [now, setNow] = useState(() => Date.now());
 	const scanSeq = useRef(0);
@@ -470,7 +460,6 @@ export function DaisyPaneView({
 		setSelection((before) =>
 			source && before?.session === session && before.key === source.key ? before : undefined,
 		);
-		setSearch("");
 	}, [source, session]);
 
 	const firstMachine = rows[0]?.machine;
@@ -561,49 +550,48 @@ export function DaisyPaneView({
 		});
 	};
 
-	const present = (
-		next: ReturnType<typeof scanOptions>,
-		path: string | null,
-		zoom: readonly string[],
-		apply: () => void,
-	) => {
-		if (!source || currentSource.current !== source || presentAction.pending) return;
-		if (!following || !sessionClient) {
-			apply();
-			return;
-		}
-		const view = shared?.view;
-		const sameView =
-			view &&
-			watchKey(view.machine, view.root, view) === watchKey(source.machine, next.root, next) &&
-			view.selectedPath === path &&
-			JSON.stringify(view.zoomPath) === JSON.stringify(zoom);
-		void presentAction.run(async (ctx) => {
-			if (!sameView) {
-				let reply: Awaited<ReturnType<DaisySessionClient["setView"]>>;
-				try {
-					reply = await sessionClient.setView(
-						{
-							...next,
-							machine: source.machine,
-							zoomPath: [...zoom],
-							selectedPath: path,
-							revision: view?.revision ?? 0,
-						},
-						ctx,
-					);
-				} catch {
-					throw new Error(t("presentRefused"));
-				}
-				if (currentSource.current !== source || currentSessionClient.current !== sessionClient) return;
-				if (!reply.applied) throw new Error(t("presentStale"));
-				adoptedRevision.current = Math.max(adoptedRevision.current, reply.revision);
-			} else {
-				adoptedRevision.current = Math.max(adoptedRevision.current, view.revision);
+	const present = useCallback(
+		(next: ReturnType<typeof scanOptions>, path: string | null, zoom: readonly string[], apply: () => void) => {
+			if (!source || currentSource.current !== source || presentAction.pending) return;
+			if (!following || !sessionClient) {
+				apply();
+				return;
 			}
-			apply();
-		});
-	};
+			const view = shared?.view;
+			const sameView =
+				view &&
+				view.revision >= adoptedRevision.current &&
+				watchKey(view.machine, view.root, view) === watchKey(source.machine, next.root, next) &&
+				view.selectedPath === path &&
+				JSON.stringify(view.zoomPath) === JSON.stringify(zoom);
+			void presentAction.run(async (ctx) => {
+				if (!sameView) {
+					let reply: Awaited<ReturnType<DaisySessionClient["setView"]>>;
+					try {
+						reply = await sessionClient.setView(
+							{
+								...next,
+								machine: source.machine,
+								zoomPath: [...zoom],
+								selectedPath: path,
+								revision: Math.max(view?.revision ?? 0, adoptedRevision.current),
+							},
+							ctx,
+						);
+					} catch {
+						throw new Error(t("presentRefused"));
+					}
+					if (currentSource.current !== source || currentSessionClient.current !== sessionClient) return;
+					if (!reply.applied) throw new Error(t("presentStale"));
+					adoptedRevision.current = Math.max(adoptedRevision.current, reply.revision);
+				} else {
+					adoptedRevision.current = Math.max(adoptedRevision.current, view.revision);
+				}
+				apply();
+			});
+		},
+		[following, presentAction, sessionClient, shared?.view, source, t],
+	);
 	const commitTarget = (scan: boolean, preset?: string) => {
 		if (!source || scanning) return;
 		const next = preset === undefined ? fields : { ...fields, root: preset };
@@ -628,12 +616,24 @@ export function DaisyPaneView({
 		}
 	};
 	const selectSegment = (path: string | null, zoom: readonly string[]) => {
-		if (!source || currentSource.current !== source || presentAction.pending) return;
+		if (!source || currentSource.current !== source) return;
 		// Render the local zoom in this input commit so the chart can hand off keyboard focus.
 		// Sharing that view is separate: a refused update is reported without undoing local navigation.
 		setSelection({ session, key: source.key, path, zoom });
-		if (!draft) present(options, path, zoom, () => {});
+		if (!draft && following && sessionClient) {
+			if (presentAction.pending) setQueuedZoom({ source, path, zoom });
+			else present(options, path, zoom, () => {});
+		}
 	};
+	// Keep the chart responsive while a shared write is out. Present only the latest
+	// local zoom afterwards, and never carry it to another target or out of Follow.
+	useEffect(() => {
+		if (!queuedZoom || presentAction.pending) return;
+		setQueuedZoom(undefined);
+		if (queuedZoom.source === source && following && !draft) {
+			present(options, queuedZoom.path, queuedZoom.zoom, () => {});
+		}
+	}, [queuedZoom, presentAction.pending, source, following, draft, options, present]);
 
 	// Presence + update lease: heartbeat while open; hidden panes lapse server-side.
 	useEffect(() => {
@@ -1100,10 +1100,6 @@ export function DaisyPaneView({
 						zoomPath={zoomPath}
 						selectedPath={selectedPath}
 						peerSegments={peerSegments}
-						search={search}
-						onSearch={setSearch}
-						sort={sort}
-						onSort={setSort}
 						showShare={showShare}
 						onSelectSegment={selectSegment}
 					/>
@@ -1123,10 +1119,6 @@ export function DaisyResultView({
 	zoomPath = [],
 	selectedPath,
 	peerSegments = [],
-	search = "",
-	onSearch,
-	sort = "size",
-	onSort,
 	showShare,
 	onSelectSegment,
 }: {
@@ -1137,73 +1129,32 @@ export function DaisyResultView({
 	readonly zoomPath?: readonly string[];
 	readonly selectedPath?: string | null;
 	readonly peerSegments?: readonly { readonly id: string; readonly color: string }[];
-	readonly search?: string;
-	readonly onSearch?: (value: string) => void;
-	readonly sort?: SegmentSort;
-	readonly onSort?: (value: SegmentSort) => void;
 	readonly showShare?: ShowShare;
 	readonly onSelectSegment?: (path: string | null, zoomPath: readonly string[]) => void;
 }) {
 	const { t } = useMessages(messages);
 	const side = useSessionSide();
-	const [page, setPage] = useState({ scanId: result.scanId, search, sort, offset: 0 });
-	const pageMatches = page.scanId === result.scanId && page.search === search && page.sort === sort;
-	if (!pageMatches) setPage({ scanId: result.scanId, search, sort, offset: 0 });
-	const offset = pageMatches ? page.offset : 0;
 	const chart = useMemo(() => {
 		const tree = flatToTree(result.nodes);
 		return tree ? toSunburst(tree) : undefined;
 	}, [result.nodes]);
-	const largest = useMemo(() => largestEntries(result.nodes, 3), [result.nodes]);
-	const previous = useMemo(() => {
-		const map = new Map<string, number>();
-		for (const node of result.nodes) map.set(node.path, node.size);
-		for (const change of result.changed) {
-			map.set(change.path, (map.get(change.path) ?? 0) - change.deltaBytes);
-		}
-		return map;
-	}, [result]);
-	const infos = useMemo(() => segmentInfos(result.nodes, previous), [result, previous]);
-	const segmentPage = useMemo(
-		() => listSegments(result.nodes, { query: search, sort, offset, limit: SEGMENTS_PER_PAGE }, previous),
-		[result.nodes, search, sort, offset, previous],
+	const deltas = useMemo(
+		() => new Map(result.changed.map(({ path, deltaBytes }) => [path, deltaBytes])),
+		[result.changed],
 	);
-	const segments = segmentPage.segments;
+	const infos = useMemo(() => segmentInfos(result.nodes), [result.nodes]);
 	if (!chart) return null;
 	const chartRoot = resolveZoomPath(chart, zoomPath).at(-1) ?? chart;
 	const partial = result.nodes[0]?.partial || (result.method === "du" && result.skipped > 0);
-	const hasNextPage = offset + segments.length < segmentPage.total;
 	const selected = selectedPath ? infos.get(selectedPath) : undefined;
 	const usedPercent =
 		result.capacityBytes && result.freeBytes !== null
 			? Math.max(0, Math.min(100, (1 - result.freeBytes / result.capacityBytes) * 100))
 			: null;
-	const reveal = (segment: { readonly path: string; readonly kind: string }) => {
-		if (!side) return;
-		const machine = result.machine as MachineId;
-		if (segment.kind === "dir") {
-			side.open(FilesPane, { spot: { machine, path: segment.path } });
-		} else if (segment.kind === "file") {
-			side.open(FilePane, { machine, path: segment.path }, { pending: true });
-		} else {
-			const parent = segment.path.replace(/[\\/][^\\/]*$/, "") || segment.path;
-			side.open(FilesPane, { spot: { machine, path: parent } });
-		}
-	};
-	const zoomFor = (path: string): string[] | undefined => {
-		const chain: string[] = [];
-		const visited = new Set<number>();
-		let cursor = result.nodes.findIndex((node) => node.path === path);
-		while (cursor >= 0) {
-			const node = result.nodes[cursor];
-			if (!node || visited.has(cursor)) return undefined;
-			if (node.depth === 0) return node.parent === -1 ? chain.reverse() : undefined;
-			visited.add(cursor);
-			chain.push(node.path);
-			cursor = node.parent;
-		}
-		return undefined;
-	};
+	// Native Files owns browsing and access checks. A file or synthetic remainder
+	// opens its real parent folder, using scan ancestry instead of splitting paths.
+	const node = result.nodes.find(({ path }) => path === chartRoot.id);
+	const folder = (node?.kind === "dir" ? node.path : node && result.nodes[node.parent]?.path) ?? result.root;
 	return (
 		<Stack className={styles.result} gap="small" data-daisy-result="">
 			<div className={styles.badges}>
@@ -1254,18 +1205,15 @@ export function DaisyResultView({
 				peerSegments={peerSegments}
 				onSelect={(node, path) => {
 					const ids = path.map((step) => step.id ?? step.name);
-					onSelectSegment?.(node.id ?? null, ids);
+					onSelectSegment?.(ids.length === 0 ? null : (node.id ?? null), ids);
 				}}
 				labels={{
 					chart: t("chartLabel", result.root),
-					summary: t(
-						"chartSummary",
-						formatBytes(result.totalBytes),
-						largest.map((node) => `${node.name} ${formatBytes(node.size)}`).join(", "),
-					),
+					summary: t("chartSummary", formatBytes(result.totalBytes)),
 					root: result.root,
+					zoomOut: (parent) => t("zoomOut", parent),
 					segment: (node, fraction) => {
-						const info = node.id ? infos.get(node.id) : undefined;
+						const delta = node.id ? deltas.get(node.id) : undefined;
 						return `${t(
 							"segmentLabel",
 							node.name,
@@ -1273,9 +1221,7 @@ export function DaisyResultView({
 							`${Math.round(fraction * 1000) / 10}%`,
 							chartRoot.id ?? chartRoot.name,
 						)}${
-							info?.deltaBytes
-								? `, ${t("deltaLabel", `${info.deltaBytes >= 0 ? "+" : "−"}${formatBytes(Math.abs(info.deltaBytes))}`)}`
-								: ""
+							delta ? `, ${t("deltaLabel", `${delta >= 0 ? "+" : "−"}${formatBytes(Math.abs(delta))}`)}` : ""
 						} — ${node.id ?? node.name}`;
 					},
 					formatSize: formatBytes,
@@ -1288,186 +1234,36 @@ export function DaisyResultView({
 						? t("selectedSegment", selected.path, selected.sizeLabel, `${selected.shareRootPercent}%`)
 						: ""}
 			</p>
-			{selected && (showShare || side) ? (
+			{side || (selected && showShare) ? (
 				<div className={styles.segmentActions}>
-					{showShare?.(
-						t(
-							"askSegment",
-							selected.path,
-							selected.sizeLabel,
-							`${selected.shareRootPercent}%`,
-							result.machineName,
-							result.machine,
-							result.root,
-							result.scanId,
-						),
-						selected.id,
-					)}
+					{selected &&
+						showShare?.(
+							t(
+								"askSegment",
+								selected.path,
+								selected.sizeLabel,
+								`${selected.shareRootPercent}%`,
+								result.machineName,
+								result.machine,
+								result.root,
+								result.scanId,
+							),
+							selected.id,
+						)}
 					{side ? (
 						<Button
-							aria-label={t("openSegmentInFiles", selected.path)}
+							aria-label={t("openFolderInFiles", folder)}
 							density="compact"
 							hierarchy="secondary"
-							onClick={() => reveal(selected)}
+							onClick={() =>
+								side.open(FilesPane, { spot: { machine: result.machine as MachineId, path: folder } })
+							}
 						>
 							{t("openInFiles")}
 						</Button>
 					) : null}
 				</div>
 			) : null}
-			<h2 className={styles.segmentsHeading}>{t("segmentsTitle")}</h2>
-			<div className={styles.segmentFilters}>
-				<DaisySegmentSearch value={search} onChange={onSearch} />
-				<Field.Root>
-					<Field.Label>{t("sortLabel")}</Field.Label>
-					<SegmentedControl.Root
-						aria-label={t("sortLabel")}
-						density="compact"
-						onValueChange={([next]) => {
-							if (next) onSort?.(next as SegmentSort);
-						}}
-						value={[sort]}
-					>
-						<SegmentedControl.Item value="size">{t("sortSize")}</SegmentedControl.Item>
-						<SegmentedControl.Item value="name">{t("sortName")}</SegmentedControl.Item>
-						<SegmentedControl.Item value="delta">{t("sortDelta")}</SegmentedControl.Item>
-					</SegmentedControl.Root>
-				</Field.Root>
-			</div>
-			{segments.length === 0 ? <RowNote>{t("noSegments")}</RowNote> : null}
-			{segmentPage.total > SEGMENTS_PER_PAGE ? (
-				<div className={styles.segmentActions}>
-					<output className={styles.meta}>
-						{t("segmentPageLabel", offset + 1, offset + segments.length, segmentPage.total)}
-					</output>
-					<Button
-						density="compact"
-						hierarchy="secondary"
-						disabled={offset === 0}
-						focusableWhenDisabled
-						onClick={() => setPage({ ...page, offset: offset - SEGMENTS_PER_PAGE })}
-					>
-						{t("previousSegments")}
-					</Button>
-					<Button
-						density="compact"
-						hierarchy="secondary"
-						disabled={!hasNextPage}
-						focusableWhenDisabled
-						onClick={() => setPage({ ...page, offset: offset + SEGMENTS_PER_PAGE })}
-					>
-						{t("nextSegments")}
-					</Button>
-				</div>
-			) : null}
-			<ul className={styles.largest}>
-				{segments.map((segment) => (
-					<li key={segment.path} data-daisy-segment={segment.path}>
-						<button
-							type="button"
-							className={styles.segmentRow}
-							aria-current={segment.path === selectedPath ? "true" : undefined}
-							onClick={() => {
-								const zoom = zoomFor(segment.path);
-								if (zoom) onSelectSegment?.(segment.path, zoom);
-							}}
-						>
-							<span className={styles.largestPath}>{segment.path}</span>
-							<span className={styles.largestSize}>
-								{segment.sizeLabel} · {segment.shareRootPercent}%
-								{segment.deltaBytes
-									? ` · Δ ${segment.deltaBytes >= 0 ? "+" : "−"}${formatBytes(Math.abs(segment.deltaBytes))}`
-									: ""}
-							</span>
-						</button>
-						<div className={styles.segmentActions}>
-							{side ? (
-								<Button
-									aria-label={t("openSegmentInFiles", segment.path)}
-									density="compact"
-									hierarchy="tertiary"
-									onClick={() => reveal(segment)}
-								>
-									{t("openInFiles")}
-								</Button>
-							) : null}
-							<DaisyCopySegment path={segment.path} />
-						</div>
-					</li>
-				))}
-			</ul>
 		</Stack>
-	);
-}
-
-const SEGMENTS_PER_PAGE = 50;
-
-function DaisySegmentSearch({ value, onChange }: { value: string; onChange?: (value: string) => void }) {
-	const { t } = useMessages(messages);
-	const input = useRef<HTMLInputElement>(null);
-	const clear = () => {
-		onChange?.("");
-		input.current?.focus();
-	};
-	// Use Elanor Search directly: the host SearchField's query limit can clip a full path.
-	return (
-		<Field.Root className={styles.segmentSearch}>
-			<Field.Label>{t("searchSegmentsLabel")}</Field.Label>
-			<Search
-				aria-label={t("searchSegmentsLabel")}
-				data-daisy-search=""
-				endAdornment={
-					value ? (
-						<IconButton
-							aria-label={t("clearSegmentsSearch")}
-							density="compact"
-							hierarchy="tertiary"
-							onClick={clear}
-						>
-							<CloseSmallIcon />
-						</IconButton>
-					) : null
-				}
-				onKeyDown={(event) => {
-					if (event.key !== "Escape" || !value || event.nativeEvent.isComposing || event.defaultPrevented) return;
-					event.preventDefault();
-					event.stopPropagation();
-					clear();
-				}}
-				onValueChange={onChange}
-				placeholder={t("searchSegmentsPlaceholder")}
-				ref={input}
-				value={value}
-			/>
-		</Field.Root>
-	);
-}
-
-function DaisyCopySegment({ path }: { path: string }) {
-	const { t } = useMessages(messages);
-	const action = useAction();
-	const [copied, setCopied] = useState(false);
-	const copy = async () => {
-		const reply = await action.run(async () => {
-			setCopied(false);
-			if (!navigator.clipboard) throw new Error(t("copyPathFailed"));
-			await navigator.clipboard.writeText(path);
-		});
-		if (reply.kind === "done") setCopied(true);
-	};
-	return (
-		<>
-			<Button
-				aria-label={t("copySegmentPath", path)}
-				density="compact"
-				hierarchy="tertiary"
-				onClick={() => void copy()}
-				pending={action.pending}
-			>
-				{t("copyPath")}
-			</Button>
-			<output className={styles.copyStatus}>{copied ? t("copiedPath") : null}</output>
-			<ErrorLine text={action.error === undefined ? undefined : t("copyPathFailed")} />
-		</>
 	);
 }

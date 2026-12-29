@@ -187,6 +187,7 @@ it("returns focus through an uncontrolled keyboard zoom, but not a pointer zoom"
 				chart: "Chart",
 				summary: "One branch",
 				root: "Root",
+				zoomOut: (parent) => `Go up to ${parent}`,
 				segment: (node) => node.name,
 				formatSize: String,
 			}}
@@ -214,8 +215,11 @@ it("returns focus through an uncontrolled keyboard zoom, but not a pointer zoom"
 	await page.user.mouse.up();
 	await waitFor(() => assert.equal(currentCrumb()?.textContent, "Leaf"));
 	assert.equal(activeCrumb(), null, "pointer zoom into a leaf does not focus its breadcrumb");
-	await page.user.click(crumb);
+	const up = await page.screen.findByRole("button", { name: "Go up to Root" });
+	assert.equal(document.elementFromPoint(left + width / 2, top + height / 2) === up, true);
+	up.focus();
+	await page.user.keyboard("{Enter}");
 	await waitFor(() => assert.equal(currentCrumb()?.textContent, "Root"));
-	assert.equal(activeCrumb(), "Root", "pointer breadcrumb activation leaves focus on the button");
+	assert.equal(activeSegment(), "Leaf", "keyboard centre activation returns focus to the originating segment");
 	assert.deepEqual(zooms, ["Leaf", "Root", "Leaf", "Root"]);
 });

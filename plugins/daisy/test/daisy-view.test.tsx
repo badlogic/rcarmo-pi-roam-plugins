@@ -447,19 +447,14 @@ it("scans the selected machine and draws the sunburst with largest entries", asy
 	assert.equal(scans.length, 1);
 	assert.ok(document.querySelector("[data-sunburst]") !== null);
 	assert.ok(document.querySelector('[data-sunburst-segment="Videos"]') !== null);
-	await screen.findByText("Segments");
-	await screen.findByText("/home/example/Videos");
-	// Zoom into Videos, then back out through the breadcrumb.
+	assert.ok(!screen.queryByText("Segments"));
+	// Zoom into Videos using its chart segment.
 	fireEvent.click(document.querySelector('[data-sunburst-segment="Videos"]')!);
 	await waitFor(() =>
 		assert.ok(document.querySelector('[data-sunburst] [aria-current="true"]')?.textContent === "Videos"),
 	);
-	// Presence: the peer viewer chip is shown; search filters the segment list.
 	await screen.findByText(/people here/);
-	const search = screen.getByLabelText("Search segments");
-	fireEvent.change(search, { target: { value: "Videos" } });
-	await waitFor(() => assert.ok(document.querySelector('[data-daisy-segment="/home/example/Projects"]') === null));
-	assert.ok(document.querySelector('[data-daisy-segment="/home/example/Videos"]') !== null);
+	await screen.findByText(/\/home\/example\/Videos · 60 MiB/);
 	assert.deepEqual(errors, []);
 });
 
@@ -693,7 +688,7 @@ it("checks the exact segment at submit, cancels a late guard and safely retries"
 	await user.click(await screen.findByRole("button", { name: "Scan" }));
 	await screen.findByText(/100 MiB in \/home\/example/);
 	const segmentId = "/home/example/Videos";
-	await user.click(document.querySelector('[data-daisy-segment="/home/example/Videos"] button')!);
+	fireEvent.click(document.querySelector('[data-sunburst-segment="Videos"]')!);
 	await user.click(await screen.findByRole("button", { name: askTitle }));
 	await user.type(await screen.findByLabelText("Optional note"), "Cancelled draft");
 	await user.click(screen.getByRole("button", { name: "Send" }));
@@ -882,7 +877,7 @@ it("keeps a reviewed snapshot and retry ID through live refresh, but refuses an 
 it("keeps keyboard zoom focused while the shared view is being acknowledged", async (t) => {
 	const reply = Promise.withResolvers<void>();
 	t.after(() => reply.resolve());
-	const { screen, user } = await mountDaisy(t, {
+	const { screen, user, presented } = await mountDaisy(t, {
 		beforePresent: (args) => (args.zoomPath.length > 0 ? reply.promise : Promise.resolve()),
 	});
 	await user.click(await screen.findByRole("button", { name: "Scan" }));
@@ -893,10 +888,15 @@ it("keeps keyboard zoom focused while the shared view is being acknowledged", as
 	await user.keyboard("{Enter}");
 	await screen.findByText("Updating the shared view…");
 	await waitFor(() => assert.equal(document.activeElement?.textContent, "Videos"));
-	reply.resolve();
-	await waitFor(() => assert.ok(!screen.queryByText("Updating the shared view…")));
 	await user.keyboard("{Escape}");
 	await waitFor(() => assert.equal(document.activeElement?.getAttribute("data-sunburst-segment"), "Videos"));
+	assert.ok(screen.queryByText("Updating the shared view…"), "zoomed out while sharing was pending");
+	reply.resolve();
+	await waitFor(() => assert.equal(presented.length, 3));
+	assert.deepEqual(
+		presented.map(({ zoomPath }) => zoomPath),
+		[[], ["/home/example/Videos"], []],
+	);
 });
 
 it("does not close a Daisy pane with unapplied options on an agent request", async (t) => {

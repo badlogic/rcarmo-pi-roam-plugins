@@ -3,10 +3,10 @@
 Draw a weighted tree as concentric rings: each segment's angle is its share of its parent, deeper rings are smaller parts of the whole. Daisy uses it for storage scans; the same chart fits backup repositories, container layers or any other size breakdown. The caller owns data access, permissions, labels and actions. The chart makes no requests.
 
 1. Build a tree of `{ name, size, children?, kind?, id? }` nodes. `size` is each node's whole weight, including its children; leftover weight stays empty so shares stay honest.
-2. In the web facet, import `Sunburst` from `shared/sunburst/sunburst.tsx` and pass the tree plus caller-supplied `labels` (chart name, accessible summary, breadcrumb root, per-segment label, size formatter). Nothing user-visible is hard-coded.
+2. In the web facet, import `Sunburst` from `shared/sunburst/sunburst.tsx` and pass the tree plus caller-supplied `labels` (chart name, accessible summary, breadcrumb root, go-up label, per-segment label, size formatter). Nothing user-visible is hard-coded.
 3. React to `onSelect(node, path)` when a segment is chosen and `onHover(node | null)` for hover or keyboard focus. Zoom is internal by default. Pass `zoomPath` (node ids) to control it from outside, for example in a shared view. Pass `selectedId`, `highlightedIds` (dashed outlines) or `peerSegments` (outlines in the viewers' colours) to mark segments.
 
-Arrow keys move between segments; Home and End jump to the first and last. Enter or Space zooms in and focuses the first segment, or the current breadcrumb if there are no segments. Escape steps back when focus is on a segment or breadcrumb. Activating an ancestor breadcrumb with the keyboard also returns focus to the segment you zoomed from, when it is visible. Pointer and external zoom changes do not move focus programmatically. For controlled keyboard zoom, apply the chosen `zoomPath` in `onSelect` so the focus change and the new path commit together.
+Arrow keys move between segments; Home and End jump to the first and last. Enter or Space zooms in and focuses the first segment, or the current breadcrumb if there are no segments. When zoomed in, click or activate the centre to go up one level. Escape also steps back while focus is in the chart or breadcrumb. Activating an ancestor breadcrumb with the keyboard also returns focus to the segment you zoomed from, when it is visible. Pointer and external zoom changes do not move focus programmatically. For controlled keyboard zoom, apply the chosen `zoomPath` in `onSelect` so the focus change and the new path commit together.
 
 ```tsx
 <Sunburst
@@ -15,6 +15,7 @@ Arrow keys move between segments; Home and End jump to the first and last. Enter
         chart: "Storage sunburst for /home",
         summary: "Total 42 GiB. Largest: Videos 18 GiB.",
         root: "/home",
+        zoomOut: (parent) => `Go up to ${parent}`,
         segment: (node, fraction) => `${node.name}, ${formatBytes(node.size)}`,
         formatSize: formatBytes,
     }}

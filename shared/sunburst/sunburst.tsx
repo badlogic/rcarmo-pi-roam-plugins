@@ -29,6 +29,8 @@ export interface SunburstLabels {
 	readonly root: string;
 	/** Label for one segment, used as its accessible name and tooltip. */
 	readonly segment: (node: SunburstNode, fraction: number) => string;
+	/** Label for going one level up from the centre. */
+	readonly zoomOut: (parent: string) => string;
 	/** Formats a size for the centre label. */
 	readonly formatSize: (size: number) => string;
 }
@@ -58,7 +60,7 @@ export interface SunburstProps {
 	readonly peerSegments?: readonly { readonly id: string; readonly color: string }[] | undefined;
 }
 
-type ZoomTrigger = HTMLButtonElement | SVGPathElement;
+type ZoomTrigger = HTMLButtonElement | SVGCircleElement | SVGPathElement;
 type ZoomFocus = {
 	readonly trigger: ZoomTrigger;
 	readonly destination: string;
@@ -97,6 +99,7 @@ export function Sunburst({
 	const highlighted = new Set(highlightedIds ?? []);
 	const peerColor = new Map((peerSegments ?? []).map((peer) => [peer.id, peer.color]));
 	const focus = zoom.at(-1) ?? root;
+	const upLabel = zoom.length > 0 ? labels.zoomOut(zoom.at(-2)?.name ?? labels.root) : undefined;
 	const segments = useMemo(() => layoutSunburst(focus, { maxDepth }), [focus, maxDepth]);
 	const focusableId = segments.some((segment) => segmentIdOf(segment.node) === focusedId)
 		? focusedId
@@ -265,14 +268,42 @@ export function Sunburst({
 						</path>
 					);
 				})}
+				{upLabel !== undefined ? (
+					<>
+						{/* biome-ignore lint/a11y/useSemanticElements: the SVG circle is the hit target for the chart's centre. */}
+						<circle
+							aria-label={upLabel}
+							className={styles.zoomOut}
+							cx={centre}
+							cy={centre}
+							data-sunburst-up=""
+							r={inner - 2}
+							role="button"
+							tabIndex={0}
+							onClick={(event) => zoomTo(zoom.length - 1, event.detail === 0 ? event.currentTarget : undefined)}
+							onKeyDown={(event) => {
+								if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+								if (event.key === "Enter" || event.key === " ") {
+									event.preventDefault();
+									event.stopPropagation();
+									if (!event.repeat) zoomTo(zoom.length - 1, event.currentTarget);
+								} else handleEscape(event);
+							}}
+						>
+							<title>{upLabel}</title>
+						</circle>
+						<path className={styles.upMark} d={`M ${centre - 5} ${centre - inner * 0.54} l 5 -5 5 5`} />
+					</>
+				) : null}
 				{/* The label box fits inside the circular hole, including its corners. */}
 				<foreignObject
+					className={styles.centreLabel}
 					x={centre - inner * 0.86}
 					y={centre - inner * 0.45}
 					width={inner * 1.72}
 					height={inner * 0.9}
 				>
-					<div className={styles.centre}>
+					<div className={styles.centre} aria-hidden="true">
 						<div className={styles.centreSize}>{labels.formatSize(focus.size)}</div>
 						<div className={styles.centreName}>{focus.name}</div>
 					</div>

@@ -2,13 +2,11 @@
 
 Open **Daisy** in a session to see what is using storage on This device or any other machine Pi Roam can connect to — SSH hosts, Radius machines, Hydra machines, and any future machine kind. Pick a machine and a folder, scan, and read the result as an interactive sunburst: each ring is one directory level, and each segment's angle is its share of its parent.
 
-[![Illustration of the Daisy pane with fictional data: a sunburst of a home folder, the largest entries list, and capacity figures.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/daisy-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/daisy-pane.png)
-
 ## Scan a machine
 
 Choose **+ → Daisy** in a session or run **Open Daisy pane** from `Cmd+K` / `Ctrl+K`. Select a machine, enter a folder (`~` for the machine account's home, or an absolute path), and choose **Scan**. Folder and scan option edits stay local until you apply them with **Scan**, Enter in a text field or a folder preset. Use **Advanced scan options** to show the advanced controls.
 
-Click a sunburst segment or focus it and press Enter or Space to zoom in. Use the breadcrumb or press Escape in the chart to go back one level. Hover or focus a segment for its path and size. Search, sort and page through segments under the chart. From there you can copy a path or open it in Files.
+Click a sunburst segment or focus it and press Enter or Space to zoom in. Click or activate the centre to go up one level, use a breadcrumb to jump to an ancestor, or press Escape in the chart. Hover or focus a segment for its path and size. **Open in Files** opens the current folder on the scanned machine, or the containing folder when you zoom to a file or a grouped remainder. Browse the file tree there.
 
 Scanning and reading retained paths, sizes and snapshots need **Use** access to the machine in that workspace. With **Read** access you can open the pane and see machine status, but not scan or see storage data. A machine last seen unavailable can still be scanned; Daisy tries to connect again and says so plainly when it cannot. One scan runs per machine at a time. Requests for the same folder and options join only within one workspace. **Cancel scan** requests cancellation of a scan you started. If you joined someone else’s scan, Daisy tells you it could not cancel it.
 

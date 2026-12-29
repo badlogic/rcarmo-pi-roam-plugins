@@ -79,6 +79,35 @@
 	stroke-width: 1.5;
 }
 
+.zoomOut {
+	fill: transparent;
+	cursor: pointer;
+}
+
+.zoomOut:hover,
+.zoomOut:focus-visible {
+	fill: var(--semantic-color-background-fill-ghost-neutral-hover, color-mix(in srgb, currentColor 12%, transparent));
+}
+
+.zoomOut:focus-visible {
+	outline: none;
+	stroke: var(--semantic-color-focus-ring, currentColor);
+	stroke-width: 2;
+}
+
+.upMark {
+	fill: none;
+	stroke: var(--semantic-color-text-secondary, currentColor);
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	stroke-width: 2;
+}
+
+.centreLabel,
+.upMark {
+	pointer-events: none;
+}
+
 .centre {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
