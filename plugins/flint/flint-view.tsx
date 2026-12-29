@@ -2,7 +2,8 @@
 // reading modes over one raw-Markdown buffer, typed properties, outline,
 // backlinks, vault search, image insert/crop and hash-checked autosave.
 
-import { Markdown } from "@earendil-works/elanor-markdown/react";
+import { Markdown, MarkdownEnginesProvider } from "@earendil-works/elanor-markdown/react";
+import "katex/dist/katex.min.css";
 import { Button, Chip, EmptyState, IconButton, Input, SegmentedControl, Stack } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
@@ -19,6 +20,7 @@ import {
 	CodeIcon,
 	EditIcon,
 	ErrorLine,
+	type Held,
 	NotAvailable,
 	RowNote,
 	SearchIcon,
@@ -45,6 +47,7 @@ import {
 	type FlintAsset,
 	FlintAttachmentFolderPreference,
 	FlintAutosavePreference,
+	FlintCalloutsPreference,
 	FlintDefaultModePreference,
 	FlintFontSizePreference,
 	FlintLineWrapPreference,
@@ -54,6 +57,9 @@ import {
 	FlintReadableLinePreference,
 	FlintService,
 	type FlintSpot,
+	FlintTemplateFolderPreference,
+	FlintTrashPreference,
+	FlintUpdateLinksPreference,
 	FlintVimPreference,
 	FlintWikilinksPreference,
 	LruQueryCache,
@@ -82,8 +88,25 @@ import {
 	toBufferText,
 	uniqueFileName,
 } from "./note-model.ts";
-import { parseImageAltSize, type Wikilink, withImageSize } from "./obsidian-syntax.ts";
+import {
+	footnoteDefinitions,
+	kindToObsidianType,
+	obsidianTypeToKind,
+	parseCustomCallouts,
+	renderTemplate,
+	sanitiseCssClasses,
+	sliceTransclusion,
+} from "./obsidian-model.ts";
+import {
+	isImageTarget,
+	parseFootnoteRefs,
+	parseImageAltSize,
+	parseWikilinks,
+	type Wikilink,
+	withImageSize,
+} from "./obsidian-syntax.ts";
 import { toReadingMarkdown } from "./reading.ts";
+import { flintReadingDiagram, flintReadingMath } from "./render-engines.ts";
 import { mayShareExcerpt } from "./share-context.ts";
 
 const CURRENT = ["current"] as const;
@@ -106,6 +129,10 @@ export interface ResolvedFlintPrefs {
 	readonly readableLine: boolean;
 	readonly wikilinks: boolean;
 	readonly attachmentFolder: string;
+	readonly templateFolder: string;
+	readonly trashMode: "trash" | "permanent";
+	readonly updateLinks: boolean;
+	readonly customCallouts: ReturnType<typeof parseCustomCallouts>;
 	readonly toggleVim: () => void;
 	readonly toggleWrap: () => void;
 }
@@ -118,6 +145,10 @@ export function useFlintPreferences(): ResolvedFlintPrefs {
 	const [readableLine] = usePreference(FlintReadableLinePreference);
 	const [wikilinks] = usePreference(FlintWikilinksPreference);
 	const [attachmentFolder] = usePreference(FlintAttachmentFolderPreference);
+	const [templateFolder] = usePreference(FlintTemplateFolderPreference);
+	const [trashMode] = usePreference(FlintTrashPreference);
+	const [updateLinks] = usePreference(FlintUpdateLinksPreference);
+	const [calloutsJson] = usePreference(FlintCalloutsPreference);
 	const fontHold = useHeld(MyPreferences, { key: FlintFontSizePreference.name }, CURRENT);
 	const proseHold = useHeld(MyPreferences, { key: FlintProseFontPreference.name }, CURRENT);
 	const toggleAction = useAction();
@@ -135,6 +166,10 @@ export function useFlintPreferences(): ResolvedFlintPrefs {
 		readableLine,
 		wikilinks,
 		attachmentFolder,
+		templateFolder,
+		trashMode,
+		updateLinks,
+		customCallouts: parseCustomCallouts(calloutsJson),
 		fontSize:
 			fontHold.kind === "ready"
 				? readPreferenceValue(FlintFontSizePreference, fontHold.held.data.current)
@@ -170,7 +205,7 @@ interface PendingProperty {
 	readonly epoch: number;
 }
 
-type Panel = "none" | "outline" | "backlinks" | "search";
+type Panel = "none" | "outline" | "backlinks" | "search" | "files";
 
 function fileToBase64(file: Blob): Promise<string> {
 	return file.arrayBuffer().then((buffer) => {
@@ -235,6 +270,9 @@ export function FlintFileViewer({
 	const cmHandleRef = useRef<FlintHandle>(null);
 	const imageInputRef = useRef<HTMLInputElement>(null);
 	const notesRef = useRef<string[]>([]);
+	const tagsRef = useRef<string[]>([]);
+	const [vault, setVault] = useState<Awaited<ReturnType<NonNullable<typeof client>["vaultIndex"]>> | null>(null);
+	const [backlinksTruncated, setBacklinksTruncated] = useState(false);
 	const draftRef = useRef("");
 	draftRef.current = draft;
 	const effectiveFilePath = loaded?.path ?? file.path;
@@ -477,28 +515,59 @@ export function FlintFileViewer({
 				setSearchQuery(`#${tag}`);
 			},
 			onImageEdit: (request) => setCropRequest(request),
-			loadEmbed: async (note) => {
+			customCallouts: prefs.customCallouts,
+			footnoteText: (id) => footnoteDefinitions(draftRef.current).get(id)?.text ?? null,
+			onFootnote: (id, fromDefinition) => {
+				const text = draftRef.current;
+				if (fromDefinition) {
+					const ref = parseFootnoteRefs(text).find((candidate) => !candidate.definition && candidate.id === id);
+					if (ref) {
+						const line = text.slice(0, ref.from).split("\n").length;
+						cmHandleRef.current?.jumpToLine(line);
+					}
+				} else {
+					const definition = footnoteDefinitions(text).get(id);
+					if (definition) cmHandleRef.current?.jumpToLine(definition.line);
+				}
+			},
+			loadEmbed: async (link, chain) => {
 				if (!client || !loaded?.machine) return null;
+				if (chain.length >= 3) {
+					return { title: link.display, markdown: "_Embed depth limit reached._", path: "" };
+				}
 				const resolved = await client.resolveWikilink(
 					{
 						workspace: workspace(),
 						machine: loaded.machine,
 						...(explicitFolder !== undefined ? { folder: explicitFolder } : {}),
-						note,
+						note: link.note,
 					},
 					BACKGROUND_CONTEXT,
 				);
 				if (resolved.kind !== "file") return null;
+				if (chain.includes(resolved.resolvedPath) || resolved.resolvedPath === effectiveFilePath) {
+					return {
+						title: noteTitleFromPath(resolved.resolvedPath),
+						markdown: "_Circular embed._",
+						path: resolved.resolvedPath,
+					};
+				}
 				const snap = await client.readNote(
 					{ workspace: workspace(), machine: resolved.machine, path: resolved.resolvedPath },
 					BACKGROUND_CONTEXT,
 				);
-				const parsed = parseMarkdownFrontmatter(snap.content);
-				const body = parsed ? snap.content.split("\n").slice(parsed.endLine).join("\n") : snap.content;
-				return { title: noteTitleFromPath(resolved.resolvedPath), text: toBufferText(body).trim().slice(0, 1500) };
+				const slice = sliceTransclusion(toBufferText(snap.content), {
+					heading: link.heading,
+					blockId: link.blockId,
+				});
+				return {
+					title: noteTitleFromPath(resolved.resolvedPath),
+					markdown: slice.found ? slice.markdown : "_Embedded section not found._",
+					path: resolved.resolvedPath,
+				};
 			},
 		}),
-		[navigateWikilink, client, loaded?.machine, explicitFolder, workspace],
+		[navigateWikilink, client, loaded?.machine, explicitFolder, workspace, prefs.customCallouts, effectiveFilePath],
 	);
 
 	const blockedTarget =
@@ -577,27 +646,33 @@ export function FlintFileViewer({
 		};
 	}, [client, explicitFolder, explicitMachine, file, onStatus, svcHold.kind, target, blockedTarget, workspace]);
 
-	// Completion sources: vault note names, refreshed when the note changes.
+	// Vault index (#353): completion notes/aliases, tags, property registry.
 	useEffect(() => {
 		void effectiveFilePath;
 		if (!client || !loaded?.machine) return;
 		let cancelled = false;
 		void client
-			.findFiles(
+			.vaultIndex(
 				{
 					workspace: workspace(),
 					machine: loaded.machine,
 					...(explicitFolder !== undefined ? { folder: explicitFolder } : {}),
-					query: "",
-					limit: 50,
 				},
 				BACKGROUND_CONTEXT,
 			)
-			.then((found) => {
+			.then((index) => {
 				if (cancelled) return;
-				notesRef.current = found.items
-					.filter((item) => item.kind === "file" && /\.(?:md|markdown|mdx)$/i.test(item.path))
-					.map((item) => item.displayPath.replace(/\.(?:md|markdown|mdx)$/i, ""));
+				setVault(index);
+				const rootPrefix = `${index.root}/`;
+				const candidates = new Set<string>();
+				for (const entry of index.entries) {
+					const rel = entry.path.startsWith(rootPrefix) ? entry.path.slice(rootPrefix.length) : entry.path;
+					candidates.add(rel.replace(/\.(?:md|markdown|mdx|mdown|mkd)$/i, ""));
+					for (const alias of entry.aliases) candidates.add(alias);
+					for (const heading of entry.headings) candidates.add(`${entry.title}#${heading}`);
+				}
+				notesRef.current = [...candidates];
+				tagsRef.current = index.tags;
 			})
 			.catch(() => {});
 		return () => {
@@ -827,20 +902,22 @@ export function FlintFileViewer({
 		if (panel !== "backlinks" || !client || !loaded?.machine) return;
 		let cancelled = false;
 		setBacklinks(null);
-		const title = noteTitleFromPath(effectiveFilePath);
 		void client
-			.searchNotes(
+			.backlinks(
 				{
 					workspace: workspace(),
 					machine: loaded.machine,
 					...(explicitFolder !== undefined ? { folder: explicitFolder } : {}),
-					query: `[[${title}`,
-					limit: 100,
+					path: effectiveFilePath,
+					limit: 200,
 				},
 				BACKGROUND_CONTEXT,
 			)
 			.then((res) => {
-				if (!cancelled) setBacklinks(res.hits.filter((hit) => hit.path !== effectiveFilePath));
+				if (!cancelled) {
+					setBacklinks(res.hits);
+					setBacklinksTruncated(res.truncated);
+				}
 			})
 			.catch(() => {
 				if (!cancelled) setBacklinks([]);
@@ -887,6 +964,32 @@ export function FlintFileViewer({
 	const outline = useMemo(() => (panel === "outline" ? extractOutline(draft) : []), [panel, draft]);
 	const counts = useMemo(() => countWords(draft), [draft]);
 
+	const registryKinds = useMemo(() => {
+		const kinds: Record<string, ReturnType<typeof obsidianTypeToKind>> = {};
+		for (const { key, kind } of vault?.inferredTypes ?? []) {
+			if (
+				kind === "text" ||
+				kind === "number" ||
+				kind === "checkbox" ||
+				kind === "date" ||
+				kind === "datetime" ||
+				kind === "tags" ||
+				kind === "list" ||
+				kind === "link"
+			)
+				kinds[key] = kind;
+		}
+		for (const { key, type } of vault?.propertyTypes ?? []) kinds[key] = obsidianTypeToKind(type);
+		return kinds;
+	}, [vault]);
+	const cssClasses = useMemo(() => {
+		const entry = parsedFrontmatter?.entries.find(
+			(candidate) => candidate.key === "cssclasses" || candidate.key === "cssclass",
+		);
+		const values = entry ? (Array.isArray(entry.value) ? entry.value : [entry.value]) : [];
+		return sanitiseCssClasses(values);
+	}, [parsedFrontmatter]);
+
 	const properties =
 		loaded && mode !== "source" ? (
 			<EditableFrontmatterProperties
@@ -910,6 +1013,27 @@ export function FlintFileViewer({
 				}}
 				onInvalid={() => setPropertyError(t("frontmatterInvalidNative"))}
 				parsed={parsedFrontmatter}
+				registryKinds={registryKinds}
+				onTypeChange={(key, kind) => {
+					if (!client || !loaded?.machine) return;
+					const type = kindToObsidianType(key, kind);
+					if (!type) return;
+					void client
+						.setPropertyType(
+							{
+								workspace: workspace(),
+								machine: loaded.machine,
+								...(explicitFolder !== undefined ? { folder: explicitFolder } : {}),
+								key,
+								type,
+							},
+							BACKGROUND_CONTEXT,
+						)
+						.then((res) => {
+							if (!res.ok) setError(t("propertyTypeNotPersisted", res.error ?? ""));
+						})
+						.catch((err) => setError(err instanceof Error ? err.message : String(err)));
+				}}
 				pending={pending?.input ?? null}
 				writable={Boolean(client) && loaded.writable && !busy && loadedTarget === target}
 			/>
@@ -982,9 +1106,86 @@ export function FlintFileViewer({
 		</Stack>
 	);
 
+	// Reading-mode transclusion: expand note embeds (depth/cycle protected)
+	// into the Markdown handed to the host renderer.
+	const [readingText, setReadingText] = useState<string | null>(null);
+	useEffect(() => {
+		if (mode !== "reading" || !client || !loaded?.machine) {
+			setReadingText(null);
+			return;
+		}
+		let cancelled = false;
+		const expand = async (markdown: string, chain: readonly string[], depth: number): Promise<string> => {
+			const embeds = parseWikilinks(markdown).filter((link) => link.embed && !isImageTarget(link.note));
+			if (embeds.length === 0 || depth >= 3) return markdown;
+			let out = markdown;
+			// Replace from the end so offsets stay valid.
+			for (const link of [...embeds].reverse()) {
+				let replacement = `> [!note] [${link.display}](#flint-wiki:${encodeURIComponent(link.target)})`;
+				try {
+					const resolved = await client.resolveWikilink(
+						{
+							workspace: workspace(),
+							machine: loaded.machine,
+							...(explicitFolder !== undefined ? { folder: explicitFolder } : {}),
+							note: link.note,
+						},
+						BACKGROUND_CONTEXT,
+					);
+					if (resolved.kind === "file" && !chain.includes(resolved.resolvedPath)) {
+						const snap = await client.readNote(
+							{ workspace: workspace(), machine: resolved.machine, path: resolved.resolvedPath },
+							BACKGROUND_CONTEXT,
+						);
+						const slice = sliceTransclusion(toBufferText(snap.content), {
+							heading: link.heading,
+							blockId: link.blockId,
+						});
+						if (slice.found) {
+							const nested = await expand(slice.markdown, [...chain, resolved.resolvedPath], depth + 1);
+							replacement = `> [!note] [${noteTitleFromPath(resolved.resolvedPath)}](#flint-wiki:${encodeURIComponent(link.target)})\n\n${nested}`;
+						}
+					} else if (resolved.kind === "file") {
+						replacement = `> [!warning] Circular embed: ${link.display}`;
+					}
+				} catch {
+					// Keep the link callout fallback.
+				}
+				out = out.slice(0, link.from) + replacement + out.slice(link.to);
+			}
+			return out;
+		};
+		void expand(draft, [effectiveFilePath], 0).then((expanded) => {
+			if (!cancelled) setReadingText(expanded);
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [mode, draft, client, loaded?.machine, explicitFolder, workspace, effectiveFilePath]);
+
 	const sidePanel =
 		panel === "none" ? null : (
 			<aside className={styles.sidePanel} data-flint-panel={panel}>
+				{panel === "files" &&
+					(client && loaded && vault ? (
+						<FlintExplorer
+							client={client}
+							currentPath={effectiveFilePath}
+							folder={explicitFolder}
+							machine={loaded.machine}
+							onChanged={(from, to) => {
+								if (effectiveFilePath === from && to) openResolved(to, loaded.machine, undefined, false);
+							}}
+							onOpen={(path) => openResolved(path, loaded.machine, undefined, false)}
+							root={vault.root}
+							trashMode={prefs.trashMode}
+							updateLinks={prefs.updateLinks}
+							workspace={workspace()}
+						/>
+					) : (
+						<RowNote>{t("explorerLoading")}</RowNote>
+					))}
+				{vault?.truncated && <RowNote>{t("indexTruncated")}</RowNote>}
 				{panel === "outline" &&
 					(outline.length === 0 ? (
 						<RowNote>{t("outlineEmpty")}</RowNote>
@@ -1005,6 +1206,7 @@ export function FlintFileViewer({
 							</Button>
 						))
 					))}
+				{panel === "backlinks" && backlinksTruncated && <RowNote>{t("backlinksTruncated")}</RowNote>}
 				{panel === "backlinks" &&
 					(backlinks === null ? (
 						<RowNote>{t("backlinksLoading")}</RowNote>
@@ -1054,7 +1256,7 @@ export function FlintFileViewer({
 			wikilinks: prefs.wikilinks,
 			sources: {
 				notes: () => notesRef.current,
-				tags: () => collectTags(draftRef.current),
+				tags: () => [...new Set([...tagsRef.current, ...collectTags(draftRef.current)])],
 			},
 			onInsertImage: () => imageInputRef.current?.click(),
 		}),
@@ -1196,6 +1398,14 @@ export function FlintFileViewer({
 							</SegmentedControl.Item>
 						</SegmentedControl.Root>
 						<Stack direction="row" gap="xSmall" align="center" wrap="wrap" className={styles.headTools}>
+							<Button
+								density="compact"
+								hierarchy={panel === "files" ? "secondary" : "tertiary"}
+								onClick={() => setPanel(panel === "files" ? "none" : "files")}
+								type="button"
+							>
+								{t("filesButton")}
+							</Button>
 							<Button
 								density="compact"
 								hierarchy={panel === "outline" ? "secondary" : "tertiary"}
@@ -1346,17 +1556,19 @@ export function FlintFileViewer({
 					<div className={styles.workspace}>
 						{mode === "reading" ? (
 							<div
-								className={prefs.readableLine ? styles.reading : `${styles.reading} ${styles.readingWide}`}
+								className={`${prefs.readableLine ? styles.reading : `${styles.reading} ${styles.readingWide}`} ${cssClasses.join(" ")}`}
 								data-flint-reading=""
 							>
-								<Markdown
-									components={readingComponents}
-									text={toReadingMarkdown(draft)}
-									urlTransform={flintUrlTransform}
-								/>
+								<MarkdownEnginesProvider engines={{ diagram: flintReadingDiagram, math: flintReadingMath }}>
+									<Markdown
+										components={readingComponents}
+										text={toReadingMarkdown(readingText ?? draft)}
+										urlTransform={flintUrlTransform}
+									/>
+								</MarkdownEnginesProvider>
 							</div>
 						) : (
-							<div className={styles.buffer}>
+							<div className={`${styles.buffer} ${cssClasses.join(" ")}`}>
 								<FlintSurface
 									askedLine={line}
 									className={styles.cmHost}
@@ -1710,8 +1922,550 @@ function flintTabs(tabs: SessionTabs, spot: FlintSpot | undefined) {
 	});
 }
 
+// File explorer (#351): lazy tree over `listFolder`, with create, rename/move
+// (drag or dialog, link-updating with preview) and delete (trash/permanent).
+type FlintClient = Held<typeof FlintService, typeof EMPTY_READ>["plain"];
+
+interface ExplorerEntry {
+	readonly name: string;
+	readonly path: string;
+	readonly kind: "file" | "directory";
+}
+
+function FlintExplorer({
+	client,
+	workspace,
+	machine,
+	folder,
+	root,
+	trashMode,
+	updateLinks,
+	currentPath,
+	onOpen,
+	onChanged,
+}: {
+	readonly client: FlintClient;
+	readonly workspace: WorkspaceId;
+	readonly machine: MachineId | undefined;
+	readonly folder: string | undefined;
+	readonly root: string;
+	readonly trashMode: "trash" | "permanent";
+	readonly updateLinks: boolean;
+	readonly currentPath: string | undefined;
+	readonly onOpen: (path: string) => void;
+	readonly onChanged: (from: string, to: string | null) => void;
+}) {
+	const { t } = useMessages(messages);
+	const [children, setChildren] = useState<Record<string, ExplorerEntry[]>>({});
+	const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set([root]));
+	const [error, setError] = useState<string>();
+	const [rename, setRename] = useState<{
+		from: string;
+		kind: "file" | "directory";
+		input: string;
+		preview: {
+			totalReplacements: number;
+			changes: readonly { path: string; replacements: number; samples: readonly string[] }[];
+			truncated: boolean;
+		} | null;
+	} | null>(null);
+	const [deleting, setDeleting] = useState<{ path: string; kind: "file" | "directory"; backlinks: number } | null>(
+		null,
+	);
+	const [creating, setCreating] = useState<{ folder: string; input: string; kind: "note" | "folder" } | null>(null);
+	const [busy, setBusy] = useState(false);
+
+	const load = useCallback(
+		async (path: string) => {
+			try {
+				const listed = await client.listFolder(
+					{
+						workspace,
+						...(machine !== undefined ? { machine } : {}),
+						...(folder !== undefined ? { folder } : {}),
+						path,
+					},
+					BACKGROUND_CONTEXT,
+				);
+				setChildren((current) => ({ ...current, [path]: listed.entries }));
+			} catch (err) {
+				setError(err instanceof Error ? err.message : String(err));
+			}
+		},
+		[client, workspace, machine, folder],
+	);
+	useEffect(() => {
+		void load(root);
+	}, [load, root]);
+
+	const toggle = (path: string) => {
+		setExpanded((current) => {
+			const next = new Set(current);
+			if (next.has(path)) next.delete(path);
+			else {
+				next.add(path);
+				if (!children[path]) void load(path);
+			}
+			return next;
+		});
+	};
+
+	const beginRename = async (entry: ExplorerEntry) => {
+		const rel = entry.path.startsWith(`${root}/`) ? entry.path.slice(root.length + 1) : entry.path;
+		setRename({ from: entry.path, kind: entry.kind, input: rel, preview: null });
+		setDeleting(null);
+		if (updateLinks) {
+			try {
+				const preview = await client
+					.renameEntry(
+						{
+							workspace,
+							...(machine !== undefined ? { machine } : {}),
+							...(folder !== undefined ? { folder } : {}),
+							from: entry.path,
+							to: entry.path,
+							updateLinks: true,
+							planOnly: true,
+						},
+						BACKGROUND_CONTEXT,
+					)
+					.catch(() => null);
+				// Same-name plan is refused by the server; preview with a temp name instead.
+				void preview;
+			} catch {
+				// Preview is fetched on demand below.
+			}
+		}
+	};
+
+	const previewRename = async () => {
+		if (!rename) return;
+		setBusy(true);
+		setError(undefined);
+		try {
+			const preview = await client.renameEntry(
+				{
+					workspace,
+					...(machine !== undefined ? { machine } : {}),
+					...(folder !== undefined ? { folder } : {}),
+					from: rename.from,
+					to: rename.input,
+					updateLinks,
+					planOnly: true,
+				},
+				BACKGROUND_CONTEXT,
+			);
+			setRename({ ...rename, preview });
+		} catch (err) {
+			setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const applyRename = async (withLinks: boolean) => {
+		if (!rename) return;
+		setBusy(true);
+		setError(undefined);
+		try {
+			const result = await client.renameEntry(
+				{
+					workspace,
+					...(machine !== undefined ? { machine } : {}),
+					...(folder !== undefined ? { folder } : {}),
+					from: rename.from,
+					to: rename.input,
+					updateLinks: withLinks,
+					planOnly: false,
+				},
+				BACKGROUND_CONTEXT,
+			);
+			if (result.skipped.length > 0) {
+				setError(result.skipped.map((skip) => `${skip.path}: ${skip.reason}`).join("; "));
+			}
+			setRename(null);
+			setChildren({});
+			await load(root);
+			onChanged(result.from, result.to);
+		} catch (err) {
+			setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const beginDelete = async (entry: ExplorerEntry) => {
+		setDeleting({ path: entry.path, kind: entry.kind, backlinks: 0 });
+		setRename(null);
+		if (entry.kind === "file") {
+			const res = await client
+				.backlinks(
+					{
+						workspace,
+						...(machine !== undefined ? { machine } : {}),
+						...(folder !== undefined ? { folder } : {}),
+						path: entry.path,
+						limit: 500,
+					},
+					BACKGROUND_CONTEXT,
+				)
+				.catch(() => null);
+			if (res)
+				setDeleting({
+					path: entry.path,
+					kind: entry.kind,
+					backlinks: new Set(res.hits.map((hit) => hit.path)).size,
+				});
+		}
+	};
+
+	const applyDelete = async () => {
+		if (!deleting) return;
+		setBusy(true);
+		setError(undefined);
+		try {
+			await client.deleteEntry(
+				{
+					workspace,
+					...(machine !== undefined ? { machine } : {}),
+					...(folder !== undefined ? { folder } : {}),
+					path: deleting.path,
+					mode: trashMode,
+					recursive: deleting.kind === "directory",
+				},
+				BACKGROUND_CONTEXT,
+			);
+			const gone = deleting.path;
+			setDeleting(null);
+			setChildren({});
+			await load(root);
+			onChanged(gone, null);
+		} catch (err) {
+			setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const applyCreate = async () => {
+		if (!creating || !creating.input.trim()) return;
+		setBusy(true);
+		setError(undefined);
+		try {
+			const relFolder = creating.folder.startsWith(`${root}/`) ? creating.folder.slice(root.length + 1) : "";
+			const name = creating.input.trim();
+			if (creating.kind === "folder") {
+				await client.createFolder(
+					{
+						workspace,
+						...(machine !== undefined ? { machine } : {}),
+						...(folder !== undefined ? { folder } : {}),
+						path: relFolder ? `${relFolder}/${name}` : name,
+					},
+					BACKGROUND_CONTEXT,
+				);
+			} else {
+				const noteName = /\.(?:md|markdown|mdx)$/i.test(name) ? name : `${name}.md`;
+				const snap = await client.createNote(
+					{
+						workspace,
+						...(machine !== undefined ? { machine } : {}),
+						...(folder !== undefined ? { folder } : {}),
+						path: relFolder ? `${relFolder}/${noteName}` : noteName,
+						content: `# ${noteTitleFromPath(noteName)}\n`,
+					},
+					BACKGROUND_CONTEXT,
+				);
+				onOpen(snap.path);
+			}
+			setCreating(null);
+			setChildren({});
+			await load(root);
+		} catch (err) {
+			setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const renderEntries = (path: string, depth: number): React.ReactNode => {
+		const entries = children[path];
+		if (!entries) return <RowNote>{t("explorerLoading")}</RowNote>;
+		if (entries.length === 0 && depth === 0) return <RowNote>{t("explorerEmpty")}</RowNote>;
+		return entries.map((entry) => (
+			<div key={entry.path}>
+				{/* biome-ignore lint/a11y/noStaticElementInteractions: drag-to-move is an enhancement; the rename dialog is the keyboard path */}
+				<div
+					className={styles.explorerRow}
+					draggable
+					onDragStart={(event) => event.dataTransfer.setData("text/flint-path", entry.path)}
+					onDragOver={(event) => {
+						if (entry.kind === "directory") event.preventDefault();
+					}}
+					onDrop={(event) => {
+						if (entry.kind !== "directory") return;
+						event.preventDefault();
+						const from = event.dataTransfer.getData("text/flint-path");
+						if (!from || from === entry.path) return;
+						const name = from.split("/").at(-1) ?? from;
+						setRename({
+							from,
+							kind: "file",
+							input: `${entry.path.startsWith(`${root}/`) ? entry.path.slice(root.length + 1) : entry.path}/${name}`,
+							preview: null,
+						});
+					}}
+					style={{ paddingLeft: `${depth * 14}px` }}
+				>
+					<button
+						className={
+							entry.path === currentPath
+								? `${styles.explorerName} ${styles.explorerCurrent}`
+								: styles.explorerName
+						}
+						onClick={() => (entry.kind === "directory" ? toggle(entry.path) : onOpen(entry.path))}
+						type="button"
+					>
+						{entry.kind === "directory" ? (expanded.has(entry.path) ? "▾ " : "▸ ") : ""}
+						{entry.name}
+					</button>
+					{entry.kind === "directory" && (
+						<>
+							<Button
+								density="compact"
+								hierarchy="tertiary"
+								onClick={() => setCreating({ folder: entry.path, input: "", kind: "note" })}
+								type="button"
+							>
+								{t("newNoteButton")}
+							</Button>
+							<Button
+								density="compact"
+								hierarchy="tertiary"
+								onClick={() => setCreating({ folder: entry.path, input: "", kind: "folder" })}
+								type="button"
+							>
+								{t("newFolderButton")}
+							</Button>
+						</>
+					)}
+					<Button density="compact" hierarchy="tertiary" onClick={() => void beginRename(entry)} type="button">
+						{t("renameButton")}
+					</Button>
+					<Button density="compact" hierarchy="tertiary" onClick={() => void beginDelete(entry)} type="button">
+						{t("deleteButton")}
+					</Button>
+				</div>
+				{entry.kind === "directory" && expanded.has(entry.path) && renderEntries(entry.path, depth + 1)}
+			</div>
+		));
+	};
+
+	return (
+		<div className={styles.explorer} data-flint-explorer="">
+			<Stack direction="row" gap="xSmall" align="center" wrap="wrap">
+				<Button
+					density="compact"
+					hierarchy="tertiary"
+					onClick={() => setCreating({ folder: root, input: "", kind: "note" })}
+					type="button"
+				>
+					{t("newNoteButton")}
+				</Button>
+				<Button
+					density="compact"
+					hierarchy="tertiary"
+					onClick={() => setCreating({ folder: root, input: "", kind: "folder" })}
+					type="button"
+				>
+					{t("newFolderButton")}
+				</Button>
+			</Stack>
+			<ErrorLine text={error} />
+			{creating && (
+				<Stack direction="row" gap="xSmall" align="center" wrap="wrap">
+					<Input
+						aria-label={creating.kind === "folder" ? t("newFolderButton") : t("newNoteButton")}
+						autoComplete="off"
+						onValueChange={(input) => setCreating({ ...creating, input })}
+						value={creating.input}
+					/>
+					<Button density="compact" disabled={busy} onClick={() => void applyCreate()} type="button">
+						{t("createNoteButton")}
+					</Button>
+					<Button density="compact" hierarchy="secondary" onClick={() => setCreating(null)} type="button">
+						{t("frontmatterCancel")}
+					</Button>
+				</Stack>
+			)}
+			{rename && (
+				<div className={styles.conflictBanner} data-flint-rename="" role="alert">
+					<span>{t("renameTitle", rename.from.split("/").at(-1) ?? rename.from)}</span>
+					<Input
+						aria-label={t("renameButton")}
+						autoComplete="off"
+						onValueChange={(input) => setRename({ ...rename, input, preview: null })}
+						value={rename.input}
+					/>
+					{rename.preview && (
+						<span>
+							{t("renamePreview", rename.preview.totalReplacements, rename.preview.changes.length)}
+							{rename.preview.changes.slice(0, 5).map((change) => (
+								<span className={styles.searchSnippet} key={change.path}>
+									{change.path}: {change.samples[0] ?? ""}
+								</span>
+							))}
+						</span>
+					)}
+					<div className={styles.conflictActions}>
+						<Button density="compact" hierarchy="secondary" onClick={() => setRename(null)}>
+							{t("frontmatterCancel")}
+						</Button>
+						{updateLinks && !rename.preview && (
+							<Button
+								density="compact"
+								disabled={busy}
+								hierarchy="secondary"
+								onClick={() => void previewRename()}
+							>
+								{t("renamePreview", 0, 0)}
+							</Button>
+						)}
+						<Button
+							density="compact"
+							disabled={busy}
+							hierarchy="secondary"
+							onClick={() => void applyRename(false)}
+						>
+							{t("renameNoLinks")}
+						</Button>
+						<Button density="compact" disabled={busy} onClick={() => void applyRename(updateLinks)}>
+							{t("renameApply")}
+						</Button>
+					</div>
+				</div>
+			)}
+			{deleting && (
+				<div className={styles.conflictBanner} data-flint-delete="" role="alert">
+					<span>{t("deleteTitle", deleting.path.split("/").at(-1) ?? deleting.path)}</span>
+					<span>{trashMode === "trash" ? t("deleteTrashNote") : t("deletePermanentNote")}</span>
+					{deleting.kind === "directory" && <span>{t("deleteFolderNote")}</span>}
+					{deleting.backlinks > 0 && <span>{t("deleteBacklinks", deleting.backlinks)}</span>}
+					<div className={styles.conflictActions}>
+						<Button density="compact" hierarchy="secondary" onClick={() => setDeleting(null)}>
+							{t("frontmatterCancel")}
+						</Button>
+						<Button density="compact" disabled={busy} onClick={() => void applyDelete()}>
+							{t("deleteButton")}
+						</Button>
+					</div>
+				</div>
+			)}
+			{renderEntries(root, 0)}
+		</div>
+	);
+}
+
+function FlintTemplates({
+	client,
+	workspace,
+	machine,
+	folder,
+	templateFolder,
+	onCreate,
+}: {
+	readonly client: FlintClient;
+	readonly workspace: WorkspaceId;
+	readonly machine: MachineId | undefined;
+	readonly folder: string | undefined;
+	readonly templateFolder: string;
+	readonly onCreate: (path: string) => void;
+}) {
+	const { t } = useMessages(messages);
+	const [templates, setTemplates] = useState<ExplorerEntry[] | null>(null);
+	const [error, setError] = useState<string>();
+	useEffect(() => {
+		let cancelled = false;
+		void client
+			.listFolder(
+				{
+					workspace,
+					...(machine !== undefined ? { machine } : {}),
+					...(folder !== undefined ? { folder } : {}),
+					path: templateFolder,
+				},
+				BACKGROUND_CONTEXT,
+			)
+			.then((listed) => {
+				if (!cancelled)
+					setTemplates(
+						listed.entries.filter((entry) => entry.kind === "file" && /\.(?:md|markdown|mdx)$/i.test(entry.name)),
+					);
+			})
+			.catch(() => {
+				if (!cancelled) setTemplates([]);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [client, workspace, machine, folder, templateFolder]);
+
+	const createFrom = async (template: ExplorerEntry) => {
+		setError(undefined);
+		try {
+			const snap = await client.readNote(
+				{
+					workspace,
+					...(machine !== undefined ? { machine } : {}),
+					...(folder !== undefined ? { folder } : {}),
+					path: template.path,
+				},
+				BACKGROUND_CONTEXT,
+			);
+			const title = `Untitled ${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
+			const content = renderTemplate(toBufferText(snap.content), { title, date: new Date() });
+			const created = await client.createNote(
+				{
+					workspace,
+					...(machine !== undefined ? { machine } : {}),
+					...(folder !== undefined ? { folder } : {}),
+					path: `${title}.md`,
+					content,
+				},
+				BACKGROUND_CONTEXT,
+			);
+			onCreate(created.path);
+		} catch (err) {
+			setError(err instanceof Error ? err.message : String(err));
+		}
+	};
+
+	if (templates === null) return <RowNote>{t("explorerLoading")}</RowNote>;
+	return (
+		<div data-flint-templates="">
+			<ErrorLine text={error} />
+			{templates.length === 0 && <RowNote>{t("templatesEmpty")}</RowNote>}
+			{templates.map((template) => (
+				<Button
+					density="compact"
+					hierarchy="tertiary"
+					key={template.path}
+					onClick={() => void createFrom(template)}
+					type="button"
+				>
+					{t("templateCreate", noteTitleFromPath(template.path))}
+				</Button>
+			))}
+		</div>
+	);
+}
+
 export function FlintSidePane({ session, conversation, route }: SidePartProps<FlintSpot | undefined>) {
 	const { t } = useMessages(messages);
+	const prefs = useFlintPreferences();
+	const [showFiles, setShowFiles] = useState(false);
+	const [showTemplates, setShowTemplates] = useState(false);
+	const [vaultInfo, setVaultInfo] = useState<Awaited<ReturnType<FlintClient["vaultIndex"]>> | null>(null);
 	const hold = useHeld(FlintService, {}, EMPTY_READ);
 	const client = hold.kind === "ready" ? hold.held.plain : undefined;
 	const tabs = useSessionTabs();
@@ -1843,7 +2597,28 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 		else route.replace(spot);
 	}
 
-	const createNote = async (name: string) => {
+	useEffect(() => {
+		if (!client) return;
+		let cancelled = false;
+		void client
+			.vaultIndex(
+				{
+					workspace: session,
+					...(effectiveMachine !== undefined ? { machine: effectiveMachine } : {}),
+					...(effectiveFolder !== undefined ? { folder: effectiveFolder } : {}),
+				},
+				BACKGROUND_CONTEXT,
+			)
+			.then((info) => {
+				if (!cancelled) setVaultInfo(info);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, [client, session, effectiveMachine, effectiveFolder]);
+
+	const createNote = async (name: string, content?: string) => {
 		if (!client) return;
 		try {
 			const snap = await client.createNote(
@@ -1852,7 +2627,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 					...(effectiveMachine !== undefined ? { machine: effectiveMachine } : {}),
 					...(effectiveFolder !== undefined ? { folder: effectiveFolder } : {}),
 					path: name,
-					content: `# ${noteTitleFromPath(name)}\n`,
+					content: content ?? `# ${noteTitleFromPath(name)}\n`,
 				},
 				BACKGROUND_CONTEXT,
 			);
@@ -1905,7 +2680,34 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 	}
 
 	const today = new Date();
-	const dailyName = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}.md`;
+	const dailyBase = renderTemplate(`{{date:${vaultInfo?.dailyFormat || "YYYY-MM-DD"}}}`, {
+		title: "",
+		date: today,
+	});
+	const dailyName = `${vaultInfo?.dailyFolder ? `${vaultInfo.dailyFolder.replace(/\/+$/, "")}/` : ""}${dailyBase}.md`;
+	const openDaily = async () => {
+		if (client && vaultInfo?.dailyTemplate) {
+			const templatePath = /\.md$/i.test(vaultInfo.dailyTemplate)
+				? vaultInfo.dailyTemplate
+				: `${vaultInfo.dailyTemplate}.md`;
+			const snap = await client
+				.readNote(
+					{
+						workspace: session,
+						...(effectiveMachine !== undefined ? { machine: effectiveMachine } : {}),
+						...(effectiveFolder !== undefined ? { folder: effectiveFolder } : {}),
+						path: templatePath,
+					},
+					BACKGROUND_CONTEXT,
+				)
+				.catch(() => null);
+			if (snap) {
+				await createNote(dailyName, renderTemplate(toBufferText(snap.content), { title: dailyBase, date: today }));
+				return;
+			}
+		}
+		await createNote(dailyName);
+	};
 
 	return (
 		<section
@@ -1939,13 +2741,59 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 				>
 					{t("newNoteButton")}
 				</Button>
-				<Button density="compact" hierarchy="tertiary" onClick={() => void createNote(dailyName)} type="button">
+				<Button density="compact" hierarchy="tertiary" onClick={() => void openDaily()} type="button">
 					{t("commandDailyNote")}
 				</Button>
 				<Chip.Root density="compact" variant="soft">
 					<Chip.Label>{dailyName}</Chip.Label>
 				</Chip.Root>
+				<Button
+					density="compact"
+					hierarchy={showFiles ? "secondary" : "tertiary"}
+					onClick={() => setShowFiles((value) => !value)}
+					type="button"
+				>
+					{t("filesButton")}
+				</Button>
+				<Button
+					density="compact"
+					hierarchy={showTemplates ? "secondary" : "tertiary"}
+					onClick={() => setShowTemplates((value) => !value)}
+					type="button"
+				>
+					{t("templatesButton")}
+				</Button>
 			</Stack>
+			{vaultInfo?.truncated && <RowNote>{t("indexTruncated")}</RowNote>}
+			{showFiles && client && vaultInfo && (
+				<FlintExplorer
+					client={client}
+					currentPath={activePath}
+					folder={effectiveFolder}
+					machine={effectiveMachine}
+					onChanged={(from, to) => {
+						if (activePath === from || activePath?.startsWith(`${from}/`)) {
+							if (to) replaceFile(to + (activePath?.slice(from.length) ?? ""));
+							else setLocalSpot(undefined);
+						}
+					}}
+					onOpen={(path) => replaceFile(path)}
+					root={vaultInfo.root}
+					trashMode={prefs.trashMode}
+					updateLinks={prefs.updateLinks}
+					workspace={session}
+				/>
+			)}
+			{showTemplates && client && (
+				<FlintTemplates
+					client={client}
+					folder={effectiveFolder}
+					machine={effectiveMachine}
+					onCreate={(path) => replaceFile(path)}
+					templateFolder={prefs.templateFolder || vaultInfo?.templateFolder || "Templates"}
+					workspace={session}
+				/>
+			)}
 			<ErrorLine text={loadErr} />
 			<LoadingStatus label={loadingFile ? t("loading") : undefined} />
 			{syntheticFile ? (

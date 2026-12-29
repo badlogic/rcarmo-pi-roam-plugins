@@ -317,3 +317,37 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+
+.explorer {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-height: 40vh;
+	overflow: auto;
+	padding: 4px 0;
+}
+
+.explorerRow {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.explorerName {
+	flex: 1;
+	text-align: left;
+	padding: 2px 6px;
+	border-radius: 6px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.explorerName:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.explorerCurrent {
+	font-weight: 650;
+	color: var(--semantic-color-text-link);
+}

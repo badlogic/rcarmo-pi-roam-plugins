@@ -41,6 +41,7 @@ import {
 	FLINT_FONT_SIZES,
 	FlintAttachmentFolderPreference,
 	FlintAutosavePreference,
+	FlintCalloutsPreference,
 	FlintDefaultModePreference,
 	type FlintFontSize,
 	FlintFontSizePreference,
@@ -52,6 +53,9 @@ import {
 	FlintProseFontPreference,
 	FlintReadableLinePreference,
 	type FlintSpot,
+	FlintTemplateFolderPreference,
+	FlintTrashPreference,
+	FlintUpdateLinksPreference,
 	FlintVimPreference,
 	FlintWikilinksPreference,
 } from "./contract.ts";
@@ -192,6 +196,12 @@ function FlintPreferenceSection() {
 	const [wikilinks, setWikilinks] = usePreference(FlintWikilinksPreference);
 	const [attachmentFolder, setAttachmentFolder] = usePreference(FlintAttachmentFolderPreference);
 	const [attachmentDraft, setAttachmentDraft] = useState(attachmentFolder);
+	const [templateFolder, setTemplateFolder] = usePreference(FlintTemplateFolderPreference);
+	const [templateDraft, setTemplateDraft] = useState(templateFolder);
+	const [trashMode, setTrashMode] = usePreference(FlintTrashPreference);
+	const [updateLinks, setUpdateLinks] = usePreference(FlintUpdateLinksPreference);
+	const [callouts, setCallouts] = usePreference(FlintCalloutsPreference);
+	const [calloutsDraft, setCalloutsDraft] = useState(callouts);
 	const action = useAction();
 
 	const modeItems = useMemo(
@@ -317,6 +327,47 @@ function FlintPreferenceSection() {
 						}
 					}}
 					value={attachmentDraft}
+				/>
+				<InputRow
+					description={t("templateFolderDescription")}
+					label={t("templateFolderLabel")}
+					onChange={setTemplateDraft}
+					onSubmit={() => {
+						if (templateDraft !== templateFolder) {
+							void action.run((ctx) => setTemplateFolder(templateDraft.trim(), ctx));
+						}
+					}}
+					value={templateDraft}
+				/>
+				<CheckRow
+					checked={updateLinks}
+					description={t("updateLinksDescription")}
+					disabled={action.pending}
+					label={t("updateLinksLabel")}
+					onChange={(next) => void action.run((ctx) => setUpdateLinks(next, ctx))}
+				/>
+				<PickRow<"trash" | "permanent">
+					description={t("trashDescription")}
+					label={t("trashLabel")}
+					onPick={(next) => void action.run((ctx) => setTrashMode(next, ctx))}
+					options={[
+						{ value: "trash" as const, label: t("trashOption") },
+						{ value: "permanent" as const, label: t("permanentOption") },
+					]}
+					pending={action.pending}
+					presentation="dropdown"
+					value={trashMode}
+				/>
+				<InputRow
+					description={t("calloutsDescription")}
+					label={t("calloutsLabel")}
+					onChange={setCalloutsDraft}
+					onSubmit={() => {
+						if (calloutsDraft !== callouts) {
+							void action.run((ctx) => setCallouts(calloutsDraft.trim(), ctx));
+						}
+					}}
+					value={calloutsDraft}
 				/>
 			</RowList>
 			<ErrorLine text={action.error} />

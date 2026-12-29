@@ -83,19 +83,33 @@ function analyze(markdown: string) {
 	return { lines, fence, properties, reason };
 }
 
-export function parseEditableFrontmatter(markdown: string): EditableFrontmatter {
+export function parseEditableFrontmatter(
+	markdown: string,
+	registryKinds?: Readonly<Record<string, FrontmatterFieldKind>>,
+): EditableFrontmatter {
 	const { fence, properties, reason } = analyze(markdown);
 	return {
 		format: fence?.format ?? "none",
 		complex: reason !== undefined,
 		...(reason ? { reason } : {}),
 		entries:
-			properties?.map((property) => ({
-				...describeYamlProperty(property),
-				style: property.style,
-				startLine: property.startLine,
-				endLine: property.endLine,
-			})) ?? [],
+			properties?.map((property) => {
+				const described = describeYamlProperty(property);
+				// Vault-wide registry (#350) wins over per-file inference, unless
+				// the value shape makes it impossible (list under a scalar type).
+				const registryKind = registryKinds?.[described.key];
+				const kind =
+					registryKind && !(Array.isArray(described.value) && registryKind !== "list" && registryKind !== "tags")
+						? registryKind
+						: described.kind;
+				return {
+					...described,
+					kind,
+					style: property.style,
+					startLine: property.startLine,
+					endLine: property.endLine,
+				};
+			}) ?? [],
 	};
 }
 

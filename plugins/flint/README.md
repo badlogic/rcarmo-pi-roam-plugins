@@ -18,9 +18,11 @@ Autosave is on by default and waits until you stop typing. Before each write, Fl
 
 Wikilinks support aliases, headings and block references: `[[Note]]`, `[[Folder/Note|label]]`, `[[Note#Heading]]` and `[[Note#^block]]`. Click to open the target; `Mod+Click` opens it without moving focus where the host allows. If the note does not exist, Flint offers to create it.
 
-Embeds use `![[Note]]` and `![[image.png]]`. Note embeds show a linked excerpt in Live preview and Reading. Inline tags such as `#project/active` are shown as pills; clicking one searches the vault. Highlights (`==text==`), comments (`%%text%%`), footnote references, inline math and trailing block IDs (`^block`) are recognised in Live preview and preserved in the source.
+Embeds use `![[Note]]`, `![[Note#Heading]]`, `![[Note#^block]]` and `![[image.png]]`. Note embeds render the transcluded section in Live preview and Reading, with cycle and depth protection; click the embed title to open the source note. Inline tags such as `#project/active` are shown as pills; clicking one searches the vault. Highlights (`==text==`), comments (`%%text%%`), footnotes (hover for the definition, click to jump between reference and definition) and trailing block IDs (`^block`) are recognised in Live preview and preserved in the source.
 
-Use **Outline** to jump between headings, **Backlinks** to find notes linking to the current note, and **Find** to search note text across the vault. The status bar shows the cursor position and word and character counts.
+Inline math (`$x^2$`), block math (`$$…$$` and ` ```math ` fences) and Mermaid diagrams (` ```mermaid ` fences) render typeset in Live preview and Reading. Move the cursor into the formula or fence to edit its source. Renderers load lazily, only for notes that use them, and a formula or diagram that cannot render stays visible as source.
+
+Use **Files** for the vault explorer, **Outline** to jump between headings, **Backlinks** to find notes linking to the current note (including through aliases and Markdown links), and **Find** to search note text across the vault. Completion, tags and backlinks come from an incremental vault index; if the vault is too large to index completely, Flint says so instead of silently truncating. The status bar shows the cursor position and word and character counts.
 
 ## Edit properties
 
@@ -28,9 +30,13 @@ In Live preview and Reading, supported YAML frontmatter appears as typed propert
 
 Property edits change only the affected YAML lines, preserving comments, quoting, order and line endings elsewhere. Nested maps, multiline values, anchors, duplicate keys and TOML remain available in Source rather than being rewritten by the property editor.
 
+Property types are vault-wide: switching a property's type writes `.obsidian/types.json` (the same registry Obsidian uses), and every note then shows that property with the registered type. `aliases` make a note linkable and completable by its alias names, and `cssclasses` are applied to the note in Live preview and Reading for your own styling hooks.
+
 ## Edit tables and code
 
-Tables render as an editable grid in Live preview. Click a cell, move with `Tab`, `Shift+Tab` and `Enter`, and use the table controls to insert or delete rows and columns or change alignment. Moving forward from the last cell adds a row. Tables inside lists or quotes and tables over 4,096 cells stay in source form.
+Tables render as an editable grid in Live preview. Click a cell, move with `Tab`, `Shift+Tab` and `Enter`, and use the table controls to insert or delete rows and columns or change alignment. Moving forward from the last cell adds a row. Editing a cell preserves the formatting of every untouched row and cell, so diffs stay minimal. Tables inside lists or quotes and tables over 4,096 cells stay in source form.
+
+Callouts support every Obsidian type with its own icon and colour, including foldable `> [!note]-` and `> [!note]+`. Define custom types in preferences as JSON, for example `{"recipe": {"icon": "tip", "hue": 2}}`.
 
 Fenced code keeps its language and info string. Live preview shows the language and a copy control; Source provides syntax highlighting. Use the slash menu or `Mod+Shift+T` to insert a table.
 
@@ -55,9 +61,13 @@ Remote image URLs are not fetched directly. Local and vault images up to 16 MiB 
 
 Vim keybindings are optional. Enable **Vim** in the status bar or preferences; `:w` saves.
 
-## Create notes
+## Create, rename and delete notes
 
-In the Flint pane, choose **New note** for a timestamped note or **Open today's daily note** for a `YYYY-MM-DD.md` note. Existing daily notes open instead of being replaced.
+In the Flint pane, choose **New note** for a timestamped note or **Open today's daily note** for a daily note. Daily notes honour the vault's Obsidian daily-notes folder, date format and template settings. Existing daily notes open instead of being replaced.
+
+**Templates** lists the template folder (your preference, else the Obsidian templates setting, else `Templates`) and creates a note from a template, substituting `{{title}}`, `{{date}}`, `{{time}}` and `{{date:FORMAT}}` variables.
+
+The **Files** explorer browses the vault tree. Create notes and folders, drag a file onto a folder to move it, or use **Rename** and **Delete** on any entry. Renaming or moving previews the wikilinks, embeds and Markdown links that will be updated across the vault — aliases, heading and block references and relative paths are preserved — and refuses to overwrite an existing file. If the vault is too large to index completely, link updating is refused rather than done partially. Deleting moves the file to the vault `.trash` folder by default; choose permanent deletion in preferences if you prefer.
 
 ## Send a reference to the agent
 
@@ -65,7 +75,7 @@ In a session Flint pane, **Send to Agent** previews a file reference. In Source 
 
 ## Limits
 
-Flint is an editor and metadata surface, not a complete Obsidian replacement. It does not provide graph view, canvas, bases, sync, themes, CSS snippets or an Obsidian plugin API. Live-preview math shows styled TeX rather than full typesetting, note embeds show excerpts rather than live transcluded editing, and custom callout types use the nearest built-in style. Property types are inferred from each file rather than stored in a vault-wide registry. Renaming a note does not yet rewrite links across the vault.
+Flint is an editor and metadata surface, not a complete Obsidian replacement. It does not provide graph view, canvas, bases, sync, themes, CSS snippets or an Obsidian plugin API. Transcluded embeds render read-only; edit the source note to change them. Tables inside lists or blockquotes stay in source form. The vault index is held in memory on the server (note metadata and text, partitioned by machine, workspace and access level) and rebuilt incrementally; it is not persisted to disk.
 
 Notes up to 4 MiB can be edited. **Read** access gives a read-only view; editing and image writes require **Use** access to the machine and path.
 

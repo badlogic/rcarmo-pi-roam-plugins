@@ -350,15 +350,21 @@ export function EditableFrontmatterProperties({
 	markdown,
 	parsed,
 	writable,
+	registryKinds,
+	onTypeChange,
 	...actions
 }: PropertyActions & {
 	readonly markdown: string;
 	readonly parsed: ParsedFrontmatter | null;
 	readonly writable: boolean;
+	/** Vault-wide property types from `.obsidian/types.json` (#350). */
+	readonly registryKinds?: Readonly<Record<string, FrontmatterFieldKind>>;
+	/** Persist a type switch vault-wide. */
+	readonly onTypeChange?: (key: string, kind: FrontmatterFieldKind) => void;
 }) {
 	const { t } = useMessages(messages);
 	const { pending, onBegin, onDirectEdit } = actions;
-	const model = useMemo(() => parseEditableFrontmatter(markdown), [markdown]);
+	const model = useMemo(() => parseEditableFrontmatter(markdown, registryKinds), [markdown, registryKinds]);
 	const rootRef = useRef<HTMLElement>(null);
 	const returnTo = useRef<HTMLElement | null>(null);
 	const blocked = pending !== null;
@@ -509,11 +515,12 @@ export function EditableFrontmatterProperties({
 													</IconButton>
 													<Dropdown.Root<AddableKind>
 														items={KINDS.map((value) => ({ value, label: t(LABELS[value]) }))}
-														onValueChange={(next) =>
-															next !== null &&
-															next !== entry.kind &&
-															onDirectEdit({ type: "convert", key: entry.key, kind: next })
-														}
+														onValueChange={(next) => {
+															if (next !== null && next !== entry.kind) {
+																onDirectEdit({ type: "convert", key: entry.key, kind: next });
+																onTypeChange?.(entry.key, next);
+															}
+														}}
 														value={entry.kind === "link" ? "text" : entry.kind}
 													>
 														<Dropdown.Trigger

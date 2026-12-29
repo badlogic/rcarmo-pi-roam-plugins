@@ -1,6 +1,6 @@
 # Open a vault note in Flint
 
-Flint shows Markdown notes beside the conversation with Obsidian-style live preview, properties, wikilinks, tables and image editing. Its agent tools only open and request closing panes; they do not read drafts, edit notes or save files.
+Flint shows Markdown notes beside the conversation with Obsidian-style live preview, properties, wikilinks, transclusions, KaTeX math, Mermaid diagrams, tables, image editing and a vault file explorer. Its agent tools only open and request closing panes; they do not read drafts, edit notes or save files.
 
 ## Open the right note
 
@@ -16,4 +16,4 @@ Use `rcarmo__flint__close({ path })` to request closing tabs for an exact note, 
 
 ## UI-only steps
 
-Property edits, table edits, image insert, resize and crop, conflict choices, creating a note from an unresolved wikilink, and **Send to Agent** are person-controlled UI actions. To discuss note text, ask the person to select a short excerpt in Source mode and review **Send to Agent** for sensitive details. Flint never sends the whole buffer automatically.
+Property edits, table edits, image insert, resize and crop, conflict choices, creating a note from an unresolved wikilink, renaming or deleting files (including vault-wide link updates), creating notes from templates, and **Send to Agent** are person-controlled UI actions. Renames preview affected links and refuse to overwrite; deletions go to the vault `.trash` unless the person chose permanent deletion. To discuss note text, ask the person to select a short excerpt in Source mode and review **Send to Agent** for sensitive details. Flint never sends the whole buffer automatically.
