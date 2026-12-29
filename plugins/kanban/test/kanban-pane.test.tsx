@@ -1320,11 +1320,27 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 
 	// 6. SendToAgent live source access guard: open preview while readable, revoke source access, click Send -> refused!
 	await page.user.click(within(document.body).getByRole("button", { name: /Send to agent/i }));
+	const preview = await within(document.body).findByRole("dialog", { name: /Send to agent/i });
 	await waitFor(() => {
-		assert.match(document.body.textContent ?? "", /Only Active Lane|Lanes: 1/);
+		assert.match(preview.querySelector("[data-pane-send-preview]")?.textContent ?? "", /Only Active Lane|Lanes: 1/);
+	});
+	const submitSendBtn = within(preview).getByRole<HTMLButtonElement>("button", { name: "Send" });
+	// The board already contains the lane name while the preview is still being positioned.
+	const sendPosition = () => {
+		const { x, y, width, height } = submitSendBtn.getBoundingClientRect();
+		assert.ok(
+			!submitSendBtn.disabled && submitSendBtn.contains(document.elementFromPoint(x + width / 2, y + height / 2)),
+		);
+		return [x, y, width, height];
+	};
+	await waitFor(async () => {
+		const position = sendPosition();
+		for (let frame = 0; frame < 2; frame++) {
+			await new Promise(requestAnimationFrame);
+			assert.deepEqual(sendPosition(), position);
+		}
 	});
 	allowResolve = false;
-	const submitSendBtn = within(document.body).getByRole("button", { name: "Send" });
 	await page.user.click(submitSendBtn);
 	await waitFor(() => {
 		assert.match(document.body.textContent ?? "", /The board changed or access was lost/);
