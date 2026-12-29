@@ -189,7 +189,7 @@
     },
     "plugins/powertoys": {
       "name": "@rcarmo/pi-roam-plugin-powertoys",
-      "version": "0.7.30",
+      "version": "0.7.32",
       "dependencies": {
         "@earendil-works/pi-images": "0.1.1",
         "htmlparser2": "12.0.0",
@@ -275,7 +275,7 @@
     },
     "plugins/turnstile": {
       "name": "@rcarmo/pi-roam-plugin-turnstile",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@simplewebauthn/browser": "14.2.0",
         "@simplewebauthn/server": "14.2.1",
