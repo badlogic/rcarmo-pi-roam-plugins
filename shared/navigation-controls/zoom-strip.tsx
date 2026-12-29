@@ -6,6 +6,8 @@ export interface ZoomStripLabels {
 	readonly zoomIn: string;
 	readonly zoomOut: string;
 	readonly fit: string;
+	readonly fitLabel?: string;
+	readonly resetText?: string;
 	readonly fitSelection?: string;
 	readonly reset?: string;
 }
@@ -41,9 +43,9 @@ export function ZoomStrip({
 			>
 				<span aria-hidden="true">−</span>
 			</IconButton>
-			{onReset && labels.reset ? (
+			{onReset && labels.reset && !labels.resetText ? (
 				<Button
-					aria-label={`${labels.reset} (${value})`}
+					aria-label={labels.reset}
 					density="compact"
 					hierarchy="tertiary"
 					onClick={onReset}
@@ -57,9 +59,14 @@ export function ZoomStrip({
 			<IconButton aria-label={labels.zoomIn} disabled={!canZoomIn} onClick={() => onStep(1)} title={labels.zoomIn}>
 				<span aria-hidden="true">+</span>
 			</IconButton>
-			<Button density="compact" hierarchy="tertiary" onClick={onFit}>
+			<Button aria-label={labels.fitLabel} density="compact" hierarchy="tertiary" onClick={onFit}>
 				{labels.fit}
 			</Button>
+			{onReset && labels.resetText && labels.reset && (
+				<Button aria-label={labels.reset} density="compact" hierarchy="tertiary" onClick={onReset}>
+					{labels.resetText}
+				</Button>
+			)}
 			{labels.fitSelection && (
 				<Button
 					density="compact"

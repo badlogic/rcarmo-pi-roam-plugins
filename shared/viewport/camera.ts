@@ -53,6 +53,8 @@ export class CameraStore {
 		this.#put({ ...next, zoom: Math.min(this.limits.max, Math.max(this.limits.min, next.zoom)) }, cause);
 	}
 	#put(next: Camera, cause: Cause): void {
+		const before = this.value;
+		if (next.x === before.x && next.y === before.y && next.zoom === before.zoom) return;
 		this.value = next;
 		for (const listener of [...this.#listeners]) listener(next, cause);
 	}

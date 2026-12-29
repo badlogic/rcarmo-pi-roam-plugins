@@ -20,7 +20,8 @@ import { cursorColor } from "../../shared/presence-cursor/presence-cursor.tsx";
 import { cards } from "../../shared/system-map/interaction.ts";
 import type { SystemMapFocus, SystemMapSpec } from "../../shared/system-map/schema.ts";
 import { renderSystemMapSvg } from "../../shared/system-map/svg.ts";
-import { type MapCursor, SystemMap } from "../../shared/system-map/system-map.tsx";
+import { type MapCursor, type MapHandle, SystemMap } from "../../shared/system-map/system-map.tsx";
+import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import { MapKind, MapView, type Point, type Viewport } from "./contract.ts";
 import { FeedPanel } from "./feed.web.tsx";
 import { SystemMapIcon } from "./icon.tsx";
@@ -97,6 +98,7 @@ function MapPane({
 	const [following, setFollowing] = useState<string>();
 	const [dismissed, setDismissed] = useState<string>();
 	const cursor = useRef<Point | null>(null);
+	const mapRef = useRef<MapHandle>(null);
 	const viewport = useRef<Viewport | null>(null);
 	const stopFollowing = useCallback(() => setFollowing(undefined), []);
 	const onViewportChange = useCallback((next: Viewport | null) => {
@@ -167,8 +169,8 @@ function MapPane({
 		}
 	}
 	const followed = viewers.find((v) => v.identity === following);
-	const gone = followed === undefined;
-	const guidance = peers.findLast((v) => v.tab === "guide");
+	const gone = followed === undefined || !followed.viewport;
+	const guidance = read ? peers.findLast((v) => v.tab === "guide") : undefined;
 	const guideKey = guidance && JSON.stringify(guidance);
 	const guide = dismissed === guideKey ? undefined : guidance;
 	useEffect(() => {
@@ -185,6 +187,20 @@ function MapPane({
 	const highlights = guide?.highlights ?? [];
 	const callouts = guide?.callouts ?? [];
 	const selection = { revision, focus, point, highlights };
+	const guideNodes = guide && [
+		...new Set(
+			[point, guide.focus?.node, ...highlights, ...callouts.map((item) => item.node)].flatMap((node) =>
+				node ? [node] : [],
+			),
+		),
+	];
+	const peerOutlines = read
+		? viewers.flatMap((viewer) =>
+				viewer.revision === revision && viewer.viewport
+					? [{ ...viewer.viewport, id: viewer.key, label: viewer.name, following: viewer.identity === following }]
+					: [],
+			)
+		: [];
 	function choose(next: SystemMapFocus | null) {
 		stopFollowing();
 		setDismissed(guideKey);
@@ -211,12 +227,12 @@ function MapPane({
 					read={read}
 					tab={tab}
 					current={() => {
-						const visible = followed?.viewport ?? viewport.current;
+						const visible = followed ? null : viewport.current;
 						return {
 							revision,
-							focus,
+							focus: followed ? local : focus,
 							cursor: visible ? cursor.current : null,
-							// Forward the original bounds, not a series of fits between differently shaped panes.
+							// A viewer who is following does not lead another camera (and cannot form a cycle).
 							viewport: visible,
 							point: null,
 							highlights: [],
@@ -226,7 +242,21 @@ function MapPane({
 			)}
 			<div className={styles.body}>
 				<SystemMap
+					ref={mapRef}
 					spec={display}
+					peers={peerOutlines}
+					guidance={
+						guide && guideNodes?.length && !dirty
+							? {
+									id: JSON.stringify([guide.identity, revision, guideNodes]),
+									name: guide.name,
+									actor: guide.identity,
+									scope: `${workspace}:${thing}`,
+									revision: String(revision),
+									nodes: guideNodes,
+								}
+							: undefined
+					}
 					focus={focus}
 					onFocusChange={choose}
 					follow={followed?.viewport ?? null}
@@ -248,12 +278,29 @@ function MapPane({
 						zoom: t("zoom"),
 						zoomIn: t("zoomIn"),
 						zoomOut: t("zoomOut"),
+						fitSelection: t("fitSelection"),
+						overview: t("overview"),
+						overviewKeys: t("overviewKeys"),
+						showGuide: t("showGuide"),
+						back: t("back"),
 						agent: guide?.name ?? t("agent"),
 						map: t("kindTitle"),
 					}}
 					heading={<TitleRow level={2} name={liveSpec.headline || liveSpec.title || t("kindTitle")} />}
 					actions={
 						<div className={styles.actions}>
+							{read && nodes.length > 1 && (
+								<TargetPicker
+									label={t("findCard")}
+									placeholder={t("findCard")}
+									value={null}
+									items={nodes.map(({ id, title }) => ({ value: id, label: title }))}
+									onChange={(id) => {
+										stopFollowing();
+										mapRef.current?.reveal(id);
+									}}
+								/>
+							)}
 							{viewers.length > 0 && (
 								<fieldset aria-label={t("here")} className={styles.peers}>
 									{viewers.map((v) => {

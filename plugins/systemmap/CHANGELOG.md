@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.10] - 2026-12-29
+
+- Find cards, fit the selected path, and use an overview to pan. Agent guide jumps offer a way back. Following someone else’s view stays local.
+
 ## [0.1.9] - 2026-12-26
 
 - Chart scripts can fetch JSON only from public HTTPS endpoints. Pi refuses private DNS answers and connects only to a checked address. Use a workspace file for local data.

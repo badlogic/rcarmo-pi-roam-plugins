@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.1] - 2026-12-29
+
+- Return to the previous board position after opening an agent’s callout. Following another viewer leaves an open form in place.
+
 ## [0.1.0] - 2026-12-29
 
 - Add the **Kanban** session side-pane (`rcarmo.kanban`) for `.kanban.md` workspace boards while keeping plain `.md` files in **Files**.
