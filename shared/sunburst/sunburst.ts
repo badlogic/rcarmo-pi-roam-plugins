@@ -3,7 +3,7 @@
 //
 // Provenance: adapted from rcarmo/daisy (MIT, © Rui Carmo) at
 // 011ae038cccc00defc0875079e435082452267f1 — `public/sunburst.js` (partition layout,
-// annular arc paths, HSL colour by angle and depth, click-to-zoom with a breadcrumb)
+// annular arc paths and click-to-zoom navigation)
 // and `src/types.ts` (the node shape). Rewritten as a reusable component API: the
 // caller owns data, labels, permissions and actions.
 
@@ -101,7 +101,19 @@ export function arcPath(
 	startAngle: number,
 	endAngle: number,
 ): string {
-	const end = endAngle - startAngle >= 359.999 ? startAngle + 359.999 : endAngle;
+	if (endAngle - startAngle >= 359.999) {
+		// SVG ignores an arc whose endpoints coincide. Use two semicircles per edge.
+		const edge = (radius: number, sweep: 0 | 1) => {
+			const start = polar(cx, cy, radius, startAngle).map(fmt).join(" ");
+			const opposite = polar(cx, cy, radius, startAngle + 180)
+				.map(fmt)
+				.join(" ");
+			const arc = `A ${fmt(radius)} ${fmt(radius)} 0 0 ${sweep}`;
+			return `${start} ${arc} ${opposite} ${arc} ${start}`;
+		};
+		return `M ${edge(outerRadius, 1)} L ${edge(innerRadius, 0)} Z`;
+	}
+	const end = endAngle;
 	const [x1, y1] = polar(cx, cy, outerRadius, startAngle);
 	const [x2, y2] = polar(cx, cy, outerRadius, end);
 	const [x3, y3] = polar(cx, cy, innerRadius, end);
@@ -116,15 +128,26 @@ export function arcPath(
 	].join(" ");
 }
 
-/**
- * Daisy's rainbow: hue follows the angle around the circle, deeper rings fade.
- * `dark` lifts lightness so segments stay legible on a dark surface.
+const THEME_SEEDS = [
+	"var(--semantic-color-background-fill-data-viz-100, var(--semantic-color-background-fill-primary, AccentColor))",
+	"var(--semantic-color-background-fill-data-viz-200, var(--semantic-color-text-positive, AccentColor))",
+	"var(--semantic-color-background-fill-data-viz-300, var(--semantic-color-text-warning, AccentColor))",
+	"var(--semantic-color-background-fill-data-viz-400, var(--semantic-color-text-negative, AccentColor))",
+	"var(--semantic-color-background-fill-data-viz-500, var(--semantic-color-text-code-keyword, AccentColor))",
+	"var(--semantic-color-background-fill-data-viz-600, var(--semantic-color-text-code-type, AccentColor))",
+] as const;
+
+/** Stable path slots like PiClaw's workspace chart, with Elanor colour roles.
+ * CSS resolves the active theme; the chart does not need to watch or rebuild it.
  */
-export function sunburstColor(startAngle: number, depth: number, dark = false): string {
-	const hue = ((startAngle % 360) + 360) % 360;
-	const saturation = Math.max(30, 70 - depth * 10);
-	const lightness = Math.min(dark ? 76 : 70, (dark ? 52 : 45) + depth * 5);
-	return `hsl(${fmt(hue)} ${saturation}% ${lightness}%)`;
+export function sunburstColor(path: string, depth: number): string {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < path.length; i++) hash = Math.imul(hash ^ path.charCodeAt(i), 0x01000193) >>> 0;
+	const seed = THEME_SEEDS[hash % THEME_SEEDS.length]!;
+	const shade = 100 - Math.min(30, Math.max(0, depth - 1) * 10);
+	return shade === 100
+		? seed
+		: `color-mix(in oklch, ${seed} ${shade}%, var(--semantic-color-background-surface, Canvas))`;
 }
 
 /** Finds the node at a name path below `root`, or `root` itself when not found. */
