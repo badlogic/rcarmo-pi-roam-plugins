@@ -207,6 +207,7 @@ When implementing `plugins/<slug>/`:
 | Shipped | `systemmap` | `rcarmo.systemmap` | `STUDIO` | `assets/icons/{light,dark}/systemmap.svg` | `"lan"` |
 | #11 | `proxmox` | `rcarmo.proxmox` | `INFRA` | `assets/icons/{light,dark}/proxmox.svg` | `"computer"` |
 | #12 | `portainer` | `rcarmo.portainer` | `INFRA` | `assets/icons/{light,dark}/portainer.svg` | `"layers"` |
+| — | `syncthing` | `rcarmo.syncthing` | `INFRA` | `assets/icons/{light,dark}/syncthing.svg` | `"folder"` |
 | #13 | `restic` | `rcarmo.restic` | `INFRA` | `assets/icons/{light,dark}/restic.svg` | `"archive"` |
 | #25 | `keepass` | `rcarmo.keepass` | `INFRA` | `assets/icons/{light,dark}/keepass.svg` | `"key"` |
 | #14 | `browser` | `rcarmo.browser` | `INFRA` | `assets/icons/{light,dark}/browser.svg` | `"public"` |

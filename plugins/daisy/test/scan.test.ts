@@ -43,9 +43,12 @@ describe("root validation", () => {
 		assert.equal(validateRoot("~/Documents", "posix"), undefined);
 		assert.ok(validateRoot("relative/path", "posix"));
 		assert.ok(validateRoot("/home\nrm", "posix"));
+		assert.ok(validateRoot("/home\n", "posix"));
 		assert.equal(validateRoot("C:\\Users\\rui", "windows"), undefined);
 		assert.ok(validateRoot("/home/rui", "windows"));
 		assert.equal(expandRoot("~/Documents", "/home/rui", "posix"), "/home/rui/Documents");
+		assert.equal(expandRoot("  ~  ", "/home/rui", "posix"), "/home/rui");
+		assert.equal(expandRoot("/home/a folder ", "/home/rui", "posix"), "/home/a folder ");
 		assert.equal(expandRoot("~", "C:\\Users\\rui", "windows"), "C:\\Users\\rui");
 	});
 });

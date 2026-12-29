@@ -425,6 +425,20 @@
       "darkAssetPath": "assets/icons/dark/portainer.svg"
     },
     {
+      "slug": "syncthing",
+      "title": "Syncthing",
+      "pluginName": "rcarmo.syncthing",
+      "issueNumber": null,
+      "tier": "tier4",
+      "tierLabel": "INFRA",
+      "roamManifestIcon": "folder",
+      "subtitle": "Folder synchronisation",
+      "summary": "Pair devices, share local folders and keep earlier versions with a managed Syncthing daemon.",
+      "assetPath": "assets/icons/syncthing.svg",
+      "lightAssetPath": "assets/icons/light/syncthing.svg",
+      "darkAssetPath": "assets/icons/dark/syncthing.svg"
+    },
+    {
       "slug": "restic",
       "title": "Restic",
       "pluginName": "rcarmo.restic",

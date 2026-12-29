@@ -6,6 +6,8 @@ import {
 	awaitWithContext,
 	BACKGROUND_CONTEXT,
 	type Context,
+	isFullPath,
+	lastSeparator,
 	pathBelow,
 	withAbortSignal,
 	withCancel,
@@ -244,22 +246,65 @@ export class WorkspaceSearchPool {
 	}
 }
 
+/** Folder-only completion for a machine picker. Walk one directory, not the whole machine. */
+export async function completeFolderPath(opts: {
+	readonly host: MachineHost;
+	readonly reach: Exclude<PlaceReach, { readonly kind: "none" }>;
+	readonly workspace: WorkspaceId;
+	readonly query: string;
+	readonly limit?: number;
+	readonly context: Context;
+	readonly allowDirectory?: (path: string) => boolean;
+}): Promise<{ readonly items: TypeaheadItem[]; readonly rootFolder: string; readonly truncated: boolean }> {
+	const { host, query } = opts;
+	const windows = host.platform === "windows";
+	const separator = windows ? "\\" : "/";
+	const defaultFolder =
+		host.home.endsWith(separator) || (windows && host.home.endsWith("/")) ? host.home : `${host.home}${separator}`;
+	const typed = query.trimStart();
+	const tail =
+		typed === "~" ? "" : typed.startsWith("~/") || (windows && typed.startsWith("~\\")) ? typed.slice(2) : typed;
+	const expandedInput = isFullPath(typed) ? typed : defaultFolder + tail;
+	const result = await completeDirectoryStep({
+		...opts,
+		expandedInput,
+		limit: Math.max(1, Math.min(50, opts.limit ?? TYPEAHEAD_LIMIT_DEFAULT)),
+		directoriesOnly: true,
+	});
+	return { ...result, rootFolder: host.home };
+}
+
 async function completeDirectoryStep(opts: {
 	readonly host: MachineHost;
 	readonly reach: Exclude<PlaceReach, { readonly kind: "none" }>;
 	readonly workspace: WorkspaceId;
 	readonly expandedInput: string;
 	readonly limit: number;
+	readonly directoriesOnly?: boolean;
+	readonly allowDirectory?: (path: string) => boolean;
 	readonly context: Context;
 }): Promise<{ readonly items: TypeaheadItem[]; readonly truncated: boolean }> {
 	const { host, reach, workspace, expandedInput, limit, context } = opts;
-	const lastSlash = expandedInput.lastIndexOf("/");
-	const rawDir = lastSlash <= 0 ? "/" : expandedInput.slice(0, lastSlash);
+	const windows = opts.directoriesOnly && host.platform === "windows";
+	const lastSlash = windows ? lastSeparator(expandedInput, host.home) : expandedInput.lastIndexOf("/");
+	const parent = expandedInput.slice(0, lastSlash);
+	const windowsRoot = windows && lastSlash === expandedInput.length - 1 && !/[\\/]$/.test(expandedInput);
+	const rawDir = windows
+		? windowsRoot
+			? expandedInput
+			: isFullPath(parent)
+				? parent
+				: expandedInput.slice(0, lastSlash + 1)
+		: lastSlash <= 0
+			? "/"
+			: parent;
 	const prefix = expandedInput.slice(lastSlash + 1);
 
 	let placedDir: string;
 	try {
+		if (opts.allowDirectory && !opts.allowDirectory(rawDir)) return { items: [], truncated: false };
 		placedDir = await reachablePath(host, reach, workspace, rawDir, context);
+		if (opts.allowDirectory && !opts.allowDirectory(placedDir)) return { items: [], truncated: false };
 	} catch {
 		return { items: [], truncated: false };
 	}
@@ -288,6 +333,7 @@ async function completeDirectoryStep(opts: {
 				for (const entry of page.value.entries) {
 					if (totalRead >= COMPLETE_MAX_ENTRIES) break;
 					totalRead += 1;
+					if (opts.directoriesOnly && entry.kind !== "directory") continue;
 					if (reach.kind === "read" && entry.kind !== "file" && entry.kind !== "directory") continue;
 					const hidden = entry.name.startsWith(".");
 					if (hidden && !showHidden && prefix.length > 0) continue;
@@ -295,8 +341,8 @@ async function completeDirectoryStep(opts: {
 					if (!m) continue;
 					const kind = entry.kind === "directory" ? "directory" : "file";
 					const fullPath = childPath(placedDir, entry.name);
-					if (!fullPath) continue;
-					const displayPath = kind === "directory" ? `${fullPath}/` : fullPath;
+					if (!fullPath || (opts.allowDirectory && !opts.allowDirectory(fullPath))) continue;
+					const displayPath = kind === "directory" ? `${fullPath}${windows ? "\\" : "/"}` : fullPath;
 					const dirPrefixLen = fullPath.length - entry.name.length;
 					scored.push({
 						candidate: {

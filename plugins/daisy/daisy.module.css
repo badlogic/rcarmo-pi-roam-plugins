@@ -129,13 +129,11 @@
 }
 
 .detailGroup,
-.capacity,
-.people {
+.capacity {
 	inline-size: 100%;
 }
 
-.detailGroup + .detailGroup,
-.detailGroup + .people {
+.detailGroup + .detailGroup {
 	border-block-start: var(--daisy-rule);
 	padding-block-start: var(--daisy-gap);
 }
@@ -144,8 +142,7 @@
 .selection,
 .meta,
 .hoverDetail,
-.warnings,
-.people ul {
+.warnings {
 	margin: 0;
 	overflow-wrap: anywhere;
 	font-variant-numeric: tabular-nums;
@@ -159,8 +156,7 @@
 
 .meta,
 .hoverDetail,
-.warnings,
-.people ul {
+.warnings {
 	font: var(--semantic-typography-ui-secondary);
 	color: var(--semantic-color-text-secondary);
 }
@@ -171,20 +167,6 @@
 	white-space: nowrap;
 	text-overflow: ellipsis;
 	overflow: hidden;
-}
-
-.people ul {
-	padding: 0;
-	list-style: none;
-}
-
-.personDot {
-	display: inline-block;
-	inline-size: 0.45em;
-	block-size: 0.45em;
-	border-radius: 50%;
-	margin-inline-end: 0.5em;
-	vertical-align: 0.1em;
 }
 
 .warnings {

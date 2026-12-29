@@ -22,7 +22,7 @@ Import Pi Roam controls from `@earendil-works/pi-roam/v1/web` and Elanor control
 
 ### Search and path completion
 
-`SearchField` limits query length. [Office](../plugins/office/office-controls.tsx) uses Elanor `Search` for long document queries. [Dream](../plugins/dream/dream-pane.tsx) uses it to submit a search explicitly. [Webterm](../plugins/webterm/webterm-view.tsx) handles Enter and Shift+Enter to step through matches and Escape to return to the terminal. Use [WorkspacePathFinder](workspace-finder/README.md) for path completion.
+`SearchField` limits query length. [Office](../plugins/office/office-controls.tsx) uses Elanor `Search` for long document queries. [Dream](../plugins/dream/dream-pane.tsx) uses it to submit a search explicitly. [Webterm](../plugins/webterm/webterm-view.tsx) handles Enter and Shift+Enter to step through matches and Escape to return to the terminal. Use Pi Roam’s `FolderPicker` from `@earendil-works/pi-roam/v1/web/files` to browse folders on a selected machine. Use [WorkspacePathFinder](workspace-finder/README.md) for inline workspace path completion.
 
 ### Menus, popovers and focus
 
@@ -44,6 +44,7 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 - [Cron and time zones](cron/README.md): pure calendar calculation for Scheduler and Restic.
 - [DOM change filter](dom-observer/README.md): check added and removed subtrees before rescanning the page in PowerToys and Subscriptions.
 - [File revision guard](file-revision/README.md): bounded `noFollow` UTF-8 snapshots, path-bound SHA-256 revisions and per-target save serialisation.
+- [`folder-terminal.web.ts`](folder-terminal.web.ts) is the optional browser action that Webterm provides to Daisy. Pass the session, machine and full folder. A missing provider renders no action. The Webterm service checks the caller’s machine access and opens a shell without a command; the consumer never falls back to another machine.
 - [Markdown source](markdown-source/README.md): edit a local draft with undo, save shortcuts and Markdown colours in Plan and Editor.
 - [Metric grid](metric-grid/README.md): show labelled dashboard readings in Proxmox and Portainer.
 - [Outbound HTTP](outbound-http/README.md): pin draft addresses, bound HTTP reads and run raw request batches on the Proxmox and Portainer servers.

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.4] - 2026-12-29
+
+- Use the shared workspace typeahead for **Folder to scan**. Matches stay on the selected machine; picking a folder does not start a scan.
+
+
+## [0.1.3] - 2026-12-29
+
+- Browse with Pi Roam’s folder picker and reuse the dashboard’s scan and freshness controls.
+- Outline the pointed-at segment and remove the viewer roster and presenter line.
+- Post the current path and scan reference to chat. Open its folder in Ghostty when Webterm is active.
+
+
 ## [0.1.2] - 2026-12-29
 
 - Put the sunburst directly below a compact toolbar. Move folder and Follow controls into **Scan setup**, and move scan details and actions beside the chart or below it on narrow panes.
