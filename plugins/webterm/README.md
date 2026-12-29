@@ -8,11 +8,11 @@ Open **Ghostty** from a session’s **+** menu to run a shell below the conversa
 
 To open the pane from the command palette, choose **Open Ghostty pane**. In the pane, choose **New…** or run **New Ghostty terminal…** from the palette. Pick the conversation’s working folder or the home folder of a machine you can **Use** in this session. The choice applies to the new shell only; it leaves the conversation’s location and existing windows unchanged. An unavailable machine cannot be picked.
 
-Ghostty and Pi Roam’s built-in **Terminals** pane keep separate lists of shells. A session can run up to 12 Ghostty terminals. Select a window from the list. In narrow panes, use the dropdown to switch windows. If a link names a window that is no longer available, the pane waits for you to select another one. It sends no input or files to another shell. Turn on **Use horizontal terminal tabs** in **Your preferences → PowerToys** to put the list above the terminal.
+Ghostty and Pi Roam’s built-in **Terminals** pane keep separate lists of shells. A session can have up to 12 active Ghostty windows, including windows still opening or whose shell has not been confirmed to exit. Select a window from the list. In narrow panes, use the dropdown to switch windows. If a link names a window that is no longer available, the pane waits for you to select another one. It sends no input or files to another shell. Turn on **Use horizontal terminal tabs** in **Your preferences → PowerToys** to put the list above the terminal.
 
-Closing the pane or reloading the browser leaves the shells running. To stop the selected shell, choose **End Ghostty terminal**.
+Closing the pane or reloading the browser leaves the shells running. To stop the selected shell, choose **End Ghostty terminal**. If the machine cannot confirm the close, the window stays listed so you can retry it.
 
-Ghostty keeps the 12 most recently ended windows per session, including their buffered output. When another window ends, Ghostty removes the oldest ended window. Running windows are unaffected.
+Ghostty keeps the output of the 12 most recently ended windows. Older windows may remain listed until their machine confirms cleanup. If the connection falls behind, the pane disconnects without stopping the shell; choose **Retry connection** to see the retained output. Paste up to 256 KiB of text at a time.
 
 ## Watch a terminal or take control
 

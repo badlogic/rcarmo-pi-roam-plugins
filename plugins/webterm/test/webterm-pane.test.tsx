@@ -952,3 +952,18 @@ it("pastes POSIX upload paths through the driver socket without Enter", async (t
 	await waitFor(() => assert.deepEqual(socketInputs, ["'/fixture/notes.txt'"]));
 	assert.ok(page.screen.queryByRole("button", { name: "Copy quoted paths" }) === null);
 });
+
+it("refuses an oversized local paste without losing the attached terminal", async (test) => {
+	const socketInputs: string[] = [];
+	const page = await openWebtermPane(test, { viewport: PHONE, socketInputs });
+	page.render(<PaneHarness />);
+	const input = await page.screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Webterm input" });
+	fireEvent.input(input, { target: { value: "é".repeat(131073) } });
+	await page.screen.findByText("Nothing was sent. Paste up to 256 KiB at a time.");
+	assert.deepEqual(socketInputs, []);
+	fireEvent.input(input, { target: { value: "ok" } });
+	assert.deepEqual(socketInputs, ["ok"]);
+	await waitFor(() => assert.equal(page.screen.queryByText(/Nothing was sent/) === null, true));
+	assert.deepEqual(page.terminalCalls(), [attachCall()]);
+	assert.deepEqual(page.errors, []);
+});

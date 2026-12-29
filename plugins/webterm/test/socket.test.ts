@@ -12,6 +12,7 @@ import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { Gives, SessionAccess, type WebSocketHandle } from "@earendil-works/pi-roam/v1/server";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { RetainedByteRing } from "../contract.ts";
+import { MAX_INPUT_BYTES, MAX_SOCKET_OUTPUT_BYTES, TerminalInputBudget } from "../flow.ts";
 import { type AttachedSocketPeer, type AttachTicket, attachTerminalSocket } from "../socket.server.ts";
 
 // Move the live value independently of listener delivery, as with a queued watch callback.
@@ -72,6 +73,8 @@ function fixture(access: "read" | "use", wait?: Promise<void>) {
 	const closed: number[] = [];
 	const socket = Object.assign(new EventEmitter(), {
 		OPEN: 1,
+		CLOSING: 2,
+		bufferedAmount: 0,
 		readyState: 1,
 		close(code: number) {
 			closed.push(code);
@@ -283,4 +286,80 @@ it("closes an idle peer if either live reference returns to loading", async () =
 		assert.equal(f.terminal.driver, null);
 		assert.equal(f.terminal.peers.size, 0);
 	}
+});
+
+it("disconnects only a lagging peer before sending beyond the output budget", async () => {
+	const f = fixture("use");
+	const done = f.start();
+	await f.ready;
+	const [peer] = f.terminal.peers;
+	assert.ok(peer);
+	f.socket.bufferedAmount = MAX_SOCKET_OUTPUT_BYTES - 1;
+	peer.send(Uint8Array.of(65));
+	f.socket.bufferedAmount = MAX_SOCKET_OUTPUT_BYTES;
+	peer.send(Uint8Array.of(66));
+	await done;
+	assert.deepEqual(f.closed, [1013]);
+	assert.deepEqual(f.sent, ["stream", "bytes", "ready", "bytes"]);
+	assert.equal(f.terminal.driver, null);
+	assert.equal(f.terminal.running, true);
+	assert.equal(f.socket.listenerCount("message"), 0);
+});
+
+it("drops a slow replay before announcing readiness", async () => {
+	const f = fixture("read");
+	const send = f.socket.send;
+	f.socket.send = (frame) => {
+		send(frame);
+		f.socket.bufferedAmount = MAX_SOCKET_OUTPUT_BYTES;
+	};
+	await f.start();
+	assert.deepEqual(f.closed, [1013]);
+	assert.deepEqual(f.sent, ["stream"]);
+	assert.equal(f.terminal.peers.size, 0);
+});
+
+it("bounds aggregate fragmented input and UTF-8 bytes before passing it to the PTY", async () => {
+	for (const binary of [true, false]) {
+		const f = fixture("use");
+		const done = f.start();
+		await f.ready;
+		const input = binary
+			? [Buffer.alloc(MAX_INPUT_BYTES), Buffer.alloc(1)]
+			: Buffer.from(JSON.stringify(["stdin", "é".repeat(MAX_INPUT_BYTES / 2 + 1)]));
+		f.socket.emit("message", input, binary);
+		await done;
+		assert.deepEqual(f.actions, []);
+		assert.deepEqual(f.closed, [1009]);
+		assert.equal(f.terminal.driver, null);
+	}
+});
+
+it("releases a stalled WebSocket after a bounded close grace period", async (test) => {
+	test.mock.timers.enable({ apis: ["setTimeout"] });
+	const f = fixture("read");
+	const done = f.start();
+	await f.ready;
+	const sock = Object.assign(f.socket, { terminate: test.mock.fn() });
+	sock.close = () => {
+		sock.readyState = sock.CLOSING;
+	};
+	sock.bufferedAmount = MAX_SOCKET_OUTPUT_BYTES;
+	for (const peer of f.terminal.peers) peer.send(Uint8Array.of(65));
+	await done;
+	test.mock.timers.tick(999);
+	assert.equal(sock.terminate.mock.callCount(), 0);
+	test.mock.timers.tick(1);
+	assert.equal(sock.terminate.mock.callCount(), 1);
+});
+
+it("charges small writes and resizes, and replenishes a bounded burst", () => {
+	const budget = new TerminalInputBudget();
+	assert.equal(budget.take(MAX_INPUT_BYTES, 0), true);
+	assert.equal(budget.take(0, 0), false);
+	assert.equal(budget.take(65536, 500), true);
+	assert.equal(budget.take(1, 500), false);
+	assert.equal(budget.take(0, 510), true);
+	assert.equal(budget.take(MAX_INPUT_BYTES, 10_000), true);
+	assert.equal(budget.take(1, 10_000), false);
 });
