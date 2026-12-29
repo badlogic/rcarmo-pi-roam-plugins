@@ -13,7 +13,7 @@ import web from "../web.tsx";
 import { capture } from "./screenshot.node.ts";
 
 const device = "S3FNM6H-QZ5MKPS-W7TYZSN-DZQLE4F-IHXJGRD-LPBK6RU-A3TEKX4-MTV4RNY";
-async function open(preferences = false) {
+async function open(preferences = false, firstRun = false) {
 	const changes: Change[] = [];
 	const state: Snapshot = {
 		localID: "6SDYJLU-ZE2QKIL-D5AZCUK-YXUG6RQ-3C2J2BS-QVIW4GA-Z3S2PWT-RXYRPF4",
@@ -24,8 +24,8 @@ async function open(preferences = false) {
 		revision: "1",
 		root: "/private/Sync",
 		pending: [],
-		offers: [{ id: "photos", label: "Photos", device, encrypted: false }],
-		peers: [{ peer: { id: device, name: "Studio" }, paused: false, connected: true }],
+		offers: firstRun ? [] : [{ id: "photos", label: "Photos", device, encrypted: false }],
+		peers: firstRun ? [] : [{ peer: { id: device, name: "Studio" }, paused: false, connected: true }],
 	};
 	const page = await fixturePage(
 		{
@@ -88,7 +88,7 @@ async function open(preferences = false) {
 it("reviews a pending folder, warns before merge and keeps keyboard focus and the draft through live theme changes", async (test) => {
 	const { page, click, changes } = await open();
 	test.after(() => page.close(context));
-	await click("Review request");
+	await click("Review folder");
 	await click("Browse directories");
 	await click("Family/");
 	const field = (await page.screen.findByRole("textbox", { name: "Folder label" })) as HTMLInputElement;
@@ -177,7 +177,7 @@ for (const preferences of [false, true])
 				state: "idle",
 			},
 		];
-		await page.screen.findByText("Copy device ID");
+		await page.screen.findByRole("button", { name: "Refresh" });
 		await click("Refresh");
 		if (preferences) await click("Edit settings");
 		else await page.screen.findByText("Up to date locally");
@@ -188,3 +188,30 @@ for (const preferences of [false, true])
 				await capture(preferences ? "settings" : "pane", width, scheme);
 			}
 	});
+
+it("offers device identity and a pairing action on the first run", async (test) => {
+	const { page, click, state, changes } = await open(false, true);
+	test.after(() => page.close(context));
+	await page.screen.findByRole("heading", { name: "Pair your first device" });
+	await page.screen.findByText(state.localID);
+	await page.screen.findByRole("button", { name: "Copy device ID" });
+	await click("Add device");
+	await page.screen.findByRole("textbox", { name: "Device ID" });
+	await click("Cancel");
+	assert.equal(document.activeElement?.textContent?.trim(), "Add device");
+	assert.equal(changes.length, 0);
+});
+
+it("opens device identity on demand and returns keyboard focus on Escape", async (test) => {
+	const { page, state } = await open();
+	test.after(() => page.close(context));
+	const trigger = await page.screen.findByRole("button", { name: "Device ID" });
+	assert.equal(page.screen.queryByText(state.localID), null);
+	trigger.focus();
+	await page.user.keyboard("{Enter}");
+	await page.screen.findByText(state.localID);
+	await page.screen.findByRole("button", { name: "Copy device ID" });
+	await page.user.keyboard("{Escape}");
+	await waitFor(() => assert.equal(page.screen.queryByText(state.localID) === null, true));
+	assert.equal(document.activeElement === trigger, true);
+});

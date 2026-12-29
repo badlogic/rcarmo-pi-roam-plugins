@@ -46,7 +46,11 @@ export const messages = syncthingPlugin.messages({
 		addDevice: "Add device",
 		addFolder: "Share a folder",
 		edit: "Edit",
-		accept: "Review request",
+		reviewDevice: "Review device",
+		reviewFolder: "Review folder",
+		firstDevice: "Pair your first device",
+		firstDeviceHint: "Enter this ID on your other device, or add its ID here. Pairing alone shares no files.",
+		wantsToPair: (prefix: string) => `Wants to pair · ${prefix}`,
 		dismiss: "Dismiss",
 		acceptPeer: "Pair device",
 		verify:

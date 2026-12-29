@@ -1,7 +1,8 @@
-import { Button, IconButton, Stack } from "@earendil-works/elanor-react";
+import { Button, CopyButton, EmptyState, IconButton, Stack } from "@earendil-works/elanor-react";
 import {
 	ConfirmPopover,
 	ErrorLine,
+	Popover,
 	RefreshIcon,
 	RowNote,
 	SettingsIcon,
@@ -50,6 +51,19 @@ function newFolder(snapshot: Snapshot, offer?: Offer): Edit {
 		entries: 0,
 		folder: { ...base, peers: [...new Set([...base.peers, offer.device])] },
 	};
+}
+function DeviceIdentity({ id }: { id: string }) {
+	const { t } = useMessages(messages);
+	return (
+		<Stack gap="small">
+			<code dir="ltr" data-selectable="" className={styles.code}>
+				{id}
+			</code>
+			<CopyButton value={id} copiedLabel={t("copied")} errorLabel={t("copyFailed")}>
+				{t("copy")}
+			</CopyButton>
+		</Stack>
+	);
 }
 function Dashboard({ client, preferences, closeKey }: Props & { client: Client }) {
 	const { t } = useMessages(messages);
@@ -126,6 +140,9 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 		return result.kind === "done";
 	};
 	const disabled = write.pending || !!draft || !!error;
+	const firstRun = !preferences && !state.peers.length && !state.pending.length && !state.folders.length;
+	const requests = state.pending.length + state.offers.length;
+	const addDevice = () => start({ kind: "peer", source: "manual", peer: { name: "", id: "" } });
 	const controls = (target: "folder" | "peer", id: string, name: string, paused: boolean, change: Edit) => {
 		const shares =
 			target === "peer"
@@ -179,25 +196,22 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 						</IconButton>
 					)}
 				</div>
-				<div data-selectable="" className={styles.code}>
-					{state.localID}
-				</div>
-				<div className={styles.bar}>
-					<Button
-						density="compact"
-						onClick={async () => {
-							try {
-								await navigator.clipboard.writeText(state.localID);
-								notify(t("copied"));
-							} catch {
-								notify(t("copyFailed"));
-							}
-						}}
-					>
-						{t("copy")}
-					</Button>
-					<RowNote>{t("updated", time)}</RowNote>
-				</div>
+				{!preferences && !firstRun && (
+					<Popover.Root>
+						<Popover.Trigger render={<Button hierarchy="tertiary" density="compact" />}>
+							{t("id")}
+						</Popover.Trigger>
+						<Popover.Portal>
+							<Popover.Positioner align="start" sideOffset={6}>
+								<Popover.Popup className={styles.identityPopup}>
+									<Popover.Title>{t("id")}</Popover.Title>
+									<DeviceIdentity id={state.localID} />
+								</Popover.Popup>
+							</Popover.Positioner>
+						</Popover.Portal>
+					</Popover.Root>
+				)}
+				<RowNote>{t("updated", time)}</RowNote>
 				<RowNote>
 					{(["local", "global", "relays", "nat"] as const)
 						.map((key) => `${t(key)}: ${t(s[key] ? "enabled" : "disabled")}`)
@@ -239,19 +253,37 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 					</Stack>
 				) : (
 					<>
-						{state.pending.length + state.offers.length > 0 && (
+						{firstRun && (
+							<EmptyState.Root>
+								<EmptyState.Body>
+									<EmptyState.Copy>
+										<EmptyState.Title level={2}>{t("firstDevice")}</EmptyState.Title>
+										<EmptyState.Description>{t("firstDeviceHint")}</EmptyState.Description>
+									</EmptyState.Copy>
+									<DeviceIdentity id={state.localID} />
+									<EmptyState.Actions>
+										<Button disabled={disabled} onClick={addDevice}>
+											{t("addDevice")}
+										</Button>
+									</EmptyState.Actions>
+								</EmptyState.Body>
+							</EmptyState.Root>
+						)}
+						{requests > 0 && (
 							<Stack gap="medium" className={styles.group}>
-								<strong>{t("pending")}</strong>
+								<h2 className={styles.heading}>
+									{t("pending")} · {requests}
+								</h2>
 								{state.pending.map((peer) => (
 									<Stack key={peer.id} className={styles.item} gap="small">
-										<strong>{peer.name}</strong>
-										<div className={styles.code}>{peer.id}</div>
+										<strong>{peer.name || peer.id.slice(0, 7)}</strong>
+										<RowNote>{t("wantsToPair", peer.id.slice(0, 7))}</RowNote>
 										<div className={styles.bar}>
 											<Button
 												disabled={disabled}
 												onClick={() => start({ kind: "peer", source: "pending", peer })}
 											>
-												{t("accept")}
+												{t("reviewDevice")}
 											</Button>
 											<Button
 												disabled={disabled}
@@ -274,7 +306,7 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 										{o.encrypted && <RowNote>{t("encrypted")}</RowNote>}
 										<div className={styles.bar}>
 											<Button disabled={disabled || o.encrypted} onClick={() => start(newFolder(state, o))}>
-												{t("accept")}
+												{t("reviewFolder")}
 											</Button>
 											<Button
 												disabled={disabled}
@@ -347,18 +379,17 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 								</Stack>
 							),
 						)}
-						<div className={`${styles.group} ${styles.bar}`}>
-							<strong>
-								{t("devices")} · {state.peers.length}
-							</strong>
-							<Button
-								disabled={disabled}
-								onClick={() => start({ kind: "peer", source: "manual", peer: { name: "", id: "" } })}
-							>
-								{t("addDevice")}
-							</Button>
-						</div>
-						{!state.peers.length && <RowNote>{t("noPeers")}</RowNote>}
+						{!firstRun && (
+							<div className={`${styles.group} ${styles.bar}`}>
+								<strong>
+									{t("devices")} · {state.peers.length}
+								</strong>
+								<Button disabled={disabled} onClick={addDevice}>
+									{t("addDevice")}
+								</Button>
+							</div>
+						)}
+						{!firstRun && !state.peers.length && <RowNote>{t("noPeers")}</RowNote>}
 						{state.peers.map(({ peer, paused, connected }) => (
 							<Stack key={peer.id} gap="small">
 								<div className={styles.bar}>

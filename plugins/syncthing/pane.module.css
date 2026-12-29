@@ -55,3 +55,12 @@
 .bar {
 	align-self: stretch;
 }
+
+.heading {
+	margin: 0;
+	font: var(--semantic-typography-ui-primary);
+	font-weight: 600;
+}
+.identityPopup {
+	max-inline-size: min(28rem, var(--available-width));
+}
