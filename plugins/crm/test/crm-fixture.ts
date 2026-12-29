@@ -10,7 +10,7 @@ export async function stageCrm(): Promise<string> {
 	const root = await mkdtemp(join(tmpdir(), "roam-crm-plugin-"));
 	try {
 		await mkdir(join(root, "plugins"), { recursive: true });
-		await Promise.all([
+		const tasks = await Promise.allSettled([
 			writeFile(
 				join(root, "package.json"),
 				JSON.stringify({
@@ -29,6 +29,7 @@ export async function stageCrm(): Promise<string> {
 				recursive: true,
 			}),
 		]);
+		for (const task of tasks) if (task.status === "rejected") throw task.reason;
 		return root;
 	} catch (error) {
 		await rm(root, { force: true, recursive: true });

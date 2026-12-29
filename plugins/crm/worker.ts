@@ -1,4 +1,5 @@
 // Code Mode tools use native Thing references, never the database or Graph credentials.
+import { createHash } from "node:crypto";
 import {
 	agentTool,
 	arr,
@@ -8,12 +9,14 @@ import {
 	defineFacet,
 	int,
 	type JsonValue,
+	lit,
 	obj,
 	opt,
 	type PiRoamPrincipal,
 	pathBelow,
 	type Schema,
 	str,
+	union,
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
 import { chord, type ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
@@ -38,6 +41,7 @@ import {
 	OrgId,
 	OrgKindThing,
 	PinInput,
+	PreviewHash,
 	Raw,
 	Result,
 	Stats,
@@ -50,12 +54,14 @@ const ARCHIVE_ARGS = obj({ archive: ArchiveId });
 type ToolCtx = Ctx<PiRoamPrincipal>;
 
 const OUTPUT_PATH = str({ min: 1, max: 4000 });
-const DOWNLOAD_REQUEST = obj({
-	messageId: int({ min: 1 }),
+const ATTACHMENT_SELECTOR = {
+	messageId: int({ min: 1, max: Number.MAX_SAFE_INTEGER }),
 	attachmentIndex: int({ min: 0, max: MAX_ATTACHMENT_INDEX }),
-	dryRun: opt(bool()),
-	confirm: opt(bool()),
-});
+};
+const DOWNLOAD_REQUEST = union([
+	obj({ ...ATTACHMENT_SELECTOR, dryRun: lit(true) }),
+	obj({ ...ATTACHMENT_SELECTOR, confirm: lit(true), previewHash: PreviewHash }),
+]);
 const DOWNLOAD_LOCAL = obj({ outPath: OUTPUT_PATH, overwrite: opt(bool()) });
 const DOWNLOAD_OUTPUT = obj({
 	file: OUTPUT_PATH,
@@ -67,6 +73,8 @@ const DOWNLOAD_OUTPUT = obj({
 	sha256: str({ pattern: "^[a-f0-9]{64}$" }),
 	dryRun: bool(),
 	overwrite: bool(),
+	fileExists: bool(),
+	previewHash: PreviewHash,
 });
 
 async function workspacePath(env: ExecutionEnv, path: string, ctx: Context): Promise<string> {
@@ -74,6 +82,16 @@ async function workspacePath(env: ExecutionEnv, path: string, ctx: Context): Pro
 	if (!full.ok || pathBelow(env.cwd, full.value) === undefined)
 		throw new Error("Use an output path within the conversation's working folder.");
 	return full.value;
+}
+
+async function destinationState(env: ExecutionEnv, file: string, ctx: Context) {
+	const info = await env.fileInfo(file, ctx);
+	if (!info.ok) {
+		if (info.error.code === "not_found") return null;
+		throw new Error("Could not inspect the output file.");
+	}
+	if (info.value.kind !== "file") throw new Error("The output target is not a regular file.");
+	return [info.value.size, info.value.mtimeMs];
 }
 
 function callTool<A extends object, Output extends Record<string, JsonValue>>(
@@ -118,7 +136,7 @@ const ingest = (a: ArchiveId, c: ToolCtx) => getThingWith(ArchiveKind, a, "inges
 const remove = (a: ArchiveId, c: ToolCtx) => getThingWith(ArchiveKind, a, "remove", c);
 const RECEIPT = "Ask the user to review the preview before applying.";
 
-function archiveTools() {
+function archiveTools({ here }: SessionObjects) {
 	return [
 		archiveTool(
 			"stats",
@@ -258,7 +276,7 @@ function archiveTools() {
 		),
 		callTool(
 			"apply-triage",
-			`Apply current proposed statuses to unreviewed contacts. ${RECEIPT}`,
+			`Apply only the reviewed status proposals. Pass previewHash and the same optional status and limit from triage. ${RECEIPT}`,
 			input.applyTriage,
 			Result,
 			async (a, x, c) => (await write(a, c)).applyTriage(x, c),
@@ -280,7 +298,7 @@ function archiveTools() {
 		),
 		callTool(
 			"orgs",
-			"Preview organisation links inferred from address domains.",
+			"Preview contact-to-organisation links inferred from domains. Each proposal lists the exact members and existing destination, if any; limit caps the total contact count.",
 			input.orgs,
 			Result,
 			async (a, x, c) => (await read(a, c)).orgs(x, c),
@@ -288,7 +306,7 @@ function archiveTools() {
 		),
 		callTool(
 			"apply-orgs",
-			`Apply current proposed organisation links. ${RECEIPT}`,
+			`Link contacts only for the reviewed domain groups. Pass previewHash and the same optional limit from orgs. ${RECEIPT}`,
 			input.applyOrgs,
 			Result,
 			async (a, x, c) => (await write(a, c)).applyOrgs(x, c),
@@ -340,7 +358,7 @@ function archiveTools() {
 		),
 		callTool(
 			"attachments",
-			"List MIME attachments for a messageId, with a stable index (pass it as attachmentIndex to download-attachment), filename, MIME type, byte count and SHA-256. Use download-attachment for the bytes.",
+			"List MIME attachments for a messageId, with a stable index (pass it as attachmentIndex to download_attachment), filename, MIME type, byte count and SHA-256. Use download_attachment for the bytes.",
 			input.attachments,
 			AttachmentList,
 			async (a, x, c) => (await read(a, c)).attachments(x, c),
@@ -348,19 +366,15 @@ function archiveTools() {
 		),
 		defineTool({
 			name: "download-attachment",
-			description: `Download one archived MIME attachment by messageId and attachmentIndex into the conversation's working folder. Files are limited to ${MAX_ATTACHMENT_BYTES} bytes and are never truncated. Use dryRun=true to preview the exact output path; a person must approve with confirm=true before writing. ${ARCHIVE}`,
+			description: `Download one archived MIME attachment by messageId and attachmentIndex into the conversation's working folder. Files are limited to ${MAX_ATTACHMENT_BYTES} bytes and are never truncated. Use dryRun=true to preview the exact output path. After a person approves, pass confirm=true and that previewHash with the same target and overwrite choice. ${ARCHIVE}`,
 			parameters: obj({ archive: ArchiveId, request: DOWNLOAD_REQUEST, local: DOWNLOAD_LOCAL }),
 			structuredOutputSchema: DOWNLOAD_OUTPUT,
 			execute: async ({ archive, request, local }, api, context) => {
-				const dryRun = request.dryRun === true;
-				if (!dryRun && request.confirm !== true)
-					throw new Error(
-						"Use dryRun=true to preview. A person must approve the exact output path with confirm=true.",
-					);
+				const dryRun = "dryRun" in request;
 				const env = api.env;
 				if (!env) throw new Error("This tool needs the conversation's execution environment.");
-				if (!local) throw new Error("Provide local.outPath.");
 				const full = await workspacePath(env, local.outPath, context);
+				const overwrite = local.overwrite === true;
 				const result = await chord(async (ctx) => {
 					const ref = await getThingWith(ArchiveKind, archive, "read", ctx);
 					return ref.attachment!(
@@ -372,7 +386,33 @@ function archiveTools() {
 						ctx,
 					);
 				}, context);
-				const overwrite = local.overwrite === true;
+				const file = await resolveWriteTarget(env, full, overwrite, context, { preview: true });
+				const targetState = await destinationState(env, file, context);
+				if (targetState !== null && !overwrite)
+					throw new Error(
+						"The output file already exists. Preview with overwrite: true to consider replacing it.",
+					);
+				const previewHash = createHash("sha256")
+					.update(
+						JSON.stringify([
+							"crm-attachment",
+							archive,
+							here.info.value.workspace,
+							api.conversationId,
+							env.id,
+							env.cwd,
+							file,
+							overwrite,
+							targetState,
+							request.messageId,
+							request.attachmentIndex,
+							result.name,
+							result.mimeType,
+							result.bytes,
+							result.sha256,
+						]),
+					)
+					.digest("hex");
 				const output = {
 					messageId: request.messageId,
 					attachmentIndex: request.attachmentIndex,
@@ -382,10 +422,17 @@ function archiveTools() {
 					sha256: result.sha256,
 					dryRun,
 					overwrite,
+					fileExists: targetState !== null,
+					previewHash,
 				};
-				if (dryRun) return answered({ file: full, ...output });
+				if (dryRun) return answered({ file, ...output });
+				if (previewHash !== request.previewHash)
+					throw new Error("The attachment or output path changed. Preview again before writing.");
 				if (!result.data) throw new Error("The archived attachment did not return its bytes.");
-				const target = await resolveWriteTarget(env, full, overwrite, context);
+				const target = await resolveWriteTarget(env, full, overwrite, context, { expectedTarget: file });
+				const recent = await destinationState(env, target, context);
+				if (targetState?.[0] !== recent?.[0] || targetState?.[1] !== recent?.[1])
+					throw new Error("The output file changed. Preview again before writing.");
 				const written = await env.writeFile(target, result.data, context);
 				if (!written.ok) throw new Error(`Could not write ${target}.`);
 				return answered({ file: target, ...output });
@@ -408,7 +455,7 @@ function archiveTools() {
 		),
 		callTool(
 			"graph-sync",
-			"Preview the operator-configured Microsoft Graph mail selection. Set apply=true only after review to export original MIME and import it. The tool accepts no path or token.",
+			"Preview the operator-configured Microsoft Graph mail selection. After review, use apply=true with the returned previewHash to export the same selection and import it. The tool accepts no path or token.",
 			input.graphSync,
 			Result,
 			async (a, x, c) => (await ingest(a, c)).graphSync(x, c),

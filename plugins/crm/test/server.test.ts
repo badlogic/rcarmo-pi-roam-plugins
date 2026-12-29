@@ -112,6 +112,12 @@ it("stores original mail, reads it in another call and keeps archives separate",
 		await assert.rejects(crm.importMail!({ path: "../crm.sqlite" }, ctx), /must stay inside/);
 		await assert.rejects(crm.importMail!({ path: "alias.eml" }, ctx), /regular files/);
 		await assert.rejects(crm.importMail!({ path: "unrelated.txt" }, ctx), /No .eml or mbox/);
+		await assert.rejects(crm.importMail!({ path: "unrelated.txt/private.eml" }, ctx), (error: Error) => {
+			assert.match(error.message, /Ask the server operator to check/);
+			assert.doesNotMatch(error.message, /unrelated.txt|private.eml|ENOTDIR/);
+			assert.ok(!error.message.includes(server.dataDir));
+			return true;
+		});
 		const imported = await crm.importMail!({}, ctx);
 		assert.deepEqual((imported.data as JsonObject).total, { seen: 1, imported: 1, duplicates: 0, failed: 0 });
 		const second = await crm.importMail!({}, ctx);
@@ -249,12 +255,84 @@ it("checks archive Read through a linked record and never retargets a deleted ro
 	}, context);
 });
 
-it("calls the registered CRM tools through Code Mode", async () => {
+it("refuses stale reconciliation and applies only the batch shown to another workspace member", async () => {
+	const archive = await make(ArchiveKind, "Reviewed changes");
+	const reviewer = await person(server, { name: "CRM reviewer", in: [pi], role: "participant" }, context);
+	const editor = await person(server, { name: "CRM colleague", in: [pi], role: "editor" }, context);
+	const first = await server.client(reviewer, context);
+	const second = await server.client(editor, context);
+	const scope = { workspace: pi, thing: archive };
+	await second.root(async (ctx) => {
+		const crm = await ctx.get(ArchiveKind.contract, scope);
+		await crm.putOrg!({ name: "Acme", kind: "client", notes: "Keep curated fields" }, ctx);
+		await crm.putContact!({ name: "Ari", email: "ari@acme.example" }, ctx);
+		await crm.putContact!({ name: "Lee", email: "lee@sample.example" }, ctx);
+	}, context);
+	const receipts = await first.root(async (ctx) => {
+		const crm = await ctx.get(ArchiveKind.contract, scope);
+		const status = (await crm.triage!({ limit: 1 }, ctx)).data as {
+			proposals: unknown[];
+			total: number;
+			previewHash: string;
+		};
+		const org = (await crm.orgs!({ limit: 1 }, ctx)).data as {
+			proposals: JsonObject[];
+			total: number;
+			previewHash: string;
+		};
+		assert.deepEqual(org.proposals[0]?.members, [{ id: 1, name: "Ari", email: "ari@acme.example" }]);
+		assert.partialDeepStrictEqual(org.proposals[0]?.existingOrg, { name: "Acme", kind: "client" });
+		for (const batch of [status, org]) {
+			assert.equal(batch.total, 2);
+			assert.equal(batch.proposals.length, 1);
+		}
+		return { status: status.previewHash, org: org.previewHash };
+	}, context);
+	await second.root(async (ctx) => {
+		const crm = await ctx.get(ArchiveKind.contract, scope);
+		const preview = (await crm.forgetPreview!({ contactId: 1 }, ctx)).data as { previewHash: string };
+		await crm.forget!({ previewHash: preview.previewHash, contactId: 1, apply: true }, ctx);
+		await crm.putContact!({ name: "Different Ari", email: "different@acme.example" }, ctx);
+	}, context);
+	await first.root(async (ctx) => {
+		const crm = await ctx.get(ArchiveKind.contract, scope);
+		await assert.rejects(
+			crm.applyTriage!({ apply: true, limit: 1, previewHash: receipts.status }, ctx),
+			/targets changed/,
+		);
+		await assert.rejects(
+			crm.applyOrgs!({ apply: true, limit: 1, previewHash: receipts.org }, ctx),
+			/targets changed/,
+		);
+		const status = (await crm.triage!({ limit: 1 }, ctx)).data as { previewHash: string };
+		const org = (await crm.orgs!({ limit: 1 }, ctx)).data as { previewHash: string };
+		assert.deepEqual((await crm.applyTriage!({ apply: true, limit: 1, previewHash: status.previewHash }, ctx)).data, {
+			applied: true,
+			changed: 1,
+		});
+		assert.deepEqual((await crm.applyOrgs!({ apply: true, limit: 1, previewHash: org.previewHash }, ctx)).data, {
+			applied: true,
+			linked: 1,
+		});
+		assert.equal(((await crm.triage!({}, ctx)).data as JsonObject).total, 1);
+		assert.equal(((await crm.orgs!({}, ctx)).data as JsonObject).total, 1);
+		const orgs = (await crm.findOrg!({ query: "Acme" }, ctx)).data as JsonObject[];
+		assert.equal(orgs[0]?.kind, "client");
+		assert.equal(orgs[0]?.notes, "Keep curated fields");
+		await crm.putOrg!({ name: "Sample", domain: "different.example" }, ctx);
+		const conflicts = (await crm.orgs!({}, ctx)).data as JsonObject;
+		assert.equal(conflicts.conflicts, 1);
+		assert.deepEqual(conflicts.proposals, []);
+	}, context);
+});
+
+it("calls the registered CRM tools through Code Mode", async (t) => {
 	const device = await server.host.root(async (ctx) => {
 		const one = await ctx.get(OneThing, { kind: ThisDevice.name });
 		return until(one.thing, (thing) => thing !== "", within("This device", ctx));
 	}, context);
 	const folder = await mkdtemp(join(tmpdir(), "crm-download-test-"));
+	t.after(() => rm(folder, { recursive: true, force: true }));
 	const h = await testHarness(
 		server,
 		{
@@ -265,6 +343,9 @@ it("calls the registered CRM tools through Code Mode", async () => {
 	);
 	try {
 		const archive = await make(ArchiveKind, "Code Mode archive", {}, h.workspace);
+		await mkdir(join(folder, "actual"));
+		await mkdir(join(folder, "changed"));
+		await symlink("actual", join(folder, "alias"));
 		await server.host.root(async (ctx) => {
 			const ref = await ctx.get(ArchiveKind.contract, { workspace: h.workspace, thing: archive });
 			const imports = join(server.dataDir, "crm", archive, "imports");
@@ -281,9 +362,12 @@ it("calls the registered CRM tools through Code Mode", async () => {
 				const added = await tools.rcarmo__crm__archive__put_contact({ archive, request: { name: 'Faye Example' } });
 				const found = await tools.rcarmo__crm__archive__brief({ archive, request: { query: 'Faye' } });
 				const listed = await tools.rcarmo__crm__archive__attachments({ archive, request: { messageId: 1 } });
-				const preview = await tools.rcarmo__crm__archive__download_attachment({ archive, request: { messageId: 1, attachmentIndex: 0, dryRun: true }, local: { outPath: 'attachments/report.bin' } });
-				const saved = await tools.rcarmo__crm__archive__download_attachment({ archive, request: { messageId: 1, attachmentIndex: 0, confirm: true }, local: { outPath: 'attachments/report.bin' } });
-				return { added: added.data.name, found: found.data.contact.name, attachment: listed.attachments[0].name, preview, saved };`,
+				const preview = await tools.rcarmo__crm__archive__download_attachment({ archive, request: { messageId: 1, attachmentIndex: 0, dryRun: true }, local: { outPath: 'alias/attachments/report.bin' } });
+				const saved = await tools.rcarmo__crm__archive__download_attachment({ archive, request: { messageId: 1, attachmentIndex: 0, confirm: true, previewHash: preview.previewHash }, local: { outPath: 'alias/attachments/report.bin' } });
+				const again = await tools.rcarmo__crm__archive__download_attachment({ archive, request: { messageId: 1, attachmentIndex: 0, dryRun: true }, local: { outPath: 'alias/not-yet/new.bin' } });
+				const replace = await tools.rcarmo__crm__archive__download_attachment({ archive, request: { messageId: 1, attachmentIndex: 0, dryRun: true }, local: { outPath: 'actual/attachments/report.bin', overwrite: true } });
+				const staleBytes = await tools.rcarmo__crm__archive__download_attachment({ archive, request: { messageId: 1, attachmentIndex: 0, dryRun: true }, local: { outPath: 'stale.bin' } });
+				return { added: added.data.name, found: found.data.contact.name, attachment: listed.attachments[0].name, preview, saved, again, replace, staleBytes };`,
 					}),
 				],
 				{ stopReason: "toolUse" },
@@ -296,15 +380,122 @@ it("calls the registered CRM tools through Code Mode", async () => {
 		const output = h.results()[0]!.text.split("Output:\n").at(-1)!;
 		const returned = JSON.parse(output) as {
 			preview: { file: string; dryRun: boolean };
+			again: { file: string; previewHash: string };
+			replace: { fileExists: boolean; previewHash: string };
+			staleBytes: { previewHash: string };
 			saved: { file: string; bytes: number; dryRun: boolean };
 		};
 		assert.equal(returned.preview.dryRun, true);
 		assert.equal(returned.saved.dryRun, false);
 		assert.equal(returned.saved.bytes, ATTACHMENT_BYTES.byteLength);
+		assert.equal(returned.preview.file, join(folder, "actual", "attachments", "report.bin"));
+		assert.equal(returned.preview.file, returned.saved.file);
+		await assert.rejects(readFile(returned.again.file), { code: "ENOENT" });
 		assert.deepEqual(await readFile(returned.saved.file), Buffer.from(ATTACHMENT_BYTES));
+		const other = await testHarness(
+			server,
+			{
+				plugins: [root, builtInPlugin("environments")],
+				location: { machine: device as MachineId, folder: folder as FolderPath },
+			},
+			context,
+		);
+		const things = await thingsStore(server.host, context);
+		let moved = false;
+		try {
+			// Use the very same archive, machine, attachment and destination. Only the conversation changes.
+			await things.move({ thing: archive, from: h.workspace, workspace: other.workspace }, context);
+			moved = true;
+			other.respond([
+				fauxAssistantMessage(
+					[
+						fauxToolCall(CODEMODE_TOOL_NAME, {
+							code: `const archive = ${JSON.stringify(archive)};
+					const local = { outPath: 'stale.bin' };
+					const dry = await tools.rcarmo__crm__archive__download_attachment({ archive, local, request: { messageId: 1, attachmentIndex: 0, dryRun: true } });
+					try {
+					  return await tools.rcarmo__crm__archive__download_attachment({ archive, local, request: { messageId: 1, attachmentIndex: 0, confirm: true, previewHash: ${JSON.stringify(returned.staleBytes.previewHash)} } });
+					} catch (error) { return { admitted: dry.dryRun, error: String(error) }; }`,
+						}),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage([fauxText("The receipt belongs to a different conversation.")]),
+			]);
+			assert.equal((await other.ask("Try the other conversation's reviewed target.", context)).status, "done");
+			const outside = JSON.parse(other.results().at(-1)!.text.split("Output:\n").at(-1)!);
+			assert.equal(outside.admitted, true, JSON.stringify(outside));
+			assert.match(outside.error, /changed.*Preview again/);
+			await assert.rejects(readFile(join(folder, "stale.bin")), { code: "ENOENT" });
+		} finally {
+			try {
+				if (moved) await things.move({ thing: archive, from: other.workspace, workspace: h.workspace }, context);
+			} finally {
+				await other.close(context);
+			}
+		}
+		assert.equal(returned.replace.fileExists, true);
+		await writeFile(returned.saved.file, "unreviewed replacement");
+		await rm(join(folder, "alias"));
+		await symlink("changed", join(folder, "alias"));
+		h.respond([
+			fauxAssistantMessage(
+				[
+					fauxToolCall(CODEMODE_TOOL_NAME, {
+						code: `const archive = ${JSON.stringify(archive)};
+				const tryWrite = async (outPath, previewHash, overwrite) => {
+				  try {
+				    return await tools.rcarmo__crm__archive__download_attachment({ archive, request: { messageId: 1, attachmentIndex: 0, confirm: true, previewHash }, local: { outPath, overwrite } });
+				  } catch (error) { return String(error); }
+				};
+				return {
+				  retargeted: await tryWrite('alias/not-yet/new.bin', ${JSON.stringify(returned.again.previewHash)}, false),
+				  replacement: await tryWrite('actual/attachments/report.bin', ${JSON.stringify(returned.replace.previewHash)}, true),
+				};`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage([fauxText("The reviewed target changed.")]),
+		]);
+		assert.equal((await h.ask("Try the previously reviewed attachment destination.", context)).status, "done");
+		const denied = JSON.parse(h.results().at(-1)!.text.split("Output:\n").at(-1)!);
+		assert.match(denied.retargeted, /changed.*Preview again/);
+		assert.match(denied.replacement, /changed.*Preview again/);
+		await assert.rejects(readFile(join(folder, "changed", "not-yet", "new.bin")), { code: "ENOENT" });
+		assert.equal(await readFile(returned.saved.file, "utf8"), "unreviewed replacement");
+
+		await server.host.root(async (ctx) => {
+			const ref = await ctx.get(ArchiveKind.contract, { workspace: h.workspace, thing: archive });
+			const preview = (await ref.dropPreview!({ messageId: 1 }, ctx)).data as { previewHash: string };
+			await ref.drop!({ messageId: 1, apply: true, previewHash: preview.previewHash }, ctx);
+			const imports = join(server.dataDir, "crm", archive, "imports");
+			await writeFile(
+				join(imports, "attachment.eml"),
+				ATTACHMENT_MIME.replace(
+					Buffer.from(ATTACHMENT_BYTES).toString("base64"),
+					Buffer.from("different bytes").toString("base64"),
+				),
+			);
+			await ref.importMail!({}, ctx);
+			assert.equal((await ref.attachments!({ messageId: 1 }, ctx)).attachments[0]?.bytes, 15);
+		}, context);
+		h.respond([
+			fauxAssistantMessage(
+				[
+					fauxToolCall(CODEMODE_TOOL_NAME, {
+						code: `return await tools.rcarmo__crm__archive__download_attachment({ archive: ${JSON.stringify(archive)}, request: { messageId: 1, attachmentIndex: 0, confirm: true, previewHash: ${JSON.stringify(returned.staleBytes.previewHash)} }, local: { outPath: 'stale.bin' } });`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage([fauxText("The attachment contents changed.")]),
+		]);
+		assert.equal((await h.ask("Try the approval for the original bytes.", context)).status, "done");
+		assert.match(h.results().at(-1)!.text, /changed.*Preview again/);
+		await assert.rejects(readFile(join(folder, "stale.bin")), { code: "ENOENT" });
 	} finally {
 		await h.close(context);
-		await rm(folder, { recursive: true, force: true });
 	}
 });
 
@@ -313,6 +504,8 @@ it("runs the configured Graph preview and imports only original MIME on apply", 
 	const oldFetch = globalThis.fetch;
 	const oldToken = process.env.ROAM_CRM_GRAPH_FIXTURE;
 	const calls: string[] = [];
+	let modifiedAt = "2026-09-04T10:00:01Z";
+	let matches = 1;
 	process.env.ROAM_CRM_GRAPH_FIXTURE = "test-access-token";
 	globalThis.fetch = async (input, init) => {
 		const url = String(input);
@@ -322,15 +515,14 @@ it("runs the configured Graph preview and imports only original MIME on apply", 
 		return url.endsWith("/$value")
 			? new Response(MIME)
 			: Response.json({
-					value: [
-						{
-							id: "graph-fixture",
-							subject: "Test role",
-							internetMessageId: "<synthetic@example.com>",
-							from: { emailAddress: { address: "elin@example.com" } },
-							receivedDateTime: "2026-09-04T10:00:01Z",
-						},
-					],
+					value: Array.from({ length: matches }, (_, index) => ({
+						id: index === 0 ? "graph-fixture" : `graph-fixture-${index}`,
+						subject: "Test role",
+						internetMessageId: "<synthetic@example.com>",
+						from: { emailAddress: { address: "elin@example.com" } },
+						receivedDateTime: "2026-09-04T10:00:01Z",
+						lastModifiedDateTime: modifiedAt,
+					})),
 				});
 	};
 	try {
@@ -354,13 +546,41 @@ it("runs the configured Graph preview and imports only original MIME on apply", 
 			assert.equal(selection.selected, 1);
 			assert.equal(calls.length, 1);
 			assert.equal((await ref.stats!({}, ctx)).messages, 0);
-			const applied = (await ref.graphSync!({ apply: true }, ctx)).data as JsonObject;
+			modifiedAt = "2026-09-04T10:01:01Z";
+			await assert.rejects(
+				ref.graphSync!({ apply: true, previewHash: selection.previewHash as string }, ctx),
+				/targets changed/,
+			);
+			assert.equal(calls.filter((url) => url.endsWith("/$value")).length, 0);
+			await assert.rejects(readFile(join(folder, "export", "manifest.json")), { code: "ENOENT" });
+			const fresh = (await ref.graphSync!({}, ctx)).data as JsonObject;
+			const applied = (await ref.graphSync!({ apply: true, previewHash: fresh.previewHash as string }, ctx))
+				.data as JsonObject;
 			assert.equal((applied.export as JsonObject).exported, 1);
 			assert.equal(calls.filter((url) => url.endsWith("/$value")).length, 1);
 			assert.equal((await ref.raw!({ messageId: 1 }, ctx)).text, MIME);
 			const data = JSON.parse(await readFile(join(folder, "export", "manifest.json"), "utf8"));
 			assert.equal(data.entries[0].graphImmutableId, "graph-fixture");
 			assert.doesNotMatch(JSON.stringify(applied), /test-access-token/);
+			const repeated = (await ref.graphSync!({ apply: true, previewHash: fresh.previewHash as string }, ctx))
+				.data as JsonObject;
+			assert.equal((repeated.export as JsonObject).skipped, 1);
+			modifiedAt = "2026-09-04T10:02:01Z";
+			const revised = (await ref.graphSync!({}, ctx)).data as JsonObject;
+			const exported = (await ref.graphSync!({ apply: true, previewHash: revised.previewHash as string }, ctx))
+				.data as JsonObject;
+			assert.equal((exported.export as JsonObject).exported, 1);
+			assert.equal(calls.filter((url) => url.endsWith("/$value")).length, 2);
+			matches = 101;
+			const tooMany = (await ref.graphSync!({}, ctx)).data as JsonObject;
+			assert.equal(tooMany.selected, 101);
+			assert.equal(tooMany.previewTruncated, true);
+			assert.equal((tooMany.preview as JsonValue[]).length, 100);
+			await assert.rejects(
+				ref.graphSync!({ apply: true, previewHash: tooMany.previewHash as string }, ctx),
+				/narrow the selection/,
+			);
+			assert.equal(calls.filter((url) => url.endsWith("/$value")).length, 2);
 		}, context);
 	} finally {
 		globalThis.fetch = oldFetch;

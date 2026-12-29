@@ -4,6 +4,7 @@ import {
 	type Context,
 	type Ctx,
 	callerKeyOf,
+	constant,
 	defineFacet,
 	forbidden,
 	int,
@@ -14,13 +15,15 @@ import {
 	obj,
 	oneOf,
 	type PiRoamPrincipal,
+	type Self,
 	type Static,
 	str,
 	union,
+	type Watchable,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { callerOf, ServerRuntime, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
-import { archiveDirectory, confinedPath } from "./archive-paths.ts";
+import { callerOf, givesTo, ServerRuntime, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { archiveDirectory, archiveErrorText, confinedPath } from "./archive-paths.ts";
 import {
 	ArchiveId,
 	ArchiveKind,
@@ -66,18 +69,20 @@ async function withBook<T>(
 	call: (store: CrmStore, root: string) => T | Promise<T>,
 ): Promise<T> {
 	ctx.abortSignal?.throwIfAborted();
-	const root = book();
-	const path = confinedPath(root, "crm.sqlite", true);
-	const crm = new CrmStore(path);
 	try {
-		const answer = await call(crm, root);
-		ctx.abortSignal?.throwIfAborted();
-		return answer;
+		const root = book();
+		const path = confinedPath(root, "crm.sqlite", true);
+		const crm = new CrmStore(path);
+		try {
+			const answer = await call(crm, root);
+			ctx.abortSignal?.throwIfAborted();
+			return answer;
+		} finally {
+			crm.close();
+		}
 	} catch (error) {
 		ctx.abortSignal?.throwIfAborted();
-		throw invalid("args", error instanceof Error ? error.message : "CRM operation failed");
-	} finally {
-		crm.close();
+		throw invalid("args", archiveErrorText(error));
 	}
 }
 
@@ -100,6 +105,19 @@ function record(crm: CrmStore, kind: RecordKind, { row, key }: Static<typeof Row
 	return kind === "contact"
 		? crm.db.query<unknown, [number]>("SELECT * FROM contacts WHERE id = ?").get(row)
 		: crm.db.query<unknown, [number]>("SELECT * FROM orgs WHERE id = ?").get(row);
+}
+
+function archiveReadable(
+	self: Pick<Self, "get" | "derive">,
+	link: Watchable<Static<typeof PinState> | null>,
+	workspace: WorkspaceId,
+	caller: Caller,
+) {
+	if (caller.kind === "server") return constant(true);
+	return self.derive([link, givesTo(self, workspace, caller)], ([target, grants]) => {
+		const answer = target ? grants[target.archive] : undefined;
+		return answer?.kind === ArchiveKind.name && answer.ticks.includes("read");
+	});
 }
 
 export default defineFacet((host) => {
@@ -219,7 +237,10 @@ export default defineFacet((host) => {
 		},
 		implement: ({ thing, workspace, caller, self }) => {
 			const link = ContactLink.at(self, thing);
-			return { record: (_args, ctx) => readRecord("contact", link.value.value, workspace, caller, ctx) };
+			return {
+				archiveReadable: () => archiveReadable(self, link.value, workspace, caller),
+				record: (_args, ctx) => readRecord("contact", link.value.value, workspace, caller, ctx),
+			};
 		},
 	});
 	thingServer(host, OrgKindThing, {
@@ -229,7 +250,10 @@ export default defineFacet((host) => {
 		},
 		implement: ({ thing, workspace, caller, self }) => {
 			const link = OrgLink.at(self, thing);
-			return { record: (_args, ctx) => readRecord("org", link.value.value, workspace, caller, ctx) };
+			return {
+				archiveReadable: () => archiveReadable(self, link.value, workspace, caller),
+				record: (_args, ctx) => readRecord("org", link.value.value, workspace, caller, ctx),
+			};
 		},
 	});
 });

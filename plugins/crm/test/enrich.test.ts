@@ -251,8 +251,11 @@ describe("forget", () => {
 		assert.equal(store.brief("fixture.person18@free-mail.example"), null);
 	});
 
-	test("takes with it an organisation that existed only for them", () => {
-		const org = store.upsertOrg("Example Portugal", "company", { domain: "portugal.example" });
+	test("preserves an organisation and its notes after removing its last contact", () => {
+		const org = store.upsertOrg("Example Portugal", "company", {
+			domain: "portugal.example",
+			notes: "Independent org notes",
+		});
 		const keep = store.upsertOrg("Sample Company", "company", { domain: "sample-company.example" });
 		store.upsertContact("Harper Example", { email: "fixture.person5@sample-company.example", orgId: keep });
 		const id = store.upsertContact("Casey Example", {
@@ -262,11 +265,11 @@ describe("forget", () => {
 
 		store.forget(id);
 		assert.deepEqual(
-			store.db
-				.query<{ name: string }, []>("SELECT name FROM orgs")
-				.all()
-				.map((o) => o.name),
-			["Sample Company"],
+			store.db.query<{ name: string; notes: string | null }, []>("SELECT name, notes FROM orgs ORDER BY name").all(),
+			[
+				{ name: "Example Portugal", notes: "Independent org notes" },
+				{ name: "Sample Company", notes: null },
+			],
 		);
 	});
 });

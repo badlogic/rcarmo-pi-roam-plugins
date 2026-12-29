@@ -344,7 +344,10 @@ export function proposeStatus(sent: number, received: number, bulk: number): Con
 export class CrmStore {
 	readonly db: CrmDatabase;
 
+	readonly previewScope: string;
+
 	constructor(path: string) {
+		this.previewScope = path;
 		this.db = new CrmDatabase(path);
 		try {
 			this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON");
@@ -834,9 +837,6 @@ export class CrmStore {
 
 	forget(contactId: number): { messages: number; addresses: number } {
 		const addresses = this.addressesOf(contactId);
-		const contact = this.db
-			.query<{ org_id: number | null }, [number]>("SELECT org_id FROM contacts WHERE id = ?")
-			.get(contactId);
 		let messages = 0;
 		const run = this.db.transaction(() => {
 			for (const address of addresses) {
@@ -848,16 +848,6 @@ export class CrmStore {
 					.run(address, address).changes;
 			}
 			this.db.prepare("DELETE FROM contacts WHERE id = ?").run(contactId);
-			// An organisation that exists only because of the person just removed
-			// has nothing left to describe.
-			if (contact?.org_id)
-				this.db
-					.prepare(
-						`DELETE FROM orgs WHERE id = ?
-          AND NOT EXISTS (SELECT 1 FROM contacts WHERE org_id = orgs.id)
-          AND NOT EXISTS (SELECT 1 FROM pipelines WHERE org_id = orgs.id)`,
-					)
-					.run(contact.org_id);
 		});
 		run();
 		return { messages, addresses: addresses.length };
@@ -971,7 +961,7 @@ export class CrmStore {
            ON (m.addr_from = ca.address COLLATE NOCASE
             OR ${recipientContains("ca.address")})
          GROUP BY c.id
-         ORDER BY sent DESC, received DESC`,
+         ORDER BY sent DESC, received DESC, c.id`,
 			)
 			.all();
 
@@ -992,12 +982,16 @@ export class CrmStore {
 		const evidence = this.triageEvidence().filter(
 			(e) => only.includes(e.status) && (!proposed || e.proposed === proposed),
 		);
-		const update = this.db.prepare("UPDATE contacts SET status = ? WHERE id = ?");
-		const run = this.db.transaction((rows: typeof evidence) => {
-			for (const row of rows) update.run(row.proposed, row.id);
-		});
-		run(evidence);
-		return evidence.length;
+		return this.applyTriageProposals(evidence);
+	}
+
+	applyTriageProposals(
+		rows: readonly Pick<TriageEvidence & { proposed: ContactStatus }, "id" | "status" | "proposed">[],
+	): number {
+		const update = this.db.prepare("UPDATE contacts SET status = ? WHERE id = ? AND status = ? AND status <> ?");
+		return this.db.transaction(() =>
+			rows.reduce((changed, row) => changed + update.run(row.proposed, row.id, row.status, row.proposed).changes, 0),
+		)();
 	}
 
 	// --- the query this exists for -----------------------------------------
