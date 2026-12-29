@@ -77,6 +77,7 @@ import {
 	MIN_ZOOM,
 	type MindmapLayoutResult,
 	type MindmapViewportTransform,
+	makeEdgeKey,
 	navigateMindmapNode,
 	type PositionedMindmapNode,
 } from "./layout.ts";
@@ -90,6 +91,7 @@ import {
 	describeNodeTitle,
 	EMPTY_MINDMAP_HISTORY,
 	findNode,
+	findParent,
 	flattenAllNodes,
 	isDescendantOrSelf,
 	linksForNode,
@@ -293,12 +295,29 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 		}
 	}, [tabs]);
 
+	const finderActionRef = useRef<{ seq: number; controller: AbortController | null }>({
+		seq: 0,
+		controller: null,
+	});
+	const verifiedFinderTargetRef = useRef<MindmapSpot | null>(null);
+	const cancelPendingFinderOpen = useCallback(() => {
+		finderActionRef.current.seq += 1;
+		if (finderActionRef.current.controller) {
+			finderActionRef.current.controller.abort();
+			finderActionRef.current.controller = null;
+		}
+		verifiedFinderTargetRef.current = null;
+	}, []);
+
+	useEffect(() => () => cancelPendingFinderOpen(), [cancelPendingFinderOpen]);
+
 	useEffect(() => {
 		void currentRequestKey;
+		cancelPendingFinderOpen();
 		setPathInput(routePath ?? "");
 		setLocalSpot(undefined);
 		setLoadErr(undefined);
-	}, [currentRequestKey, routePath]);
+	}, [cancelPendingFinderOpen, currentRequestKey, routePath]);
 
 	const activeSpot = localSpot ?? route.value;
 	const effectiveMachine = activeSpot?.machine ?? sessionMachine;
@@ -351,10 +370,13 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 		[route, side, tabs],
 	);
 
-	// Finder resolution never unmounts an already-open mind map on missing or non-mindmap inputs.
+	// Finder resolution never unmounts an already-open mind map on missing or non-mindmap inputs,
+	// and caches the verified target so `onOpenFile` never starts an uncancelled duplicate resolve.
 	const resolveFinderPath = useCallback(
 		async (typedPath: string, context: Context) => {
 			if (!client || !effectiveMachine) return undefined;
+			cancelPendingFinderOpen();
+			const seq = finderActionRef.current.seq;
 			setLoadErr(undefined);
 			try {
 				const target = await client.resolveTarget(
@@ -366,9 +388,9 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 					},
 					context,
 				);
-				if (context.abortSignal?.aborted) return undefined;
+				if (context.abortSignal?.aborted || finderActionRef.current.seq !== seq) return undefined;
 				if (target.kind === "missing") {
-					setLoadErr(t("missingFile"));
+					setLoadErr(routeNavRef.current.t("missingFile"));
 					return undefined;
 				}
 				if (target.kind === "directory") {
@@ -378,24 +400,36 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 					if (side) {
 						side.open(FilePane, { machine: target.machine, path: target.resolvedPath });
 					} else {
-						setLoadErr(t("notMindmapFile"));
+						setLoadErr(routeNavRef.current.t("notMindmapFile"));
 					}
 					return undefined;
 				}
+				verifiedFinderTargetRef.current = { machine: target.machine, path: target.resolvedPath };
 				return { kind: "file" as const, machine: target.machine, path: target.resolvedPath };
 			} catch (err) {
-				if (!context.abortSignal?.aborted) {
+				if (!context.abortSignal?.aborted && finderActionRef.current.seq === seq) {
 					setLoadErr(err instanceof Error ? err.message : String(err));
 				}
 				return undefined;
 			}
 		},
-		[client, effectiveFolder, effectiveMachine, session, side, t],
+		[cancelPendingFinderOpen, client, effectiveFolder, effectiveMachine, session, side],
 	);
 
 	const handleFinderOpen = useCallback(
 		(path: string, machine = effectiveMachine) => {
 			if (!client || !machine) return;
+			const preverified = verifiedFinderTargetRef.current;
+			verifiedFinderTargetRef.current = null;
+			if (preverified && preverified.machine === machine && preverified.path === path) {
+				cancelPendingFinderOpen();
+				openTargetSpot(preverified);
+				return;
+			}
+			cancelPendingFinderOpen();
+			const seq = finderActionRef.current.seq;
+			const controller = new AbortController();
+			finderActionRef.current.controller = controller;
 			void client
 				.resolveTarget(
 					{
@@ -404,12 +438,14 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 						...(machine === sessionMachine && sessionFolder ? { folder: sessionFolder } : {}),
 						path,
 					},
-					BACKGROUND_CONTEXT,
+					withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
 				)
 				.then(
 					(resolved) => {
+						if (controller.signal.aborted || finderActionRef.current.seq !== seq) return;
+						finderActionRef.current.controller = null;
 						if (resolved.kind === "missing") {
-							setLoadErr(t("missingFile"));
+							setLoadErr(routeNavRef.current.t("missingFile"));
 							return;
 						}
 						if (resolved.kind === "directory") {
@@ -423,39 +459,60 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 							if (side) {
 								side.open(FilePane, { machine: resolved.machine, path: resolved.resolvedPath });
 							} else {
-								setLoadErr(t("notMindmapFile"));
+								setLoadErr(routeNavRef.current.t("notMindmapFile"));
 							}
 							return;
 						}
 						openTargetSpot({ machine: resolved.machine, path: resolved.resolvedPath });
 					},
 					(err) => {
-						setLoadErr(err instanceof Error ? err.message : String(err));
+						if (!controller.signal.aborted && finderActionRef.current.seq === seq) {
+							finderActionRef.current.controller = null;
+							setLoadErr(err instanceof Error ? err.message : String(err));
+						}
 					},
 				);
 		},
-		[client, effectiveMachine, openTargetSpot, session, sessionFolder, sessionMachine, side, t],
+		[cancelPendingFinderOpen, client, effectiveMachine, openTargetSpot, session, sessionFolder, sessionMachine, side],
+	);
+
+	const handleFinderInputChange = useCallback(
+		(next: string) => {
+			cancelPendingFinderOpen();
+			setPathInput(next);
+		},
+		[cancelPendingFinderOpen],
 	);
 
 	const routeNavRef = useRef({ route, side, tabs, t });
 	routeNavRef.current = { route, side, tabs, t };
+	const clientRef = useRef(client);
+	clientRef.current = client;
+	const checkedRouteRef = useRef(checkedRoute);
+	checkedRouteRef.current = checkedRoute;
 
 	// Canonicalize restored or agent-opened route targets before mounting the document editor.
 	// Keyed strictly by exact `(session, routeMachine, routePath)` request identity so:
 	// 1. Live conversation machine/folder changes never reload an open draft.
 	// 2. Navigating the route to a new/missing path never leaves the previous file's board editable.
+	const hasClient = client !== undefined;
 	useEffect(() => {
-		if (!client || !routeMachine || !routePath || localSpot) return;
+		const activeClient = clientRef.current;
+		if (!hasClient || !activeClient || !routeMachine || !routePath || localSpot) return;
 		const reqKey = `${routeMachine}:${routePath}`;
+		// Freeze verified route target for the lifetime of `(session, routeMachine, routePath)` so
+		// language/theme/client re-renders never re-resolve and unmount an open draft after external disk deletion.
+		if (checkedRouteRef.current?.requestKey === reqKey) return;
 		const controller = new AbortController();
 		setResolvingRoute(true);
 		setLoadErr(undefined);
-		void client
+		void activeClient
 			.resolveTarget(
 				{
 					workspace: session,
 					machine: routeMachine,
 					path: routePath,
+					expectedCanonicalPath: routePath,
 				},
 				withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
 			)
@@ -483,18 +540,14 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 						setCheckedRoute({ requestKey: reqKey, kind: "other-file", spot: canonicalSpot });
 						return;
 					}
-					setCheckedRoute({ requestKey: reqKey, kind: "mindmap", spot: canonicalSpot });
-					if (resolved.resolvedPath !== routePath && nav.side && nav.tabs) {
-						const existing = mindmapTabs(nav.tabs, canonicalSpot)[0];
-						const sources = mindmapTabs(nav.tabs, nav.route.value);
-						const from = sources.length === 1 ? sources[0] : undefined;
-						if (existing && from && existing !== from) {
-							replacing.current = { from, to: canonicalSpot };
-							nav.tabs.show(existing);
-						} else {
-							nav.route.replace(canonicalSpot);
-						}
+					if (resolved.machine !== routeMachine || resolved.resolvedPath !== routePath) {
+						setCheckedRoute(undefined);
+						setLoadErr(
+							"Mind map target changed on disk (symbolic link or path replacement); open the target file explicitly.",
+						);
+						return;
 					}
+					setCheckedRoute({ requestKey: reqKey, kind: "mindmap", spot: canonicalSpot });
 				},
 				(err) => {
 					if (!controller.signal.aborted) {
@@ -505,7 +558,7 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 				},
 			);
 		return () => controller.abort();
-	}, [client, localSpot, routeMachine, routePath, session]);
+	}, [hasClient, localSpot, routeMachine, routePath, session]);
 
 	if (hold.kind === "loading") {
 		return (
@@ -553,7 +606,7 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 					folderLabel={t("typeaheadFolder")}
 					machine={effectiveMachine}
 					noMatchesLabel={t("typeaheadNoMatches")}
-					onChange={setPathInput}
+					onChange={handleFinderInputChange}
 					onOpenFile={handleFinderOpen}
 					openLabel={t("openFileButton")}
 					placeholder={t("pathPlaceholder")}
@@ -638,24 +691,33 @@ function MindmapDocumentHost({
 	const [reloadError, setReloadError] = useState<string>();
 	const mountedRef = useRef(true);
 
+	const hostClientRef = useRef(client);
+	hostClientRef.current = client;
+
 	useEffect(() => {
 		mountedRef.current = true;
 		let active = true;
 		setLoaded(undefined);
 		setInitialError(undefined);
 		setReloadError(undefined);
-		void client
+		void hostClientRef.current
 			.readFile(
 				{
 					workspace: target.workspace,
 					machine: target.machine,
 					path: target.path,
+					expectedCanonicalPath: target.path,
 				},
 				BACKGROUND_CONTEXT,
 			)
 			.then(
 				(snapshot) => {
-					if (active) setLoaded({ snapshot, epoch: 0 });
+					if (!active) return;
+					if (snapshot.machine !== target.machine || snapshot.path !== target.path) {
+						setInitialError("Mind map target changed on disk; refusing to retarget open tab.");
+						return;
+					}
+					setLoaded({ snapshot, epoch: 0 });
 				},
 				(err) => {
 					if (active) {
@@ -667,9 +729,10 @@ function MindmapDocumentHost({
 			active = false;
 			mountedRef.current = false;
 		};
-	}, [client, target.machine, target.path, target.workspace]);
+	}, [target.machine, target.path, target.workspace]);
 
-	// Non-destructive reload: keeps the current editor and local draft mounted until `readFile` succeeds.
+	// Non-destructive reload: keeps the current editor and local draft mounted until `readFile` succeeds
+	// AND matches the frozen canonical `(machine, path)` target.
 	const triggerReload = useCallback(async () => {
 		if (reloading) return;
 		setReloading(true);
@@ -680,10 +743,15 @@ function MindmapDocumentHost({
 					workspace: target.workspace,
 					machine: target.machine,
 					path: target.path,
+					expectedCanonicalPath: target.path,
 				},
 				BACKGROUND_CONTEXT,
 			);
 			if (!mountedRef.current) return;
+			if (snapshot.machine !== target.machine || snapshot.path !== target.path) {
+				setReloadError("Mind map target changed on disk; keeping your draft in this tab.");
+				return;
+			}
 			onUnsavedChange(false);
 			setLoaded((prev) => ({ snapshot, epoch: (prev?.epoch ?? 0) + 1 }));
 		} catch (err) {
@@ -925,11 +993,13 @@ function MindmapValidCanvas({
 	readonly onUnsavedChange: (unsaved: boolean) => void;
 }) {
 	const { t } = useMessages(messages);
+	const tRef = useRef(t);
+	tRef.current = t;
 
 	const frozenTargetRef = useRef<FrozenTarget>({
 		workspace: target.workspace,
-		machine: snapshot.machine,
-		path: snapshot.path,
+		machine: target.machine,
+		path: target.path,
 	});
 	const baseRevisionRef = useRef(snapshot.revision);
 	const savedYamlRef = useRef(initialSerializedYaml);
@@ -960,13 +1030,19 @@ function MindmapValidCanvas({
 	const [exportError, setExportError] = useState<string | undefined>();
 	const [showSource, setShowSource] = useState(false);
 
-	// Popover & raw cross-link form draft states
+	// Popover & endpoint-bound cross-link form draft states
 	const movePopup = usePopup();
 	const linksPopup = usePopup();
 	const exportPopup = usePopup();
 	const [linkTargetChoice, setLinkTargetChoice] = useState("");
-	const [linkLabelInput, setLinkLabelInput] = useState("");
-	const [editingLinkLabels, setEditingLinkLabels] = useState<Readonly<Record<string, string>>>({});
+	const [pendingNewLinkDraft, setPendingNewLinkDraft] = useState<{
+		readonly from: string;
+		readonly to: string;
+		readonly label: string;
+	} | null>(null);
+	const [editingLinkLabels, setEditingLinkLabels] = useState<
+		Readonly<Record<string, { readonly from: string; readonly to: string; readonly value: string }>>
+	>({});
 
 	const viewportRef = useRef<HTMLDivElement>(null);
 	const editorRootRef = useRef<HTMLDivElement>(null);
@@ -993,7 +1069,9 @@ function MindmapValidCanvas({
 
 	const writable = snapshot.writable;
 	// Retain close protection for any unfinished new or existing link label draft even if the Popover closes.
-	const hasPendingLinkDraft = linkLabelInput.trim().length > 0 || Object.keys(editingLinkLabels).length > 0;
+	const hasPendingLinkDraft =
+		(pendingNewLinkDraft !== null && pendingNewLinkDraft.label.trim().length > 0) ||
+		Object.keys(editingLinkLabels).length > 0;
 	// Protect the tab whenever a write is in flight, even if Undo temporarily matches prior saved text.
 	const isUnsaved =
 		isSaving ||
@@ -1025,12 +1103,36 @@ function MindmapValidCanvas({
 		};
 	}, [clearAutosaveTimer]);
 
-	// Reconcile `editingNodeId` whenever the edited node is removed OR hidden behind a collapsed ancestor.
+	// Reconcile `editingNodeId` whenever the edited node is removed OR hidden behind a collapsed ancestor,
+	// and prune orphaned link-label drafts whose endpoints no longer exist.
 	useLayoutEffect(() => {
 		if (editingNodeId !== null && !layoutResult.nodeById.has(editingNodeId)) {
 			setEditingNodeId(null);
 		}
 	}, [editingNodeId, layoutResult]);
+
+	useEffect(() => {
+		setPendingNewLinkDraft((prev) => {
+			if (!prev) return null;
+			if (!findNode(doc.root, prev.from) || !findNode(doc.root, prev.to)) return null;
+			if (doc.links.some((l) => l.from === prev.from && l.to === prev.to)) return null;
+			return prev;
+		});
+		setEditingLinkLabels((prev) => {
+			const keys = Object.keys(prev);
+			if (keys.length === 0) return prev;
+			let changed = false;
+			const next: Record<string, { readonly from: string; readonly to: string; readonly value: string }> = {};
+			for (const [k, entry] of Object.entries(prev)) {
+				if (doc.links.some((l) => l.from === entry.from && l.to === entry.to)) {
+					next[k] = entry;
+				} else {
+					changed = true;
+				}
+			}
+			return changed ? next : prev;
+		});
+	}, [doc.links, doc.root]);
 
 	// Cancel active drags and close action popovers when a disk reload starts.
 	useEffect(() => {
@@ -1096,7 +1198,7 @@ function MindmapValidCanvas({
 				frozen.machine !== snapshot.machine ||
 				frozen.path !== snapshot.path
 			) {
-				const refusedMsg = t("saveRefused");
+				const refusedMsg = tRef.current("saveRefused");
 				saveErrorRef.current = refusedMsg;
 				setSaveError(refusedMsg);
 				setSaveStatus("refused");
@@ -1130,6 +1232,7 @@ function MindmapValidCanvas({
 							path: frozen.path,
 							content: yamlToSave,
 							expectedRevision,
+							expectedCanonicalPath: frozen.path,
 						},
 						BACKGROUND_CONTEXT,
 					);
@@ -1140,6 +1243,14 @@ function MindmapValidCanvas({
 						conflictRef.current = result;
 						setConflict(result);
 						setSaveStatus("conflict");
+						return;
+					}
+					if (result.path !== frozen.path) {
+						clearAutosaveTimer();
+						const mismatchMsg = "Mind map target changed on disk; refusing to retarget open tab.";
+						saveErrorRef.current = mismatchMsg;
+						setSaveError(mismatchMsg);
+						setSaveStatus("refused");
 						return;
 					}
 
@@ -1173,7 +1284,7 @@ function MindmapValidCanvas({
 				}
 			}
 		},
-		[clearAutosaveTimer, client, reloading, snapshot.machine, snapshot.path, t, target.workspace, writable],
+		[clearAutosaveTimer, client, reloading, snapshot.machine, snapshot.path, target.workspace, writable],
 	);
 
 	const enqueueSerializedSave = useCallback(
@@ -1239,8 +1350,26 @@ function MindmapValidCanvas({
 		[doc, editingNodeId, enqueueSerializedSave, reloading, writable, setSelectedNodeId],
 	);
 
+	const resolveVisibleSelection = useCallback(
+		(previousDoc: MindmapDocument, restoredDoc: MindmapDocument, preferredId: string | null): string => {
+			const restoredLayout = computeMindmapLayout(restoredDoc);
+			let cursor = preferredId;
+			while (cursor) {
+				if (restoredLayout.nodeById.has(cursor)) return cursor;
+				cursor =
+					findParent(restoredDoc.root, cursor)?.parent.id ??
+					findParent(previousDoc.root, cursor)?.parent.id ??
+					null;
+			}
+			return restoredDoc.root.id;
+		},
+		[],
+	);
+
 	const handleUndo = useCallback(() => {
 		if (!writable || reloading || editingNodeId !== null) return;
+		const activeEl = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+		const focusWasTreeItem = Boolean(activeEl?.closest('[role="treeitem"]'));
 		const res = undoHistory(history, doc);
 		if (!res.restored) return;
 		const checked = trySerializeValidDocument(res.restored);
@@ -1251,14 +1380,28 @@ function MindmapValidCanvas({
 		setMutationError(undefined);
 		setHistory(res.history);
 		setDoc(res.restored);
-		const keepSel =
-			selectedNodeId && findNode(res.restored.root, selectedNodeId) ? selectedNodeId : res.restored.root.id;
+		const keepSel = resolveVisibleSelection(doc, res.restored, selectedNodeId);
 		setSelectedNodeId(keepSel);
+		if (focusWasTreeItem) {
+			pendingNodeFocusRef.current = keepSel;
+		}
 		enqueueSerializedSave(checked.yaml);
-	}, [doc, editingNodeId, enqueueSerializedSave, history, reloading, selectedNodeId, writable, setSelectedNodeId]);
+	}, [
+		doc,
+		editingNodeId,
+		enqueueSerializedSave,
+		history,
+		reloading,
+		resolveVisibleSelection,
+		selectedNodeId,
+		writable,
+		setSelectedNodeId,
+	]);
 
 	const handleRedo = useCallback(() => {
 		if (!writable || reloading || editingNodeId !== null) return;
+		const activeEl = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+		const focusWasTreeItem = Boolean(activeEl?.closest('[role="treeitem"]'));
 		const res = redoHistory(history, doc);
 		if (!res.restored) return;
 		const checked = trySerializeValidDocument(res.restored);
@@ -1269,11 +1412,23 @@ function MindmapValidCanvas({
 		setMutationError(undefined);
 		setHistory(res.history);
 		setDoc(res.restored);
-		const keepSel =
-			selectedNodeId && findNode(res.restored.root, selectedNodeId) ? selectedNodeId : res.restored.root.id;
+		const keepSel = resolveVisibleSelection(doc, res.restored, selectedNodeId);
 		setSelectedNodeId(keepSel);
+		if (focusWasTreeItem) {
+			pendingNodeFocusRef.current = keepSel;
+		}
 		enqueueSerializedSave(checked.yaml);
-	}, [doc, editingNodeId, enqueueSerializedSave, history, reloading, selectedNodeId, writable, setSelectedNodeId]);
+	}, [
+		doc,
+		editingNodeId,
+		enqueueSerializedSave,
+		history,
+		reloading,
+		resolveVisibleSelection,
+		selectedNodeId,
+		writable,
+		setSelectedNodeId,
+	]);
 
 	const startEditing = useCallback(
 		(nodeId: string) => {
@@ -1320,10 +1475,10 @@ function MindmapValidCanvas({
 	const commitPendingLinkLabel = useCallback(
 		(fromId: string, toId: string): boolean => {
 			if (reloading) return false;
-			const edgeKey = `${fromId}->${toId}`;
+			const edgeKey = makeEdgeKey(fromId, toId);
 			const rawDraft = editingLinkLabels[edgeKey];
 			if (rawDraft === undefined) return true;
-			const updated = updateCrossLinkLabel(doc, fromId, toId, rawDraft);
+			const updated = updateCrossLinkLabel(doc, fromId, toId, rawDraft.value);
 			if (updated && !applyMutation(updated.document, updated.label)) {
 				return false;
 			}
@@ -1404,11 +1559,11 @@ function MindmapValidCanvas({
 		(focusCreated = true) => {
 			if (reloading || editingNodeId !== null) return;
 			const targetId = selectedNodeIdRef.current ?? doc.root.id;
-			const res = addChildNode(doc, targetId);
+			const res = addChildNode(doc, targetId, "New node", clipboardSubtree?.allReferencedIds);
 			if (!res) return;
 			applyMutation(res.document, res.label, res.createdId, focusCreated);
 		},
-		[applyMutation, doc, editingNodeId, reloading],
+		[applyMutation, clipboardSubtree, doc, editingNodeId, reloading],
 	);
 
 	const handleAddSibling = useCallback(
@@ -1416,11 +1571,11 @@ function MindmapValidCanvas({
 			if (reloading || editingNodeId !== null) return;
 			const currentId = selectedNodeIdRef.current;
 			if (!currentId || currentId === doc.root.id) return;
-			const res = addSiblingNode(doc, currentId);
+			const res = addSiblingNode(doc, currentId, "New node", clipboardSubtree?.allReferencedIds);
 			if (!res) return;
 			applyMutation(res.document, res.label, res.createdId, focusCreated);
 		},
-		[applyMutation, doc, editingNodeId, reloading],
+		[applyMutation, clipboardSubtree, doc, editingNodeId, reloading],
 	);
 
 	const handleDeleteSelected = useCallback(
@@ -1490,7 +1645,12 @@ function MindmapValidCanvas({
 			if (event.ctrlKey || event.metaKey) {
 				if (event.key === "Enter" && writable) {
 					event.preventDefault();
-					const res = addChildNode(doc, focusedNodeId ?? doc.root.id);
+					const res = addChildNode(
+						doc,
+						focusedNodeId ?? doc.root.id,
+						"New node",
+						clipboardSubtree?.allReferencedIds,
+					);
 					if (res) applyMutation(res.document, res.label, res.createdId, true);
 					return;
 				}
@@ -1584,8 +1744,8 @@ function MindmapValidCanvas({
 					if (event.shiftKey) {
 						const res =
 							focusedNodeId === doc.root.id
-								? addChildNode(doc, doc.root.id)
-								: addSiblingNode(doc, focusedNodeId);
+								? addChildNode(doc, doc.root.id, "New node", clipboardSubtree?.allReferencedIds)
+								: addSiblingNode(doc, focusedNodeId, "New node", clipboardSubtree?.allReferencedIds);
 						if (res) applyMutation(res.document, res.label, res.createdId, true);
 					} else {
 						startEditing(focusedNodeId);
@@ -1892,11 +2052,7 @@ function MindmapValidCanvas({
 		if (!selectedNodeId) return [];
 		return allFlattened.filter((entry) => {
 			if (entry.node.id === selectedNodeId) return false;
-			return !doc.links.some(
-				(l) =>
-					(l.from === selectedNodeId && l.to === entry.node.id) ||
-					(l.from === entry.node.id && l.to === selectedNodeId),
-			);
+			return !doc.links.some((l) => l.from === selectedNodeId && l.to === entry.node.id);
 		});
 	}, [allFlattened, doc.links, selectedNodeId]);
 
@@ -1964,18 +2120,13 @@ function MindmapValidCanvas({
 			if (reloading && nextOpen) return;
 			if (!nextOpen) {
 				let baseDoc = doc;
-				for (const [edgeKey, rawVal] of Object.entries(editingLinkLabels)) {
-					const sep = edgeKey.indexOf("->");
-					if (sep > 0) {
-						const fromId = edgeKey.slice(0, sep);
-						const toId = edgeKey.slice(sep + 2);
-						const updated = updateCrossLinkLabel(baseDoc, fromId, toId, rawVal);
-						if (updated) {
-							if (!applyMutation(updated.document, updated.label)) {
-								return;
-							}
-							baseDoc = updated.document;
+				for (const entry of Object.values(editingLinkLabels)) {
+					const updated = updateCrossLinkLabel(baseDoc, entry.from, entry.to, entry.value);
+					if (updated) {
+						if (!applyMutation(updated.document, updated.label)) {
+							return;
 						}
+						baseDoc = updated.document;
 					}
 				}
 				if (Object.keys(editingLinkLabels).length > 0) {
@@ -1986,6 +2137,19 @@ function MindmapValidCanvas({
 		},
 		[applyMutation, doc, editingLinkLabels, linksPopup, reloading],
 	);
+
+	const activePairNewLinkLabel =
+		pendingNewLinkDraft && selectedNodeId === pendingNewLinkDraft.from && linkTargetChoice === pendingNewLinkDraft.to
+			? pendingNewLinkDraft.label
+			: "";
+	const hiddenPendingLinkDraft =
+		pendingNewLinkDraft !== null &&
+		pendingNewLinkDraft.label.trim().length > 0 &&
+		(availableLinkTargets.length === 0 ||
+			selectedNodeId !== pendingNewLinkDraft.from ||
+			linkTargetChoice !== pendingNewLinkDraft.to)
+			? pendingNewLinkDraft
+			: null;
 
 	const actionsBlocked = reloading || editingNodeId !== null;
 
@@ -2196,10 +2360,10 @@ function MindmapValidCanvas({
 										) : (
 											<div className={styles.targetList}>
 												{currentNodeLinks.map((link) => {
-													const edgeKey = `${link.from}->${link.to}`;
+													const edgeKey = makeEdgeKey(link.from, link.to);
 													const fromTitle = describeNodeTitle(findNode(doc.root, link.from));
 													const toTitle = describeNodeTitle(findNode(doc.root, link.to));
-													const currentInputVal = editingLinkLabels[edgeKey] ?? link.label ?? "";
+													const currentInputVal = editingLinkLabels[edgeKey]?.value ?? link.label ?? "";
 													return (
 														<div className={styles.linkRow} data-mindmap-link-row={edgeKey} key={edgeKey}>
 															<div className={styles.linkRowTop}>
@@ -2237,7 +2401,11 @@ function MindmapValidCanvas({
 																onValueChange={(next) => {
 																	setEditingLinkLabels((prev) => ({
 																		...prev,
-																		[edgeKey]: next,
+																		[edgeKey]: {
+																			from: link.from,
+																			to: link.to,
+																			value: next,
+																		},
 																	}));
 																}}
 																placeholder={t("crossLinkLabel")}
@@ -2248,6 +2416,26 @@ function MindmapValidCanvas({
 												})}
 											</div>
 										)}
+
+										{hiddenPendingLinkDraft ? (
+											<div className={styles.linkRow} data-mindmap-pending-link-draft="">
+												<RowNote>
+													{t(
+														"pendingLinkDraftNote",
+														describeNodeTitle(findNode(doc.root, hiddenPendingLinkDraft.from)),
+														describeNodeTitle(findNode(doc.root, hiddenPendingLinkDraft.to)),
+													)}
+												</RowNote>
+												<Button
+													density="compact"
+													data-mindmap-discard-link-draft=""
+													hierarchy="secondary"
+													onClick={() => setPendingNewLinkDraft(null)}
+												>
+													{t("discardLinkDraft")}
+												</Button>
+											</div>
+										) : null}
 
 										{availableLinkTargets.length === 0 ? (
 											<RowNote>{t("noLinkTargets")}</RowNote>
@@ -2273,9 +2461,24 @@ function MindmapValidCanvas({
 													<Field.Label>{t("crossLinkLabel")}</Field.Label>
 													<Input
 														data-mindmap-link-label-input=""
-														onValueChange={setLinkLabelInput}
+														onValueChange={(next) => {
+															if (!selectedNodeId || !linkTargetChoice) return;
+															if (!next.trim()) {
+																setPendingNewLinkDraft((prev) =>
+																	prev && prev.from === selectedNodeId && prev.to === linkTargetChoice
+																		? null
+																		: prev,
+																);
+															} else {
+																setPendingNewLinkDraft({
+																	from: selectedNodeId,
+																	to: linkTargetChoice,
+																	label: next,
+																});
+															}
+														}}
 														placeholder={t("crossLinkLabel")}
-														value={linkLabelInput}
+														value={activePairNewLinkLabel}
 													/>
 												</Field.Root>
 												<Button
@@ -2288,10 +2491,14 @@ function MindmapValidCanvas({
 															doc,
 															selectedNodeId,
 															linkTargetChoice,
-															linkLabelInput,
+															activePairNewLinkLabel,
 														);
 														if (added && applyMutation(added.document, added.label)) {
-															setLinkLabelInput("");
+															setPendingNewLinkDraft((prev) =>
+																prev && prev.from === selectedNodeId && prev.to === linkTargetChoice
+																	? null
+																	: prev,
+															);
 														}
 													}}
 												>
@@ -2573,7 +2780,20 @@ function MindmapValidCanvas({
 									data-root={isRoot ? "true" : undefined}
 									data-selected={isSelected ? "true" : undefined}
 									key={item.id}
-									onClick={handleNodeBodyClick}
+									onClick={(e) => {
+										handleNodeBodyClick(e);
+										const targetEl = e.target as HTMLElement | null;
+										if (
+											editingNodeId !== null ||
+											reloading ||
+											targetEl?.closest("textarea, input, button, a")
+										) {
+											return;
+										}
+										if (selectedNodeIdRef.current !== item.id) {
+											setSelectedNodeId(item.id);
+										}
+									}}
 									onDoubleClick={(e) => {
 										const targetEl = e.target as HTMLElement | null;
 										// Ignore double-clicks inside interactive controls or while any inline editor is active

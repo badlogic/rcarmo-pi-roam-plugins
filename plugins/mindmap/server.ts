@@ -153,7 +153,7 @@ export default defineFacet((host) => {
 					};
 				},
 
-				resolveTarget: async ({ workspace, machine, folder, path }, callCtx) => {
+				resolveTarget: async ({ workspace, machine, folder, path, expectedCanonicalPath }, callCtx) => {
 					const { reach, host: machineHost } = await authorizeMachine(
 						things,
 						keep.value,
@@ -175,6 +175,12 @@ export default defineFacet((host) => {
 						}
 						throw err;
 					}
+					if (expectedCanonicalPath !== undefined && resolvedPath !== expectedCanonicalPath) {
+						throw invalid(
+							"args",
+							"Mind map target changed on disk (symbolic link or path replacement); refusing to retarget open tab.",
+						);
+					}
 					const infoRes = await machineHost.env.fileInfo(resolvedPath, callCtx);
 					if (!infoRes.ok) {
 						if (infoRes.error.code === "not_found") {
@@ -193,7 +199,7 @@ export default defineFacet((host) => {
 					};
 				},
 
-				readFile: async ({ workspace, machine, folder, path }, callCtx) => {
+				readFile: async ({ workspace, machine, folder, path, expectedCanonicalPath }, callCtx) => {
 					const {
 						reach,
 						host: machineHost,
@@ -210,6 +216,12 @@ export default defineFacet((host) => {
 					const resolvedPath = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx);
 					if (!isMindmapPath(resolvedPath)) {
 						throw invalid("args", "Mind map path resolves through a symbolic link to a non-mindmap file.");
+					}
+					if (expectedCanonicalPath !== undefined && resolvedPath !== expectedCanonicalPath) {
+						throw invalid(
+							"args",
+							"Mind map target changed on disk (symbolic link or path replacement); refusing to retarget open tab.",
+						);
 					}
 
 					const snapshot = await readRevisionText(machineHost.env, resolvedPath, MINDMAP_MAX_BYTES, callCtx);
@@ -231,7 +243,10 @@ export default defineFacet((host) => {
 					};
 				},
 
-				saveFile: async ({ workspace, machine, path, content, expectedRevision }, callCtx) => {
+				saveFile: async (
+					{ workspace, machine, path, content, expectedRevision, expectedCanonicalPath },
+					callCtx,
+				) => {
 					if (!isFullPath(path)) {
 						throw invalid("args", "Mindmap save requires a canonical full file path.");
 					}
@@ -265,6 +280,15 @@ export default defineFacet((host) => {
 
 					if (!isMindmapPath(resolvedPath)) {
 						throw invalid("args", "Mind map path resolves through a symbolic link to a non-mindmap file.");
+					}
+					// Reject any symlink or directory swap where `resolvedPath` diverges from the pinned canonical target
+					// BEFORE reading remote conflict snapshots or offering Overwrite.
+					const pinnedPath = expectedCanonicalPath ?? path;
+					if (resolvedPath !== pinnedPath) {
+						throw invalid(
+							"args",
+							"Mind map target changed on disk (symbolic link or path replacement); refusing to write to a different file.",
+						);
 					}
 
 					// Outbound byte, UTF-8/NUL, and domain schema validation before acquiring save guard or writing.

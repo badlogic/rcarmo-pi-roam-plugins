@@ -36,7 +36,19 @@ export function cloneMindmapNode(node: MindmapNode): MindmapNode {
 		...(node.position ? { position: { x: node.position.x, y: node.position.y } } : {}),
 		...(node.textKey ? { textKey: node.textKey } : {}),
 		...(node.explicitEmptyChildren ? { explicitEmptyChildren: true } : {}),
+		instanceToken: node.instanceToken ?? Symbol(node.id),
 	};
+}
+
+export function allReservedIds(doc: MindmapDocument, extra?: Iterable<string>): Set<string> {
+	const reserved = collectNodeIds(doc.root);
+	if (doc.reservedIds) {
+		for (const id of doc.reservedIds) reserved.add(id);
+	}
+	if (extra) {
+		for (const id of extra) reserved.add(id);
+	}
+	return reserved;
 }
 
 export function cloneMindmapDocument(doc: MindmapDocument): MindmapDocument {
@@ -50,6 +62,7 @@ export function cloneMindmapDocument(doc: MindmapDocument): MindmapDocument {
 			...(link.label !== undefined ? { label: link.label } : {}),
 		})),
 		...(doc.format ? { format: { ...doc.format } } : {}),
+		reservedIds: allReservedIds(doc),
 	};
 }
 
@@ -70,12 +83,16 @@ export function undoHistory(
 		return { history, restored: null, label: null };
 	}
 	const entry = history.undoStack[history.undoStack.length - 1]!;
+	const cloned = cloneMindmapDocument(entry.document);
 	return {
 		history: {
 			undoStack: history.undoStack.slice(0, -1),
 			redoStack: [...history.redoStack, { document: cloneMindmapDocument(current), label: entry.label }],
 		},
-		restored: cloneMindmapDocument(entry.document),
+		restored: {
+			...cloned,
+			reservedIds: allReservedIds(cloned, allReservedIds(current)),
+		},
 		label: entry.label,
 	};
 }
@@ -88,12 +105,16 @@ export function redoHistory(
 		return { history, restored: null, label: null };
 	}
 	const entry = history.redoStack[history.redoStack.length - 1]!;
+	const cloned = cloneMindmapDocument(entry.document);
 	return {
 		history: {
 			undoStack: [...history.undoStack, { document: cloneMindmapDocument(current), label: entry.label }],
 			redoStack: history.redoStack.slice(0, -1),
 		},
-		restored: cloneMindmapDocument(entry.document),
+		restored: {
+			...cloned,
+			reservedIds: allReservedIds(cloned, allReservedIds(current)),
+		},
 		label: entry.label,
 	};
 }
@@ -161,15 +182,13 @@ export function flattenAllNodes(
 	return out;
 }
 
-let monotonicNodeSeq = 0;
-
-export function createUniqueNodeId(doc: MindmapDocument, prefix = "node"): string {
-	const existing = collectNodeIds(doc.root);
-	monotonicNodeSeq = Math.max(monotonicNodeSeq + 1, existing.size + 1);
-	while (existing.has(`${prefix}-${monotonicNodeSeq}`)) {
-		monotonicNodeSeq += 1;
+export function createUniqueNodeId(doc: MindmapDocument, prefix = "node", extraReserved?: Iterable<string>): string {
+	const reserved = allReservedIds(doc, extraReserved);
+	let index = Math.max(1, reserved.size);
+	while (reserved.has(`${prefix}-${index}`)) {
+		index += 1;
 	}
-	return `${prefix}-${monotonicNodeSeq}`;
+	return `${prefix}-${index}`;
 }
 
 function mapTree(node: MindmapNode, fn: (current: MindmapNode) => MindmapNode): MindmapNode {
@@ -195,11 +214,14 @@ export function addChildNode(
 	doc: MindmapDocument,
 	parentId: string,
 	text = "New node",
+	extraReserved?: Iterable<string>,
 ): { readonly document: MindmapDocument; readonly createdId: string; readonly label: string } | null {
 	const parent = findNode(doc.root, parentId);
 	if (!parent) return null;
 
-	const newId = createUniqueNodeId(doc);
+	const reserved = allReservedIds(doc, extraReserved);
+	const newId = createUniqueNodeId(doc, "node", reserved);
+	reserved.add(newId);
 	const side: MindmapSide | undefined =
 		parentId === doc.root.id && doc.layout === "horizontal-tree" ? balancedRootChildSide(doc.root) : undefined;
 
@@ -208,19 +230,26 @@ export function addChildNode(
 		text,
 		children: [],
 		...(side ? { side } : {}),
+		instanceToken: Symbol(newId),
 	};
 
 	const nextRoot = mapTree(doc.root, (n) => {
 		if (n.id !== parentId) return n;
-		const { collapsed: _collapsed, ...rest } = n;
+		if (n.collapsed === true) {
+			const { collapsed: _collapsed, ...rest } = n;
+			return {
+				...rest,
+				children: [...n.children, child],
+			};
+		}
 		return {
-			...rest,
+			...n,
 			children: [...n.children, child],
 		};
 	});
 
 	return {
-		document: { ...doc, root: nextRoot },
+		document: { ...doc, root: nextRoot, reservedIds: reserved },
 		createdId: newId,
 		label: "Added child node",
 	};
@@ -230,13 +259,16 @@ export function addSiblingNode(
 	doc: MindmapDocument,
 	siblingId: string,
 	text = "New node",
+	extraReserved?: Iterable<string>,
 ): { readonly document: MindmapDocument; readonly createdId: string; readonly label: string } | null {
 	if (siblingId === doc.root.id) return null;
 	const located = findParent(doc.root, siblingId);
 	if (!located) return null;
 
 	const sibling = located.parent.children[located.index]!;
-	const newId = createUniqueNodeId(doc);
+	const reserved = allReservedIds(doc, extraReserved);
+	const newId = createUniqueNodeId(doc, "node", reserved);
+	reserved.add(newId);
 	const side: MindmapSide | undefined = located.parent.id === doc.root.id && sibling.side ? sibling.side : undefined;
 
 	const created: MindmapNode = {
@@ -244,6 +276,7 @@ export function addSiblingNode(
 		text,
 		children: [],
 		...(side ? { side } : {}),
+		instanceToken: Symbol(newId),
 	};
 
 	const nextRoot = mapTree(doc.root, (n) => {
@@ -254,7 +287,7 @@ export function addSiblingNode(
 	});
 
 	return {
-		document: { ...doc, root: nextRoot },
+		document: { ...doc, root: nextRoot, reservedIds: reserved },
 		createdId: newId,
 		label: "Added sibling node",
 	};
@@ -267,12 +300,14 @@ export function updateNodeText(
 ): { readonly document: MindmapDocument; readonly label: string } | null {
 	const existing = findNode(doc.root, nodeId);
 	if (!existing) return null;
+	// Preserve untouched empty (`title: ""`) or whitespace-only labels when committed without typing.
+	if (existing.text === rawText) return null;
 	const normalized = rawText.trim() ? rawText : "Node";
 	if (existing.text === normalized) return null;
 
 	const nextRoot = mapTree(doc.root, (n) => (n.id === nodeId ? { ...n, text: normalized } : n));
 	return {
-		document: { ...doc, root: nextRoot },
+		document: { ...doc, root: nextRoot, reservedIds: allReservedIds(doc) },
 		label: `Edited “${describeNodeTitle(existing)}”`,
 	};
 }
@@ -322,11 +357,13 @@ export function deleteNode(
 
 	const nextLinks = doc.links.filter((link) => !removedIds.has(link.from) && !removedIds.has(link.to));
 
+	const reserved = allReservedIds(doc, removedIds);
 	return {
 		document: {
 			...doc,
 			root: nextRoot,
 			links: nextLinks,
+			reservedIds: reserved,
 		},
 		nextSelectedId,
 		label: `Deleted “${describeNodeTitle(target)}”`,
@@ -395,8 +432,11 @@ export function reparentNode(
 		const clamped =
 			insertIndex === undefined ? nextChildren.length : Math.max(0, Math.min(nextChildren.length, insertIndex));
 		nextChildren.splice(clamped, 0, cleanedMoving);
-		const { collapsed: _collapsed, ...rest } = n;
-		return { ...rest, children: nextChildren };
+		if (n.collapsed === true) {
+			const { collapsed: _collapsed, ...rest } = n;
+			return { ...rest, children: nextChildren };
+		}
+		return { ...n, children: nextChildren };
 	});
 
 	return {
@@ -520,12 +560,10 @@ export function switchMindmapLayout(
 	layout: MindmapLayout,
 ): { readonly document: MindmapDocument; readonly label: string } | null {
 	if (doc.layout === layout) return null;
-	const cleared = clearPositionsRecursive(doc.root);
 	return {
 		document: {
 			...doc,
 			layout,
-			root: cleared.node,
 		},
 		label: `Changed layout to ${layout}`,
 	};
@@ -536,6 +574,8 @@ export interface MindmapClipboardPayload {
 	readonly subtreeIds: ReadonlySet<string>;
 	readonly links: readonly MindmapLink[];
 	readonly preserveExternalOnce: boolean;
+	readonly externalEndpointTokens: ReadonlyMap<string, symbol | undefined>;
+	readonly allReferencedIds: ReadonlySet<string>;
 }
 
 export function captureSubtreeClipboard(
@@ -558,11 +598,27 @@ export function captureSubtreeClipboard(
 			to: link.to,
 			...(link.label !== undefined ? { label: link.label } : {}),
 		}));
+
+	const allReferencedIds = new Set<string>(subtreeIds);
+	const externalEndpointTokens = new Map<string, symbol | undefined>();
+	for (const link of links) {
+		allReferencedIds.add(link.from);
+		allReferencedIds.add(link.to);
+		if (!subtreeIds.has(link.from)) {
+			externalEndpointTokens.set(link.from, findNode(doc.root, link.from)?.instanceToken);
+		}
+		if (!subtreeIds.has(link.to)) {
+			externalEndpointTokens.set(link.to, findNode(doc.root, link.to)?.instanceToken);
+		}
+	}
+
 	return {
 		root: cloneMindmapNode(target),
 		subtreeIds,
 		links,
 		preserveExternalOnce,
+		externalEndpointTokens,
+		allReferencedIds,
 	};
 }
 
@@ -571,13 +627,14 @@ export function cloneSubtreeWithFreshIds(
 	existingIds: Set<string>,
 ): { readonly cloned: MindmapNode; readonly idMap: ReadonlyMap<string, string> } {
 	const idMap = new Map<string, string>();
+	let nextIndex = Math.max(1, existingIds.size);
 	function nextId(): string {
-		monotonicNodeSeq = Math.max(monotonicNodeSeq + 1, existingIds.size + 1);
-		while (existingIds.has(`node-${monotonicNodeSeq}`)) {
-			monotonicNodeSeq += 1;
+		while (existingIds.has(`node-${nextIndex}`)) {
+			nextIndex += 1;
 		}
-		const chosen = `node-${monotonicNodeSeq}`;
+		const chosen = `node-${nextIndex}`;
 		existingIds.add(chosen);
+		nextIndex += 1;
 		return chosen;
 	}
 	function cloneRec(n: MindmapNode): MindmapNode {
@@ -591,6 +648,7 @@ export function cloneSubtreeWithFreshIds(
 			...(n.image !== undefined ? { image: n.image } : {}),
 			...(n.textKey ? { textKey: n.textKey } : {}),
 			...(n.explicitEmptyChildren ? { explicitEmptyChildren: true } : {}),
+			instanceToken: Symbol(id),
 		};
 	}
 	return { cloned: cloneRec(source), idMap };
@@ -611,26 +669,33 @@ export function pasteSubtree(
 	const payload: MindmapClipboardPayload =
 		"subtreeIds" in clipboard
 			? clipboard
-			: {
-					root: clipboard,
-					subtreeIds: collectNodeIds(clipboard),
-					links: [],
-					preserveExternalOnce: false,
-				};
+			: (() => {
+					const ids = collectNodeIds(clipboard);
+					return {
+						root: clipboard,
+						subtreeIds: ids,
+						links: [],
+						preserveExternalOnce: false,
+						externalEndpointTokens: new Map(),
+						allReferencedIds: ids,
+					};
+				})();
 
-	// Capture pre-paste IDs BEFORE allocating fresh IDs for the pasted subtree so a deleted
-	// external link endpoint is never mistakenly retargeted onto a newly pasted node reusing that ID.
+	// Capture live pre-paste nodes before allocating fresh IDs, AND reserve all historical/clipboard IDs.
 	const prePasteIds = collectNodeIds(doc.root);
-	const workingIds = new Set(prePasteIds);
-	const { cloned: fresh, idMap } = cloneSubtreeWithFreshIds(payload.root, workingIds);
+	const workingReserved = allReservedIds(doc, payload.allReferencedIds);
+	const { cloned: fresh, idMap } = cloneSubtreeWithFreshIds(payload.root, workingReserved);
 	const side: MindmapSide | undefined =
 		parentId === doc.root.id && doc.layout === "horizontal-tree" ? balancedRootChildSide(doc.root) : undefined;
 	const inserted: MindmapNode = side ? { ...fresh, side } : fresh;
 
 	const nextRoot = mapTree(doc.root, (n) => {
 		if (n.id !== parentId) return n;
-		const { collapsed: _collapsed, ...rest } = n;
-		return { ...rest, children: [...n.children, inserted] };
+		if (n.collapsed === true) {
+			const { collapsed: _collapsed, ...rest } = n;
+			return { ...rest, children: [...n.children, inserted] };
+		}
+		return { ...n, children: [...n.children, inserted] };
 	});
 
 	const nextLinks = [...doc.links];
@@ -640,9 +705,24 @@ export function pasteSubtree(
 		if (!fromInside && !toInside) continue;
 		if ((!fromInside || !toInside) && !payload.preserveExternalOnce) continue;
 
-		// External endpoints must still exist in `prePasteIds` (before the paste added new nodes).
-		if (!fromInside && !prePasteIds.has(link.from)) continue;
-		if (!toInside && !prePasteIds.has(link.to)) continue;
+		if (!fromInside) {
+			if (!prePasteIds.has(link.from)) continue;
+			const liveFrom = findNode(doc.root, link.from);
+			if (!liveFrom) continue;
+			if (payload.externalEndpointTokens.has(link.from)) {
+				const expectedFromToken = payload.externalEndpointTokens.get(link.from);
+				if (expectedFromToken !== undefined && liveFrom.instanceToken !== expectedFromToken) continue;
+			}
+		}
+		if (!toInside) {
+			if (!prePasteIds.has(link.to)) continue;
+			const liveTo = findNode(doc.root, link.to);
+			if (!liveTo) continue;
+			if (payload.externalEndpointTokens.has(link.to)) {
+				const expectedToToken = payload.externalEndpointTokens.get(link.to);
+				if (expectedToToken !== undefined && liveTo.instanceToken !== expectedToToken) continue;
+			}
+		}
 
 		const mappedFrom = fromInside ? idMap.get(link.from) : link.from;
 		const mappedTo = toInside ? idMap.get(link.to) : link.to;
@@ -660,7 +740,7 @@ export function pasteSubtree(
 	}
 
 	return {
-		document: { ...doc, root: nextRoot, links: nextLinks },
+		document: { ...doc, root: nextRoot, links: nextLinks, reservedIds: workingReserved },
 		pastedId: inserted.id,
 		label: `Pasted “${describeNodeTitle(inserted)}”`,
 		nextClipboard: payload.preserveExternalOnce ? { ...payload, preserveExternalOnce: false } : payload,

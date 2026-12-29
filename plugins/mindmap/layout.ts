@@ -603,6 +603,10 @@ export function rectBorderAnchor(
 	};
 }
 
+export function makeEdgeKey(fromId: string, toId: string): string {
+	return JSON.stringify([fromId, toId]);
+}
+
 export function buildCrossLinkGeometry(
 	source: Pick<PositionedMindmapNode, "x" | "y" | "width" | "height">,
 	target: Pick<PositionedMindmapNode, "x" | "y" | "width" | "height">,
@@ -611,14 +615,13 @@ export function buildCrossLinkGeometry(
 	const dx = target.x - source.x;
 	const dy = target.y - source.y;
 	const dist = Math.max(1, Math.hypot(dx, dy));
-	// Normal offset so cross-reference arc bows away from direct parent-child lines
+	// Normal offset so cross-reference arc bows away from direct parent-child lines,
+	// with opposite right-hand normals so reciprocal `A -> B` and `B -> A` never overlap.
 	const offset = Math.min(54, Math.max(26, dist * 0.18));
 	const nx = -dy / dist;
 	const ny = dx / dist;
-	// Pick upward bow when horizontal so labels sit cleanly above
-	const sign = ny > 0.2 ? -1 : 1;
-	const controlX = (source.x + target.x) / 2 + nx * offset * sign;
-	const controlY = (source.y + target.y) / 2 + ny * offset * sign;
+	const controlX = (source.x + target.x) / 2 + nx * offset;
+	const controlY = (source.y + target.y) / 2 + ny * offset;
 
 	const start = rectBorderAnchor(source, controlX, controlY, 2);
 	const end = rectBorderAnchor(target, controlX, controlY, 4);
@@ -628,7 +631,7 @@ export function buildCrossLinkGeometry(
 	const labelY = round1(0.25 * start.y + 0.5 * controlY + 0.25 * end.y - 6);
 
 	return {
-		key: `${link.from}->${link.to}`,
+		key: makeEdgeKey(link.from, link.to),
 		fromId: link.from,
 		toId: link.to,
 		...(link.label ? { label: link.label } : {}),
@@ -689,7 +692,7 @@ export function computeMindmapLayout(doc: MindmapDocument): MindmapLayoutResult 
 		const s = nodeById.get(fromId)!;
 		const t = nodeById.get(toId)!;
 		return {
-			key: `${fromId}->${toId}`,
+			key: makeEdgeKey(fromId, toId),
 			fromId,
 			toId,
 			path: buildTreeEdgePath(doc.layout, s, t),

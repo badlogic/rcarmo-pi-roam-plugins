@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { Resvg } from "@resvg/resvg-js";
 import {
 	computeFitTransform,
@@ -348,6 +350,56 @@ describe("mindmap YAML codec and suffix matching", () => {
 		const exact2MiBJsonFlow = jsonHead + "x".repeat(2 * 1024 * 1024 - jsonHead.length - jsonTail.length) + jsonTail;
 		assert.equal(new TextEncoder().encode(exact2MiBJsonFlow).byteLength, 2 * 1024 * 1024);
 		assert.equal(parseMindmapYaml(exact2MiBJsonFlow).ok, false);
+
+		// Lossless decimal shorthand & scientific notation (.5, 1e3, -0.0000001) succeed!
+		const losslessNumYaml = [
+			"version: 1",
+			"root:",
+			"  id: root",
+			"  text: Root",
+			"  children:",
+			"    - id: sci",
+			"      text: Sci",
+			"      position:",
+			"        x: .5",
+			"        y: 1e3",
+			"    - id: tiny",
+			"      text: Tiny",
+			"      position:",
+			"        x: -0.0000001",
+			"        y: 0",
+		].join("\n");
+		const losslessParsed = parseMindmapYaml(losslessNumYaml);
+		assert.equal(losslessParsed.ok, true);
+		if (losslessParsed.ok) {
+			assert.deepEqual(losslessParsed.document.root.children[0]!.position, { x: 0.5, y: 1000 });
+			assert.deepEqual(losslessParsed.document.root.children[1]!.position, { x: -1e-7, y: 0 });
+		}
+
+		// Non-integer or precision-losing version (1.000000000000000000000001, 1.0) is rejected!
+		assert.equal(parseMindmapYaml("version: 1.000000000000000000000001\nroot:\n  id: root\n  text: R\n").ok, false);
+		assert.equal(parseMindmapYaml("version: 1.0\nroot:\n  id: root\n  text: R\n").ok, false);
+
+		// Dual identical `text` + `title`, `children: null`, `links: null`, and `label: null` are diagnosed rather than silently dropped!
+		assert.equal(parseMindmapYaml("root:\n  id: root\n  text: Same\n  title: Same\n").ok, false);
+		assert.equal(parseMindmapYaml("root:\n  id: root\n  text: Root\n  children: null\n").ok, false);
+		assert.equal(parseMindmapYaml("root:\n  id: root\n  text: Root\nlinks: null\n").ok, false);
+		assert.equal(
+			parseMindmapYaml(
+				"root:\n  id: root\n  text: Root\n  children:\n    - id: a\n      text: A\nlinks:\n  - from: root\n    to: a\n    label: null\n",
+			).ok,
+			false,
+		);
+
+		// Explicit empty `label: ""` is preserved verbatim on round-trip!
+		const emptyLabelYaml =
+			'version: 1\nroot:\n  id: root\n  text: Root\n  children:\n    - id: a\n      text: A\nlinks:\n  - from: root\n    to: a\n    label: ""\n';
+		const emptyLabelParsed = parseMindmapYaml(emptyLabelYaml);
+		assert.equal(emptyLabelParsed.ok, true);
+		if (emptyLabelParsed.ok) {
+			assert.equal(emptyLabelParsed.document.links[0]!.label, "");
+			assert.match(serializeMindmapYaml(emptyLabelParsed.document), /label: ""/);
+		}
 	});
 
 	it("reports diagnostics for malformed YAML, unrelated YAML, duplicate IDs, and inconsistent cross-references", () => {
@@ -633,6 +685,93 @@ describe("mindmap editing model, cycle-safe reparenting, history, layouts, and S
 				"Deleted external link must not retarget onto newly created or pasted nodes",
 			);
 		}
+
+		// Untouched empty (`title: ""`) or whitespace-only text is a no-op on updateNodeText;
+		// `collapsed: false` survives `addChildNode`/`reparentNode`; and `switchMindmapLayout` keeps imported positions!
+		const edgeMetaParsed = parseMindmapYaml(
+			[
+				"version: 1",
+				"layout: horizontal-tree",
+				"root:",
+				"  id: root",
+				'  text: ""',
+				"  children:",
+				"    - id: keep-open",
+				"      text: Keep Open",
+				"      collapsed: false",
+				"      position:",
+				"        x: 120",
+				"        y: -45",
+				"      children:",
+				"        - id: leaf",
+				"          text: Leaf",
+			].join("\n"),
+		);
+		assert.equal(edgeMetaParsed.ok, true);
+		if (edgeMetaParsed.ok) {
+			let mDoc = edgeMetaParsed.document;
+			assert.equal(updateNodeText(mDoc, "root", ""), null);
+			const addedUnderExplicitFalse = addChildNode(mDoc, "keep-open", "Extra");
+			assert.ok(addedUnderExplicitFalse);
+			mDoc = addedUnderExplicitFalse.document;
+			assert.equal(findNode(mDoc.root, "keep-open")?.collapsed, false);
+
+			const switchedVertical = switchMindmapLayout(mDoc, "vertical-tree");
+			assert.ok(switchedVertical);
+			assert.deepEqual(findNode(switchedVertical.document.root, "keep-open")?.position, { x: 120, y: -45 });
+		}
+
+		// Fresh isolated process verification (zero prior allocations):
+		// root children `foo` and `node-2`, link `foo -> node-2`, cut `foo`, delete `node-2`, addChild under `root`, paste `foo`!
+		const modelUrl = new URL("../mindmap-model.ts", import.meta.url).href;
+		const codecUrl = new URL("../yaml-codec.ts", import.meta.url).href;
+		const cwdPath = fileURLToPath(new URL("../../..", import.meta.url));
+		const freshProc = spawnSync(
+			process.execPath,
+			[
+				"--input-type=module",
+				"-e",
+				`
+				import assert from "node:assert/strict";
+				import { parseMindmapYaml } from ${JSON.stringify(codecUrl)};
+				import { addChildNode, captureSubtreeClipboard, deleteNode, pasteSubtree } from ${JSON.stringify(modelUrl)};
+
+				const parsed = parseMindmapYaml([
+					"version: 1",
+					"root:",
+					"  id: root",
+					"  text: Root",
+					"  children:",
+					"    - id: foo",
+					"      text: Foo",
+					"    - id: node-2",
+					"      text: Target Two",
+					"links:",
+					"  - from: foo",
+					"    to: node-2",
+					"    label: OldLink",
+				].join("\\n"));
+				assert.equal(parsed.ok, true);
+				if (!parsed.ok) process.exit(1);
+
+				let doc = parsed.document;
+				const clip = captureSubtreeClipboard(doc, "foo", true);
+				assert.ok(clip);
+				doc = deleteNode(doc, "foo").document;
+				doc = deleteNode(doc, "node-2").document;
+				const added = addChildNode(doc, "root", "New node", clip.allReferencedIds);
+				assert.ok(added);
+				assert.notEqual(added.createdId, "node-2");
+				doc = added.document;
+
+				const pasted = pasteSubtree(doc, "root", clip);
+				assert.ok(pasted);
+				assert.deepEqual(pasted.document.links, []);
+				`,
+			],
+			{ cwd: cwdPath, encoding: "utf8" },
+		);
+		assert.equal(freshProc.status, 0, `Fresh process cut-link test failed: ${freshProc.stderr}`);
 	});
 
 	it("computes finite, non-overlapping layouts across all four modes and rasterizes light & dark SVG exports", async () => {

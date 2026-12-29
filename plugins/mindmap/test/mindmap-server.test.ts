@@ -277,6 +277,66 @@ it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict
 					assert.equal(missingSave.reason, "missing");
 				}
 				await assert.rejects(readFile(tempPath, "utf8"), /ENOENT/);
+
+				// Canonical target pinning: externally replacing canonical `A.mindmap.yaml` with an in-workspace
+				// symlink to `B.mindmap.yaml` must refuse stale save, direct/overwrite save with B's revision,
+				// AND pinned reload — leaving `B.mindmap.yaml` completely untouched!
+				const pathA = join(folder, "target-a.mindmap.yaml");
+				const pathB = join(folder, "target-b.mindmap.yaml");
+				const yamlA = "version: 1\nroot:\n  id: root\n  text: Map A Original\n";
+				const yamlB = "version: 1\nroot:\n  id: root\n  text: Map B Protected\n";
+				await writeFile(pathA, yamlA);
+				await writeFile(pathB, yamlB);
+
+				const snapA = await svc.readFile({ workspace, machine, path: pathA, expectedCanonicalPath: pathA }, call);
+				const snapB = await svc.readFile({ workspace, machine, path: pathB, expectedCanonicalPath: pathB }, call);
+
+				// External attacker/process replaces A with a symlink pointing to B!
+				await unlink(pathA);
+				await symlink(pathB, pathA);
+
+				// 1. Stale save on A must reject before returning B's revision/content as `remoteValid: true`
+				await assert.rejects(
+					svc.saveFile(
+						{
+							workspace,
+							machine,
+							path: pathA,
+							content: "version: 1\nroot:\n  id: root\n  text: Draft from A\n",
+							expectedRevision: snapA.revision,
+							expectedCanonicalPath: pathA,
+						},
+						call,
+					),
+					/symbolic link or path replacement/,
+				);
+
+				// 2. Direct / overwrite save on A even when supplying B's exact revision (and even without optional expectedCanonicalPath) must reject!
+				await assert.rejects(
+					svc.saveFile(
+						{
+							workspace,
+							machine,
+							path: pathA,
+							content: "version: 1\nroot:\n  id: root\n  text: Overwrite attempt from A\n",
+							expectedRevision: snapB.revision,
+						},
+						call,
+					),
+					/symbolic link or path replacement/,
+				);
+
+				// 3. Pinned reload and restored-route resolveTarget on A must reject instead of silently retargeting tab A onto B!
+				await assert.rejects(
+					svc.resolveTarget({ workspace, machine, path: pathA, expectedCanonicalPath: pathA }, call),
+					/symbolic link or path replacement/,
+				);
+				await assert.rejects(
+					svc.readFile({ workspace, machine, path: pathA, expectedCanonicalPath: pathA }, call),
+					/symbolic link or path replacement/,
+				);
+
+				assert.equal(await readFile(pathB, "utf8"), yamlB);
 			}, ctx);
 
 			// Read-only viewer can read within place folders (writable: false), cannot save, and cannot escape folders

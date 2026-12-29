@@ -42,6 +42,9 @@ export const messages = mindmapPlugin.messages({
 		crossLinkLabel: "Label (optional)",
 		addCrossLink: "Add link",
 		removeCrossLink: "Remove link",
+		discardLinkDraft: "Discard link draft",
+		pendingLinkDraftNote: (fromTitle: string, toTitle: string) =>
+			`Unfinished link draft for ${fromTitle} → ${toTitle}.`,
 		noCrossLinks: "No cross-references on this node.",
 		noLinkTargets: "Add another node before creating a cross-reference.",
 		startPointerLink: "Ctrl+drag between nodes or add a cross-reference here.",

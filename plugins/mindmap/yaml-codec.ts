@@ -20,6 +20,7 @@ export interface MindmapNode {
 	readonly position?: MindmapPosition | undefined;
 	readonly textKey?: "text" | "title" | undefined;
 	readonly explicitEmptyChildren?: boolean | undefined;
+	readonly instanceToken?: symbol | undefined;
 }
 
 export interface MindmapLink {
@@ -47,6 +48,7 @@ export interface MindmapDocument {
 	readonly root: MindmapNode;
 	readonly links: readonly MindmapLink[];
 	readonly format?: MindmapSourceFormat | undefined;
+	readonly reservedIds?: ReadonlySet<string> | undefined;
 }
 
 export interface MindmapDiagnostic {
@@ -261,27 +263,44 @@ function hasOuterWhitespace(value: string): boolean {
 	return value.trim() !== value;
 }
 
-function normalizeDecimalToken(raw: string): string | null {
+/**
+ * Normalize any finite decimal or scientific-notation literal (`1`, `.5`, `1e3`, `0.0000001`, `-24.50`)
+ * into canonical `sign + significantDigits + "e" + exponent` without floating-point rounding.
+ */
+function canonicalDecimalValue(raw: string): string | null {
 	const trimmed = raw.trim();
-	const m = /^([+-])?0*(\d+)(?:\.(\d*?))?0*$/.exec(trimmed);
+	const m = /^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(trimmed);
 	if (!m) return null;
-	const intPart = m[2]!.replace(/^0+(?=\d)/, "") || "0";
-	const fracPart = (m[3] ?? "").replace(/0+$/, "");
-	if (intPart === "0" && fracPart === "") return "0";
-	const sign = m[1] === "-" ? "-" : "";
-	return fracPart ? `${sign}${intPart}.${fracPart}` : `${sign}${intPart}`;
+	const sign = m[1] === "-" ? "-" : "+";
+	const intPart = m[2] ?? "";
+	const fracPart = m[3] ?? m[4] ?? "";
+	const expOffset = m[5] !== undefined ? Number.parseInt(m[5], 10) : 0;
+	if (!Number.isSafeInteger(expOffset)) return null;
+
+	const combined = `${intPart}${fracPart}`;
+	const firstNonZero = combined.search(/[1-9]/);
+	if (firstNonZero < 0) return "0";
+
+	let lastNonZero = combined.length - 1;
+	while (lastNonZero > firstNonZero && combined[lastNonZero] === "0") {
+		lastNonZero -= 1;
+	}
+	const sigDigits = combined.slice(firstNonZero, lastNonZero + 1);
+	const normalizedExp = intPart.length - firstNonZero - 1 + expOffset;
+	return `${sign}${sigDigits}e${normalizedExp}`;
 }
 
 function hasNumericPrecisionLoss(astScalar: unknown, value: number): boolean {
 	if (!Number.isFinite(value)) return true;
-	if (Number.isInteger(value) && !Number.isSafeInteger(value)) return true;
-	if (!astScalar || typeof astScalar !== "object" || !("source" in astScalar)) return false;
+	if (!astScalar || typeof astScalar !== "object" || !("source" in astScalar)) {
+		return Number.isInteger(value) && !Number.isSafeInteger(value);
+	}
 	const rawSource = (astScalar as { source?: unknown }).source;
 	if (typeof rawSource !== "string" || !rawSource.trim()) return false;
-	const normSource = normalizeDecimalToken(rawSource);
-	const normValue = normalizeDecimalToken(String(value));
+	const normSource = canonicalDecimalValue(rawSource);
+	const normValue = canonicalDecimalValue(String(value));
 	if (!normSource || !normValue) {
-		return Number(rawSource) !== value || String(value) !== rawSource.trim();
+		return true;
 	}
 	return normSource !== normValue;
 }
@@ -462,10 +481,18 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 	const hasVersion = versionEntry !== undefined;
 	if (versionEntry !== undefined) {
 		const rawVersion = isScalar(versionEntry.valueNode) ? versionEntry.valueNode.value : undefined;
-		if (rawVersion !== 1) {
+		const rawVersionSource =
+			versionEntry.valueNode && typeof versionEntry.valueNode === "object" && "source" in versionEntry.valueNode
+				? String((versionEntry.valueNode as { source?: unknown }).source ?? "").trim()
+				: "1";
+		if (
+			rawVersion !== 1 ||
+			hasNumericPrecisionLoss(versionEntry.valueNode, 1) ||
+			!/^[+-]?0*1$/.test(rawVersionSource)
+		) {
 			diagnostics.push({
 				severity: "error",
-				message: `Unsupported mind map version "${String(rawVersion)}": expected version 1.`,
+				message: `Unsupported mind map version "${rawVersionSource || String(rawVersion)}": expected integer 1.`,
 				path: "version",
 				...posOf(lineCounter, nodeOffset(versionEntry.valueNode)),
 			});
@@ -630,19 +657,12 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 		let text = "";
 		let nodeTextKey: "text" | "title" | undefined;
 		if (textEntry !== undefined && titleEntry !== undefined) {
-			const tv = isScalar(textEntry.valueNode) ? textEntry.valueNode.value : undefined;
-			const lv = isScalar(titleEntry.valueNode) ? titleEntry.valueNode.value : undefined;
-			if (typeof tv === "string" && typeof lv === "string" && tv === lv) {
-				text = tv;
-				nodeTextKey = "text";
-			} else {
-				diagnostics.push({
-					severity: "error",
-					message: `Node at ${pathLabel} defines conflicting 'text' and 'title' fields.`,
-					path: pathLabel,
-					...posOf(lineCounter, nodeOffset(titleEntry.keyNode)),
-				});
-			}
+			diagnostics.push({
+				severity: "error",
+				message: `Node at ${pathLabel} cannot define both 'text' and 'title'; keep one field or edit in Files.`,
+				path: pathLabel,
+				...posOf(lineCounter, nodeOffset(titleEntry.keyNode)),
+			});
 		} else if (textEntry !== undefined) {
 			const raw = isScalar(textEntry.valueNode) ? textEntry.valueNode.value : undefined;
 			if (typeof raw !== "string") {
@@ -788,10 +808,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 		const children: MindmapNode[] = [];
 		let explicitEmptyChildren = false;
 		const childrenEntry = mapEntryAst(nodeMap, "children");
-		if (
-			childrenEntry !== undefined &&
-			!(isScalar(childrenEntry.valueNode) && childrenEntry.valueNode.value === null)
-		) {
+		if (childrenEntry !== undefined) {
 			if (!isSeq(childrenEntry.valueNode)) {
 				diagnostics.push({
 					severity: "error",
@@ -830,6 +847,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 			...(position ? { position } : {}),
 			...(nodeTextKey ? { textKey: nodeTextKey } : {}),
 			...(explicitEmptyChildren ? { explicitEmptyChildren: true } : {}),
+			instanceToken: Symbol(id),
 		};
 	}
 
@@ -838,7 +856,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 	const links: MindmapLink[] = [];
 	let hasEmptyLinks = false;
 	const linksEntry = mapEntryAst(contents, "links");
-	if (linksEntry !== undefined && !(isScalar(linksEntry.valueNode) && linksEntry.valueNode.value === null)) {
+	if (linksEntry !== undefined) {
 		if (!isSeq(linksEntry.valueNode)) {
 			diagnostics.push({
 				severity: "error",
@@ -964,7 +982,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 				seenEdges.add(edgeKey);
 
 				let label: string | undefined;
-				if (labelEntry !== undefined && !(isScalar(labelEntry.valueNode) && labelEntry.valueNode.value === null)) {
+				if (labelEntry !== undefined) {
 					const rawLabel = isScalar(labelEntry.valueNode) ? labelEntry.valueNode.value : undefined;
 					if (typeof rawLabel !== "string") {
 						diagnostics.push({
@@ -973,7 +991,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 							path: `${linkPath}.label`,
 							...posOf(lineCounter, nodeOffset(labelEntry.valueNode)),
 						});
-					} else if (rawLabel.length > 0) {
+					} else {
 						label = rawLabel;
 					}
 				}
@@ -997,6 +1015,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 		layout,
 		root,
 		links,
+		reservedIds: new Set(seenIds),
 		format: {
 			dialect,
 			textKey,
@@ -1227,7 +1246,7 @@ export function serializeMindmapYaml(doc: MindmapDocument): string {
 	const serializedLinks = doc.links.map((link) => ({
 		from: link.from,
 		to: link.to,
-		...(link.label ? { label: link.label } : {}),
+		...(link.label !== undefined ? { label: link.label } : {}),
 	}));
 
 	const emitLinks = serializedLinks.length > 0 || Boolean(format?.hasEmptyLinks);
