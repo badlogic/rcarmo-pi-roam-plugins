@@ -115,7 +115,7 @@ Dictation uses the composer controls in Pi Roam 1.12 or later. The Web Speech AP
 
 ## Write with Apple Pencil
 
-On iPad, turn on **Use the iPad Scribble workaround** in **Your preferences → PowerToys**. Tap the compose box to place the caret, then write with Apple Pencil. The workaround applies to plain drafts after the caret or text selection settles. It does not apply to drafts containing mention or attachment chips, and it does not turn on the microphone or send the draft. It is off by default. This temporary workaround has not been verified on an iPad.
+On iPad, turn on **Use the iPad Scribble workaround** in **Your preferences → PowerToys**. Tap the compose box to place the caret, then write with Apple Pencil. The workaround applies to plain drafts after the caret or text selection settles. It does not apply to drafts containing mention or attachment chips, and it does not turn on the microphone or send the draft. It is off by default. Consecutive words have been tested in a browser simulation, not on an iPad.
 
 ## Resize the compose box
 

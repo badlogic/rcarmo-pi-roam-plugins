@@ -161,7 +161,7 @@ it("does not bypass normal edits, other editors, composition, or any draft with 
 	);
 	prompt.addEventListener("compositionend", gate.compositionEnded, { once: true });
 	prompt.dispatchEvent(new CompositionEvent("compositionend"));
-	gate.input({ target: prompt, isComposing: true });
+	gate.input({ ...shape(prompt), isComposing: true });
 	gate.textInput(candidacy);
 	assert.equal(gate.beforeInput(candidacy), false, "a composing input can arrive without compositionstart");
 	gate.compositionEnded({ target: prompt });
@@ -205,6 +205,157 @@ it("does not bypass normal edits, other editors, composition, or any draft with 
 	await nextTask();
 	gate.textInput(signalFor(unrelated));
 	assert.equal(gate.beforeInput(shape(unrelated)), false);
+});
+
+it("promotes a caret only after the same eligible input reaches readback unchanged", async (test) => {
+	const prompt = barePrompt();
+	const other = document.body.appendChild(document.createElement("textarea"));
+	const text = prompt.appendChild(document.createTextNode("sample"));
+	const selection = document.getSelection()!;
+	const gate = scribbleGate(document);
+	test.after(() => gate.reset());
+	const input = () => ({ ...shape(prompt), cancelable: false });
+	const attempt = () => {
+		gate.textInput(signalFor(prompt));
+		return gate.beforeInput(shape(prompt));
+	};
+	const captureAs = (patch: Partial<InputEvent>) => (native: ReturnType<typeof input>) => {
+		Object.assign(native, patch);
+		gate.input(native);
+	};
+	const forbidPayload = <T,>(event: T) =>
+		Object.defineProperties(event, {
+			data: { get: () => assert.fail("ineligible event data must not be read") },
+			dataTransfer: { get: () => assert.fail("ineligible event dataTransfer must not be read") },
+		});
+	selection.collapse(text, 2);
+	gate.selectionChanged({ isTrusted: true });
+	await nextTask();
+	assert.equal(gate.beforeInput(forbidPayload({ ...shape(prompt), inputType: "insertText", target: other })), false);
+	assert.equal(
+		gate.beforeInput(forbidPayload({ ...shape(prompt), inputType: "insertText", isTrusted: false })),
+		false,
+	);
+
+	const scenarios = [
+		[
+			"untrusted input",
+			(native) => {
+				native.isTrusted = false;
+				gate.input(forbidPayload(native));
+			},
+		],
+		["cancelable input", captureAs({ cancelable: true })],
+		["non-bubbling input", captureAs({ bubbles: false })],
+		["non-composed input", captureAs({ composed: false })],
+		["canceled input", captureAs({ defaultPrevented: true })],
+		["different input type", captureAs({ inputType: "insertText" })],
+		["different payload shape", captureAs({ data: "" })],
+		["unexpected transfer", captureAs({ dataTransfer: new DataTransfer() })],
+		["input during IME", captureAs({ isComposing: true })],
+		[
+			"input on another field",
+			(native) => {
+				gate.input(forbidPayload({ ...native, target: other }));
+			},
+		],
+		["different event at readback", (native) => gate.input({ ...native })],
+		[
+			"expired beforeinput",
+			async (native) => {
+				await nextTask();
+				gate.input(native);
+			},
+		],
+		[
+			"expired input",
+			async (native) => {
+				gate.input(native);
+				await nextTask();
+			},
+		],
+		[
+			"changed caret",
+			(native) => {
+				gate.input(native);
+				selection.collapse(text, 4);
+			},
+		],
+		[
+			"changed to a selection",
+			(native) => {
+				gate.input(native);
+				selection.setBaseAndExtent(text, 4, text, 2);
+			},
+		],
+		[
+			"intervening input",
+			(native) => {
+				gate.input(native);
+				gate.input({ target: prompt });
+			},
+		],
+		[
+			"intervening beforeinput",
+			(native) => {
+				gate.input(native);
+				gate.beforeInput(shape(prompt));
+			},
+		],
+		[
+			"intervening textInput",
+			(native) => {
+				gate.input(native);
+				gate.textInput(native);
+			},
+		],
+		[
+			"composition starts and ends",
+			(native) => {
+				gate.input(native);
+				gate.compositionStarted(native);
+				gate.compositionEnded(native);
+			},
+		],
+		[
+			"blurred and refocused",
+			(native) => {
+				gate.input(native);
+				gate.blurred(native);
+			},
+		],
+		[
+			"reset",
+			(native) => {
+				gate.input(native);
+				gate.reset();
+			},
+		],
+	] satisfies [string, (native: ReturnType<typeof input>) => void | Promise<void>][];
+	for (const [label, interrupt] of scenarios) {
+		gate.reset();
+		selection.collapse(text, 2);
+		gate.selectionChanged({ isTrusted: true });
+		await nextTask();
+		assert.equal(attempt(), true, `eligible edit before ${label}`);
+		selection.collapse(text, 3);
+		const event = input();
+		await interrupt(event);
+		gate.inputReadBack(event);
+		assert.equal(attempt(), false, `must not promote with ${label}`);
+	}
+
+	selection.collapse(text, 2);
+	gate.selectionChanged({ isTrusted: true });
+	await nextTask();
+	assert.equal(attempt(), true);
+	const outer = input();
+	gate.input(outer);
+	assert.equal(attempt(), true, "a new edit starts at the same settled caret");
+	selection.collapse(text, 3);
+	gate.input(input());
+	gate.inputReadBack(outer);
+	assert.equal(attempt(), false, "an older input cannot promote the pending caret of a newer event");
 });
 
 const testSession = ids.session("scribble-session");
@@ -308,6 +459,146 @@ it("leaves untrusted beforeinput with the real composer, whose readback keeps sy
 	assert.equal(prompt.textContent, "before ink! pasted after");
 	assert.ok(!prompt.querySelector("b"));
 	assert.ok(document.activeElement === prompt);
+	assert.deepEqual(sent, []);
+});
+
+it("accepts consecutive native-like words before and during selectionchange delivery in one real draft", async (test) => {
+	const page = await fixturePage(
+		{ viewport: PHONE, builtIns: ["layout", "transcript", "mentions", "preferences"] },
+		BACKGROUND_CONTEXT,
+	);
+	const sent: unknown[] = [];
+	page.render(
+		<Composer
+			draft="scribble-consecutive"
+			where={where}
+			send={async (message) => {
+				sent.push(message);
+			}}
+		/>,
+	);
+	const prompt = await page.screen.findByRole<HTMLElement>("textbox", { name: "Message" });
+	await page.user.click(prompt);
+	const gate = scribbleGate(document);
+	test.after(() => gate.reset());
+	const selection = document.getSelection()!;
+	gate.selectionChanged({ isTrusted: true });
+	await nextTask();
+	function recognize(word: string, label: string, inputType: "" | "insertText" = "") {
+		const props = { inputType, data: inputType === "" ? null : word };
+		const before = { ...shape(prompt), ...props };
+		if (inputType === "") gate.textInput(signalFor(prompt));
+		assert.equal(gate.beforeInput(before), inputType === "", label);
+		if (inputType === "insertText") {
+			const event = new InputEvent("beforeinput", {
+				...emptyInput,
+				...props,
+				targetRanges: before.getTargetRanges(),
+			});
+			assert.equal(prompt.dispatchEvent(event), true, "Elanor lets ordinary native typing proceed");
+		}
+		// WebKit edits, moves the caret, then dispatches input before the queued selectionchange.
+		const range = selection.getRangeAt(0);
+		const { startContainer, startOffset, endOffset } = range;
+		if (startContainer instanceof Text) {
+			assert.ok(startContainer === range.endContainer);
+			startContainer.replaceData(startOffset, endOffset - startOffset, word);
+			selection.collapse(startContainer, startOffset + word.length);
+		} else {
+			const added = document.createTextNode(word);
+			range.insertNode(added);
+			selection.collapse(added, word.length);
+		}
+		const input = { ...before, ...props, cancelable: false };
+		gate.input(input);
+		prompt.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, ...props }));
+		gate.inputReadBack(input);
+	}
+	recognize("first", "first word at the settled caret");
+	assert.equal(prompt.textContent, "first");
+	await Promise.resolve();
+	recognize(" second", "second word before selectionchange for the first");
+	assert.equal(prompt.textContent, "first second");
+	await Promise.resolve();
+	recognize(" ", "ordinary inter-word space must not be intercepted", "insertText");
+	assert.equal(prompt.textContent, "first second ");
+	await Promise.resolve();
+	gate.selectionChanged({ isTrusted: true });
+	recognize("third", "third word before the selectionchange timer can settle");
+	assert.equal(prompt.textContent, "first second third");
+	assert.equal(selection.anchorOffset, 18);
+	assert.ok(document.activeElement === prompt);
+	await page.user.keyboard("{Control>}z{/Control}");
+	assert.equal(prompt.textContent, "first second ");
+	assert.equal(selection.anchorOffset, 13);
+	await page.user.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+	assert.equal(prompt.textContent, "first second third");
+	assert.equal(selection.anchorOffset, 18);
+
+	await page.user.click(prompt);
+	const text = prompt.firstChild as Text;
+	selection.setBaseAndExtent(text, 12, text, 6);
+	const attempt = () => {
+		gate.textInput(signalFor(prompt));
+		return gate.beforeInput(shape(prompt));
+	};
+	assert.equal(attempt(), false, "a pointer or selection move cannot borrow the previous caret");
+	gate.selectionChanged({ isTrusted: true });
+	await nextTask();
+	assert.equal(attempt(), true, "the user can replace a settled backwards text selection");
+	// The traced WebKit path uses internal markers, not spans. A defensive replay
+	// with a rich wrapper must not promote a caret captured inside that wrapper.
+	const replacement = document.createElement("span");
+	replacement.textContent = "middle";
+	const range = selection.getRangeAt(0);
+	range.deleteContents();
+	range.insertNode(replacement);
+	selection.collapse(replacement.firstChild, 6);
+	const rich = { ...shape(prompt), cancelable: false };
+	gate.input(rich);
+	prompt.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true }));
+	gate.inputReadBack(rich);
+	assert.equal(prompt.textContent, "first middle third");
+	assert.equal(attempt(), false, "rich native readback does not establish a new settled caret");
+	await waitFor(() => assert.equal(prompt.contains(replacement), false));
+	gate.selectionChanged({ isTrusted: true });
+	await nextTask();
+
+	gate.compositionStarted({ target: prompt });
+	prompt.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+	assert.equal(attempt(), false, "real composer composition cannot use the workaround");
+	const ime = prompt.dispatchEvent(
+		new InputEvent("beforeinput", {
+			...emptyInput,
+			inputType: "insertCompositionText",
+			data: "字",
+			isComposing: true,
+		}),
+	);
+	assert.equal(ime, true, "Elanor owns the normal IME path");
+	const composing = selection.getRangeAt(0);
+	const inserted = document.createTextNode("字");
+	composing.insertNode(inserted);
+	selection.collapse(inserted, 1);
+	prompt.dispatchEvent(
+		new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", isComposing: true }),
+	);
+	prompt.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+	gate.compositionEnded({ target: prompt });
+	assert.equal(prompt.textContent, "first middle字 third");
+
+	const clipboard = new DataTransfer();
+	clipboard.setData("text/plain", Array(12).fill("sample").join("\n"));
+	prompt.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }));
+	await waitFor(() => assert.ok(prompt.querySelector('[data-chip-kind="paste"]') !== null));
+	const firstText = prompt.firstChild as Text;
+	selection.collapse(firstText, 2);
+	gate.selectionChanged({ isTrusted: true });
+	await nextTask();
+	assert.equal(attempt(), false, "a real chip outside the target range still blocks the workaround");
+	await page.user.keyboard("!");
+	assert.equal(String(prompt.textContent).startsWith("fi!rst middle字"), true);
+	assert.ok(prompt.querySelector('[data-chip-kind="paste"]') !== null);
 	assert.deepEqual(sent, []);
 });
 
