@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.32] - 2026-12-28
+
+- Keep the plain-draft Scribble caret in sync between recognised words without waiting for a selection-change notification.
+
 ## [0.7.31] - 2026-12-28
 
 - Add an optional iPad Scribble workaround for plain composer drafts. It leaves the PowerToys microphone setting unchanged.
