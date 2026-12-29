@@ -6,7 +6,7 @@ import { CATALOG_COLOURS } from "./scripts/lib/catalog-theme.ts";
 /**
  * APCA audit of the catalogue site palette (issue #296).
  *
- * Thresholds by role, following APCA guidance rather than WCAG 2.x ratios:
+ * Catalogue palette targets by role (not a WCAG conformance claim):
  * Lc 75 for body and secondary copy, Lc 60 for small labels and badge/chip
  * text, Lc 24 for meaningful non-text (strong borders, link underlines —
  * the light theme's existing level, now matched in dark). The plain
@@ -37,19 +37,14 @@ function pairsFor(scheme: "light" | "dark"): Pair[] {
 	add("fg body/code/headings", c.fg, [c.bg, c.surface, c.card, c.peleNode], 75);
 	add("muted secondary copy", c.muted, [c.bg, c.surface, c.card], 75);
 	add("subtle small labels/metadata", c.subtle, [c.bg, c.surface, c.card], 60);
-	add("link hover", c.linkHover, [c.bg, c.card], 75);
-	add("border-strong (hover/active/diagram)", c.borderStrong, [c.bg, c.surface, c.card], 24);
+	add("link hover", c.linkHover, [c.bg, c.surface, c.card], 75);
+	add("border-strong (hover/active/diagram)", c.borderStrong, [c.bg, c.surface, c.card, c.peleNode], 24);
 	add("link underline", c.linkRule, [c.bg, c.card], 24);
 	for (const [name, badge] of Object.entries(c.badge)) {
 		const cell = cells[name as keyof typeof cells];
-		// Tier badges mix 14% over card or page, version pills 15% over card,
-		// tags 13% over card; audit all three mixes.
-		add(
-			`badge ${name}`,
-			badge,
-			[mixOver(cell, 13, c.card), mixOver(cell, 14, c.card), mixOver(cell, 15, c.card), mixOver(cell, 14, c.bg)],
-			60,
-		);
+		// Tier badges mix 14% over card or page and tags mix 13% over card.
+		// Version pills use the green-specific mix tested below.
+		add(`badge ${name}`, badge, [mixOver(cell, 13, c.card), mixOver(cell, 14, c.card), mixOver(cell, 14, c.bg)], 60);
 		add(`pele series ${name}`, badge, [c.card, c.peleNode], 45);
 	}
 	return pairs;
@@ -81,6 +76,17 @@ describe("APCA implementation (0.1.9 reference anchors)", () => {
 
 describe("catalogue palette APCA audit (#296)", () => {
 	for (const scheme of ["dark", "light"] as const) {
+		test(`${scheme} version pill text meets the contrast target on detail pages and cards`, () => {
+			const c = CATALOG_COLOURS[scheme];
+			const cells = (scheme === "dark" ? DARK_ICON_THEME : LIGHT_ICON_THEME).cells;
+			// The hero sits on the page canvas, not the opaque catalogue card.
+			for (const surface of [c.bg, c.card]) {
+				const tint = mixOver(cells.green, 15, surface);
+				expect(Math.abs(apcaLc(c.badge.green, tint))).toBeGreaterThanOrEqual(60);
+				expect(wcagRatio(c.badge.green, tint)).toBeGreaterThanOrEqual(4.5);
+			}
+		});
+
 		test(`${scheme} theme pairs meet their Lc thresholds`, () => {
 			const failures = pairsFor(scheme)
 				.map((pair) => ({ ...pair, lc: apcaLc(pair.text, pair.background) }))

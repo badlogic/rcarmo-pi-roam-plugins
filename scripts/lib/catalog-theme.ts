@@ -40,14 +40,15 @@ export function publishCatalogFonts(assets: string): string {
  * `catalog-contrast.test.ts`, issue #296). Text roles target Lc 75 for body
  * and secondary copy (`fg`, `muted`, link hover), Lc 60 for small labels
  * (`subtle`) and badge/chip text, and Lc 24+ for meaningful non-text
- * (`borderStrong`, `linkRule`). `border` is a decorative hairline.
+ * (`borderStrong`, `linkRule`). `border` is a decorative hairline. These
+ * palette targets do not establish WCAG conformance.
  *
- * The dark values are deliberately lighter than a WCAG 2.x audit suggests:
+ * The dark values are deliberately lighter than the previous palette:
  * the previous dark `muted` (#a8a8a2, WCAG 7.6:1 on the page background) is
  * only Lc 54, and `subtle` (#7e7e78, WCAG 4.4:1) only Lc 33. Badge text
  * colours are lightness-adjusted derivatives of the Pi Mosaic cell colours
  * (which stay unchanged for icons); badge backgrounds keep the cell colour
- * at 13-15% over the card, as before.
+ * at 13–15% over the card or page, depending on placement.
  */
 export const CATALOG_COLOURS = {
 	light: {
@@ -60,7 +61,7 @@ export const CATALOG_COLOURS = {
 		muted: "#575752",
 		subtle: "#767670",
 		linkRule: "#b8c7d4",
-		linkHover: "#2c6785",
+		linkHover: "#296482",
 		peleNode: "#f6f6f2",
 		peleCluster: "#eaeae3",
 		badge: {
@@ -68,7 +69,7 @@ export const CATALOG_COLOURS = {
 			blue: "#32799e",
 			yellow: "#a0721c",
 			cyan: "#37818a",
-			green: "#3b825d",
+			green: "#327553",
 			violet: "#7a69b0",
 			claw: "#c14635",
 		},
@@ -78,7 +79,7 @@ export const CATALOG_COLOURS = {
 		surface: "#1d1d1c",
 		card: "#20201f",
 		border: "#3d3d3a",
-		borderStrong: "#70706c",
+		borderStrong: "#72726e",
 		fg: "#f2f2ee",
 		muted: "#cfcfcb",
 		subtle: "#b5b5b1",

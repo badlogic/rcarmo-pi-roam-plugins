@@ -687,13 +687,13 @@ main {
   padding: 0.12rem 0.52rem;
   text-decoration: none;
 }
-.person-link:hover {
+.person-link.dim, .person-chip.dim {
+  color: var(--subtle);
+}
+.person-link:hover, .person-link:focus-visible {
   color: var(--fg);
   border-color: var(--border-strong);
   text-decoration: none;
-}
-.person-link.dim, .person-chip.dim {
-  color: var(--subtle);
 }
 
 /* Editorial prose stream: central --col-prose column, symmetric --col-media breakouts */

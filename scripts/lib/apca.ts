@@ -1,17 +1,16 @@
 /**
  * APCA (Accessible Perceptual Contrast Algorithm) lightness contrast, Lc.
  *
- * Implements the APCA 0.1.9 constants from the WCAG 3 candidate draft
+ * Implements the APCA 0.1.9 constants from the reference implementation
  * (https://github.com/Myndex/apca-w3, `src/apca-w3.js`): sRGB coefficients
  * raised to the 2.4 main TRC, soft black clamp, polarity-specific exponents
  * and offsets, and the low-contrast clip. Lc is signed: positive for dark
  * text on a light background, negative for light text on dark. Reference
  * anchors: black on white is Lc 106.0, white on black is Lc -107.9.
  *
- * This exists so the catalogue site palette can be audited and regression
- * tested against APCA thresholds instead of WCAG 2.x ratios, which overstate
- * contrast for light text on dark backgrounds (issue #296). It is a small
- * formula, so it lives in-repo rather than as a dependency.
+ * The catalogue tests use APCA as a palette design target (issue #296),
+ * alongside WCAG 2.x ratios for specific pairs. Neither is a page-level
+ * conformance check.
  */
 
 const MAIN_TRC = 2.4;
@@ -79,7 +78,7 @@ export function apcaLc(text: string, background: string): number {
 	return sapc > -LO_CLIP ? 0 : (sapc + LO_WOB_OFFSET) * 100;
 }
 
-/** WCAG 2.x relative-luminance contrast ratio, for compliance reporting. */
+/** WCAG 2.x relative-luminance contrast ratio for a foreground/background pair. */
 export function wcagRatio(foreground: string, background: string): number {
 	const luminance = (hex: string) => {
 		const { r, g, b } = parseHexColour(hex);
