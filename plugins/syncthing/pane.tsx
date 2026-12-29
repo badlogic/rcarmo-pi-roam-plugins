@@ -1,0 +1,356 @@
+import { Button, IconButton, Stack } from "@earendil-works/elanor-react";
+import {
+	ConfirmPopover,
+	ErrorLine,
+	RefreshIcon,
+	RowNote,
+	SettingsIcon,
+	useAction,
+	useHeld,
+	useMessages,
+} from "@earendil-works/pi-roam/v1/web";
+import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
+import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
+import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
+import { type Change, type Folder, type Offer, type Snapshot, SyncService } from "./contract.ts";
+import { SyncthingPane } from "./contract.web.ts";
+import { type Client, type Edit, Editor, recipients } from "./forms.tsx";
+import { messages } from "./messages.ts";
+import styles from "./pane.module.css";
+
+const READ = [] as const;
+type Props = { preferences?: boolean; closeKey?: string };
+export function Management(props: Props) {
+	const hold = useHeld(SyncService, {}, READ);
+	const { t } = useMessages(messages);
+	if (hold.kind === "loading") return <LoadingStatus label={t("loading")} />;
+	if (hold.kind === "unavailable") return <RowNote>{t("owner")}</RowNote>;
+	if (hold.kind === "failed") return <ErrorLine text={hold.error} />;
+	return <Dashboard {...props} client={hold.held.plain} />;
+}
+function newFolder(snapshot: Snapshot, offer?: Offer): Edit {
+	const existing = snapshot.folders.find((d) => d.folder.id === offer?.id)?.folder;
+	const base: Folder = existing ?? {
+		id: offer?.id ?? crypto.randomUUID().slice(0, 13),
+		label: offer?.label ?? "",
+		path: "",
+		direction: offer ? "receiveonly" : "sendreceive",
+		peers: [],
+		policy: "trashcan",
+		days: 30,
+		keep: 5,
+	};
+	if (!offer) return { kind: "folder", source: "new", folder: base, entries: 0 };
+	return {
+		kind: "folder",
+		source: "offer",
+		from: offer.device,
+		entries: 0,
+		folder: { ...base, peers: [...new Set([...base.peers, offer.device])] },
+	};
+}
+function Dashboard({ client, preferences, closeKey }: Props & { client: Client }) {
+	const { t } = useMessages(messages);
+	const [state, set] = useState<Snapshot>();
+	const [time, checked] = useState("");
+	const [draft, edit] = useState<{ snapshot: Snapshot; change: Edit }>();
+	const [notice, notify] = useState("");
+	const [problem, refuse] = useState<string>();
+	const { overlap, error, pending } = useAction();
+	const write = useAction();
+	const generation = useRef(0);
+	const title = useRef<HTMLDivElement>(null);
+	const origin = useRef<HTMLElement | null>(null);
+	usePaneCloseProtection(SyncthingPane.part, closeKey, !!draft || write.pending);
+	const refresh = useCallback(async () => {
+		const seq = ++generation.current;
+		const result = await overlap((ctx) => client.status({}, ctx));
+		if (seq === generation.current && result.kind === "done") {
+			set(result.value);
+			checked(new Date().toLocaleTimeString());
+		}
+	}, [client, overlap]);
+	useEffect(() => {
+		void refresh();
+		const timer = setInterval(() => {
+			if (!document.hidden) void refresh();
+		}, 15000);
+		return () => {
+			generation.current++;
+			clearInterval(timer);
+		};
+	}, [refresh]);
+	useLayoutEffect(() => {
+		if (draft) title.current?.focus();
+		else if (origin.current) {
+			(origin.current.isConnected ? origin.current : title.current)?.focus();
+			origin.current = null;
+		}
+	}, [draft]);
+	const cancel = () => {
+		edit(undefined);
+		refuse(undefined);
+	};
+	if (!state)
+		return error ? (
+			<Stack gap="small">
+				<ErrorLine text={error} />
+				<Button pending={pending} onClick={() => void refresh()}>
+					{t("retry")}
+				</Button>
+			</Stack>
+		) : (
+			<LoadingStatus label={t("loading")} />
+		);
+	const s = state.settings;
+	const start = (change: Edit) => {
+		origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		refuse(undefined);
+		notify("");
+		edit({ change, snapshot: state });
+	};
+	const apply = async (change: Change) => {
+		const revision = draft?.snapshot.revision ?? state.revision;
+		notify("");
+		refuse(undefined);
+		const result = await write.run((ctx) => client.apply({ revision, change }, ctx));
+		if (result.kind === "busy") return;
+		if (result.kind === "done") {
+			cancel();
+			notify(t("saved"));
+			if (change.kind === "control" && change.action === "remove") title.current?.focus();
+		} else refuse(result.error);
+		await refresh();
+	};
+	const disabled = write.pending || !!draft || !!error;
+	const controls = (target: "folder" | "peer", id: string, name: string, paused: boolean, change: Edit) => {
+		const shares =
+			target === "peer"
+				? state.folders
+						.filter((d) => d.folder.peers.includes(id))
+						.map((d) => d.folder.label || d.folder.id)
+						.join(", ")
+				: "";
+		return (
+			<div className={styles.bar}>
+				<Button density="compact" disabled={disabled} onClick={() => start(change)}>
+					{t("edit")}
+				</Button>
+				<Button
+					density="compact"
+					disabled={disabled}
+					onClick={() => void apply({ kind: "control", target, id, action: paused ? "resume" : "pause" })}
+				>
+					{t(paused ? "resume" : "pause")}
+				</Button>
+				<ConfirmPopover
+					act={t("remove")}
+					title={t("removeTitle", name || id)}
+					text={`${shares ? t("affected", shares) : ""} ${t("keepFiles")}`}
+					onConfirm={() => apply({ kind: "control", target, id, action: "remove" })}
+					trigger={
+						<Button density="compact" hierarchy="tertiary" disabled={disabled}>
+							{t("remove")}
+						</Button>
+					}
+				/>
+			</div>
+		);
+	};
+	return (
+		<div className={preferences ? undefined : styles.pane}>
+			<Stack className={styles.content} gap="medium">
+				<div ref={title} tabIndex={-1} className={styles.bar}>
+					<strong>
+						{s.name} · {state.version}
+					</strong>
+					<IconButton aria-label={t("refresh")} disabled={pending} onClick={() => void refresh()}>
+						<RefreshIcon />
+					</IconButton>
+					{!preferences && (
+						<IconButton aria-label={t("prefs")} onClick={() => openModalRoute(MeModalRoute, ["syncthing"])}>
+							<SettingsIcon />
+						</IconButton>
+					)}
+				</div>
+				<div data-selectable="" className={styles.code}>
+					{state.localID}
+				</div>
+				<div className={styles.bar}>
+					<Button
+						density="compact"
+						onClick={async () => {
+							try {
+								await navigator.clipboard.writeText(state.localID);
+								notify(t("copied"));
+							} catch {
+								notify(t("copyFailed"));
+							}
+						}}
+					>
+						{t("copy")}
+					</Button>
+					<RowNote>{t("updated", time)}</RowNote>
+				</div>
+				<RowNote>
+					{(["local", "global", "relays", "nat"] as const)
+						.map((key) => `${t(key)}: ${t(s[key] ? "enabled" : "disabled")}`)
+						.join(" · ")}
+				</RowNote>
+				<ErrorLine text={error} />
+				{notice && <output>{notice}</output>}
+				{draft && (
+					<Editor
+						client={client}
+						initial={draft.change}
+						snapshot={draft.snapshot}
+						save={(v) => void apply(v)}
+						cancel={cancel}
+						busy={write.pending}
+						stale={draft.snapshot.revision !== state.revision}
+					/>
+				)}
+				<ErrorLine text={problem} />
+				{preferences ? (
+					<Stack gap="medium" className={styles.group}>
+						<strong>{t("network")}</strong>
+						<RowNote>{t("shared")}</RowNote>
+						<div>
+							{t("root")}
+							<div className={styles.code}>{state.root}</div>
+						</div>
+						<div>
+							{t("upload")}: {s.upload} · {t("download")}: {s.download}
+						</div>
+						<RowNote>{t("limits")}</RowNote>
+						<Button disabled={disabled} onClick={() => start({ kind: "settings", settings: s })}>
+							{t("editSettings")}
+						</Button>
+					</Stack>
+				) : (
+					<>
+						{state.pending.length + state.offers.length > 0 && (
+							<Stack gap="medium" className={styles.group}>
+								<strong>{t("pending")}</strong>
+								{state.pending.map((peer) => (
+									<Stack key={peer.id} gap="small">
+										<strong>{peer.name}</strong>
+										<div className={styles.code}>{peer.id}</div>
+										<div className={styles.bar}>
+											<Button
+												disabled={disabled}
+												onClick={() => start({ kind: "peer", source: "pending", peer })}
+											>
+												{t("accept")}
+											</Button>
+											<Button
+												disabled={disabled}
+												hierarchy="tertiary"
+												onClick={() => void apply({ kind: "dismiss", device: peer.id })}
+											>
+												{t("dismiss")}
+											</Button>
+										</div>
+									</Stack>
+								))}
+								{state.offers.map((o) => (
+									<Stack gap="small" key={`${o.id}/${o.device}`}>
+										<strong>{o.label || o.id}</strong>
+										<div className={styles.code}>{o.id}</div>
+										<div>
+											{t("offers", state.peers.find((p) => p.peer.id === o.device)?.peer.name || o.device)}
+											<div className={styles.code}>{o.device}</div>
+										</div>
+										{o.encrypted && <RowNote>{t("encrypted")}</RowNote>}
+										<div className={styles.bar}>
+											<Button disabled={disabled || o.encrypted} onClick={() => start(newFolder(state, o))}>
+												{t("accept")}
+											</Button>
+											<Button
+												disabled={disabled}
+												hierarchy="tertiary"
+												onClick={() => void apply({ kind: "dismiss", device: o.device, folder: o.id })}
+											>
+												{t("dismiss")}
+											</Button>
+										</div>
+									</Stack>
+								))}
+							</Stack>
+						)}
+						<div className={`${styles.group} ${styles.bar}`}>
+							<strong>
+								{t("folders")} · {state.folders.length}
+							</strong>
+							<Button disabled={disabled} onClick={() => start(newFolder(state))}>
+								{t("addFolder")}
+							</Button>
+						</div>
+						{!state.folders.length && <RowNote>{t("noFolders")}</RowNote>}
+						{state.folders.map(({ folder: f, paused, state: status, errors, error: reason, needed }) => (
+							<Stack key={f.id} gap="small">
+								<div className={styles.bar}>
+									<strong>{f.label || f.id}</strong>
+									{paused
+										? t("paused")
+										: reason
+											? `${reason} ${t("check")}`
+											: errors
+												? t("errors", errors)
+												: needed
+													? t("needed", needed)
+													: status === "idle" || status === "unknown"
+														? t(status)
+														: status}
+								</div>
+								<div className={styles.code}>
+									{f.id} · {state.root}/{f.path}
+								</div>
+								<RowNote>
+									{t(f.direction)} · {t("versioning")}: {t(f.policy)}
+								</RowNote>
+								<div>{recipients(state, f) || t("noShares")}</div>
+								{controls("folder", f.id, f.label, paused, {
+									kind: "folder",
+									source: "edit",
+									folder: f,
+									entries: 0,
+								})}
+							</Stack>
+						))}
+						<div className={`${styles.group} ${styles.bar}`}>
+							<strong>
+								{t("devices")} · {state.peers.length}
+							</strong>
+							<Button
+								disabled={disabled}
+								onClick={() => start({ kind: "peer", source: "manual", peer: { name: "", id: "" } })}
+							>
+								{t("addDevice")}
+							</Button>
+						</div>
+						{!state.peers.length && <RowNote>{t("noPeers")}</RowNote>}
+						{state.peers.map(({ peer, paused, connected }) => (
+							<Stack key={peer.id} gap="small">
+								<div className={styles.bar}>
+									<strong>{peer.name}</strong>
+									{t(paused ? "paused" : connected ? "connected" : "waiting")}
+								</div>
+								<div className={styles.code}>{peer.id}</div>
+								<RowNote>
+									{state.folders
+										.filter((d) => d.folder.peers.includes(peer.id))
+										.map((d) => d.folder.label || d.folder.id)
+										.join(", ") || t("noShares")}
+								</RowNote>
+								{controls("peer", peer.id, peer.name, paused, { kind: "peer", source: "edit", peer })}
+							</Stack>
+						))}
+					</>
+				)}
+			</Stack>
+		</div>
+	);
+}

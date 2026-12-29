@@ -1,0 +1,149 @@
+// roam-test: server shared/test/scheme.node.ts
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { allow, constant, BACKGROUND_CONTEXT as context, invalid } from "@earendil-works/pi-roam/v1";
+import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { waitFor } from "@testing-library/dom";
+import { fixturePage } from "../../../shared/test/component.ts";
+import { type Change, type Snapshot, SyncService } from "../contract.ts";
+import { Management } from "../pane.tsx";
+import web from "../web.tsx";
+
+const device = "ABCDEFG-ABCDEFG-ABCDEFG-ABCDEFG-ABCDEFG-ABCDEFG-ABCDEFG-ABCDEFG";
+async function open(preferences = false) {
+	const changes: Change[] = [];
+	const state: Snapshot = {
+		localID: "ZYXWVUT-ZYXWVUT-ZYXWVUT-ZYXWVUT-ZYXWVUT-ZYXWVUT-ZYXWVUT-ZYXWVUT",
+		version: "v2",
+		settings: { name: "Pi", upload: 0, download: 0, global: false, nat: false, relays: false, local: true },
+		folders: [],
+		revision: "1",
+		root: "/private/Sync",
+		pending: [],
+		offers: [{ id: "photos", label: "Photos", device, encrypted: false }],
+		peers: [{ peer: { id: device, name: "Studio" }, paused: false, connected: true }],
+	};
+	const page = await fixturePage(
+		{
+			tree: { workspace: ids.workspace("pi"), kind: ids.kind("pi.things.pi"), name: "Root", children: [] },
+			serve: [
+				{
+					serve: (host) =>
+						host.serve(
+							SyncService,
+							() => ({
+								status: async () => state,
+								browse: async ({ path }) => ({
+									directories: path ? [] : ["Family"],
+									entries: 3,
+									absolute: `/private/Sync/${path}`,
+								}),
+								apply: async ({ revision, change }) => {
+									if (revision !== state.revision) throw invalid("args", "Stale");
+									changes.push(change);
+									return { saved: true as const };
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						),
+				},
+			],
+			builtIns: [
+				"things",
+				"chrome",
+				"commands",
+				"preferences",
+				"sessions",
+				"transcript",
+				"mentions",
+				"layout",
+				"coding",
+			],
+			facets: [{ name: "rcarmo.syncthing", facet: web }],
+			address: "/",
+		},
+		context,
+	);
+	page.render(
+		<div
+			style={{
+				width: "min(640px, 100vw)",
+				height: "640px",
+				display: "flex",
+				flexDirection: "column",
+				overflow: "auto",
+			}}
+		>
+			<Management preferences={preferences} />
+		</div>,
+	);
+	const click = async (name: string) => page.user.click(await page.screen.findByRole("button", { name }));
+	return { page, click, changes, state };
+}
+
+it("reviews a pending folder, warns before merge and keeps keyboard focus and the draft through live theme changes", async (test) => {
+	const { page, click, changes } = await open();
+	test.after(() => page.close(context));
+	await click("Review request");
+	await click("Browse directories");
+	await click("Family/");
+	const field = (await page.screen.findByRole("textbox", { name: "Folder label" })) as HTMLInputElement;
+	await page.user.click(field);
+	await page.user.keyboard(" 2026");
+	for (const size of [PHONE, DESKTOP])
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(size, scheme);
+			assert.ok(document.activeElement === field);
+			assert.equal(field.value, "Photos 2026");
+			assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
+		}
+	await click("Review changes");
+	await page.screen.findByText(/contains 3 entries/);
+	assert.equal(changes.length, 0);
+	await click("Save");
+	await page.screen.findByText("Saved");
+	assert.deepEqual(changes, [
+		{
+			kind: "folder",
+			source: "offer",
+			from: device,
+			entries: 3,
+			folder: {
+				id: "photos",
+				label: "Photos 2026",
+				path: "Family",
+				direction: "receiveonly",
+				policy: "trashcan",
+				days: 30,
+				keep: 5,
+				peers: [device],
+			},
+		},
+	]);
+});
+it("refuses stale changes without dropping the peer draft", async (test) => {
+	const { page, click, state, changes } = await open();
+	test.after(() => page.close(context));
+	await click("Add device");
+	const field = (await page.screen.findByRole("textbox", { name: "Device name" })) as HTMLInputElement;
+	await page.user.type(field, "Studio");
+	state.revision = "2";
+	await click("Refresh");
+	await page.screen.findByText(/Another change was saved/);
+	assert.equal(field.value, "Studio");
+	await click("Cancel");
+	assert.equal(changes.length, 0);
+});
+it("edits daemon preferences without sending identifiers", async (test) => {
+	const { page, click, changes } = await open(true);
+	test.after(() => page.close(context));
+	await click("Edit settings");
+	const field = await page.screen.findByRole("textbox", { name: "Device name" });
+	await page.user.type(field, " 2");
+	await click("Save");
+	await waitFor(() => assert.equal(changes.length, 1));
+	assert.deepEqual(changes[0], {
+		kind: "settings",
+		settings: { name: "Pi 2", local: true, global: false, nat: false, relays: false, upload: 0, download: 0 },
+	});
+});

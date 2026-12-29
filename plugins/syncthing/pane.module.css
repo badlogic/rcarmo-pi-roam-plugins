@@ -1,0 +1,51 @@
+.pane {
+	flex: 1 1 0;
+	min-height: 0;
+	overflow: auto;
+	padding: var(--semantic-dimension-space-padding-small);
+}
+.content {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font: var(--semantic-typography-ui-primary);
+	color: var(--semantic-color-text-primary);
+}
+.bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+.bar strong {
+	margin-inline-end: auto;
+}
+.group {
+	border-block-start: 1px solid var(--semantic-color-border-secondary);
+	padding-block-start: var(--semantic-dimension-space-padding-medium);
+	min-width: 0;
+}
+.code {
+	font: var(--semantic-typography-code-secondary);
+	color: var(--semantic-color-text-secondary);
+	user-select: text;
+	-webkit-user-select: text;
+	overflow-wrap: anywhere;
+}
+.number {
+	font: inherit;
+	color: inherit;
+	background: var(--semantic-color-background-surface);
+	border: 1px solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-small);
+	padding: var(--semantic-dimension-space-padding-small);
+	min-inline-size: 0;
+}
+.directory {
+	max-block-size: 12rem;
+	overflow: auto;
+}
+.directory button {
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
