@@ -4,7 +4,7 @@
 	"description": "Expose a folder-scoped whitelist from an existing chat model provider, with optional Auto routing.",
 	"icon": "visibility_off",
 	"name": "rcarmo.steward",
-	"requires": ["pi.harness", "pi.providers", "pi.sessions"],
+	"requires": ["pi.harness", "pi.providers", "pi.sessions", "pi.transcript"],
 	"title": "Steward",
-	"version": "0.1.0"
+	"version": "0.1.1"
 }

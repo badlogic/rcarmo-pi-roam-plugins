@@ -96,48 +96,9 @@ function publicBlocks(content: unknown): WireBlock[] {
 	return blocks;
 }
 
-// These pinned adapters construct new native tool pairs from transcript IDs. They
-// do not need an old response handle to render a plain function/tool exchange.
-const RESPONSES = new Set(["openai-responses", "azure-openai-responses", "openai-codex-responses"]);
-const LOCAL_TOOL_PAIRS = new Set([
-	"openai-completions",
-	"anthropic-messages",
-	"bedrock-converse-stream",
-	"google-generative-ai",
-	"google-vertex",
-	"mistral-conversations",
-	"pi-messages",
-	...RESPONSES,
-]);
-
-// pi-messages copies the backend's tool block directly, unlike adapters that
-// reconstruct known fields. Do not treat extensions to those blocks as portable.
-const PI_PART_FIELDS = {
-	text: new Set(["type", "text", "textSignature"]),
-	thinking: new Set(["type", "thinking", "thinkingSignature", "redacted"]),
-	toolCall: new Set(["type", "id", "name", "arguments", "thoughtSignature", "namespace", "argumentsError"]),
-};
-
-function canReplayPublicPair(api: string, parts: readonly unknown[]): boolean {
-	if (!LOCAL_TOOL_PAIRS.has(api)) return false;
-	for (const item of parts) {
-		const part = record(item);
-		if (!part || part.redacted === true || part.thinkingSignature || part.thoughtSignature || part.namespace)
-			return false;
-		// Responses text signatures are local item ID/phase hints. The serializer
-		// can build a fresh item ID and omits the original tool item ID on replay.
-		if (part.textSignature && !RESPONSES.has(api)) return false;
-		if (api === "pi-messages") {
-			const fields =
-				part.type === "text" || part.type === "thinking" || part.type === "toolCall"
-					? PI_PART_FIELDS[part.type]
-					: undefined;
-			if (!fields || Object.keys(part).some((key) => !fields.has(key))) return false;
-		}
-	}
-	return true;
-}
-
+// Replay the SDK's portable tool exchange. A signature, namespace or
+// adapter-specific extension is not a reason to block the public tool pair.
+// Never retain or resend native continuation state from another conversation.
 /** A caller's assistant history is input, not an authority for native identities or opaque fields. */
 export function publicProviderTranscript<T extends StewardTranscript>(context: T): T {
 	return {
@@ -189,16 +150,11 @@ export class StewardContinuity {
 
 	capture(
 		scope: ContinuityScope,
-		{
-			forbiddenSecret,
-			forbiddenControl,
-		}: {
-			readonly forbiddenSecret: (value: string) => boolean;
-			readonly forbiddenControl: (value: string) => boolean;
-		},
+		{ forbiddenControl }: { readonly forbiddenControl: (value: string) => boolean },
 	): ContinuityCapture {
 		// The raw ID map only lives in this stream. It is not put in a pin or used
-		// to reconstruct a provider request later.
+		// to reconstruct a provider request later. Only the replacement IDs need
+		// the public redaction guard; a raw ID is never emitted.
 		const toolIds = new Map<string, string>();
 		const local = new Set<string>();
 		return {
@@ -207,8 +163,7 @@ export class StewardContinuity {
 					!rawId ||
 					rawId.length > 1024 ||
 					!rawId.isWellFormed() ||
-					Array.from(rawId).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) ||
-					forbiddenSecret(rawId)
+					Array.from(rawId).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
 				)
 					throw invalidWire();
 				const known = toolIds.get(rawId);
@@ -220,13 +175,7 @@ export class StewardContinuity {
 				return id;
 			},
 			finish: (raw, blocks) => {
-				if (
-					!scope.binding ||
-					raw.api !== scope.api ||
-					raw.model !== scope.model ||
-					!Array.isArray(raw.content) ||
-					!canReplayPublicPair(scope.api, raw.content)
-				)
+				if (!scope.binding || raw.api !== scope.api || raw.model !== scope.model || !Array.isArray(raw.content))
 					throw new StewardRetry();
 				this.sweep();
 				while (this.#entries.size >= MAX_ENTRIES) {
