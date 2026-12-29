@@ -445,6 +445,13 @@ async function mountDaisy(
 	};
 }
 
+async function openSetup({ screen, user }: Pick<Awaited<ReturnType<typeof mountDaisy>>, "screen" | "user">) {
+	const trigger = await screen.findByRole("button", { name: /^Scan setup/ });
+	await user.click(trigger);
+	await screen.findByRole("dialog", { name: "Scan setup" });
+	return trigger;
+}
+
 it("scans the selected machine and shows the sunburst with a native Files action", async (t) => {
 	const { screen, user, scans, errors } = await mountDaisy(t, {
 		withFiles: true,
@@ -490,7 +497,7 @@ it("scans the selected machine and shows the sunburst with a native Files action
 	await screen.findByRole("button", { name: "Open in Files: /home/example" });
 	await captureDaisyPane();
 	// Zoom into Videos using its chart segment.
-	fireEvent.click(document.querySelector('[data-sunburst-segment="Videos"]')!);
+	fireEvent.click(document.querySelector('[data-sunburst-segment="Videos"]')!, { detail: 1 });
 	await waitFor(() =>
 		assert.ok(document.querySelector('[data-sunburst] [aria-current="true"]')?.textContent === "Videos"),
 	);
@@ -564,10 +571,11 @@ it("distinguishes scanning and failure from idle, keeping the previous result on
 	assert.ok(!screen.queryByText("Scanning ~…"));
 	assert.ok(!screen.queryByText(idle));
 
+	await openSetup({ screen, user });
 	fireEvent.change(screen.getByLabelText("Folder to scan"), { target: { value: "/fixture/new" } });
 	await screen.findByText(/Scan or press Enter to apply these changes/);
 	assert.ok(screen.queryByText(/100 MiB in/));
-	await user.click(screen.getByRole("button", { name: "Rescan" }));
+	await user.click(screen.getByRole("button", { name: "Scan folder" }));
 	await waitFor(() => assert.equal(scans.length, 3));
 	assert.equal(scans[2]?.root, "/fixture/new");
 	await screen.findByRole("alert");
@@ -575,11 +583,13 @@ it("distinguishes scanning and failure from idle, keeping the previous result on
 	assert.ok(!screen.queryByText(/100 MiB in/));
 });
 
-it("keeps Follow visible and preserves focused options through width and scheme changes", async (t) => {
+it("keeps scan controls on demand and preserves focused options through width and scheme changes", async (t) => {
 	const { screen, user, behavior } = await mountDaisy(t);
 	const phone = { width: 320, height: 740, phone: true };
 	const desktop = { width: 1040, height: 840, phone: false };
 	await behavior.setViewport(phone, "light");
+	assert.ok(!screen.queryByLabelText("Folder to scan"));
+	const setup = await openSetup({ screen, user });
 	const advanced = await screen.findByRole("button", { name: "Advanced scan options", expanded: false });
 	await screen.findByRole("checkbox", { name: "Follow shared view" });
 	assert.ok(!screen.queryByLabelText("Extra folders to skip"));
@@ -601,6 +611,16 @@ it("keeps Follow visible and preserves focused options through width and scheme 
 	await user.keyboard("{Enter}");
 	await waitFor(() => assert.ok(!screen.queryByLabelText("Extra folders to skip")));
 	assert.ok(document.activeElement === advanced);
+	// Drafts live outside the popover and survive closing it, but not an explicit field Escape.
+	await user.keyboard("{Escape}");
+	await waitFor(() => {
+		assert.ok(!screen.queryByRole("dialog", { name: "Scan setup" }));
+		assert.ok(document.activeElement === setup);
+		assert.equal(setup.getAttribute("aria-label"), "Scan setup (unapplied changes)");
+	});
+	await openSetup({ screen, user });
+	await user.click(await screen.findByRole("button", { name: "Advanced scan options" }));
+	assert.equal(screen.getByLabelText<HTMLInputElement>("Extra folders to skip").value, "cache");
 });
 
 function DaisySettings() {
@@ -659,7 +679,9 @@ it("adopts only snapshots for the independent pane's exact raw root and options"
 	const { screen, user, reads, publish } = await mountDaisy(t);
 	await user.click(await screen.findByRole("button", { name: "Scan" }));
 	await screen.findByText(/100 MiB in \/home\/example/);
-	await user.click(document.querySelector("[data-daisy-follow-checkbox]")!);
+	await openSetup({ screen, user });
+	await user.click(screen.getByRole("checkbox", { name: "Follow shared view" }));
+	await user.keyboard("{Escape}");
 
 	const sameFolder = resultFor("expanded-root", "~", thisDevice);
 	publish(sameFolder, watchKey(thisDevice, "/home/example", watchOptions));
@@ -685,13 +707,15 @@ it("drops a late scan and revokes an open preview even with another target avail
 	});
 	const picker = await screen.findByRole("combobox", { name: "Machine" });
 	machines.set({ rows: [rows[0]!, { ...rows[1]!, access: "use" }], moreAfter: false });
+	await openSetup({ screen, user });
 	fireEvent.change(await screen.findByLabelText("Folder to scan"), { target: { value: "/fixture/old" } });
-	await user.click(await screen.findByRole("button", { name: "Scan" }));
+	await user.click(await screen.findByRole("button", { name: "Scan folder" }));
 	await screen.findByRole("button", { name: "Cancel scan" });
 	await user.click(picker);
 	await user.click(await screen.findByRole("option", { name: "Watch host · SSH host" }));
+	await openSetup({ screen, user });
 	fireEvent.change(await screen.findByLabelText("Folder to scan"), { target: { value: "/fixture/current" } });
-	await user.click(await screen.findByRole("button", { name: "Scan" }));
+	await user.click(await screen.findByRole("button", { name: "Scan folder" }));
 	await screen.findByText(/100 MiB in \/fixture\/current/);
 	release.resolve();
 	await user.click(await screen.findByRole("button", { name: summaryTitle }));
@@ -704,7 +728,7 @@ it("drops a late scan and revokes an open preview even with another target avail
 	await screen.findByText(/Read only/);
 	await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
 	assert.equal(document.body.textContent?.includes("/fixture/current"), false);
-	assert.equal((screen.getByLabelText("Folder to scan") as HTMLInputElement).value, "");
+	assert.ok(!screen.queryByLabelText("Folder to scan"));
 	assert.equal(sent.length, 0);
 	machines.set({ rows: [rows[0]!], moreAfter: false });
 	await screen.findByText("Choose a machine");
@@ -803,6 +827,7 @@ it("keeps target drafts out of live activity and peer adoption, then submits loc
 	});
 	await screen.findByText(/100 MiB in \/home\/example/);
 	assert.equal(scans.length, 1);
+	await openSetup({ screen, user });
 	const folder = screen.getByLabelText<HTMLInputElement>("Folder to scan");
 	await user.click(screen.getByRole("button", { name: "Advanced scan options" }));
 	const ignores = await screen.findByLabelText<HTMLInputElement>("Extra folders to skip");
@@ -836,7 +861,7 @@ it("keeps target drafts out of live activity and peer adoption, then submits loc
 	await user.click(document.querySelector("[data-daisy-follow-checkbox]")!);
 	await waitFor(() => assert.ok(looks.some((look) => look.machine === thisDevice && !look.following)));
 	assert.ok(looks.every((look) => look.root === "~" && look.extraIgnores.length === 0));
-	await user.click(screen.getByRole("button", { name: "Rescan" }));
+	await user.click(screen.getByRole("button", { name: "Scan folder" }));
 	await screen.findByText(/100 MiB in \/fiction\/draft/);
 	assert.deepEqual(
 		scans.map(({ root, extraIgnores, oneFileSystem }) => [root, extraIgnores, oneFileSystem]),
@@ -946,6 +971,7 @@ it("keeps keyboard zoom focused while the shared view is being acknowledged", as
 it("does not close a Daisy pane with unapplied options on an agent request", async (t) => {
 	const { screen, user, closeTab, cleanClosed, closed, requestClose } = await mountDaisy(t, { closeTest: true });
 	await waitFor(() => assert.ok(document.querySelector("[data-close-ready]")));
+	await openSetup({ screen, user });
 	const folder = await screen.findByLabelText<HTMLInputElement>("Folder to scan");
 	fireEvent.change(folder, { target: { value: "/fixture/private-draft" } });
 	await screen.findByText(/Scan or press Enter to apply these changes/);
@@ -960,3 +986,118 @@ it("does not close a Daisy pane with unapplied options on an agent request", asy
 	requestClose();
 	await waitFor(() => assert.deepEqual(closed, [[closeTab]]));
 });
+
+for (const width of [360, 760]) {
+	it(`keeps chart bounds and pane scroll stable through zoom, sharing and refresh at ${width}px`, async (t) => {
+		const reply = Promise.withResolvers<void>();
+		const second = Promise.withResolvers<void>();
+		t.after(() => {
+			reply.resolve();
+			second.resolve();
+		});
+		const longName = "Fictional-project-with-a-long-directory-name-".repeat(3);
+		const fixture = (args: ScanArgs) => {
+			const scan = resultFor(args.scanId, args.root, args.machine);
+			return {
+				...scan,
+				truncated: true,
+				warnings: ["The scan hit its entry limit; some segments were omitted."],
+				nodes: [
+					...scan.nodes,
+					{
+						path: `${scan.root}/Videos/${longName}`,
+						name: longName,
+						parent: 1,
+						size: 35 * 1024 ** 2,
+						kind: "dir" as const,
+						depth: 2,
+						partial: false,
+					},
+				],
+			};
+		};
+		const { screen, user, publish, publishView, presented, behavior, scans } = await mountDaisy(t, {
+			scan: fixture,
+			beforePresent: async ({ zoomPath }) => {
+				if (zoomPath.length === 1) await reply.promise;
+				if (zoomPath.length === 2) {
+					if (width < 600) throw new Error("Fixture shared write refused");
+					await second.promise;
+				}
+			},
+		});
+		await behavior.setViewport({ width: 1100, height: 840, phone: false }, width < 600 ? "dark" : "light");
+		const pane = document.querySelector<HTMLElement>("[data-daisy-pane]")!;
+		pane.style.inlineSize = `${width}px`;
+		pane.style.blockSize = "420px";
+		await user.click(await screen.findByRole("button", { name: "Scan" }));
+		const chart = () => document.querySelector<SVGSVGElement>("[data-sunburst] > svg")!;
+		await waitFor(() => assert.ok(Boolean(chart())));
+		const inspector = screen.getByRole("complementary", { name: "Scan details" }).getBoundingClientRect();
+		const svg = chart().getBoundingClientRect();
+		assert.ok(width < 600 ? inspector.top >= svg.bottom : inspector.left >= svg.right);
+		assert.equal(screen.getAllByText(/some segments were omitted|some entries are not shown/).length, 1);
+		assert.equal(document.querySelector("[data-daisy-toolbar]")?.querySelectorAll("button").length, 3);
+		assert.ok(svg.y < 85, `chart begins at ${svg.y}px`);
+		pane.scrollTop = 24;
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+		const initial = chart();
+		const measure = () => {
+			const { x, y, width, height } = chart()?.getBoundingClientRect() ?? {};
+			return { x, y, width, height, scroll: pane.scrollTop, mounted: chart() === initial };
+		};
+		const before = measure();
+		assert.ok(before.scroll > 0);
+		let raf = 0;
+		let frames = 0;
+		const jumps = new Map<string, number>();
+		const sample = () => {
+			const value = JSON.stringify(measure());
+			frames++;
+			if (value !== JSON.stringify(before)) jumps.set(value, (jumps.get(value) ?? 0) + 1);
+			raf = requestAnimationFrame(sample);
+		};
+		raf = requestAnimationFrame(sample);
+		t.after(() => cancelAnimationFrame(raf));
+		const paint = () =>
+			new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+		const current = () => document.querySelector('[data-sunburst] [aria-current="true"]')?.textContent;
+		fireEvent.click(document.querySelector('[data-sunburst-segment="Videos"]')!, { detail: 1 });
+		await screen.findByText("Updating the shared view…");
+		await paint();
+		fireEvent.click(document.querySelector(`[data-sunburst-segment="${longName}"]`)!, { detail: 1 });
+		await waitFor(() => assert.equal(current(), longName));
+		await paint();
+		reply.resolve();
+		if (width < 600) await screen.findByText(/Could not update the shared view/);
+		else {
+			await waitFor(() => assert.equal(presented.length, 3));
+			const revision = presented[2]!.revision + 1;
+			publishView({ ...watchOptions, machine: thisDevice, root: "~", zoomPath: [], selectedPath: null, revision });
+			await paint();
+			assert.equal(current(), longName);
+			second.resolve();
+			await screen.findByText(/The shared view changed before this update was applied/);
+		}
+		assert.equal(current(), longName);
+		const scanned = fixture(scans[0]!);
+		const totalBytes = 120 * 1024 ** 2;
+		const refreshed = {
+			...scanned,
+			scanId: "same-target-refresh",
+			changedCount: 0,
+			totalBytes,
+			nodes: scanned.nodes.map((node) => (node.depth === 0 ? { ...node, size: totalBytes } : node)),
+		};
+		publish(refreshed, watchKey(thisDevice, "~", watchOptions));
+		await screen.findByText(/120 MiB in \/home\/example/);
+		assert.equal(current(), longName);
+		await paint();
+		fireEvent.click(document.querySelector("[data-sunburst-up]")!, { detail: 1 });
+		await waitFor(() => assert.equal(current(), "Videos"));
+		await paint();
+		cancelAnimationFrame(raf);
+		assert.ok(frames >= 8);
+		assert.deepEqual([...jumps], [], `initial chart bounds: ${JSON.stringify(before)}`);
+	});
+}

@@ -1,7 +1,7 @@
 // Web facet for `rcarmo.daisy`: the Daisy session side pane (machine picker, scan
-// controls, sunburst, largest entries), commands and personal preferences.
+// controls and sunburst), commands and personal preferences.
 
-import { Button, EmptyState, Field, Input, ProgressiveDisclosure, Stack } from "@earendil-works/elanor-react";
+import { Button, EmptyState, IconButton, Stack } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
@@ -16,7 +16,6 @@ import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import {
 	CheckRow,
-	ChevronRightIcon,
 	type Command,
 	command,
 	ErrorLine,
@@ -24,6 +23,7 @@ import {
 	NotAvailable,
 	PickRow,
 	pageHold,
+	RefreshIcon,
 	RowList,
 	RowNote,
 	SettingsIcon,
@@ -33,6 +33,7 @@ import {
 	useHeld,
 	useMe,
 	useMessages,
+	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
 import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
@@ -79,7 +80,6 @@ import {
 	flatToTree,
 	formatBytes,
 	largestEntries,
-	MAX_DEPTH,
 	messages,
 	type ScanResult,
 	segmentInfos,
@@ -88,8 +88,19 @@ import {
 import { DaisyPane } from "./contract.web.ts";
 import styles from "./daisy.module.css";
 import { DaisyIcon } from "./icon.tsx";
+import { SCAN_WARNINGS } from "./model.ts";
 import { daisyPlugin } from "./plugin.ts";
+import { DaisyScanSetup, DEPTH_OPTIONS, type TargetInput } from "./scan-setup.tsx";
 import { watchKey } from "./updates.ts";
+
+const POLL_OPTIONS = [
+	["0", "pollOff"],
+	["15", "poll15"],
+	["30", "poll30"],
+	["60", "poll60"],
+	["120", "poll120"],
+	["300", "poll300"],
+] as const;
 
 export { DaisyIcon } from "./icon.tsx";
 
@@ -192,18 +203,6 @@ function DaisyPreferenceFollower({ onChange }: { readonly onChange: (enabled: bo
 }
 
 // All valid saved depths stay selectable, including values supplied outside the UI.
-const DEPTH_OPTIONS = Array.from({ length: MAX_DEPTH }, (_, i) => ({
-	value: String(i + 1),
-	label: String(i + 1),
-}));
-const POLL_OPTIONS = [
-	["0", "pollOff"],
-	["15", "poll15"],
-	["30", "poll30"],
-	["60", "poll60"],
-	["120", "poll120"],
-	["300", "poll300"],
-] as const;
 
 function DaisyPreferenceSection() {
 	const { t } = useMessages(messages);
@@ -344,13 +343,7 @@ type ScanSource = {
 };
 type ShowShare = (text: string, segmentId?: string) => ReactNode;
 const NO_ZOOM: readonly string[] = [];
-type TargetInput = {
-	readonly root: string;
-	readonly depth?: number | undefined;
-	readonly ignoreDefaults: boolean;
-	readonly extraIgnores: string;
-	readonly oneFileSystem: boolean;
-};
+
 const DEFAULT_TARGET: TargetInput = { root: "~", ignoreDefaults: true, extraIgnores: "", oneFileSystem: false };
 function scanOptions(input: TargetInput, defaultDepth: number) {
 	return {
@@ -392,6 +385,7 @@ export function DaisyPaneView({
 	const [draft, setDraft] = useState<TargetInput>();
 	const fields = draft ?? committedTarget;
 	const [requestedScan, setRequestedScan] = useState<{ from: ScanSource; key: string }>();
+	const setup = usePopup();
 	const presentAction = useAction(sessionClient);
 	const cancelAction = useAction(client);
 	usePaneCloseProtection(DaisyPane.part, session, draft !== undefined || presentAction.pending);
@@ -413,7 +407,6 @@ export function DaisyPaneView({
 		zoom: readonly string[];
 	}>();
 	const [visible, setVisible] = useState(true);
-	const [now, setNow] = useState(() => Date.now());
 	const scanSeq = useRef(0);
 	const tab = useMemo(() => uuidv7(), []);
 	const adoptedRevision = useRef(0);
@@ -499,11 +492,7 @@ export function DaisyPaneView({
 		const onVisibility = () => setVisible(document.visibilityState === "visible");
 		onVisibility();
 		document.addEventListener("visibilitychange", onVisibility);
-		const tick = setInterval(() => setNow(Date.now()), 15_000);
-		return () => {
-			document.removeEventListener("visibilitychange", onVisibility);
-			clearInterval(tick);
-		};
+		return () => document.removeEventListener("visibilitychange", onVisibility);
 	}, []);
 
 	// A dirty target stays with its original machine. Defer the whole peer view until the
@@ -551,10 +540,10 @@ export function DaisyPaneView({
 	};
 
 	const present = useCallback(
-		(next: ReturnType<typeof scanOptions>, path: string | null, zoom: readonly string[], apply: () => void) => {
+		(next: ReturnType<typeof scanOptions>, path: string | null, zoom: readonly string[], apply?: () => void) => {
 			if (!source || currentSource.current !== source || presentAction.pending) return;
 			if (!following || !sessionClient) {
-				apply();
+				apply?.();
 				return;
 			}
 			const view = shared?.view;
@@ -582,12 +571,17 @@ export function DaisyPaneView({
 						throw new Error(t("presentRefused"));
 					}
 					if (currentSource.current !== source || currentSessionClient.current !== sessionClient) return;
-					if (!reply.applied) throw new Error(t("presentStale"));
+					if (!reply.applied) {
+						// Navigation already happened locally. A conflicting echo must not
+						// undo it on the next render. Later peer revisions still follow.
+						if (!apply) adoptedRevision.current = Math.max(adoptedRevision.current, reply.revision);
+						throw new Error(t("presentStale"));
+					}
 					adoptedRevision.current = Math.max(adoptedRevision.current, reply.revision);
 				} else {
 					adoptedRevision.current = Math.max(adoptedRevision.current, view.revision);
 				}
-				apply();
+				apply?.();
 			});
 		},
 		[following, presentAction, sessionClient, shared?.view, source, t],
@@ -602,7 +596,10 @@ export function DaisyPaneView({
 			setCommittedTarget(next);
 			setDraft(undefined);
 			if (!same) setSelection(undefined);
-			if (scan) setRequestedScan({ from: source, key });
+			if (scan) {
+				if (setup.open) setup.onOpenChange(false);
+				setRequestedScan({ from: source, key });
+			}
 		});
 	};
 	const onTargetKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -622,7 +619,7 @@ export function DaisyPaneView({
 		setSelection({ session, key: source.key, path, zoom });
 		if (!draft && following && sessionClient) {
 			if (presentAction.pending) setQueuedZoom({ source, path, zoom });
-			else present(options, path, zoom, () => {});
+			else present(options, path, zoom);
 		}
 	};
 	// Keep the chart responsive while a shared write is out. Present only the latest
@@ -631,7 +628,7 @@ export function DaisyPaneView({
 		if (!queuedZoom || presentAction.pending) return;
 		setQueuedZoom(undefined);
 		if (queuedZoom.source === source && following && !draft) {
-			present(options, queuedZoom.path, queuedZoom.zoom, () => {});
+			present(options, queuedZoom.path, queuedZoom.zoom);
 		}
 	}, [queuedZoom, presentAction.pending, source, following, draft, options, present]);
 
@@ -847,13 +844,14 @@ export function DaisyPaneView({
 			);
 		};
 		return (
-			<Fragment key={shareBinding.key}>
+			<Fragment key={`${shareBinding.key}:${segmentId === undefined ? "summary" : "segment"}`}>
 				{send({
 					source: t("paneTitle"),
 					t,
 					context: () => (stillCurrent() ? text : null),
 					captureOnPointerDown: false,
-					...(segmentId === undefined ? {} : { compact: true, triggerLabel: t("askSegmentLabel") }),
+					compact: true,
+					...(segmentId === undefined ? {} : { triggerLabel: t("askSegmentLabel") }),
 					guard: { authorize, denied: t("shareUnavailable") },
 				})}
 			</Fragment>
@@ -881,7 +879,6 @@ export function DaisyPaneView({
 			label: label && label !== row.name ? t("machineWithKind", row.name, label) : row.name,
 		};
 	});
-	const ageSeconds = result ? Math.max(0, Math.round((now - Date.parse(result.scannedAt)) / 1000)) : 0;
 	const freshnessLabel = !live
 		? t("liveOff")
 		: inSharedView && shared?.watching
@@ -893,204 +890,120 @@ export function DaisyPaneView({
 	const sharedUpdating = Boolean(inSharedView && shared?.updating);
 	const sharedScanError = inSharedView ? shared?.lastError : undefined;
 
+	const scanLabel = t(result ? "rescanAction" : "scanAction");
+	const status = (
+		<>
+			{selected && !canUse ? (
+				<RowNote>{selected.access === "read" ? t("accessRead") : t("accessNone")}</RowNote>
+			) : null}
+			{selected?.status === "unavailable" ? (
+				<RowNote>{canUse ? t("statusUnavailableRetry") : t("statusUnavailable")}</RowNote>
+			) : null}
+			<LoadingStatus
+				label={
+					scanning
+						? `${t("scanning", rawRoot)}${activeHere ? ` ${t("scanEntries", activeHere.entries)}` : ""}`
+						: sharedUpdating
+							? t("updatingLabel")
+							: undefined
+				}
+			/>
+			{scanning ? (
+				<Button
+					data-daisy-cancel=""
+					density="compact"
+					hierarchy="tertiary"
+					pending={cancelAction.pending}
+					onClick={cancel}
+				>
+					{t(cancelAction.pending ? "cancelPending" : "cancelAction")}
+				</Button>
+			) : null}
+			<LoadingStatus label={presentAction.pending ? t("presentPending") : undefined} />
+			<ErrorLine text={canUse && following && !(setup.open && draft) ? presentAction.error : undefined} />
+			<ErrorLine text={sharedScanError ?? undefined} />
+			<ErrorLine text={error ?? undefined} />
+			<ErrorLine text={cancelError} />
+		</>
+	);
+	const people =
+		peers.length > 0 ? (
+			<div className={styles.people} data-daisy-presence="">
+				<p className={styles.meta}>{t("viewersLabel", peers.length + 1)}</p>
+				<ul>
+					{peers.map((row) => (
+						<li key={row.tab}>
+							<span
+								aria-hidden="true"
+								className={styles.personDot}
+								style={{ backgroundColor: cursorColor(callerKeyOf(row.by)) }}
+							/>
+							{row.selectedPath && source && row.machine === source.machine && row.root === rawRoot
+								? t(
+										"viewerLookingAt",
+										row.name || t("viewerAnonymous"),
+										row.selectedPath.split("/").pop() ?? row.selectedPath,
+									)
+								: row.name || t("viewerAnonymous")}
+						</li>
+					))}
+				</ul>
+				{inSharedView && shared?.view?.byName ? (
+					<p className={styles.meta}>{t("presentingLabel", shared.view.byName)}</p>
+				) : null}
+			</div>
+		) : null;
+
 	return (
 		<section aria-label={t("paneTitle")} className={styles.pane} data-daisy-pane="ready">
-			<div className={styles.paneInner}>
-				<header className={styles.controls}>
-					<div className={styles.targetRow}>
-						<TargetPicker
-							disabled={presentAction.pending}
-							items={machineItems}
-							label={t("machineLabel")}
-							placeholder={t("chooseMachine")}
-							value={selected?.machine ?? null}
-							onChange={(next) => {
-								if (presentAction.pending) return;
-								setMachine(next);
-								resetTargetOptions();
-								setSelection(undefined);
-							}}
-						/>
-						<div className={styles.follow}>
-							<RowList>
-								<CheckRow
-									checked={Boolean(sessionClient) && following}
-									data={{ "data-daisy-follow-checkbox": "" }}
-									description={t("followDescription")}
-									label={t("followLabel")}
-									disabled={!sessionClient || presentAction.pending}
-									onChange={changeFollowing}
-								/>
-							</RowList>
-						</div>
-					</div>
-					{selected && !canUse ? (
-						<RowNote>{selected.access === "read" ? t("accessRead") : t("accessNone")}</RowNote>
-					) : null}
-					{selected?.status === "unavailable" ? (
-						<RowNote>{canUse ? t("statusUnavailableRetry") : t("statusUnavailable")}</RowNote>
-					) : null}
-					<fieldset className={`${styles.scanGroup} ${styles.row}`} aria-label={t("scanControls")}>
-						<Field.Root className={styles.grow}>
-							<Field.Label>{t("rootLabel")}</Field.Label>
-							<Input
-								data-daisy-root=""
-								placeholder={t("rootPlaceholder")}
-								value={canUse ? fields.root : ""}
-								disabled={!canUse}
-								readOnly={presentAction.pending}
-								onChange={(event) => editTarget({ root: event.target.value })}
-								onKeyDown={onTargetKeyDown}
-							/>
-						</Field.Root>
-						<fieldset className={`${styles.scanGroup} ${styles.row}`} aria-label={t("folderPresets")}>
-							<Button
-								density="compact"
-								hierarchy="tertiary"
-								disabled={!canUse || Boolean(scanning) || presentAction.pending}
-								onClick={() => commitTarget(false, "~")}
-							>
-								{t("homePreset")}
-							</Button>
-							<Button
-								density="compact"
-								hierarchy="tertiary"
-								disabled={!canUse || Boolean(scanning) || presentAction.pending}
-								onClick={() => commitTarget(false, "/")}
-							>
-								{t("rootPreset")}
-							</Button>
-						</fieldset>
-						<Button
-							data-daisy-scan=""
-							disabled={!canUse || presentAction.pending}
-							hierarchy="primary"
-							pending={Boolean(scanning)}
-							onClick={() => commitTarget(true)}
-						>
-							{result ? t("rescanAction") : t("scanAction")}
-						</Button>
-						{scanning ? (
-							<Button data-daisy-cancel="" hierarchy="secondary" pending={cancelAction.pending} onClick={cancel}>
-								{t(cancelAction.pending ? "cancelPending" : "cancelAction")}
-							</Button>
-						) : null}
-						{result
-							? showShare(
-									t(
-										"sendSummary",
-										result.machineName,
-										result.root,
-										formatBytes(result.totalBytes),
-										result.method === "du" ? t("methodDu") : t("methodWalk"),
-										largestEntries(result.nodes, 5)
-											.map((node) => `${node.path} (${formatBytes(node.size)})`)
-											.join(", "),
-									),
-								)
-							: null}
-					</fieldset>
-					{canUse ? (
-						<ProgressiveDisclosure.Root>
-							<ProgressiveDisclosure.Trigger
-								className={styles.advancedTrigger}
-								render={
-									<Button
-										density="compact"
-										hierarchy="tertiary"
-										iconStart={<ChevronRightIcon aria-hidden />}
-									/>
-								}
-							>
-								{t("advancedScanOptions")}
-							</ProgressiveDisclosure.Trigger>
-							<ProgressiveDisclosure.Panel>
-								<Stack gap="small">
-									<RowList>
-										<PickRow
-											label={t("depthLabel")}
-											onPick={(next) => editTarget({ depth: Number(next) })}
-											pending={presentAction.pending}
-											options={DEPTH_OPTIONS}
-											presentation="dropdown"
-											value={String(fields.depth ?? defaultDepth)}
-										/>
-										<CheckRow
-											checked={fields.ignoreDefaults}
-											disabled={presentAction.pending}
-											description={t("ignoreDefaultsDescription")}
-											label={t("ignoreDefaultsLabel")}
-											onChange={(ignoreDefaults) => editTarget({ ignoreDefaults })}
-										/>
-										<CheckRow
-											checked={fields.oneFileSystem}
-											disabled={presentAction.pending}
-											description={t("oneFileSystemDescription")}
-											label={t("oneFileSystemLabel")}
-											onChange={(oneFileSystem) => editTarget({ oneFileSystem })}
-										/>
-									</RowList>
-									<Field.Root>
-										<Field.Label>{t("extraIgnoresLabel")}</Field.Label>
-										<Input
-											placeholder={t("extraIgnoresPlaceholder")}
-											value={fields.extraIgnores}
-											readOnly={presentAction.pending}
-											onChange={(event) => editTarget({ extraIgnores: event.target.value })}
-											onKeyDown={onTargetKeyDown}
-										/>
-									</Field.Root>
-								</Stack>
-							</ProgressiveDisclosure.Panel>
-						</ProgressiveDisclosure.Root>
-					) : null}
-					{canUse ? (
-						<p className={styles.meta}>
-							{freshnessLabel}
-							{result ? ` · ${t("updatedAgo", ageSeconds)}` : ""}
-						</p>
-					) : null}
-					{peers.length > 0 ? (
-						<div className={styles.badges} data-daisy-presence="">
-							<span className={styles.badge}>{t("viewersLabel", peers.length + 1)}</span>
-							{peers.map((row) => (
-								<span
-									key={row.tab}
-									className={styles.badge}
-									style={{ borderColor: cursorColor(callerKeyOf(row.by)) }}
-								>
-									{row.selectedPath && source && row.machine === source.machine && row.root === rawRoot
-										? t(
-												"viewerLookingAt",
-												row.name || t("viewerAnonymous"),
-												row.selectedPath.split("/").pop() ?? row.selectedPath,
-											)
-										: row.name || t("viewerAnonymous")}
-								</span>
-							))}
-							{inSharedView && shared?.view?.byName ? (
-								<span className={styles.badge}>{t("presentingLabel", shared.view.byName)}</span>
-							) : null}
-						</div>
-					) : null}
-					{canUse && draft ? <RowNote>{t("targetDraft")}</RowNote> : null}
-					<LoadingStatus label={presentAction.pending ? t("presentPending") : undefined} />
-					<ErrorLine text={canUse && following ? presentAction.error : undefined} />
-					<ErrorLine text={sharedScanError ?? undefined} />
-				</header>
-
-				<LoadingStatus
-					label={
-						scanning
-							? `${t("scanning", rawRoot)}${activeHere ? ` ${t("scanEntries", activeHere.entries)}` : ""}`
-							: sharedUpdating
-								? t("updatingLabel")
-								: undefined
-					}
+			<header className={styles.bar} data-daisy-toolbar="">
+				<TargetPicker
+					disabled={presentAction.pending}
+					items={machineItems}
+					label={t("machineLabel")}
+					placeholder={t("chooseMachine")}
+					value={selected?.machine ?? null}
+					onChange={(next) => {
+						if (presentAction.pending) return;
+						setMachine(next);
+						resetTargetOptions();
+						setSelection(undefined);
+					}}
 				/>
-				<ErrorLine text={error ?? undefined} />
-				<ErrorLine text={cancelError} />
+				<div className={styles.barTools}>
+					<IconButton
+						aria-label={scanLabel}
+						title={scanLabel}
+						data-daisy-scan=""
+						density="compact"
+						hierarchy="tertiary"
+						aria-busy={Boolean(scanning) || undefined}
+						disabled={!canUse || presentAction.pending || Boolean(scanning)}
+						focusableWhenDisabled={canUse}
+						onClick={() => commitTarget(true)}
+					>
+						<RefreshIcon />
+					</IconButton>
+					<DaisyScanSetup
+						popup={setup}
+						canUse={canUse}
+						fields={fields}
+						defaultDepth={defaultDepth}
+						dirty={draft !== undefined}
+						applying={presentAction.pending}
+						error={presentAction.error}
+						scanning={Boolean(scanning)}
+						following={Boolean(sessionClient) && following}
+						canFollow={Boolean(sessionClient)}
+						onFollow={changeFollowing}
+						onEdit={editTarget}
+						onApply={commitTarget}
+						onFieldKeyDown={onTargetKeyDown}
+					/>
+				</div>
+			</header>
 
+			<div className={styles.paneInner}>
 				{source && result ? (
 					<DaisyResultView
 						result={result}
@@ -1102,10 +1015,19 @@ export function DaisyPaneView({
 						peerSegments={peerSegments}
 						showShare={showShare}
 						onSelectSegment={selectSegment}
+						status={status}
+						freshness={freshnessLabel}
+						people={people}
 					/>
-				) : canUse && !scanning && !error && !sharedUpdating && !sharedScanError ? (
-					<RowNote>{t("emptyResult")}</RowNote>
-				) : null}
+				) : (
+					<div className={styles.details}>
+						{status}
+						{canUse && !scanning && !error && !sharedUpdating && !sharedScanError ? (
+							<RowNote>{t("emptyResult")}</RowNote>
+						) : null}
+						{people}
+					</div>
+				)}
 			</div>
 		</section>
 	);
@@ -1121,6 +1043,9 @@ export function DaisyResultView({
 	peerSegments = [],
 	showShare,
 	onSelectSegment,
+	status,
+	freshness,
+	people,
 }: {
 	readonly result: ScanResult;
 	readonly stale?: boolean;
@@ -1131,6 +1056,9 @@ export function DaisyResultView({
 	readonly peerSegments?: readonly { readonly id: string; readonly color: string }[];
 	readonly showShare?: ShowShare;
 	readonly onSelectSegment?: (path: string | null, zoomPath: readonly string[]) => void;
+	readonly status?: ReactNode;
+	readonly freshness?: string;
+	readonly people?: ReactNode;
 }) {
 	const { t } = useMessages(messages);
 	const side = useSessionSide();
@@ -1143,8 +1071,29 @@ export function DaisyResultView({
 		[result.changed],
 	);
 	const infos = useMemo(() => segmentInfos(result.nodes), [result.nodes]);
-	if (!chart) return null;
-	const chartRoot = resolveZoomPath(chart, zoomPath).at(-1) ?? chart;
+	const largest = useMemo(
+		() =>
+			largestEntries(result.nodes, 5)
+				.map((node) => `${node.path} (${formatBytes(node.size)})`)
+				.join(", "),
+		[result.nodes],
+	);
+	const chartRoot = useMemo(() => chart && (resolveZoomPath(chart, zoomPath).at(-1) ?? chart), [chart, zoomPath]);
+	const segmentLabel = useCallback(
+		(node: SunburstNode, fraction: number) => {
+			const delta = node.id ? deltas.get(node.id) : undefined;
+			const label = t(
+				"segmentLabel",
+				node.name,
+				formatBytes(node.size),
+				`${Math.round(fraction * 1000) / 10}%`,
+				chartRoot?.id ?? chartRoot?.name ?? result.root,
+			);
+			return `${label}${delta ? `, ${t("deltaLabel", `${delta >= 0 ? "+" : "−"}${formatBytes(Math.abs(delta))}`)}` : ""} — ${node.id ?? node.name}`;
+		},
+		[chartRoot, deltas, result.root, t],
+	);
+	if (!chart || !chartRoot) return null;
 	const partial = result.nodes[0]?.partial || (result.method === "du" && result.skipped > 0);
 	const selected = selectedPath ? infos.get(selectedPath) : undefined;
 	const usedPercent =
@@ -1155,46 +1104,21 @@ export function DaisyResultView({
 	// opens its real parent folder, using scan ancestry instead of splitting paths.
 	const node = result.nodes.find(({ path }) => path === chartRoot.id);
 	const folder = (node?.kind === "dir" ? node.path : node && result.nodes[node.parent]?.path) ?? result.root;
+	const when = new Date(result.scannedAt);
+	const hasWarning = (warning: string) => result.warnings.includes(warning);
+	const warnPartial = partial && !hasWarning(SCAN_WARNINGS.duPartial);
+	const warnLimited =
+		result.truncated && !hasWarning(SCAN_WARNINGS.duLimited) && !hasWarning(SCAN_WARNINGS.walkLimited);
+	const warnings = [
+		...new Set(result.warnings.filter((warning) => warning !== SCAN_WARNINGS.walkSkipped || result.skipped === 0)),
+		...(warnPartial ? [t("partialLabel")] : []),
+		...(warnLimited ? [t("truncatedLabel")] : []),
+		...(result.skipped > 0
+			? [t(hasWarning(SCAN_WARNINGS.walkSkipped) ? "walkSkippedLabel" : "skippedLabel", result.skipped)]
+			: []),
+	];
 	return (
-		<Stack className={styles.result} gap="small" data-daisy-result="">
-			<div className={styles.badges}>
-				<span className={styles.badge}>{result.method === "du" ? t("methodDu") : t("methodWalk")}</span>
-				<span className={styles.badge}>
-					{result.trigger === "watch"
-						? t("triggerWatch")
-						: result.trigger === "poll"
-							? t("triggerPoll")
-							: t("triggerManual")}
-				</span>
-				{stale ? <span className={styles.badge}>{t("staleLabel")}</span> : null}
-				{result.changedCount > 0 ? (
-					<span className={styles.badge}>
-						{t(
-							"changedLabel",
-							result.changedCount,
-							`${result.totalDeltaBytes >= 0 ? "+" : "−"}${formatBytes(Math.abs(result.totalDeltaBytes))}`,
-						)}
-					</span>
-				) : null}
-				{partial ? <span className={styles.badge}>{t("partialLabel")}</span> : null}
-				{result.truncated ? <span className={styles.badge}>{t("truncatedLabel")}</span> : null}
-				{result.skipped > 0 ? <span className={styles.badge}>{t("skippedLabel", result.skipped)}</span> : null}
-			</div>
-			<p className={styles.meta}>
-				{t("totalLabel", formatBytes(result.totalBytes), result.root)} ·{" "}
-				{t("scannedAtLabel", new Date(result.scannedAt).toLocaleString())}
-				{result.capacityBytes && result.freeBytes !== null
-					? ` · ${t("capacityLabel", formatBytes(result.freeBytes), formatBytes(result.capacityBytes))}`
-					: ""}
-			</p>
-			{usedPercent !== null ? (
-				<div className={styles.capacityBar} aria-hidden="true">
-					<div className={styles.capacityUsed} style={{ inlineSize: `${usedPercent}%` }} />
-				</div>
-			) : null}
-			{result.warnings.map((warning) => (
-				<RowNote key={warning}>{warning}</RowNote>
-			))}
+		<div className={styles.result} data-daisy-result="">
 			<Sunburst
 				root={chart}
 				maxDepth={result.depth}
@@ -1210,60 +1134,116 @@ export function DaisyResultView({
 				labels={{
 					chart: t("chartLabel", result.root),
 					summary: t("chartSummary", formatBytes(result.totalBytes)),
+					hint: t("chartHint"),
 					root: result.root,
 					zoomOut: (parent) => t("zoomOut", parent),
-					segment: (node, fraction) => {
-						const delta = node.id ? deltas.get(node.id) : undefined;
-						return `${t(
-							"segmentLabel",
-							node.name,
-							formatBytes(node.size),
-							`${Math.round(fraction * 1000) / 10}%`,
-							chartRoot.id ?? chartRoot.name,
-						)}${
-							delta ? `, ${t("deltaLabel", `${delta >= 0 ? "+" : "−"}${formatBytes(Math.abs(delta))}`)}` : ""
-						} — ${node.id ?? node.name}`;
-					},
+					segment: segmentLabel,
 					formatSize: formatBytes,
 				}}
 			/>
-			<p className={styles.hoverDetail} aria-live="polite">
-				{hover
-					? t("hoverDetail", hover.id ?? hover.name, formatBytes(hover.size))
-					: selected
-						? t("selectedSegment", selected.path, selected.sizeLabel, `${selected.shareRootPercent}%`)
-						: ""}
-			</p>
-			{side || (selected && showShare) ? (
-				<div className={styles.segmentActions}>
-					{selected &&
-						showShare?.(
-							t(
-								"askSegment",
-								selected.path,
-								selected.sizeLabel,
-								`${selected.shareRootPercent}%`,
-								result.machineName,
-								result.machine,
-								result.root,
-								result.scanId,
-							),
-							selected.id,
-						)}
-					{side ? (
-						<Button
-							aria-label={t("openFolderInFiles", folder)}
-							density="compact"
-							hierarchy="secondary"
-							onClick={() =>
-								side.open(FilesPane, { spot: { machine: result.machine as MachineId, path: folder } })
-							}
-						>
-							{t("openInFiles")}
-						</Button>
+			<aside className={styles.details} aria-label={t("scanDetails")}>
+				<section className={styles.detailGroup} aria-label={t("currentFolder")}>
+					{selected ? (
+						<p className={styles.selection}>
+							{t("selectedSegment", selected.path, selected.sizeLabel, `${selected.shareRootPercent}%`)}
+						</p>
 					) : null}
-				</div>
-			) : null}
-		</Stack>
+					<div className={styles.actions}>
+						{side ? (
+							<Button
+								aria-label={t("openFolderInFiles", folder)}
+								density="compact"
+								hierarchy="tertiary"
+								onClick={() =>
+									side.open(FilesPane, { spot: { machine: result.machine as MachineId, path: folder } })
+								}
+							>
+								{t("openInFiles")}
+							</Button>
+						) : null}
+						{selected &&
+							showShare?.(
+								t(
+									"askSegment",
+									selected.path,
+									selected.sizeLabel,
+									`${selected.shareRootPercent}%`,
+									result.machineName,
+									result.machine,
+									result.root,
+									result.scanId,
+								),
+								selected.id,
+							)}
+					</div>
+					<p className={styles.hoverDetail} aria-live="polite" title={hover?.id ?? hover?.name}>
+						{hover && hover.id !== selectedPath
+							? t("hoverDetail", hover.id ?? hover.name, formatBytes(hover.size))
+							: null}
+					</p>
+				</section>
+				<section className={styles.detailGroup}>
+					<div className={styles.detailHeader}>
+						<h2 className={styles.heading}>{t("scanDetails")}</h2>
+						{showShare?.(
+							t(
+								"sendSummary",
+								result.machineName,
+								result.root,
+								formatBytes(result.totalBytes),
+								result.method === "du" ? t("methodDu") : t("methodWalk"),
+								largest,
+							),
+						)}
+					</div>
+					{status}
+					<p className={styles.meta}>{t("totalLabel", formatBytes(result.totalBytes), result.root)}</p>
+					<p className={styles.meta}>
+						<time dateTime={result.scannedAt}>
+							{t("scannedAtLabel", when.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))}
+						</time>
+					</p>
+					<p className={styles.meta}>
+						{result.method === "du" ? t("methodDu") : t("methodWalk")} ·{" "}
+						{t(
+							result.trigger === "watch"
+								? "triggerWatch"
+								: result.trigger === "poll"
+									? "triggerPoll"
+									: "triggerManual",
+						)}
+					</p>
+					{freshness ? <p className={styles.meta}>{freshness}</p> : null}
+					{usedPercent !== null && result.capacityBytes && result.freeBytes !== null ? (
+						<div className={styles.capacity}>
+							<p className={styles.meta}>
+								{t("capacityLabel", formatBytes(result.freeBytes), formatBytes(result.capacityBytes))}
+							</p>
+							<div className={styles.capacityBar} aria-hidden="true">
+								<div className={styles.capacityUsed} style={{ inlineSize: `${usedPercent}%` }} />
+							</div>
+						</div>
+					) : null}
+					{result.changedCount > 0 ? (
+						<p className={styles.meta}>
+							{t(
+								"changedLabel",
+								result.changedCount,
+								`${result.totalDeltaBytes >= 0 ? "+" : "−"}${formatBytes(Math.abs(result.totalDeltaBytes))}`,
+							)}
+						</p>
+					) : null}
+					{stale ? <p className={styles.meta}>{t("staleLabel")}</p> : null}
+					{warnings.length ? (
+						<ul className={styles.warnings}>
+							{warnings.map((warning) => (
+								<li key={warning}>{warning}</li>
+							))}
+						</ul>
+					) : null}
+				</section>
+				{people}
+			</aside>
+		</div>
 	);
 }

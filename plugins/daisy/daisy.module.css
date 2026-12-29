@@ -1,34 +1,87 @@
-/* Theme-native styles for `rcarmo.daisy` (`~side/rcarmo.daisy.pane`). */
-
+/* The chart owns the first content row. Status and details cannot resize it. */
 .pane {
+	container: daisy / inline-size;
 	block-size: 100%;
 	min-block-size: 0;
-	overflow-y: auto;
+	min-inline-size: 0;
+	overflow: auto;
+	overflow-anchor: none;
+	scrollbar-gutter: stable;
 	background: var(--semantic-color-background-canvas);
 	color: var(--semantic-color-text-primary);
+	--daisy-gap: var(--semantic-dimension-space-gap-small, 8px);
+	--daisy-rule: var(--semantic-dimension-border-width-default, 1px) solid var(--semantic-color-border-secondary);
 }
 
-.paneInner {
+.bar {
+	position: sticky;
+	inset-block-start: 0;
+	z-index: 1;
 	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-medium, 12px);
-	max-inline-size: 52rem;
-	margin-inline: auto;
-	padding: var(--semantic-dimension-space-padding-medium, 12px);
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--daisy-gap);
+	padding: var(--daisy-gap);
+	border-block-end: var(--daisy-rule);
+	background: var(--semantic-color-background-canvas);
 }
 
-.controls {
-	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-small, 8px);
-}
-
-:where(.controls) .grow {
+.bar > :first-child {
 	min-inline-size: 0;
 }
 
-:where(.controls) .meta {
-	margin: 0;
+.barTools,
+.detailHeader,
+.actions,
+.setupActions {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small, 4px);
+}
+
+.barTools {
+	flex: none;
+}
+
+.actions,
+.setupActions {
+	flex-wrap: wrap;
+}
+
+.setupActions,
+.detailHeader {
+	justify-content: space-between;
+}
+
+.detailHeader {
+	inline-size: 100%;
+}
+
+.setup {
+	box-sizing: border-box;
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+	inline-size: 24rem;
+	max-inline-size: var(--available-width);
+	max-block-size: var(--available-height);
+	overflow: auto;
+	padding: var(--semantic-dimension-space-padding-medium, 12px);
+}
+
+.setupTrigger {
+	position: relative;
+}
+
+.setupTrigger[data-daisy-draft]::after {
+	content: "";
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline-end: 0;
+	inline-size: 0.4rem;
+	block-size: 0.4rem;
+	border-radius: 50%;
+	background: var(--semantic-color-background-fill-primary-information);
+	pointer-events: none;
 }
 
 .scanGroup {
@@ -38,62 +91,110 @@
 	border: 0;
 }
 
-.targetRow {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--semantic-dimension-space-gap-small, 8px);
-}
-
-.follow {
-	flex: 1 1 15rem;
-	min-inline-size: 0;
-}
-
 .advancedTrigger[data-panel-open] svg {
 	transform: rotate(90deg);
 }
 
-.row {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: end;
-	gap: var(--semantic-dimension-space-gap-small, 8px);
-}
-
-.grow {
-	flex: 1 1 12rem;
+.paneInner {
+	max-inline-size: 54rem;
+	margin-inline: auto;
+	padding: var(--daisy-gap);
 }
 
 .result {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-items: start;
+	gap: var(--semantic-dimension-space-gap-medium, 12px);
 	min-inline-size: 0;
 }
 
-.meta {
-	margin: 0;
-	font: var(--semantic-typography-ui-secondary);
-	color: var(--semantic-color-text-secondary);
-	font-variant-numeric: tabular-nums;
-	overflow-wrap: anywhere;
-}
-
-.badges {
+.details,
+.detailGroup,
+.capacity {
 	display: flex;
-	flex-wrap: wrap;
-	gap: 6px;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--semantic-dimension-space-gap-x-small, 4px);
+	min-inline-size: 0;
 }
 
-.badge {
-	border: 1px solid var(--semantic-color-border-secondary);
-	border-radius: 999px;
-	padding: 1px 8px;
+.result > .details {
+	border-block-start: var(--daisy-rule);
+	padding-block-start: var(--daisy-gap);
+}
+
+.details {
+	gap: var(--daisy-gap);
+}
+
+.detailGroup,
+.capacity,
+.people {
+	inline-size: 100%;
+}
+
+.detailGroup + .detailGroup,
+.detailGroup + .people {
+	border-block-start: var(--daisy-rule);
+	padding-block-start: var(--daisy-gap);
+}
+
+.heading,
+.selection,
+.meta,
+.hoverDetail,
+.warnings,
+.people ul {
+	margin: 0;
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+}
+
+.heading,
+.selection {
+	font: var(--semantic-typography-ui-primary);
+	font-weight: 600;
+}
+
+.meta,
+.hoverDetail,
+.warnings,
+.people ul {
 	font: var(--semantic-typography-ui-secondary);
 	color: var(--semantic-color-text-secondary);
+}
+
+.hoverDetail {
+	max-inline-size: 100%;
+	min-block-size: 1lh;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+
+.people ul {
+	padding: 0;
+	list-style: none;
+}
+
+.personDot {
+	display: inline-block;
+	inline-size: 0.45em;
+	block-size: 0.45em;
+	border-radius: 50%;
+	margin-inline-end: 0.5em;
+	vertical-align: 0.1em;
+}
+
+.warnings {
+	padding-inline-start: 1.15em;
 }
 
 .capacityBar {
-	block-size: 8px;
-	border-radius: 4px;
+	block-size: 4px;
+	inline-size: 100%;
+	border-radius: 999px;
 	background: var(--semantic-color-background-fill-secondary);
 	overflow: hidden;
 }
@@ -106,30 +207,19 @@
 	);
 }
 
-.segmentActions {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	min-inline-size: 0;
-}
-
-.hoverDetail {
-	margin: 0;
-	min-block-size: 1.2em;
-	font: var(--semantic-typography-ui-secondary);
-	color: var(--semantic-color-text-secondary);
-	overflow-wrap: anywhere;
-}
-
-@media (max-width: 30rem) {
+@container daisy (min-width: 43rem) {
 	.paneInner {
-		padding: var(--semantic-dimension-space-padding-small, 8px);
+		padding: var(--semantic-dimension-space-padding-medium, 12px);
 	}
-}
 
-@media (prefers-reduced-motion: reduce) {
-	.capacityUsed {
-		transition: none;
+	.result {
+		grid-template-columns: minmax(0, 1fr) minmax(13rem, 31%);
+	}
+
+	.result > .details {
+		border-block-start: 0;
+		padding-block-start: 0;
+		border-inline-start: var(--daisy-rule);
+		padding-inline-start: var(--semantic-dimension-space-padding-medium, 12px);
 	}
 }

@@ -25,6 +25,8 @@ export interface SunburstLabels {
 	readonly chart: string;
 	/** Accessible summary, e.g. total and largest entries, for screen readers. */
 	readonly summary: string;
+	/** Short visible instructions, if different from the accessible summary. */
+	readonly hint?: string;
 	/** Breadcrumb root label (the whole tree). */
 	readonly root: string;
 	/** Label for one segment, used as its accessible name and tooltip. */
@@ -94,7 +96,7 @@ export function Sunburst({
 		setZoomRoot(root);
 		setLocalZoom([]);
 	}
-	const zoom = zoomPath ? resolveZoomPath(root, zoomPath) : localZoom;
+	const zoom = useMemo(() => (zoomPath ? resolveZoomPath(root, zoomPath) : localZoom), [root, zoomPath, localZoom]);
 	const zoomKey = pathKey(zoom);
 	const highlighted = new Set(highlightedIds ?? []);
 	const peerColor = new Map((peerSegments ?? []).map((peer) => [peer.id, peer.color]));
@@ -110,6 +112,24 @@ export function Sunburst({
 	const centre = size / 2;
 	const inner = size * 0.16;
 	const ringWidth = (centre - inner - 2) / rings;
+	const segmentLabel = labels.segment;
+	// Hover, presence and async status update often. Geometry and names only
+	// change with the rendered tree, zoom or labels.
+	const arcs = useMemo(
+		() =>
+			segments.map((segment) => {
+				const r0 = inner + (segment.depth - 1) * ringWidth;
+				const branch = zoom[0] ?? segment.path[0] ?? segment.node;
+				return {
+					segment,
+					key: segment.node.id ?? `${pathKey(segment.path)}:${segment.startAngle}`,
+					d: arcPath(centre, centre, r0, r0 + ringWidth, segment.startAngle, segment.endAngle),
+					fill: sunburstColor(branch.id ?? pathKey([root, branch]), zoom.length + segment.depth),
+					label: segmentLabel(segment.node, segment.fraction),
+				};
+			}),
+		[segments, zoom, root, centre, inner, ringWidth, segmentLabel],
+	);
 
 	useLayoutEffect(() => {
 		if (!zoomFocus) return;
@@ -126,7 +146,7 @@ export function Sunburst({
 			const key = pathKey(returnPath.slice(0, depth));
 			index = segments.findIndex((segment) => pathKey(segment.path) === key);
 		}
-		(paths?.[index] ?? paths?.[0] ?? currentCrumbRef.current)?.focus();
+		(paths?.[index] ?? paths?.[0] ?? currentCrumbRef.current)?.focus({ preventScroll: true });
 	}, [zoomFocus, zoomKey, segments]);
 
 	const choose = (path: readonly SunburstNode[], trigger?: ZoomTrigger) => {
@@ -154,35 +174,6 @@ export function Sunburst({
 
 	return (
 		<div className={styles.sunburst} data-sunburst="">
-			<nav aria-label={labels.chart} className={styles.breadcrumb}>
-				<button
-					type="button"
-					className={styles.crumb}
-					aria-current={zoom.length === 0 ? "true" : undefined}
-					ref={zoom.length === 0 ? currentCrumbRef : undefined}
-					onClick={(event) => zoomTo(0, event.detail === 0 ? event.currentTarget : undefined)}
-					onKeyDown={breadcrumbKeyDown}
-				>
-					{labels.root}
-				</button>
-				{zoom.map((node, index) => (
-					<span key={`${node.id ?? node.name}-${index}`} className={styles.crumbGroup}>
-						<span aria-hidden="true" className={styles.crumbSep}>
-							/
-						</span>
-						<button
-							type="button"
-							className={styles.crumb}
-							aria-current={index === zoom.length - 1 ? "true" : undefined}
-							ref={index === zoom.length - 1 ? currentCrumbRef : undefined}
-							onClick={(event) => zoomTo(index + 1, event.detail === 0 ? event.currentTarget : undefined)}
-							onKeyDown={breadcrumbKeyDown}
-						>
-							{node.name}
-						</button>
-					</span>
-				))}
-			</nav>
 			{/* biome-ignore lint/a11y/useSemanticElements: an SVG chart group has no fieldset equivalent. */}
 			<svg
 				ref={chartRef}
@@ -192,22 +183,18 @@ export function Sunburst({
 				aria-label={labels.chart}
 			>
 				<title>{labels.summary}</title>
-				{segments.map((segment) => {
-					const r0 = inner + (segment.depth - 1) * ringWidth;
-					const r1 = r0 + ringWidth - 1;
-					const label = labels.segment(segment.node, segment.fraction);
+				{arcs.map(({ segment, key, d, fill, label }) => {
 					const peer = segment.node.id === undefined ? undefined : peerColor.get(segment.node.id);
 					return (
 						// biome-ignore lint/a11y/useSemanticElements: an SVG segment cannot be a <button>.
 						<path
-							key={`${segment.depth}-${segment.node.id ?? segment.node.name}-${segment.startAngle}`}
+							key={key}
 							className={styles.segment}
-							d={arcPath(centre, centre, r0, r1, segment.startAngle, segment.endAngle)}
-							fill={sunburstColor(
-								segment.node.id ?? pathKey([root, ...zoom, ...segment.path]),
-								zoom.length + segment.depth,
-							)}
-							data-sunburst-selected={segment.node.id === selectedId ? "" : undefined}
+							d={d}
+							fill={fill}
+							data-sunburst-selected={
+								selectedId !== undefined && segment.node.id === selectedId ? "" : undefined
+							}
 							data-sunburst-changed={
 								segment.node.id !== undefined && highlighted.has(segment.node.id) ? "" : undefined
 							}
@@ -310,7 +297,38 @@ export function Sunburst({
 					</div>
 				</foreignObject>
 			</svg>
-			<p className={styles.summary}>{labels.summary}</p>
+			<nav aria-label={labels.chart} className={styles.breadcrumb}>
+				<button
+					type="button"
+					className={styles.crumb}
+					aria-current={zoom.length === 0 ? "true" : undefined}
+					title={labels.root}
+					ref={zoom.length === 0 ? currentCrumbRef : undefined}
+					onClick={(event) => zoomTo(0, event.detail === 0 ? event.currentTarget : undefined)}
+					onKeyDown={breadcrumbKeyDown}
+				>
+					{labels.root}
+				</button>
+				{zoom.map((node, index) => (
+					<span key={`${node.id ?? node.name}-${index}`} className={styles.crumbGroup}>
+						<span aria-hidden="true" className={styles.crumbSep}>
+							/
+						</span>
+						<button
+							type="button"
+							className={styles.crumb}
+							aria-current={index === zoom.length - 1 ? "true" : undefined}
+							title={node.name}
+							ref={index === zoom.length - 1 ? currentCrumbRef : undefined}
+							onClick={(event) => zoomTo(index + 1, event.detail === 0 ? event.currentTarget : undefined)}
+							onKeyDown={breadcrumbKeyDown}
+						>
+							{node.name}
+						</button>
+					</span>
+				))}
+			</nav>
+			<p className={styles.summary}>{labels.hint ?? labels.summary}</p>
 		</div>
 	);
 }

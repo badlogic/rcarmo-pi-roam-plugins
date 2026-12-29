@@ -18,6 +18,7 @@ import {
 	parseDuOutput,
 	retainFlatSubtree,
 	SCAN_TIMEOUT_MS,
+	SCAN_WARNINGS,
 	shouldIgnore,
 	withRemainders,
 } from "./model.ts";
@@ -217,10 +218,10 @@ async function scanWithDu(
 	const nodes = capFlatNodes(withOther);
 	const skipped = run.stderr.split("\n").filter((line) => /permission denied|not permitted/i.test(line)).length;
 	const warnings: string[] = [];
-	if (run.exitCode !== 0) warnings.push("du reported errors; unreadable folders are missing or partial.");
+	if (run.exitCode !== 0) warnings.push(SCAN_WARNINGS.duPartial);
 	const truncated =
 		parsed.truncated || run.outputTruncated || raw.length > LIMITS.walkNodes || withOther.length > MAX_NODES;
-	if (truncated) warnings.push("The scan hit its entry limit; some segments were omitted.");
+	if (truncated) warnings.push(SCAN_WARNINGS.duLimited);
 
 	options.onProgress?.("Reading capacity", raw.length);
 	const df = await capture(host.env, ["df", "-kP", "--", options.root], 15_000, ctx).catch(() => undefined);
@@ -373,10 +374,10 @@ async function scanWithWalk(
 		parent.partial ||= node.partial;
 	}
 	const warnings: string[] = [];
-	if (skipped > 0) warnings.push("Some entries were skipped (ignored, hidden or unreadable).");
+	if (skipped > 0) warnings.push(SCAN_WARNINGS.walkSkipped);
 	const withOther = withRemainders(nodes, foldedParents);
 	truncated ||= withOther.length > MAX_NODES;
-	if (truncated) warnings.push("The walk hit its scan limits; some entries or sizes may be missing.");
+	if (truncated) warnings.push(SCAN_WARNINGS.walkLimited);
 	return {
 		method: "walk",
 		nodes: capFlatNodes(withOther),
