@@ -1,8 +1,10 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/dark/brand.svg" /><img src="assets/icons/light/brand.svg" width="36" height="36" align="top" alt="" /></picture> pi-roam-plugins
 
-Community and operator plugins for **Pi Roam** (`@earendil-works/pi-roam`). Every plugin ships with `"default": "off"`, so adding this repository once populates **Settings → This Pi → Plugins → Yours** as an opt-in catalogue where individual capabilities can be switched on or off live without restarting the server.
+Community and operator plugins for **Pi Roam** (`@earendil-works/pi-roam`). Every plugin ships with `"default": "off"`.
 
-Browse the full catalogue and planned roadmap at **[rcarmo.github.io/pi-roam-plugins](https://rcarmo.github.io/pi-roam-plugins/)**.
+They appear under **Settings → This Pi → Plugins → Yours**. Switch on the ones you want; the change applies live, without restarting the server.
+
+Browse the catalogue and roadmap at **[rcarmo.github.io/pi-roam-plugins](https://rcarmo.github.io/pi-roam-plugins/)**.
 
 ## Install
 
@@ -26,7 +28,7 @@ For declarative configuration in `pi.json`:
 
 ## Available plugins
 
-The [catalogue](https://rcarmo.github.io/pi-roam-plugins/) lists current versions. It puts the latest change to any file in each plugin’s directory first, including code, tests and documentation. If several plugins change together, the most recent version change breaks the tie.
+The [catalogue](https://rcarmo.github.io/pi-roam-plugins/) lists current versions. It orders plugins by the latest commit to each plugin’s directory (code, tests or documentation). Ties go to the plugin whose manifest `version` line changed most recently. Without Git history, it uses the catalogue dates.
 
 | Icon | Plugin | ID | What you can do |
 |---|---|---|---|
@@ -60,7 +62,7 @@ The [catalogue](https://rcarmo.github.io/pi-roam-plugins/) lists current version
 
 ## Development
 
-Check the [pane and collaboration matrix](PANE-CAPABILITIES.md) for agent tools, sharing limits and exceptions. See the [UX design patterns](https://rcarmo.github.io/pi-roam-plugins/design/) and [component previews](https://rcarmo.github.io/pi-roam-plugins/components/). The [contributor guide](shared/README.md) covers host controls and how to publish a shared component. Follow the [development checklist](AGENTS.md#session-panes-and-collaboration) when adding a pane.
+The [pane and collaboration matrix](PANE-CAPABILITIES.md) lists agent tools, sharing limits and exceptions. See the [UX design patterns](https://rcarmo.github.io/pi-roam-plugins/design/) and [component previews](https://rcarmo.github.io/pi-roam-plugins/components/). The [component index](shared/README.md) covers host controls and how to publish a shared component. Follow the [development checklist](AGENTS.md#session-panes-and-collaboration) when adding a pane.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
