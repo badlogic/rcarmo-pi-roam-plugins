@@ -74,10 +74,21 @@ export function DaemonControls({ owner, onChange }: { owner: Owner; onChange?: (
 		onChange?.();
 	};
 	// The confirmation shows a refusal itself and stays open.
+	// Stopping removes the Stop and Restart buttons; move the keyboard to Start instead.
+	const startButton = useRef<HTMLButtonElement>(null);
+	const focusStart = useRef(false);
 	const confirmed = (action: "stop" | "restart") => async (ctx: Parameters<Owner["control"]>[1]) => {
-		set(await owner.control({ action }, ctx));
+		const next = await owner.control({ action }, ctx);
+		focusStart.current = action === "stop";
+		set(next);
 		onChange?.();
 	};
+	useEffect(() => {
+		if (focusStart.current && state && state.phase !== "running" && state.phase !== "starting") {
+			focusStart.current = false;
+			startButton.current?.focus();
+		}
+	}, [state]);
 	if (!state) return read.error ? <ErrorLine text={read.error} /> : <LoadingStatus label={t("loading")} />;
 	const since = new Date(state.since).toLocaleTimeString();
 	return (
@@ -87,7 +98,7 @@ export function DaemonControls({ owner, onChange }: { owner: Owner; onChange?: (
 			</RowList>
 			<div className={styles.bar}>
 				{state.phase === "stopped" || state.phase === "unavailable" ? (
-					<Button pending={act.pending} disabled={act.pending} onClick={() => void start()}>
+					<Button ref={startButton} pending={act.pending} disabled={act.pending} onClick={() => void start()}>
 						{t(state.phase === "stopped" ? "startDaemon" : "retryDaemon")}
 					</Button>
 				) : (

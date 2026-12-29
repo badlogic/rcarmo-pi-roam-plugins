@@ -1,13 +1,16 @@
 // Agent access to the managed Syncthing daemon (#401–#404). Every session must first get an
 // owner-approved grant. Structural, destructive and interrupting changes each need their own
 // Inbox approval. The server raises the review, follows the answer, and checks the answering
-// person, the session, the grant and the reviewed target again before it acts. It applies a
-// change at most once.
+// person, the session, the grant generation and the reviewed target again before it acts.
+// It applies a change at most once.
+//
+// A review shows complete, labelled details built from the same state its fingerprint binds.
+// A proposal whose details cannot be shown in full is refused rather than shortened.
 
+import { setTimeout as sleep } from "node:timers/promises";
 import {
 	allow,
 	BACKGROUND_CONTEXT,
-	type Context,
 	type Ctx,
 	constant,
 	contribute,
@@ -21,7 +24,6 @@ import {
 	type PersonId,
 	type PiRoamPrincipal,
 	type SessionId,
-	type Static,
 	until,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
@@ -41,15 +43,17 @@ import {
 	DaemonAlert,
 	type DeviceChange,
 	type FolderChange,
+	MAX_REVIEW_DETAILS,
 	OfferNotice,
 	REVIEW_MS,
+	type ReviewDetail,
 	SyncAgents,
 	SyncOwner,
 } from "./agents-contract.ts";
-import type { Change, Folder, Snapshot } from "./contract.ts";
-import type { Daemon } from "./daemon.ts";
-import type { AgentStore, Scope, StoredOperation } from "./grants.ts";
-import type { Manager } from "./manager.ts";
+import type { AgentSnapshot, Change, Folder, Snapshot } from "./contract.ts";
+import type { Daemon, DaemonPhase } from "./daemon.ts";
+import type { AgentStore, Grant, Scope, StoredOperation } from "./grants.ts";
+import { type Manager, NeedsReview } from "./manager.ts";
 import { syncthingPlugin } from "./plugin.ts";
 import { listVersions, planRestore, type RestorePlan, restoreVersion } from "./versions.ts";
 
@@ -60,16 +64,23 @@ type Services = {
 	readonly runtime: () => ServerRuntime;
 	readonly lifetime: () => AbortSignal | undefined;
 };
-type ReviewType = typeof AccessReview | typeof ChangeReview;
 type Payload =
 	| { readonly kind: "access"; readonly scope: Scope; readonly hours: number }
 	| { readonly kind: "change"; readonly change: Change }
 	| { readonly kind: "daemon"; readonly action: "stop" | "restart" }
-	| { readonly kind: "restore"; readonly folder: string; readonly path: string; readonly plan: RestorePlan };
+	| {
+			readonly kind: "restore";
+			readonly folder: string;
+			readonly path: string;
+			readonly plan: RestorePlan;
+			readonly folderScope: string;
+	  };
 
 const ACCESS_REFUSED =
 	"This session has no Syncthing access. Ask for it with rcarmo__syncthing__access__request and wait for the owner.";
 const OPERATE_REFUSED = "This session can only inspect Syncthing. Ask for operate access to change it.";
+const START_WAIT_MS = 20_000;
+const RESTART_WAIT_MS = 30_000;
 
 function refusedWorker() {
 	return forbidden("Syncthing agent tools are available to session agents only.");
@@ -104,16 +115,40 @@ export function editIsDirect(before: Folder, after: Folder): boolean {
 	return before.policy === "off";
 }
 
-function deviceLabel(snapshot: Snapshot, id: string): string {
+/** Folder errors reach agents as a class, never Syncthing's raw text, which can hold paths. */
+export function problemOf(error: string): AgentSnapshot["folders"][number]["error"] {
+	if (!error) return "";
+	if (/permission|denied|not permitted/i.test(error)) return "permission";
+	if (/no such file|not found|missing|marker|does not exist/i.test(error)) return "missing";
+	if (/space|disk full|quota/i.test(error)) return "space";
+	return "other";
+}
+
+function agentView(snapshot: Snapshot): AgentSnapshot {
+	return { ...snapshot, folders: snapshot.folders.map((f) => ({ ...f, error: problemOf(f.error) })) };
+}
+
+/** Complete, labelled review details. Refuses rather than truncates. */
+export class Details {
+	readonly rows: ReviewDetail[] = [];
+	add(label: string, value: string): this {
+		if (this.rows.length >= MAX_REVIEW_DETAILS || label.length > 80 || value.length > 4096)
+			throw new Error("This proposal is too large to review in full. Split it into smaller changes.");
+		this.rows.push({ label, value });
+		return this;
+	}
+}
+
+function device(snapshot: Snapshot, id: string): string {
 	const name = snapshot.peers.find((p) => p.peer.id === id)?.peer.name;
 	return `${name || "Unnamed device"} (${id})`;
 }
 
-function retentionLine(f: Folder): string {
-	if (f.policy === "off") return "Versioning: off. Incoming replacements and deletions are not archived.";
+function retention(f: Folder): string {
+	if (f.policy === "off") return "Off. Incoming replacements and deletions are not archived.";
 	const age = f.days === 0 ? "no age limit" : `${f.days} days`;
 	const keep = f.policy === "simple" ? `, ${f.keep} copies per file` : "";
-	return `Versioning: ${f.policy === "trashcan" ? "trash can" : f.policy}, ${age}${keep}.`;
+	return `${f.policy === "trashcan" ? "Trash can" : f.policy === "simple" ? "Simple" : "Staggered"}, ${age}${keep}`;
 }
 
 const DIRECTIONS: Record<Folder["direction"], string> = {
@@ -128,17 +163,17 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 	// The reviews' own lifetime, so resuming after a restart never depends on which part goes live first.
 	let reviewLifetime: AbortSignal | undefined;
 
-	async function sessionLive(session: SessionId, ctx: Context & Ctx<PiRoamPrincipal>) {
+	async function sessionLive(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
 		const things = await ctx.get(Things, {});
 		const [place] = await things.archivedOf({ workspaces: [session] }, ctx);
 		return place?.workspace === session && !place.archived;
 	}
 
-	async function requireGrant(session: SessionId, scope: Scope, ctx: Ctx<PiRoamPrincipal>) {
+	async function requireGrant(session: SessionId, scope: Scope, ctx: Ctx<PiRoamPrincipal>): Promise<Grant> {
 		const grant = await services.store().grant(session);
 		if (!grant) throw forbidden(ACCESS_REFUSED);
 		if (scope === "operate" && grant.scope !== "operate") throw forbidden(OPERATE_REFUSED);
-		if (!(await sessionLive(session, ctx as Context & Ctx<PiRoamPrincipal>))) throw forbidden(ACCESS_REFUSED);
+		if (!(await sessionLive(session, ctx))) throw forbidden(ACCESS_REFUSED);
 		return grant;
 	}
 
@@ -152,6 +187,13 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 		);
 	}
 
+	/** Wait for the supervisor to leave the given phases, up to a deadline. */
+	async function settle(leave: readonly DaemonPhase[], ms: number): Promise<DaemonPhase> {
+		const deadline = Date.now() + ms;
+		while (leave.includes(services.daemon.state().phase) && Date.now() < deadline) await sleep(100);
+		return services.daemon.state().phase;
+	}
+
 	/** Apply an approved operation once, after checking everything it relied on. */
 	async function execute(op: StoredOperation, ctx: Ctx<PiRoamPrincipal>): Promise<void> {
 		if (!(await services.store().transition(op.id, "awaiting approval", "applying"))) return;
@@ -160,7 +202,7 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 		const finish = (status: "applied" | "refused" | "stale" | "failed", detail?: string) =>
 			services.store().transition(op.id, "applying", status, detail ? { detail } : {});
 		try {
-			if (!(await sessionLive(session, ctx as Context & Ctx<PiRoamPrincipal>))) {
+			if (!(await sessionLive(session, ctx))) {
 				await finish("refused", "The session is no longer available.");
 				return;
 			}
@@ -175,23 +217,37 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 				await finish("applied");
 				return;
 			}
+			// The same grant the change was proposed under, still operate and unexpired.
 			const grant = await services.store().grant(session);
-			if (grant?.scope !== "operate") {
-				await finish("refused", "The session’s Syncthing access ended before the change ran.");
+			if (grant?.scope !== "operate" || grant.generation !== op.generation || grant.until <= Date.now()) {
+				await finish("refused", "The session’s Syncthing access changed or ended before the change ran.");
 				return;
 			}
 			if (payload.kind === "daemon") {
-				if (payload.action === "stop") services.daemon.stop();
-				else services.daemon.restart();
-			} else if (payload.kind === "change") {
+				if (payload.action === "stop") {
+					services.daemon.stop();
+					const phase = await settle(["running", "starting", "unavailable"], RESTART_WAIT_MS);
+					await (phase === "stopped" ? finish("applied") : finish("failed", "The daemon did not stop in time."));
+				} else {
+					services.daemon.restart();
+					await sleep(200);
+					const phase = await settle(["starting", "stopped"], RESTART_WAIT_MS);
+					await (phase === "running"
+						? finish("applied")
+						: finish("failed", "The daemon restarted but is not running. Check its binary and data directory."));
+				}
+				return;
+			}
+			if (payload.kind === "change") {
 				await services.manager().applyReviewed(op.fingerprint, payload.change);
 			} else {
-				const folder = await services.manager().folderPath(payload.folder);
-				if (folder !== payload.path) {
-					await finish("stale", "The folder moved. Review the restore again.");
+				const manager = services.manager();
+				const folder = await manager.folderPath(payload.folder);
+				if (folder !== payload.path || (await manager.folderScope(payload.folder)) !== payload.folderScope) {
+					await finish("stale", "The folder’s configuration changed. Review the restore again.");
 					return;
 				}
-				await restoreVersion(folder, payload.plan);
+				await restoreVersion(manager.root, folder, payload.plan);
 			}
 			await finish("applied");
 		} catch (error) {
@@ -202,60 +258,79 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 		}
 	}
 
-	/** Follow one review to its answer in the background, across restarts by its request ID. */
+	/** Follow one review to its answer in the background; retry transient failures until it expires. */
 	function follow(id: string, request: string, owner: PersonId) {
 		if (following.has(id)) return;
 		const lifetime = reviewLifetime ?? services.lifetime();
 		if (!lifetime) return;
 		following.add(id);
-		const signal = AbortSignal.any([lifetime, AbortSignal.timeout(REVIEW_MS + 60_000)]);
-		void services
-			.runtime()
-			.host.root(
-				async (run) => {
-					const ref = await run.get(RequestOutcomeOf, { request: request as never });
-					const outcome = await until(ref.outcome, (state) => state.kind !== "open", withAbortSignal(signal, run));
-					const op = await services.store().operation(id);
-					if (!op || op.status !== "awaiting approval") return;
-					const answer = outcome.kind === "resolved" ? outcome.answers[0] : undefined;
-					const allowed =
-						outcome.kind === "resolved" &&
-						outcome.answers.length === 1 &&
-						answer?.person === owner &&
-						typeof answer.answer === "object" &&
-						answer.answer !== null &&
-						!Array.isArray(answer.answer) &&
-						answer.answer.allow === true &&
-						Date.now() < op.expires &&
-						(await ownerAnswered(owner, run));
-					if (!allowed) {
-						await services.store().transition(id, "awaiting approval", "refused", {
-							detail:
-								outcome.kind === "resolved" ? "The owner did not approve." : `The review was ${outcome.kind}.`,
-						});
-						return;
-					}
-					await execute(op, run);
-				},
-				withAbortSignal(signal, BACKGROUND_CONTEXT),
-			)
-			.catch(async () => {
-				const op = await services.store().operation(id);
-				if (op?.status === "awaiting approval" && Date.now() >= op.expires)
+		const attempt = async (): Promise<void> => {
+			const op = await services.store().operation(id);
+			if (!op || op.status !== "awaiting approval") return;
+			const signal = AbortSignal.any([lifetime, AbortSignal.timeout(Math.max(0, op.expires - Date.now()) + 60_000)]);
+			try {
+				await services.runtime().host.root(
+					async (run) => {
+						const ref = await run.get(RequestOutcomeOf, { request: request as never });
+						const outcome = await until(
+							ref.outcome,
+							(state) => state.kind !== "open",
+							withAbortSignal(signal, run),
+						);
+						const current = await services.store().operation(id);
+						if (!current || current.status !== "awaiting approval") return;
+						const answer = outcome.kind === "resolved" ? outcome.answers[0] : undefined;
+						const allowed =
+							outcome.kind === "resolved" &&
+							outcome.answers.length === 1 &&
+							answer?.person === owner &&
+							typeof answer.answer === "object" &&
+							answer.answer !== null &&
+							!Array.isArray(answer.answer) &&
+							answer.answer.allow === true &&
+							Date.now() < current.expires &&
+							(await ownerAnswered(owner, run));
+						if (!allowed) {
+							await services.store().transition(id, "awaiting approval", "refused", {
+								detail:
+									outcome.kind === "resolved"
+										? "The owner did not approve."
+										: `The review was ${outcome.kind}.`,
+							});
+							return;
+						}
+						await execute(current, run);
+					},
+					withAbortSignal(signal, BACKGROUND_CONTEXT),
+				);
+			} catch {
+				if (lifetime.aborted) return;
+				const latest = await services.store().operation(id);
+				if (latest?.status !== "awaiting approval") return;
+				if (Date.now() >= latest.expires) {
 					await services.store().transition(id, "awaiting approval", "refused", { detail: "The review expired." });
-			})
+					return;
+				}
+				await sleep(5_000, undefined, { signal: lifetime }).catch(() => undefined);
+				if (!lifetime.aborted) await attempt();
+			}
+		};
+		void attempt()
+			.catch(() => undefined)
 			.finally(() => following.delete(id));
 	}
 
 	/** Record an operation, raise its Inbox review addressed to the owner, and follow it. */
 	async function propose(
 		session: SessionId,
-		type: ReviewType,
-		input: Static<ReviewType["input"]>,
+		review:
+			| { type: "access"; input: { scope: Scope; hours: number; why: string } }
+			| { type: "change"; action: string; details: Details },
 		why: string,
 		payload: Payload,
 		fingerprint: string,
 		summary: string,
+		generation: string | undefined,
 		ctx: Ctx<PiRoamPrincipal>,
 	): Promise<string> {
 		const things = await ctx.get(Things, {});
@@ -267,23 +342,39 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 			fingerprint,
 			summary,
 			expires: Date.now() + REVIEW_MS,
+			...(generation ? { generation } : {}),
 		});
 		try {
-			const { request } = await raiseAsServer(
-				things,
-				type as typeof ChangeReview,
-				{
-					workspace: session,
-					input: input as Static<typeof ChangeReview.input>,
-					why,
-					by: { kind: "agent", session },
-					to: [owner],
-					key: op.id,
-				},
-				ctx,
-			);
-			await services.store().setRequest(op.id, request);
-			follow(op.id, request, owner);
+			const raised =
+				review.type === "access"
+					? await raiseAsServer(
+							things,
+							AccessReview,
+							{
+								workspace: session,
+								input: review.input,
+								why,
+								by: { kind: "agent", session },
+								to: [owner],
+								key: op.id,
+							},
+							ctx,
+						)
+					: await raiseAsServer(
+							things,
+							ChangeReview,
+							{
+								workspace: session,
+								input: { action: review.action, details: review.details.rows },
+								why,
+								by: { kind: "agent", session },
+								to: [owner],
+								key: op.id,
+							},
+							ctx,
+						);
+			await services.store().setRequest(op.id, raised.request);
+			follow(op.id, raised.request, owner);
 		} catch (error) {
 			await services.store().transition(op.id, "awaiting approval", "failed", {
 				detail: "The review could not be raised.",
@@ -293,125 +384,122 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 		return op.id;
 	}
 
-	const review = (
+	/** Raise a change review whose details and fingerprint come from the same state. */
+	async function review(
 		session: SessionId,
+		grant: Grant,
 		action: string,
-		lines: string[],
-		payload: Payload,
-		fingerprint: string,
+		change: Change,
+		describe: (snapshot: Snapshot) => Promise<Details> | Details,
 		ctx: Ctx<PiRoamPrincipal>,
-	) =>
-		propose(
-			session,
-			ChangeReview,
-			{ action, lines: lines.map((line) => line.slice(0, 600)).slice(0, 24) },
-			"Approve exactly this Syncthing change. Approval expires after 15 minutes.",
-			payload,
-			fingerprint,
-			action,
-			ctx,
-		);
+	) {
+		const { fingerprint, described } = await services.manager().stableReview(change, describe);
+		return {
+			applied: false,
+			operation: await propose(
+				session,
+				{ type: "change", action, details: described },
+				"Approve exactly this Syncthing change. Approval expires after 15 minutes.",
+				{ kind: "change", change },
+				fingerprint,
+				action,
+				grant.generation,
+				ctx,
+			),
+		};
+	}
 
-	async function direct(change: Change) {
-		const manager = services.manager();
-		await manager.applyReviewed(await manager.fingerprint(change), change);
+	async function direct(session: SessionId, summary: string, change: Change, guard?: (before: Folder) => boolean) {
+		await services.manager().applyDirect(change, guard);
+		await services.store().record({ session, kind: "change", summary });
 		return { applied: true };
 	}
 
-	async function deviceChange(session: SessionId, change: DeviceChange, ctx: Ctx<PiRoamPrincipal>) {
-		const manager = services.manager();
-		const snapshot = await manager.status();
-		const peer = (address?: string) => (address ? `Direct address: ${address}.` : "Address: found by discovery.");
+	async function deviceChange(session: SessionId, grant: Grant, change: DeviceChange, ctx: Ctx<PiRoamPrincipal>) {
+		const peer = (id: string, name: string, address?: string) => ({ id, name, ...(address ? { address } : {}) });
 		switch (change.action) {
 			case "pair":
 			case "accept": {
 				const next: Change = {
 					kind: "peer",
 					source: change.action === "pair" ? "manual" : "pending",
-					peer: { id: change.id, name: change.name, ...(change.address ? { address: change.address } : {}) },
+					peer: peer(change.id, change.name, change.address),
 				};
-				return {
-					applied: false,
-					operation: await review(
-						session,
-						`Pair with ${change.name || "an unnamed device"}`,
-						[
-							`Full device ID: ${change.id}. Compare it with the other device before approving.`,
-							peer(change.address),
-							change.action === "accept"
-								? "Answers a pairing request from this device."
-								: "Starts pairing from this Pi.",
-							"Pairing shares no folders.",
-						],
-						{ kind: "change", change: next },
-						await manager.fingerprint(next),
-						ctx,
-					),
-				};
+				return review(
+					session,
+					grant,
+					change.action === "pair" ? "Pair a device" : "Accept a pairing request",
+					next,
+					() =>
+						new Details()
+							.add("Device ID", `${change.id}. Compare it with the other device before allowing.`)
+							.add("Name", change.name || "No name")
+							.add("Address", change.address || "Found by discovery")
+							.add("Shares", "Pairing shares no folders."),
+					ctx,
+				);
 			}
 			case "edit":
-				return direct({
+				return direct(session, "Edit a device", {
 					kind: "peer",
 					source: "edit",
-					peer: { id: change.id, name: change.name, ...(change.address ? { address: change.address } : {}) },
+					peer: peer(change.id, change.name, change.address),
 				});
 			case "dismiss":
-				return direct({ kind: "dismiss", device: change.id });
+				return direct(session, "Dismiss a pairing request", { kind: "dismiss", device: change.id });
 			case "pause":
 			case "resume":
-				return direct({ kind: "control", target: "peer", id: change.id, action: change.action });
+				return direct(session, change.action === "pause" ? "Pause a device" : "Resume a device", {
+					kind: "control",
+					target: "peer",
+					id: change.id,
+					action: change.action,
+				});
 			case "remove": {
 				const next: Change = { kind: "control", target: "peer", id: change.id, action: "remove" };
-				const shares = snapshot.folders.filter((f) => f.folder.peers.includes(change.id));
-				return {
-					applied: false,
-					operation: await review(
-						session,
-						`Remove ${deviceLabel(snapshot, change.id)}`,
-						[
-							shares.length
-								? `Stops sharing: ${shares.map((f) => f.folder.label || f.folder.id).join(", ")}.`
-								: "No folders are shared with this device.",
-							"Files stay on disk here and on the other device.",
-						],
-						{ kind: "change", change: next },
-						await manager.fingerprint(next),
-						ctx,
-					),
-				};
+				return review(
+					session,
+					grant,
+					"Remove a device",
+					next,
+					(snapshot) => {
+						const details = new Details().add("Device", device(snapshot, change.id));
+						const shares = snapshot.folders.filter((f) => f.folder.peers.includes(change.id));
+						if (!shares.length) details.add("Stops sharing", "No folders are shared with this device.");
+						for (const f of shares)
+							details.add("Stops sharing", `${f.folder.label || f.folder.id} (${f.folder.id})`);
+						return details.add("Files", "Stay on disk here and on the other device.");
+					},
+					ctx,
+				);
 			}
 		}
 	}
 
-	async function folderChange(session: SessionId, change: FolderChange, ctx: Ctx<PiRoamPrincipal>) {
-		const manager = services.manager();
-		const snapshot = await manager.status();
-		const folderLines = async (f: Folder, source: "new" | "offer" | "edit") => {
-			const lines = [`Folder ID: ${f.id}.`];
-			if (source === "edit") lines.push(`Directory: ${snapshot.root}/${f.path}.`);
-			else {
-				const { absolute, entries } = await manager.browse(f.path);
-				lines.push(`Directory on this Pi: ${absolute}.`);
-				lines.push(
-					entries
-						? `The directory already holds ${entries} entries. Existing files can merge with the remote files, and changes and deletions can propagate.`
-						: "The directory is empty or will be created.",
-				);
-			}
-			lines.push(`Direction: ${DIRECTIONS[f.direction]}.`);
-			lines.push(
-				f.peers.length
-					? `Shared with: ${f.peers.map((id) => deviceLabel(snapshot, id)).join(", ")}.`
-					: "Not shared with any device.",
+	function folderDetails(snapshot: Snapshot, f: Folder, destination?: { absolute: string; entries: number }) {
+		const details = new Details().add("Folder ID", f.id).add("Label", f.label || "No label");
+		if (destination) {
+			details.add("Directory on this Pi", destination.absolute);
+			details.add(
+				"Existing entries",
+				destination.entries
+					? `${destination.entries}. Existing files can merge with the remote files, and changes and deletions can propagate.`
+					: "None. The directory is empty or will be created.",
 			);
-			lines.push(retentionLine(f));
-			return lines;
-		};
+		} else details.add("Directory on this Pi", `${snapshot.root}/${f.path}`);
+		details.add("Direction", DIRECTIONS[f.direction]);
+		if (!f.peers.length) details.add("Shared with", "No devices.");
+		for (const id of f.peers) details.add("Shared with", device(snapshot, id));
+		return details.add("Versioning", retention(f));
+	}
+
+	async function folderChange(session: SessionId, grant: Grant, change: FolderChange, ctx: Ctx<PiRoamPrincipal>) {
+		const manager = services.manager();
 		switch (change.action) {
 			case "share":
 			case "accept": {
 				const source = change.action === "share" ? "new" : "offer";
-				const { entries } = await manager.browse(change.folder.path);
+				const { entries } = await manager.inspect(change.folder.path);
 				const next: Change = {
 					kind: "folder",
 					source,
@@ -419,74 +507,82 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 					entries,
 					...(change.action === "accept" ? { from: change.from } : {}),
 				};
-				const lines = await folderLines(change.folder, source);
-				if (change.action === "accept") lines.unshift(`Offered by ${deviceLabel(snapshot, change.from)}.`);
-				return {
-					applied: false,
-					operation: await review(
-						session,
-						`${change.action === "share" ? "Share" : "Accept"} the folder ${change.folder.label || change.folder.id}`,
-						lines,
-						{ kind: "change", change: next },
-						await manager.fingerprint(next),
-						ctx,
-					),
-				};
+				return review(
+					session,
+					grant,
+					change.action === "share" ? "Share a folder" : "Accept a folder offer",
+					next,
+					async (snapshot) => {
+						const destination = await manager.inspect(change.folder.path);
+						if (destination.entries !== entries)
+							throw new Error("The destination changed while the review was prepared. Propose it again.");
+						const details = folderDetails(snapshot, change.folder, destination);
+						if (change.action === "accept") details.add("Offered by", device(snapshot, change.from));
+						return details;
+					},
+					ctx,
+				);
 			}
 			case "edit": {
-				const before = snapshot.folders.find((f) => f.folder.id === change.folder.id)?.folder;
-				if (!before) throw invalid("args", "Folder not found.");
-				const after = { ...change.folder, path: before.path };
-				const next: Change = { kind: "folder", source: "edit", folder: after, entries: 0 };
-				if (editIsDirect(before, after)) return direct(next);
-				const lines = await folderLines(after, "edit");
-				const added = after.peers.filter((id) => !before.peers.includes(id));
-				const removed = before.peers.filter((id) => !after.peers.includes(id));
-				if (added.length)
-					lines.push(`Starts sharing with: ${added.map((id) => deviceLabel(snapshot, id)).join(", ")}.`);
-				if (removed.length)
-					lines.push(`Stops sharing with: ${removed.map((id) => deviceLabel(snapshot, id)).join(", ")}.`);
-				if (before.direction !== after.direction)
-					lines.push(`Direction changes from ${DIRECTIONS[before.direction]} to ${DIRECTIONS[after.direction]}.`);
-				lines.push(`Before: ${retentionLine(before)}`);
-				return {
-					applied: false,
-					operation: await review(
-						session,
-						`Change the folder ${after.label || after.id}`,
-						lines,
-						{ kind: "change", change: next },
-						await manager.fingerprint(next),
-						ctx,
-					),
-				};
+				const next: Change = { kind: "folder", source: "edit", folder: change.folder, entries: 0 };
+				try {
+					// Decided against the record about to be written, inside the single writer.
+					return await direct(session, "Edit a folder", next, (before) => {
+						if (change.folder.path !== before.path) return false;
+						return editIsDirect(before, change.folder);
+					});
+				} catch (error) {
+					if (!(error instanceof NeedsReview)) throw error;
+				}
+				return review(
+					session,
+					grant,
+					"Change a folder",
+					next,
+					(snapshot) => {
+						const before = snapshot.folders.find((f) => f.folder.id === change.folder.id)?.folder;
+						if (!before) throw new Error("The folder no longer exists.");
+						if (before.path !== change.folder.path) throw new Error("A folder's directory cannot be changed.");
+						const details = folderDetails(snapshot, change.folder);
+						for (const id of change.folder.peers.filter((p) => !before.peers.includes(p)))
+							details.add("Starts sharing with", device(snapshot, id));
+						for (const id of before.peers.filter((p) => !change.folder.peers.includes(p)))
+							details.add("Stops sharing with", device(snapshot, id));
+						if (before.direction !== change.folder.direction)
+							details.add("Direction before", DIRECTIONS[before.direction]);
+						return details.add("Versioning before", retention(before));
+					},
+					ctx,
+				);
 			}
 			case "dismiss":
-				return direct({ kind: "dismiss", device: change.from, folder: change.id });
+				return direct(session, "Dismiss a folder offer", {
+					kind: "dismiss",
+					device: change.from,
+					folder: change.id,
+				});
 			case "pause":
 			case "resume":
-				return direct({ kind: "control", target: "folder", id: change.id, action: change.action });
+				return direct(session, change.action === "pause" ? "Pause a folder" : "Resume a folder", {
+					kind: "control",
+					target: "folder",
+					id: change.id,
+					action: change.action,
+				});
 			case "remove": {
-				const found = snapshot.folders.find((f) => f.folder.id === change.id)?.folder;
-				if (!found) throw invalid("args", "Folder not found.");
 				const next: Change = { kind: "control", target: "folder", id: change.id, action: "remove" };
-				return {
-					applied: false,
-					operation: await review(
-						session,
-						`Stop syncing the folder ${found.label || found.id}`,
-						[
-							`Directory: ${snapshot.root}/${found.path}.`,
-							found.peers.length
-								? `Stops sharing with: ${found.peers.map((id) => deviceLabel(snapshot, id)).join(", ")}.`
-								: "Not shared with any device.",
-							"Files stay on disk here and on other devices.",
-						],
-						{ kind: "change", change: next },
-						await manager.fingerprint(next),
-						ctx,
-					),
-				};
+				return review(
+					session,
+					grant,
+					"Stop syncing a folder",
+					next,
+					(snapshot) => {
+						const found = snapshot.folders.find((f) => f.folder.id === change.id)?.folder;
+						if (!found) throw new Error("The folder no longer exists.");
+						return folderDetails(snapshot, found).add("Files", "Stay on disk here and on other devices.");
+					},
+					ctx,
+				);
 			}
 		}
 	}
@@ -500,7 +596,8 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 			if (!signal) return;
 			reviewLifetime = signal;
 			const store = services.store();
-			const pending = await store.pending();
+			await store.interrupted().catch(() => 0);
+			const pending = await store.pending().catch(() => []);
 			if (pending.length)
 				await runtime.value.host.root(async (ctx) => {
 					const owner = await (await ctx.get(Things, {})).owner({}, ctx);
@@ -533,21 +630,24 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 				requestAccess: async ({ scope, hours, why }, ctx) => {
 					const session = worker();
 					if (!(await sessionLive(session, ctx))) throw refusedWorker();
+					const reason = why.trim();
 					const operation = await propose(
 						session,
-						AccessReview,
-						{ scope, hours, why: why.trim() },
-						"Grant this session’s agents Syncthing access for a limited time. Changes that pair, share, remove or restore still need their own approval.",
+						{ type: "access", input: { scope, hours, why: reason } },
+						reason ? `The agent’s reason: ${reason}` : "The agent gave no reason.",
 						{ kind: "access", scope, hours },
 						"",
 						`${scope === "operate" ? "Operate" : "Inspect"} Syncthing for ${hours} h`,
+						undefined,
 						ctx,
 					);
 					return { operation };
 				},
 				access: async () => {
 					const grant = await services.store().grant(worker());
-					return grant ? { grant } : {};
+					if (!grant) return {};
+					const { session, scope, granted, until } = grant;
+					return { grant: { session, scope, granted, until } };
 				},
 				operation: async ({ operation, wait }, ctx) => {
 					const session = worker();
@@ -557,82 +657,111 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 						if (!op || op.session !== session) throw invalid("args", "Unknown operation for this session.");
 						if ((op.status !== "awaiting approval" && op.status !== "applying") || Date.now() >= deadline)
 							return { status: op.status, summary: op.summary, ...(op.detail ? { detail: op.detail } : {}) };
-						await new Promise((resolve) => setTimeout(resolve, 500));
-						ctx.abortSignal?.throwIfAborted();
+						await sleep(500, undefined, ctx.abortSignal ? { signal: ctx.abortSignal } : {});
 					}
 				},
 				overview: async (_args, ctx) => {
 					await requireGrant(worker(), "inspect", ctx);
-					return services.manager().status();
+					return wrap(async () => agentView(await services.manager().status()));
 				},
 				daemon: async (_args, ctx) => {
 					await requireGrant(worker(), "inspect", ctx);
-					return services.daemon.state();
+					const { phase, since } = services.daemon.state();
+					return { phase, since };
 				},
 				directories: async ({ path }, ctx) => {
 					await requireGrant(worker(), "inspect", ctx);
-					return services.manager().browse(path);
+					return wrap(() => services.manager().browse(path));
 				},
 				versions: async ({ folder, under }, ctx) => {
 					await requireGrant(worker(), "inspect", ctx);
-					return listVersions(await services.manager().folderPath(folder), under);
+					return wrap(async () => listVersions(await services.manager().folderPath(folder), under));
 				},
 				control: async ({ action }, ctx) => {
 					const session = worker();
-					await requireGrant(session, "operate", ctx);
+					const grant = await requireGrant(session, "operate", ctx);
 					if (action === "start") {
 						services.daemon.start();
-						return { applied: true };
+						await services.store().record({ session, kind: "daemon", summary: "Start the daemon" });
+						await sleep(200);
+						const phase = await settle(["stopped", "starting"], START_WAIT_MS);
+						return { applied: phase === "running", phase };
 					}
-					const operation = await review(
+					const operation = await propose(
 						session,
-						action === "stop" ? "Stop the Syncthing daemon" : "Restart the Syncthing daemon",
-						[
-							action === "stop"
-								? "Synchronisation pauses until the owner or an agent starts it again."
-								: "Synchronisation pauses briefly while the daemon restarts.",
-							"Device identity, configuration and files stay unchanged.",
-						],
+						{
+							type: "change",
+							action: action === "stop" ? "Stop the Syncthing daemon" : "Restart the Syncthing daemon",
+							details: new Details()
+								.add(
+									"Effect",
+									action === "stop"
+										? "Synchronisation pauses until the owner or an agent starts it again."
+										: "Synchronisation pauses briefly while the daemon restarts.",
+								)
+								.add("Unchanged", "Device identity, configuration and files."),
+						},
+						"Approve exactly this Syncthing change. Approval expires after 15 minutes.",
 						{ kind: "daemon", action },
 						"",
+						action === "stop" ? "Stop the Syncthing daemon" : "Restart the Syncthing daemon",
+						grant.generation,
 						ctx,
 					);
 					return { applied: false, operation };
 				},
 				device: async ({ change }, ctx) => {
 					const session = worker();
-					await requireGrant(session, "operate", ctx);
-					return wrap(() => deviceChange(session, change, ctx));
+					const grant = await requireGrant(session, "operate", ctx);
+					return wrap(() => deviceChange(session, grant, change, ctx));
 				},
 				folder: async ({ change }, ctx) => {
 					const session = worker();
-					await requireGrant(session, "operate", ctx);
-					return wrap(() => folderChange(session, change, ctx));
+					const grant = await requireGrant(session, "operate", ctx);
+					return wrap(() => folderChange(session, grant, change, ctx));
 				},
 				restore: async ({ folder, version, to }, ctx) => {
 					const session = worker();
-					await requireGrant(session, "operate", ctx);
+					const grant = await requireGrant(session, "operate", ctx);
 					return wrap(async () => {
 						const manager = services.manager();
-						const path = await manager.folderPath(folder);
-						const plan = await planRestore(path, version, to);
-						const snapshot = await manager.status();
-						const label = snapshot.folders.find((f) => f.folder.id === folder)?.folder.label || folder;
-						return {
-							applied: false,
-							operation: await review(
-								session,
-								`Restore a retained version in ${label}`,
-								[
-									`Retained copy: .stversions/${plan.version} (${plan.size} bytes).`,
-									`New file: ${plan.to}. No existing file is replaced.`,
-									"The new file syncs to the folder’s devices like any other added file.",
-								],
-								{ kind: "restore", folder, path, plan },
-								plan.fingerprint,
-								ctx,
-							),
-						};
+						for (let attempt = 0; attempt < 5; attempt++) {
+							const folderScope = await manager.folderScope(folder);
+							const path = await manager.folderPath(folder);
+							const plan = await planRestore(manager.root, path, version, to);
+							const snapshot = await manager.status();
+							const found = snapshot.folders.find((f) => f.folder.id === folder)?.folder;
+							if (!found) throw new Error("Folder not found.");
+							if ((await manager.folderScope(folder)) !== folderScope) continue;
+							const details = new Details()
+								.add("Folder ID", found.id)
+								.add("Label", found.label || "No label")
+								.add("Retained copy", `${path}/.stversions/${plan.version} (${plan.size} bytes)`)
+								.add("New file", `${path}/${plan.to}`)
+								.add("Replaces", "Nothing. The restore fails if this path exists.")
+								.add("Direction", DIRECTIONS[found.direction])
+								.add(
+									"Sync",
+									found.direction === "receiveonly"
+										? "Receive only: the new file stays on this Pi as a local addition."
+										: "The new file syncs to the folder’s devices like any added file.",
+								);
+							for (const id of found.peers) details.add("Shared with", device(snapshot, id));
+							return {
+								applied: false,
+								operation: await propose(
+									session,
+									{ type: "change", action: "Restore a retained version", details },
+									"Approve exactly this Syncthing change. Approval expires after 15 minutes.",
+									{ kind: "restore", folder, path, plan, folderScope },
+									plan.fingerprint,
+									"Restore a retained version",
+									grant.generation,
+									ctx,
+								),
+							};
+						}
+						throw new Error("Syncthing keeps changing. Retry the proposal shortly.");
 					});
 				},
 			};
@@ -646,20 +775,24 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 	host.serve(
 		SyncOwner,
 		() => ({
-			daemon: async () => services.daemon.state(),
+			daemon: async () => {
+				const { phase, since } = services.daemon.state();
+				return { phase, since };
+			},
 			control: async ({ action }) => {
 				if (action === "start") services.daemon.start();
 				else if (action === "stop") services.daemon.stop();
 				else services.daemon.restart();
-				return services.daemon.state();
+				const { phase, since } = services.daemon.state();
+				return { phase, since };
 			},
 			grants: async (_args, ctx) => {
 				const named = names(ctx);
 				return {
 					grants: await Promise.all(
-						(await services.store().grants()).map(async (grant) => {
-							const name = await named(grant.session);
-							return name ? { ...grant, name } : grant;
+						(await services.store().grants()).map(async ({ session, scope, granted, until }) => {
+							const name = await named(session);
+							return { session, scope, granted, until, ...(name ? { name } : {}) };
 						}),
 					),
 				};
@@ -720,6 +853,7 @@ async function wrap<T>(fn: () => Promise<T>): Promise<T> {
 	try {
 		return await fn();
 	} catch (error) {
+		if (error instanceof NeedsReview) throw error;
 		if (error instanceof Error && "code" in error) throw error;
 		throw invalid("args", safeMessage(error, "Check the daemon and sync directory permissions, then retry."));
 	}

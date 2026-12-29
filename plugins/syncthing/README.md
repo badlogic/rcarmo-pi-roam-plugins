@@ -57,17 +57,17 @@ The pane refreshes every 15 seconds while the page is visible. Check each recipi
 
 A new pairing request or folder offer appears in your Pi Roam Inbox, even when no Syncthing pane is open. Open it to review the request with the same steps as the pane. Saving the review marks the reminder handled. **Dismiss reminder** only closes the reminder; the request stays pending in Syncthing. The Inbox row names the device by its first seven characters and the folder by its label, without paths.
 
-Syncthing does not close a reminder by itself. If you accepted or dismissed a request elsewhere, the reminder says it is no longer pending; choose **Mark handled**. A request that the other device makes again later gets a new reminder. Reminders expire after 14 days.
+Syncthing does not close a reminder by itself. If you accepted or dismissed a request elsewhere, the reminder says it is no longer pending; choose **Mark handled**. While a request stays pending, the other device reconnecting does not add reminders. Once it has gone, a request made again later gets a new one. Reminders expire after 14 days.
 
-If the daemon stays unavailable for five minutes, Inbox shows one alert for that outage with **Start Syncthing** or **Retry now**. A stop you asked for is not an outage.
+If the daemon stays unavailable for five minutes, including when its process runs but stops answering, Inbox shows one alert for that outage with **Start Syncthing** or **Retry now**. Automatic retries do not restart the clock. A stop you asked for is not an outage.
 
 ## Let agents help
 
 Agents can inspect and manage Syncthing only for sessions you grant, and only for a limited time. Every grant and every significant change is a separate Inbox approval that only the Pi owner can answer.
 
 1. An agent asks for **inspect** access, to read status, devices, folders, directories and retained versions, or **operate** access, which also lets it pause, resume, dismiss requests, edit device names and addresses, start a stopped daemon and propose changes. You choose **Allow** or **Decline** in Inbox. Grants last 1 to 168 hours.
-2. Pairing a device, sharing or accepting a folder, adding or removing recipients, changing direction, shortening or disabling retention, removing a device or folder, restoring a retained version, and stopping or restarting the daemon each need their own approval. The review lists the full device ID, the resolved directory and its existing entries, recipients, direction, retention and what stops.
-3. When you approve, the server checks that you are still the owner, the session still has operate access, and the device, folder, offer or destination is unchanged. If any of these changed, the change does not run; the agent sees it as stale and can propose it again. Unrelated changes, such as another folder’s settings, do not invalidate the approval. An approval runs at most once. Reviews expire after 15 minutes.
+2. Pairing a device, sharing or accepting a folder, adding or removing recipients, changing direction, shortening or disabling retention, removing a device or folder, restoring a retained version, and stopping or restarting the daemon each need their own approval. The review lists every detail in labelled rows: the full device ID, the resolved directory and its existing entries, each recipient, direction, retention and every share that stops. Names and labels from other devices appear only there, not in the Inbox row. A proposal too large to show in full is refused.
+3. When you approve, the server checks that you are still the owner, the session still holds the same grant, and the device, folder, offer, destination and affected shares are unchanged. If any of these changed, the change does not run; the agent sees it as stale and can propose it again. Unrelated changes, such as another folder’s settings, do not invalidate the approval. An approval runs at most once; a change interrupted by a restart is reported as failed, not run again. Reviews expire after 15 minutes.
 
 ```mermaid
 ---
@@ -86,9 +86,9 @@ flowchart LR
   Apply --> Daemon["Syncthing daemon"]
 ```
 
-A restore copies the retained file to a new path, by default `name.restored-<time>.ext` beside the original. It never replaces an existing file, and the new file syncs like any added file.
+A restore copies the retained file to a new path, by default `name.restored-<time>.ext` beside the original. It never replaces an existing file. The new file syncs like any added file, except in a receive-only folder, where it stays on this Pi.
 
-**Your preferences → Syncthing → Agent access** lists sessions with access and when it ends, with **Revoke**, and the latest agent changes with their outcome. Revoking stops changes that still await your approval. Agents cannot read file contents, change discovery or transfer settings, or answer reviews.
+**Your preferences → Syncthing → Agent access** lists sessions with access and when it ends, with **Revoke**, and the latest agent changes, reviewed or direct, with their outcome. Revoking refuses changes that still await your approval. Agents cannot read file contents, change discovery or transfer settings, or answer reviews.
 
 ## Installation
 

@@ -2,12 +2,27 @@ import { syncthingPlugin } from "./plugin.ts";
 export const messages = syncthingPlugin.messages({
 	en: {
 		markHandled: "Mark handled",
+		allow: "Allow",
+		decline: "Decline",
+		reviewClosed: "This review is closed.",
+		noName: "None given",
+		offerReviewNote: "Choose a destination before accepting. Prefer an empty directory.",
+		accessScope: "Access",
+		inspectScope: "Inspect: status, devices, folders, directories and retained versions",
+		operateScope:
+			"Operate: also pause, resume, dismiss requests, edit device names and addresses, start the daemon and propose changes",
+		accessFor: "For",
+		hoursValue: (hours: number) => `${hours} ${hours === 1 ? "hour" : "hours"}`,
+		agentReason: "Agent’s reason",
+		noReason: "None given",
+		stillReviewed: "Still needs your approval",
+		stillReviewedValue:
+			"Pairing, sharing, accepting, removing, reducing retention, restoring and stopping or restarting the daemon.",
+		moreDirectories: "More subdirectories exist than are shown. Type the path to use one that isn’t listed.",
 		dismissReminder: "Dismiss reminder",
 		reviewRequest: "Review…",
 		reminderClosed: "This reminder is closed.",
 		noLongerPending: "This request is no longer pending. It was accepted, dismissed or withdrawn.",
-		offerReview: (label: string) =>
-			`Choose a destination for ${label || "this folder"} before accepting. Prefer an empty directory.`,
 		outageNote: (since: string) =>
 			`The daemon has not been running since ${since}. Check the Syncthing binary, profile permissions and free space.`,
 		daemonState: "Daemon",

@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { editIsDirect } from "../agents.server.ts";
-import { DaemonAlert, OfferNotice } from "../agents-contract.ts";
+import { Details, editIsDirect, problemOf } from "../agents.server.ts";
 import type { Folder } from "../contract.ts";
 import type { Daemon, DaemonState } from "../daemon.ts";
-import { AgentStore } from "../grants.ts";
-import { OUTAGE_MS, offerKey, Reminders } from "../inbox.server.ts";
-import type { Manager, PendingItem } from "../manager.ts";
+import { AgentStore, StoreUnreadable } from "../grants.ts";
+import { GONE_AFTER, OUTAGE_MS, ReminderState, Reminders, subjectOf, watch } from "../inbox.server.ts";
+import { Manager, NeedsReview, type PendingItem } from "../manager.ts";
 import { listVersions, planRestore, restoredPath, restoreVersion } from "../versions.ts";
 
 const temp = async (t: { after: (fn: () => Promise<void>) => void }, prefix: string) => {
@@ -53,6 +52,54 @@ it("persists grants and moves each operation through a state once", async (t) =>
 	);
 });
 
+it("binds operations to a grant generation, refuses them on revoke and never replays an interrupted one", async (t) => {
+	const dir = await temp(t, "st-generations-");
+	const store = new AgentStore(dir);
+	const first = await store.setGrant({ session: "s", scope: "operate", granted: 1, until: Date.now() + 60_000 });
+	const second = await store.setGrant({ session: "s", scope: "operate", granted: 2, until: Date.now() + 60_000 });
+	assert.notEqual(first.generation, second.generation, "a replacement grant is a new generation");
+	const pending = await store.add({
+		session: "s",
+		kind: "change",
+		payload: null,
+		fingerprint: "",
+		summary: "Remove a device",
+		expires: Date.now() + 60_000,
+		generation: second.generation,
+	});
+	const applying = await store.add({
+		session: "other",
+		kind: "change",
+		payload: null,
+		fingerprint: "",
+		summary: "Share a folder",
+		expires: Date.now() + 60_000,
+	});
+	await store.transition(applying.id, "awaiting approval", "applying");
+	assert.equal(await store.revoke("s"), true);
+	assert.equal((await store.operation(pending.id))?.status, "refused");
+	// After a restart, an operation caught mid-apply is reported, not run again.
+	const restarted = new AgentStore(dir);
+	assert.equal(await restarted.interrupted(), 1);
+	const interrupted = await restarted.operation(applying.id);
+	assert.equal(interrupted?.status, "failed");
+	assert.match(interrupted?.detail ?? "", /Interrupted/);
+	// Many settled records never push out an open one.
+	const open = await restarted.add({
+		session: "keep",
+		kind: "change",
+		payload: null,
+		fingerprint: "",
+		summary: "Open",
+		expires: Date.now() + 60_000,
+	});
+	for (let i = 0; i < 300; i++) await restarted.record({ session: "x", kind: "change", summary: `Direct ${i}` });
+	assert.equal((await new AgentStore(dir).operation(open.id))?.status, "awaiting approval");
+	// An unreadable file refuses to act instead of starting over.
+	await writeFile(join(dir, "rcarmo.syncthing-agents.json"), "{ not json");
+	await assert.rejects(new AgentStore(dir).grants(), StoreUnreadable);
+});
+
 it("classifies folder edits: relabel or more history applies, anything else needs review", () => {
 	const base: Folder = {
 		id: "docs",
@@ -77,58 +124,192 @@ it("classifies folder edits: relabel or more history applies, anything else need
 	assert.equal(editIsDirect(base, { ...base, direction: "receiveonly" }), false);
 });
 
-it("raises one reminder per request and one alert per outage, retrying failed raises", async () => {
+it("decides a folder edit against the record being written, not the agent's earlier view", async () => {
+	const me = "ME";
+	const config = {
+		devices: [
+			{ deviceID: me, name: "pi", addresses: [], paused: false, autoAcceptFolders: false, introducer: false },
+			{ deviceID: "A", name: "a", addresses: [], paused: false, autoAcceptFolders: false, introducer: false },
+			{ deviceID: "B", name: "b", addresses: [], paused: false, autoAcceptFolders: false, introducer: false },
+		],
+		folders: [
+			{
+				id: "docs",
+				label: "Docs",
+				path: "/sync/Docs",
+				type: "sendreceive",
+				paused: false,
+				// The owner already removed B; the agent still believes B receives this folder.
+				devices: [{ deviceID: me }, { deviceID: "A" }],
+				versioning: { type: "", params: {} },
+			},
+		],
+		options: {},
+		defaults: {},
+	};
+	const writes: unknown[] = [];
+	const rest = (async (endpoint: string, method?: string, body?: unknown) => {
+		if (endpoint === "config" && method === "PUT") return void writes.push(body);
+		if (endpoint === "config") return structuredClone(config);
+		if (endpoint === "system/status") return { myID: me };
+		throw new Error(`Unexpected ${endpoint}`);
+	}) as never;
+	const manager = new Manager(rest, "/sync", "/data");
+	const stale: Folder = {
+		id: "docs",
+		label: "Notes",
+		path: "Docs",
+		peers: ["A", "B"],
+		direction: "sendreceive",
+		policy: "off",
+		days: 0,
+		keep: 5,
+	};
+	await assert.rejects(
+		manager.applyDirect({ kind: "folder", source: "edit", folder: stale, entries: 0 }, (before) =>
+			editIsDirect(before, stale),
+		),
+		(error) => error instanceof NeedsReview && error.before.peers.join() === "A",
+	);
+	assert.deepEqual(writes, [], "re-adding B was not written without review");
+	await manager.applyDirect(
+		{ kind: "folder", source: "edit", folder: { ...stale, peers: ["A"] }, entries: 0 },
+		(before) => editIsDirect(before, { ...stale, peers: ["A"] }),
+	);
+	assert.equal(writes.length, 1, "a pure relabel applies at once");
+});
+
+it("refuses review details it cannot show in full, and classifies folder errors for agents", () => {
+	const details = new Details();
+	for (let i = 0; i < 64; i++) details.add("Shared with", `Device ${i}`);
+	assert.throws(() => details.add("Shared with", "one too many"), /too large to review/);
+	assert.throws(() => new Details().add("Directory", "x".repeat(4097)), /too large to review/);
+	assert.equal(problemOf(""), "");
+	assert.equal(problemOf("open /home/pi/PiSync/secret: permission denied"), "permission");
+	assert.equal(problemOf("folder marker missing"), "missing");
+	assert.equal(problemOf("insufficient space in /data"), "space");
+	assert.equal(problemOf("something odd at /home/pi"), "other");
+});
+
+it("keeps one reminder per request across reconnects and restarts, and a new one after it went away", async (t) => {
+	const dir = await temp(t, "st-reminders-");
 	const raised: { type: string; key: string; input: Record<string, unknown> }[] = [];
 	let fail = true;
-	const reminders = new Reminders(async (type, input, _why, key) => {
+	const raise = async (type: { name: string }, input: Record<string, unknown>, _why: string, key: string) => {
 		if (fail) {
 			fail = false;
 			throw new Error("Inbox unavailable");
 		}
 		raised.push({ type: type.name, key, input });
-	});
-	let state: DaemonState = { phase: "running", since: 0 };
-	let items: PendingItem[] = [
-		{ kind: "device", device: "DEVICE-1", name: "Laptop", time: "2026-12-29T10:00:00Z" },
-		{
-			kind: "folder",
-			device: "DEVICE-1",
-			folder: "photos",
-			label: "Photos",
-			encrypted: false,
-			time: "2026-12-29T10:01:00Z",
-		},
-	];
+	};
+	const state: DaemonState = { phase: "running", since: 0 };
+	const device: PendingItem = { kind: "device", device: "DEVICE-1", name: "Laptop", time: "2026-12-29T10:00:00Z" };
+	const folder: PendingItem = {
+		kind: "folder",
+		device: "DEVICE-1",
+		folder: "photos",
+		label: "Photos",
+		encrypted: false,
+		time: "2026-12-29T10:01:00Z",
+	};
+	let items: PendingItem[] = [device, folder];
 	const daemon = { state: () => state } as unknown as Daemon;
 	const manager = { pendingItems: async () => items } as unknown as Manager;
+	let reminders = new Reminders(raise, new ReminderState(dir));
 	await assert.rejects(reminders.check(daemon, manager));
 	await reminders.check(daemon, manager);
+	// Syncthing refreshes a request's time on every reconnect: still the same reminder.
+	items = [
+		{ ...device, time: "2026-12-29T11:00:00Z" },
+		{ ...folder, time: "2026-12-29T11:00:00Z" },
+	];
+	await reminders.check(daemon, manager);
+	// After a restart the same generation is raised again under the same key; the Inbox deduplicates it.
+	reminders = new Reminders(raise, new ReminderState(dir));
 	await reminders.check(daemon, manager);
 	assert.deepEqual(
-		raised.map((r) => r.type),
-		[OfferNotice.name, OfferNotice.name],
+		raised.map((r) => r.key),
+		[
+			`offer:${subjectOf(device)}:1`,
+			`offer:${subjectOf(folder)}:1`,
+			`offer:${subjectOf(device)}:1`,
+			`offer:${subjectOf(folder)}:1`,
+		],
 	);
 	assert.equal(raised[1]?.input.label, "Photos");
-	// A request offered again later, after being dismissed, is a new reminder.
-	items = [{ ...items[0]!, time: "2026-12-30T10:00:00Z" } as PendingItem];
+	// One missed check is not enough to count a request as gone.
+	items = [folder];
 	await reminders.check(daemon, manager);
-	assert.equal(raised.length, 3);
-	assert.notEqual(offerKey(items[0]!), raised[0]?.key.slice("offer:".length));
-	// An explicit stop is not an outage; a long outage alerts once.
-	state = { phase: "stopped", since: 0 };
-	await reminders.check(daemon, manager, OUTAGE_MS * 2);
-	state = { phase: "unavailable", since: 1000 };
-	await reminders.check(daemon, manager, 1000 + OUTAGE_MS - 1);
-	await reminders.check(daemon, manager, 1000 + OUTAGE_MS);
-	await reminders.check(daemon, manager, 1000 + OUTAGE_MS * 3);
-	assert.deepEqual(
-		raised.slice(3).map((r) => [r.type, r.key]),
-		[[DaemonAlert.name, "outage:1000"]],
-	);
+	items = [device, folder];
+	await reminders.check(daemon, manager);
+	assert.equal(raised.length, 4);
+	// Gone for GONE_AFTER checks, then asked again: a new reminder.
+	items = [folder];
+	for (let i = 0; i < GONE_AFTER; i++) await reminders.check(daemon, manager);
+	items = [device, folder];
+	await reminders.check(daemon, manager);
+	assert.equal(raised.at(-1)?.key, `offer:${subjectOf(device)}:2`);
+});
+
+it("alerts once per continuous outage, including an API that keeps failing, and never for a stop", async () => {
+	const raised: string[] = [];
+	const reminders = new Reminders(async (_type, _input, _why, key) => {
+		raised.push(key);
+	});
+	let state: DaemonState = { phase: "stopped", since: 0 };
+	let failing = false;
+	const daemon = { state: () => state } as unknown as Daemon;
+	const manager = {
+		pendingItems: async () => {
+			if (failing) throw new Error("API down");
+			return [];
+		},
+	} as unknown as Manager;
+	await reminders.check(daemon, manager, OUTAGE_MS * 3);
+	// Retries move `since`; the outage start stays.
+	state = { phase: "unavailable", since: 5_000, outage: 1_000 };
+	await reminders.check(daemon, manager, 1_000 + OUTAGE_MS - 1);
+	state = { phase: "starting", since: 9_000, outage: 1_000 };
+	await reminders.check(daemon, manager, 1_000 + OUTAGE_MS);
+	state = { phase: "unavailable", since: 20_000, outage: 1_000 };
+	await reminders.check(daemon, manager, 1_000 + OUTAGE_MS * 4);
+	assert.deepEqual(raised, ["outage:1000"]);
+	// A running process whose API keeps failing is an outage too.
+	state = { phase: "running", since: 50_000 };
+	failing = true;
+	await assert.rejects(reminders.check(daemon, manager, 100_000));
+	await assert.rejects(reminders.check(daemon, manager, 100_000 + OUTAGE_MS));
+	assert.deepEqual(raised, ["outage:1000", "outage:100000"]);
+});
+
+it("waits between checks without leaking abort listeners", async () => {
+	const stop = new AbortController();
+	let checks = 0;
+	const reminders = {
+		check: async () => {
+			if (++checks === 6) stop.abort();
+		},
+	} as unknown as Reminders;
+	const added = { count: 0 };
+	const original = stop.signal.addEventListener.bind(stop.signal);
+	const removed = { count: 0 };
+	const originalRemove = stop.signal.removeEventListener.bind(stop.signal);
+	stop.signal.addEventListener = ((...args: Parameters<AbortSignal["addEventListener"]>) => {
+		added.count++;
+		return original(...args);
+	}) as AbortSignal["addEventListener"];
+	stop.signal.removeEventListener = ((...args: Parameters<AbortSignal["removeEventListener"]>) => {
+		removed.count++;
+		return originalRemove(...args);
+	}) as AbortSignal["removeEventListener"];
+	await watch({} as Daemon, () => ({}) as Manager, reminders, stop.signal, 1);
+	assert.equal(checks, 6);
+	assert.equal(added.count - removed.count <= 1, true, `${added.count - removed.count} listeners left`);
 });
 
 it("lists retained versions and restores one to a new path without replacing anything", async (t) => {
-	const folder = await temp(t, "st-versions-");
+	const root = await realpath(await temp(t, "st-versions-"));
+	const folder = join(root, "Folder");
 	const store = join(folder, ".stversions");
 	await mkdir(join(store, "notes"), { recursive: true });
 	await writeFile(join(store, "notes", "plan~20261229-101500.md"), "old plan");
@@ -148,28 +329,37 @@ it("lists retained versions and restores one to a new path without replacing any
 		["notes/plan.md"],
 	);
 	assert.equal(restoredPath("notes/plan~20261229-101500.md"), "notes/plan.restored-20261229-101500.md");
-	const plan = await planRestore(folder, "notes/plan~20261229-101500.md");
-	await restoreVersion(folder, plan);
+	const plan = await planRestore(root, folder, "notes/plan~20261229-101500.md");
+	await restoreVersion(root, folder, plan);
 	assert.equal(await readFile(join(folder, "notes", "plan.restored-20261229-101500.md"), "utf8"), "old plan");
 	assert.equal(await readFile(join(folder, "notes", "plan.md"), "utf8"), "current plan");
 	// A second restore to the same path never replaces the first.
-	await assert.rejects(restoreVersion(folder, plan), /already exists/);
-	await assert.rejects(planRestore(folder, "notes/plan~20261229-101500.md", "notes/plan.md"), /already exists/);
+	await assert.rejects(restoreVersion(root, folder, plan), /already exists/);
+	await assert.rejects(planRestore(root, folder, "notes/plan~20261229-101500.md", "notes/plan.md"), /already exists/);
 	for (const bad of ["../x", "/etc/passwd", ".stversions/untagged.txt"])
-		await assert.rejects(planRestore(folder, "untagged.txt", bad), /Choose/);
-	await assert.rejects(planRestore(folder, "../outside"), /Choose/);
+		await assert.rejects(planRestore(root, folder, "untagged.txt", bad), /Choose/);
+	await assert.rejects(planRestore(root, folder, "../outside"), /Choose/);
 	// A source that changes after review refuses the restore.
-	const later = await planRestore(folder, "untagged.txt", "restored.txt");
+	const later = await planRestore(root, folder, "untagged.txt", "restored.txt");
 	await writeFile(join(store, "untagged.txt"), "changed");
 	await utimes(join(store, "untagged.txt"), new Date(), new Date(Date.now() + 5000));
-	await assert.rejects(restoreVersion(folder, later), /changed/);
+	await assert.rejects(restoreVersion(root, folder, later), /changed/);
+	// A folder outside the sync root, or reached through a link, is refused.
+	await assert.rejects(planRestore(join(root, "Other"), folder, "untagged.txt", "x.txt"), /Choose/);
+	await symlink(folder, join(root, "Linked"));
+	await assert.rejects(planRestore(root, join(root, "Linked"), "untagged.txt", "y.txt"), /Choose/);
+	// No temporary copy is left behind.
+	assert.deepEqual(
+		(await readdir(join(folder, "notes"))).filter((name) => name.endsWith(".tmp")),
+		[],
+	);
 	// Links inside the archive are not followed.
 	await symlink("/etc/hostname", join(store, "link.txt"));
 	assert.equal(
 		(await listVersions(folder)).versions.some((v) => v.version === "link.txt"),
 		false,
 	);
-	await assert.rejects(planRestore(folder, "link.txt"), /Choose/);
+	await assert.rejects(planRestore(root, folder, "link.txt"), /Choose/);
 });
 
 it("ends a stopped or retrying daemon loop promptly when the plugin unloads", async (t) => {

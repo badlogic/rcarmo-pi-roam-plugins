@@ -6,7 +6,7 @@ import { serveAgents } from "./agents.server.ts";
 import { SyncService } from "./contract.ts";
 import { Daemon } from "./daemon.ts";
 import { AgentStore } from "./grants.ts";
-import { Reminders, raiser, watch } from "./inbox.server.ts";
+import { ReminderState, Reminders, raiser, watch } from "./inbox.server.ts";
 import { Manager } from "./manager.ts";
 import { syncthingPlugin } from "./plugin.ts";
 
@@ -53,7 +53,10 @@ export default defineFacet((host, self) => {
 			const signal = ctx.abortSignal;
 			if (!signal) return;
 			lifetime = signal;
-			const reminders = new Reminders(raiser(() => registry.value, signal));
+			const reminders = new Reminders(
+				raiser(() => registry.value, signal),
+				new ReminderState(registry.value.dataDir),
+			);
 			await Promise.all([daemon.run(registry.value.dataDir, signal), watch(daemon, getManager, reminders, signal)]);
 		});
 	});

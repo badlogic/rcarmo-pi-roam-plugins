@@ -15,7 +15,7 @@ import {
 	str,
 	union,
 } from "@earendil-works/pi-roam/v1";
-import { FolderSchema, SnapshotSchema } from "./contract.ts";
+import { AgentSnapshotSchema, FolderSchema } from "./contract.ts";
 import { syncthingPlugin } from "./plugin.ts";
 
 /** How long an owner has to answer an agent's review. */
@@ -57,23 +57,25 @@ export const AccessReview = syncthingPlugin.request("access-review", {
 	raisedBy: "agents",
 	title: "Let this session’s agents use Syncthing",
 	lasts: REVIEW_MS,
-	describe: ({ scope, hours, why }) =>
-		`${
-			scope === "operate"
-				? "Inspect Syncthing, pause or resume, dismiss requests, edit device names and propose reviewed changes"
-				: "Inspect Syncthing status, devices, folders, directories and retained versions"
-		} for ${hours} ${hours === 1 ? "hour" : "hours"}. Reason given: ${why || "none"}`,
+	// Neutral preview: the agent's own words appear only as a labelled field in the review.
+	describe: ({ scope, hours }) =>
+		`${scope === "operate" ? "Operate" : "Inspect"} Syncthing for ${hours} ${hours === 1 ? "hour" : "hours"}.`,
 });
 
+/** One labelled value of a review. Values are complete; a proposal that cannot fit is refused. */
+export const ReviewDetailSchema = obj({ label: str({ min: 1, max: 80 }), value: str({ max: 4096 }) });
+export type ReviewDetail = Static<typeof ReviewDetailSchema>;
+export const MAX_REVIEW_DETAILS = 64;
 export const ChangeReview = syncthingPlugin.request("change-review", {
 	version: 1,
-	input: obj({ action: str({ max: 160 }), lines: arr(str({ max: 600 }), { max: 24 }) }),
+	// `action` is a fixed phrase chosen by the server; names and paths appear only in `details`.
+	input: obj({ action: str({ min: 1, max: 120 }), details: arr(ReviewDetailSchema, { max: MAX_REVIEW_DETAILS }) }),
 	answer: obj({ allow: bool() }),
 	answeredBy: { atLeast: admin },
 	raisedBy: "agents",
 	title: "Approve a Syncthing change",
 	lasts: REVIEW_MS,
-	describe: ({ action, lines }) => [action, ...lines].join(" · "),
+	describe: ({ action }) => action,
 });
 
 // Reminders the server raises for the owner. Previews omit paths and full device IDs.
@@ -91,10 +93,11 @@ export const OfferNotice = syncthingPlugin.request("offer-notice", {
 	answeredBy: { atLeast: admin },
 	title: "Syncthing request",
 	lasts: 14 * 24 * 60 * 60_000,
-	describe: ({ kind, device, name, label }) =>
+	// Names and labels come from the other device; keep them out of the preview.
+	describe: ({ kind, device }) =>
 		kind === "device"
-			? `${name || "A device"} (${device.slice(0, 7)}) wants to pair with this Pi.`
-			: `${name || device.slice(0, 7)} offers the folder ${label || "without a label"}.`,
+			? `A device wants to pair with this Pi. Its ID begins ${device.slice(0, 7)}.`
+			: `A paired device offers a folder. The device ID begins ${device.slice(0, 7)}.`,
 });
 
 export const DaemonAlert = syncthingPlugin.request("daemon-alert", {
@@ -140,7 +143,7 @@ export const FolderChangeSchema = union([
 	obj({ action: oneOf("pause", "resume", "remove"), id: FolderId }),
 ]);
 export type FolderChange = Static<typeof FolderChangeSchema>;
-export const ChangeResultSchema = obj({ applied: bool(), operation: opt(str()) });
+export const ChangeResultSchema = obj({ applied: bool(), operation: opt(str()), phase: opt(PhaseSchema) });
 export const VersionSchema = obj({ version: str(), original: str(), archived: str(), size: int({ min: 0 }) });
 
 // Session workers only. The server reads the session from the caller, never from arguments.
@@ -159,12 +162,17 @@ export const SyncAgents = syncthingPlugin.remote("agents", {
 			obj({ operation: str({ min: 1, max: 64 }), wait: opt(int({ min: 0, max: 50 })) }),
 			obj({ status: OperationStatusSchema, summary: str(), detail: opt(str()) }),
 		),
-		overview: method(obj({}), SnapshotSchema),
+		overview: method(obj({}), AgentSnapshotSchema),
 		daemon: method(obj({}), DaemonStatusSchema),
 		control: method(obj({ action: oneOf("start", "stop", "restart") }), ChangeResultSchema),
 		directories: method(
 			obj({ path: str({ max: 4096 }) }),
-			obj({ absolute: str(), entries: int({ min: 0 }), directories: arr(str()) }),
+			obj({
+				absolute: str(),
+				entries: int({ min: 0 }),
+				directories: arr(str()),
+				truncated: opt(bool()),
+			}),
 		),
 		device: method(obj({ change: DeviceChangeSchema }), ChangeResultSchema),
 		folder: method(obj({ change: FolderChangeSchema }), ChangeResultSchema),

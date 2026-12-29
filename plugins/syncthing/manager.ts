@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, opendir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Change, Folder, Offer, Snapshot } from "./contract.ts";
 import type { Rest } from "./daemon.ts";
@@ -60,6 +60,21 @@ type Status = { state: string; needTotalItems: number; errors: number; error?: s
 function revision(config: Config) {
 	return createHash("sha256").update(JSON.stringify(config)).digest("hex");
 }
+/** Most directory names one listing returns, and most entries one count reads. */
+export const MAX_DIRECTORIES = 500;
+export const MAX_COUNTED = 100_000;
+
+/** A folder edit that must be reviewed, with the record and fingerprint it was judged against. */
+export class NeedsReview extends Error {
+	readonly before: Folder;
+	readonly fingerprint: string;
+	constructor(before: Folder, fingerprint: string) {
+		super("This change needs the owner's review.");
+		this.before = before;
+		this.fingerprint = fingerprint;
+	}
+}
+
 export function contains(parent: string, path: string) {
 	const d = relative(parent, path);
 	return !isAbsolute(d) && d !== ".." && !d.startsWith(`..${sep}`);
@@ -120,6 +135,15 @@ export class Manager {
 		this.dataDir = dataDir;
 	}
 	async browse(path: string) {
+		const { absolute, entries, directories, truncated } = await this.inspect(path);
+		return { absolute, entries, directories, ...(truncated ? { truncated } : {}) };
+	}
+	/**
+	 * A destination below the sync root: its entries (counted up to MAX_COUNTED), up to
+	 * MAX_DIRECTORIES subdirectory names, and an identity that changes when the directory is
+	 * replaced or its entries change. Links, hidden and parent components are refused.
+	 */
+	async inspect(path: string) {
 		const refused = () =>
 			new Error(`Choose a directory below ${this.root} without symbolic links, hidden or parent components.`);
 		if (
@@ -135,6 +159,7 @@ export class Manager {
 		)
 			throw refused();
 		const absolute = join(this.root, path);
+		const absent = { absolute, entries: 0, directories: [] as string[], truncated: false, identity: "absent" };
 		// Validate the deepest existing ancestor on a first run without creating
 		// the directory. Syncthing creates the configured folder after approval.
 		for (let ancestor = this.root; ; ancestor = dirname(ancestor)) {
@@ -144,7 +169,7 @@ export class Manager {
 			});
 			if (stat) {
 				if (!stat.isDirectory() || (await realpath(ancestor)) !== ancestor) throw refused();
-				if (ancestor !== this.root) return { absolute, entries: 0, directories: [] };
+				if (ancestor !== this.root) return absent;
 				break;
 			}
 			if (ancestor === dirname(ancestor)) throw refused();
@@ -156,17 +181,39 @@ export class Manager {
 				if (e.code !== "ENOENT") throw refused();
 				return undefined;
 			});
-			if (!stat) return { absolute, entries: 0, directories: [] };
+			if (!stat) return absent;
 			if (!stat.isDirectory() || stat.isSymbolicLink()) throw refused();
 		}
-		const entries = await readdir(absolute, { withFileTypes: true });
+		const info = await lstat(absolute);
+		const names = createHash("sha256");
+		const directories: string[] = [];
+		let entries = 0;
+		let truncated = false;
+		const dir = await opendir(absolute);
+		try {
+			for await (const entry of dir) {
+				if (++entries > MAX_COUNTED) {
+					truncated = true;
+					break;
+				}
+				names.update(`${entry.name}\0`);
+				if (entry.isDirectory() && !entry.name.startsWith(".")) {
+					if (directories.length < MAX_DIRECTORIES) directories.push(entry.name);
+					else truncated = true;
+				}
+			}
+		} finally {
+			await dir.close().catch(() => undefined);
+		}
+		const identity = createHash("sha256")
+			.update(JSON.stringify([info.dev, info.ino, entries, names.digest("hex")]))
+			.digest("hex");
 		return {
 			absolute,
-			entries: entries.length,
-			directories: entries
-				.filter((e) => e.isDirectory() && !e.name.startsWith("."))
-				.map((e) => e.name)
-				.sort(),
+			entries: Math.min(entries, MAX_COUNTED),
+			directories: directories.sort(),
+			truncated,
+			identity,
 		};
 	}
 	/** Pending device and folder requests, with Syncthing's time for each, for Inbox reminders. */
@@ -333,7 +380,16 @@ export class Manager {
 				);
 				break;
 			case "control":
-				subject = c.target === "folder" ? folder(c.id) : device(c.id);
+				subject =
+					c.target === "folder"
+						? folder(c.id)
+						: {
+								device: device(c.id),
+								// A removal ends these shares; any change to them stales the review.
+								shares: config.folders
+									.filter((f) => f.devices.some((d) => d.deviceID === c.id))
+									.map((f) => ({ id: f.id, devices: f.devices.map((d) => d.deviceID).sort() })),
+							};
 				break;
 			case "folder": {
 				const offers = c.source === "offer" ? (await this.requests()).offers : [];
@@ -341,7 +397,11 @@ export class Manager {
 					folder: folder(c.folder.id),
 					peers: c.folder.peers.map(device),
 					offer: offers.find((o) => o.id === c.folder.id && o.device === c.from) ?? null,
-					entries: c.source === "edit" ? null : (await this.browse(c.folder.path)).entries,
+					root: await realpath(this.root).catch(() => this.root),
+					destination:
+						c.source === "edit"
+							? null
+							: await this.inspect(c.folder.path).then(({ entries, identity }) => ({ entries, identity })),
 				};
 				break;
 			}
@@ -349,6 +409,43 @@ export class Manager {
 		return createHash("sha256")
 			.update(JSON.stringify({ kind: c.kind, myID, subject }))
 			.digest("hex");
+	}
+	/** A fingerprint of one folder's whole record, for reviews that depend on its configuration. */
+	async folderScope(id: string): Promise<string> {
+		const config = await this.rest<Config>("config");
+		const found = config.folders.find((f) => f.id === id) ?? null;
+		return createHash("sha256").update(JSON.stringify(found)).digest("hex");
+	}
+	/**
+	 * Describe a change and fingerprint it from the same state: the description is built
+	 * between two equal fingerprints, so the owner reviews exactly what the fingerprint binds.
+	 */
+	async stableReview<T>(change: Change, describe: (snapshot: Snapshot) => Promise<T> | T) {
+		for (let attempt = 0; attempt < 5; attempt++) {
+			const before = await this.fingerprint(change);
+			const described = await describe(await this.status());
+			if ((await this.fingerprint(change)) === before) return { fingerprint: before, described };
+		}
+		throw new Error("Syncthing keeps changing. Retry the proposal shortly.");
+	}
+	/**
+	 * Apply a change that needs no review. For a folder edit, `direct` decides against the
+	 * record about to be written, inside the single writer; otherwise it throws NeedsReview.
+	 */
+	applyDirect(change: Change, direct?: (before: Folder) => boolean) {
+		const result = this.tail.then(async () => {
+			const config = await this.rest<Config>("config");
+			if (direct && change.kind === "folder" && change.source === "edit") {
+				const found = config.folders.find((f) => f.id === change.folder.id);
+				if (!found) conflict();
+				const { myID } = await this.rest<{ myID: string }>("system/status");
+				const before = display(found, this.root, myID);
+				if (!direct(before)) throw new NeedsReview(before, await this.scope(config, change));
+			}
+			await this.save(revision(config), change);
+		});
+		this.tail = result.catch(() => undefined);
+		return result;
 	}
 	/**
 	 * Apply a reviewed change if what it depends on still matches the reviewed fingerprint.

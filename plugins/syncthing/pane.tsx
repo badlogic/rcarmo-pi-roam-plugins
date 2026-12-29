@@ -123,7 +123,10 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 				<Button pending={pending} onClick={() => void refresh()}>
 					{t("retry")}
 				</Button>
-				<WithOwner>{(owner) => <DaemonControls owner={owner} onChange={() => void refresh()} />}</WithOwner>
+				{/* Preferences show their own daemon controls below this section. */}
+				{!preferences && (
+					<WithOwner>{(owner) => <DaemonControls owner={owner} onChange={() => void refresh()} />}</WithOwner>
+				)}
 			</Stack>
 		) : (
 			<LoadingStatus label={t("loading")} />
@@ -230,6 +233,9 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 				</RowNote>
 				<ErrorLine text={error} />
 				{error && <RowNote>{t("lastKnown")}</RowNote>}
+				{error && !preferences && (
+					<WithOwner>{(owner) => <DaemonControls owner={owner} onChange={() => void refresh()} />}</WithOwner>
+				)}
 				{notice && <output>{notice}</output>}
 				{draft && (
 					<Editor

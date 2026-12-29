@@ -250,9 +250,9 @@ it(
 				versions.map((v) => v.original),
 				["proof.txt"],
 			);
-			const plan = await planRestore(received, versions[0]!.version);
+			const plan = await planRestore(b.manager.root, received, versions[0]!.version);
 			assert.equal(plan.to, "proof.restored-copy.txt");
-			await restoreVersion(received, plan);
+			await restoreVersion(b.manager.root, received, plan);
 			assert.equal(await readFile(join(received, "proof.restored-copy.txt"), "utf8"), "test");
 			assert.equal(await readFile(join(received, "proof.txt"), "utf8"), "second version");
 			// A reviewed change survives an unrelated change and goes stale when its own target changes.

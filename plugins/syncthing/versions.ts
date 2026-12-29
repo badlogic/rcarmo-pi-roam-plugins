@@ -2,9 +2,9 @@
 // file when another device replaces or deletes it. This module lists those copies and
 // restores one to a new path. It never overwrites a file and never follows a link.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, readdir, rm } from "node:fs/promises";
+import { link, lstat, open, opendir, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, extname, join, posix, relative, sep } from "node:path";
 import { contains } from "./manager.ts";
 
@@ -85,24 +85,38 @@ export async function listVersions(
 	let visited = 0;
 	let truncated = false;
 	const walk = async (dir: string, depth: number): Promise<void> => {
-		if (depth > MAX_DEPTH || truncated) return;
-		const entries = await readdir(join(root, dir), { withFileTypes: true }).catch(() => []);
-		entries.sort((a, b) => a.name.localeCompare(b.name));
-		for (const entry of entries) {
-			if (++visited > MAX_VISITED || versions.length >= MAX_LISTED) {
+		if (truncated) return;
+		if (depth > MAX_DEPTH) {
+			truncated = true;
+			return;
+		}
+		const handle = await opendir(join(root, dir)).catch(() => undefined);
+		if (!handle) return;
+		const names: { name: string; directory: boolean; file: boolean }[] = [];
+		try {
+			for await (const entry of handle) {
+				if (++visited > MAX_VISITED) {
+					truncated = true;
+					break;
+				}
+				names.push({ name: entry.name, directory: entry.isDirectory(), file: entry.isFile() });
+			}
+		} finally {
+			await handle.close().catch(() => undefined);
+		}
+		names.sort((a, b) => a.name.localeCompare(b.name));
+		for (const entry of names) {
+			if (truncated) return;
+			if (versions.length >= MAX_LISTED) {
 				truncated = true;
 				return;
 			}
 			const rel = dir ? join(dir, entry.name) : entry.name;
-			if (entry.isDirectory()) await walk(rel, depth + 1);
-			else if (entry.isFile()) {
+			if (entry.directory) await walk(rel, depth + 1);
+			else if (entry.file) {
 				const { original, archived } = originalOf(rel);
-				if (
-					start &&
-					original !== start.split(sep).join("/") &&
-					!original.startsWith(`${start.split(sep).join("/")}/`)
-				)
-					continue;
+				const prefix = start.split(sep).join("/");
+				if (prefix && original !== prefix && !original.startsWith(`${prefix}/`)) continue;
 				const info = await lstat(join(root, rel)).catch(() => undefined);
 				if (!info?.isFile()) continue;
 				versions.push({ version: rel.split(sep).join("/"), original, archived, size: info.size });
@@ -129,8 +143,17 @@ export type RestorePlan = {
 	readonly fingerprint: string;
 };
 
+/** The folder must physically sit below the sync root, without links on the way. */
+async function insideRoot(root: string, folder: string) {
+	const [realRoot, realFolder] = await Promise.all([realpath(root), realpath(folder)]).catch(() => {
+		throw refused();
+	});
+	if (realFolder !== folder || !contains(realRoot, realFolder) || realRoot === realFolder) throw refused();
+}
+
 /** Check a restore can run now and fingerprint its source and destination. Writes nothing. */
-export async function planRestore(folder: string, version: string, to?: string): Promise<RestorePlan> {
+export async function planRestore(root: string, folder: string, version: string, to?: string): Promise<RestorePlan> {
+	await insideRoot(root, folder);
 	const source = cleanRelative(version, false);
 	const target = cleanRelative(to ?? restoredPath(version), false);
 	if (target.split(sep)[0] === VERSIONS_DIR) throw refused();
@@ -154,18 +177,25 @@ export async function planRestore(folder: string, version: string, to?: string):
 	};
 }
 
-/** Copy a reviewed retained version to its new path if nothing changed since review. */
-export async function restoreVersion(folder: string, plan: RestorePlan): Promise<void> {
-	const current = await planRestore(folder, plan.version, plan.to);
+/**
+ * Copy a reviewed retained version to its new path if nothing changed since review. The copy
+ * is written to a temporary name Syncthing ignores, checked, then published with a hard link,
+ * which fails rather than replace a file that appeared meanwhile.
+ */
+export async function restoreVersion(root: string, folder: string, plan: RestorePlan): Promise<void> {
+	const current = await planRestore(root, folder, plan.version, plan.to);
 	if (current.fingerprint !== plan.fingerprint)
 		throw new Error("The retained version or destination changed. Review the restore again.");
 	const from = join(folder, VERSIONS_DIR, ...plan.version.split("/"));
 	const into = join(folder, ...plan.to.split("/"));
+	// Syncthing never syncs `.syncthing.*.tmp`, so a partial copy is never published.
+	const temp = join(dirname(into), `.syncthing.${basename(into)}.${randomUUID()}.tmp`);
 	const input = await open(from, constants.O_RDONLY | constants.O_NOFOLLOW);
 	let output: Awaited<ReturnType<typeof open>> | undefined;
+	let written = 0;
 	try {
 		output = await open(
-			into,
+			temp,
 			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
 			0o600,
 		);
@@ -173,18 +203,28 @@ export async function restoreVersion(folder: string, plan: RestorePlan): Promise
 		for (;;) {
 			const { bytesRead } = await input.read(buffer, 0, buffer.length, null);
 			if (!bytesRead) break;
-			await output.write(buffer, 0, bytesRead);
+			let offset = 0;
+			while (offset < bytesRead) {
+				const { bytesWritten } = await output.write(buffer, offset, bytesRead - offset);
+				if (bytesWritten <= 0) throw new Error("The restored copy could not be written.");
+				offset += bytesWritten;
+			}
+			written += bytesRead;
 		}
 		await output.sync();
 		await output.close();
 		output = undefined;
-	} catch (error) {
-		if (output) {
-			await output.close().catch(() => undefined);
-			await rm(into, { force: true }).catch(() => undefined);
-		}
-		throw error;
+		if (written !== plan.size || (await lstat(temp)).size !== plan.size)
+			throw new Error("The retained version changed while it was copied. Review the restore again.");
+		// A hard link never replaces: it fails if the destination appeared meanwhile.
+		await link(temp, into).catch((error: NodeJS.ErrnoException) => {
+			if (error.code === "EEXIST")
+				throw new Error("The destination already exists. Choose a new path for the restored copy.");
+			throw error;
+		});
 	} finally {
+		await output?.close().catch(() => undefined);
 		await input.close();
+		await unlink(temp).catch(() => undefined);
 	}
 }

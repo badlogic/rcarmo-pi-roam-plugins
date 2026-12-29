@@ -56,7 +56,12 @@ function DirectoryContents({
 }) {
 	const { t } = useMessages(messages);
 	const { run, pending, error } = useAction();
-	const [listing, list] = useState<{ path: string; absolute: string; directories: readonly string[] }>();
+	const [listing, list] = useState<{
+		path: string;
+		absolute: string;
+		directories: readonly string[];
+		truncated?: boolean;
+	}>();
 	const place = useRef<HTMLParagraphElement>(null);
 	const visited = useRef(false);
 	const started = useRef(false);
@@ -98,6 +103,7 @@ function DirectoryContents({
 					<div className={styles.directory} aria-busy={pending}>
 						<Stack gap="small">
 							{!listing.directories.length && <RowNote>{t("empty")}</RowNote>}
+							{listing.truncated && <RowNote>{t("moreDirectories")}</RowNote>}
 							{listing.directories.map((name) => (
 								<Button
 									type="button"

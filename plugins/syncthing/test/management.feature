@@ -172,3 +172,27 @@ Feature: Manage local synchronisation as a Pi owner
     When an approved restore runs
     Then the earlier copy is written to a new file beside the original
     And the current file is unchanged
+
+  Scenario: A pending request keeps one reminder while it stays pending
+    Given the owner has a reminder for a device's pairing request
+    When the device reconnects and Syncthing refreshes the request's time
+    Then no new reminder is raised
+    When the request goes away and the device asks again later
+    Then a new reminder is raised
+
+  Scenario: A review shows every detail or is refused
+    Given an agent proposes a change with many recipients or long paths
+    When every detail fits the review
+    Then each one appears in its own labelled row
+    When they do not fit
+    Then the proposal is refused and the agent is asked to split it
+
+  Scenario: A replaced grant invalidates waiting changes
+    Given an agent's change awaits approval
+    When the owner approves a new grant for the same session and then allows the change
+    Then the change does not run
+
+  Scenario: A restart does not replay a change
+    Given a change was being applied when the server stopped
+    When the server starts again
+    Then the change is reported as failed, not run again

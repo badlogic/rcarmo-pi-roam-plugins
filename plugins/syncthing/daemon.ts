@@ -86,7 +86,12 @@ export async function profile(home: string, signal: AbortSignal) {
 }
 
 export type DaemonPhase = "starting" | "running" | "stopped" | "unavailable";
-export type DaemonState = { readonly phase: DaemonPhase; readonly since: number };
+export type DaemonState = {
+	readonly phase: DaemonPhase;
+	readonly since: number;
+	/** When the daemon last stopped running unasked, kept across retries until it runs again or is stopped. */
+	readonly outage?: number;
+};
 
 const RETRY_MS = 15_000;
 
@@ -111,8 +116,13 @@ export class Daemon {
 	state(): DaemonState {
 		return this.current;
 	}
+	private outage: number | undefined;
 	private enter(phase: DaemonPhase) {
-		if (this.current.phase !== phase) this.current = { phase, since: Date.now() };
+		const now = Date.now();
+		if (phase === "running" || phase === "stopped") this.outage = undefined;
+		else if (phase === "unavailable") this.outage ??= now;
+		const since = this.current.phase === phase ? this.current.since : now;
+		this.current = this.outage === undefined ? { phase, since } : { phase, since, outage: this.outage };
 	}
 	/** Stop the managed process and keep it stopped. Configuration and identity stay on disk. */
 	stop() {

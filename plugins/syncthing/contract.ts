@@ -7,6 +7,7 @@ import {
 	obj,
 	oneOf,
 	opt,
+	type Schema,
 	Server,
 	Session,
 	SessionId,
@@ -45,28 +46,35 @@ export type Folder = Static<typeof folder>;
 export type Settings = Static<typeof settings>;
 export type Peer = Static<typeof peer>;
 export type Offer = Static<typeof offer>;
-const snapshot = obj({
-	revision: str(),
-	root: path,
-	localID: id,
-	version: str(),
-	listen: arr(str()),
-	settings,
-	pending: arr(peer),
-	offers: arr(offer),
-	peers: arr(obj({ peer, connected: bool(), paused: bool() })),
-	folders: arr(
-		obj({
-			folder,
-			completion: arr(obj({ id, state: str(), percent: int() })),
-			paused: bool(),
-			state: str(),
-			needed: int(),
-			errors: int(),
-			error: str(),
-		}),
-	),
-});
+// One shape for the owner's snapshot and the agents' projection, which differ only in folder errors.
+const snapshotWith = <E extends Schema>(error: E) =>
+	obj({
+		revision: str(),
+		root: path,
+		localID: id,
+		version: str(),
+		listen: arr(str()),
+		settings,
+		pending: arr(peer),
+		offers: arr(offer),
+		peers: arr(obj({ peer, connected: bool(), paused: bool() })),
+		folders: arr(
+			obj({
+				folder,
+				completion: arr(obj({ id, state: str(), percent: int() })),
+				paused: bool(),
+				state: str(),
+				needed: int(),
+				errors: int(),
+				error,
+			}),
+		),
+	});
+const snapshot = snapshotWith(str());
+/** What agents see of a folder error: a class, never Syncthing's raw text. */
+export const FolderProblemSchema = oneOf("", "missing", "permission", "space", "other");
+export const AgentSnapshotSchema = snapshotWith(FolderProblemSchema);
+export type AgentSnapshot = Static<typeof AgentSnapshotSchema>;
 export type Snapshot = Static<typeof snapshot>;
 export const SnapshotSchema = snapshot;
 export const FolderSchema = folder;
@@ -86,7 +94,10 @@ export const SyncService = syncthingPlugin.remote("service", {
 	state: {},
 	methods: {
 		status: method(obj({}), snapshot),
-		browse: method(obj({ path }), obj({ directories: arr(str()), entries: int(), absolute: path })),
+		browse: method(
+			obj({ path }),
+			obj({ directories: arr(str()), entries: int(), absolute: path, truncated: opt(bool()) }),
+		),
 		apply: method(obj({ revision: str(), change }), obj({ saved: lit(true) })),
 	},
 });

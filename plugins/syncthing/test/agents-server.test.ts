@@ -162,10 +162,11 @@ it(
 				await assert.rejects(answer(stopRow.request, true));
 
 				// Starting the installed daemon is low risk and applies at once.
-				assert.equal(
-					(await agent(async (c) => (await c.get(SyncAgents, {})).control({ action: "start" }, c))).applied,
-					true,
-				);
+				// Starting the installed daemon applies at once and reports how it settled. This test has no
+				// binary, so the daemon leaves "stopped" but does not run.
+				const started = await agent(async (c) => (await c.get(SyncAgents, {})).control({ action: "start" }, c));
+				assert.equal(started.applied, false);
+				assert.equal(started.phase, "unavailable");
 				for (
 					let i = 0;
 					i < 100 &&
@@ -197,9 +198,16 @@ it(
 				);
 				const history = (await ownerCall(async (c) => (await c.get(SyncOwner, {})).operations({}, c))).operations;
 				assert.deepEqual(
-					history.slice(0, 5).map((op) => op.status),
-					// Newest first: restart (revoked), stop, operate, declined operate, inspect.
-					["refused", "applied", "applied", "refused", "applied"],
+					history.slice(0, 6).map((op) => [op.summary, op.status]),
+					// Newest first, reviewed and direct changes alike.
+					[
+						["Restart the Syncthing daemon", "refused"],
+						["Start the daemon", "applied"],
+						["Stop the Syncthing daemon", "applied"],
+						["Operate Syncthing for 2 h", "applied"],
+						["Operate Syncthing for 2 h", "refused"],
+						["Inspect Syncthing for 1 h", "applied"],
+					],
 				);
 			} finally {
 				await harness.close(ctx);

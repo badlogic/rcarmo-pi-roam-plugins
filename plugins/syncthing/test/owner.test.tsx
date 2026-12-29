@@ -4,14 +4,14 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, invalid, type RequestId } from "@earendil-works/pi-roam/v1";
-import { ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import type { RequestFormProps } from "@earendil-works/pi-roam/v1/web";
 import { waitFor, within } from "@testing-library/dom";
 import type { ReactNode } from "react";
 import { fixturePage } from "../../../shared/test/component.ts";
 import { SyncOwner } from "../agents-contract.ts";
 import { type Change, type Snapshot, SyncService } from "../contract.ts";
-import { OfferReview, OutageForm } from "../inbox-forms.tsx";
+import { AccessForm, ChangeForm, OfferReview, OutageForm } from "../inbox-forms.tsx";
 import { AgentAccess, DaemonControls, WithOwner } from "../owner-controls.tsx";
 import { Management } from "../pane.tsx";
 import web from "../web.tsx";
@@ -65,7 +65,9 @@ async function open(render: () => ReactNode, options: { offline?: boolean } = {}
 									entries: 0,
 									absolute: `/private/Sync/${path}`,
 								}),
-								apply: async ({ change }) => {
+								apply: async ({ revision, change }) => {
+									if (revision !== state.revision)
+										throw invalid("args", "Configuration or invitation changed.");
 									changes.push(change);
 									return { saved: true as const };
 								},
@@ -125,7 +127,7 @@ async function open(render: () => ReactNode, options: { offline?: boolean } = {}
 	);
 	page.render(<div style={{ width: "min(640px, 100vw)", minHeight: "100vh" }}>{render()}</div>);
 	const click = async (name: string | RegExp) => page.user.click(await page.screen.findByRole("button", { name }));
-	return { page, click, calls, changes, daemon };
+	return { page, click, calls, changes, daemon, state };
 }
 
 it("confirms daemon stop and restart, then offers start, keeping focus on the controls", async (test) => {
@@ -134,7 +136,13 @@ it("confirms daemon stop and restart, then offers start, keeping focus on the co
 	));
 	test.after(() => page.close(context));
 	await page.screen.findByText(/Running since/);
-	await click("Restart");
+	for (const size of [PHONE, DESKTOP])
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(size, scheme);
+			assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
+		}
+	const restart = await page.screen.findByRole("button", { name: "Restart" });
+	await page.user.click(restart);
 	await page.screen.findByText(/Synchronisation pauses briefly/);
 	assert.deepEqual(calls, [], "the confirmation asks before acting");
 	await page.user.click(
@@ -143,13 +151,16 @@ it("confirms daemon stop and restart, then offers start, keeping focus on the co
 		}),
 	);
 	await waitFor(() => assert.deepEqual(calls, ["restart"]));
+	await waitFor(() => assert.equal(document.activeElement === restart, true, "focus returns to Restart"));
 	await click("Stop");
 	await page.screen.findByText(/until you start it again/);
 	await page.user.click(
 		within(await page.screen.findByRole("dialog", { name: "Stop Syncthing?" })).getByRole("button", { name: "Stop" }),
 	);
 	await page.screen.findByText(/Stopped since/);
-	await click("Start Syncthing");
+	const start = await page.screen.findByRole("button", { name: "Start Syncthing" });
+	await waitFor(() => assert.equal(document.activeElement === start, true, "focus moves to Start"));
+	await page.user.keyboard("{Enter}");
 	await waitFor(() => assert.deepEqual(calls, ["restart", "stop", "start"]));
 	await page.screen.findByText(/Running since/);
 });
@@ -212,7 +223,8 @@ it("reviews a folder offer from its Inbox reminder and marks it handled only aft
 	const input = { kind: "folder" as const, device, name: "", folder: "photos", label: "Photos", encrypted: false };
 	const { page, click, changes } = await open(() => <OfferReview {...formProps(input, answers, declines)} />);
 	test.after(() => page.close(context));
-	await page.screen.findByText(/Choose a destination for Photos/);
+	await page.screen.findByText("Photos");
+	await page.screen.findByText(/Choose a destination before accepting/);
 	await click("Review folder");
 	await page.user.type(await page.screen.findByRole("textbox", { name: "Directory under the sync root" }), "Photos");
 	await click("Choose versioning");
@@ -265,4 +277,63 @@ it("starts a stopped daemon from an outage reminder and from the unavailable pan
 	await waitFor(() => assert.deepEqual(calls, ["start"]));
 	await click("Mark handled");
 	await waitFor(() => assert.deepEqual(answers, [{ handled: true }]));
+});
+
+it("keeps an Inbox review's draft when Syncthing changes, marks it stale and does not mark it handled", async (test) => {
+	const answers: unknown[] = [];
+	const input = { kind: "folder" as const, device, name: "", folder: "photos", label: "Photos", encrypted: false };
+	const { page, click, changes, state } = await open(() => <OfferReview {...formProps(input, answers, [])} />);
+	test.after(() => page.close(context));
+	await click("Review folder");
+	const path = await page.screen.findByRole<HTMLInputElement>("textbox", { name: "Directory under the sync root" });
+	await page.user.type(path, "Photos");
+	await click("Choose versioning");
+	await click("Review changes");
+	state.revision = "2";
+	await click("Accept folder");
+	await page.screen.findByText(/Another change was saved/);
+	assert.deepEqual(changes, []);
+	assert.deepEqual(answers, []);
+	// The editor returns to the versioning step with the draft kept, and cannot proceed while stale.
+	assert.equal(
+		(await page.screen.findByRole<HTMLInputElement>("spinbutton", { name: "Maximum age (days)" })).value,
+		"30",
+	);
+	assert.equal(page.screen.getByRole<HTMLButtonElement>("button", { name: "Review changes" }).disabled, true);
+});
+
+it("shows an agent's review in labelled rows with Allow and Decline", async (test) => {
+	const answers: unknown[] = [];
+	const declines: number[] = [];
+	const details = [
+		{ label: "Folder ID", value: "photos" },
+		{ label: "Directory on this Pi", value: "/private/Sync/Photos" },
+		{ label: "Shared with", value: `Studio (${device})` },
+		{ label: "Shared with", value: "Laptop (LAPTOP1-...)" },
+	];
+	const access = { scope: "operate" as const, hours: 2, why: "Tidy the shares" };
+	const { page } = await open(() => (
+		<>
+			<ChangeForm
+				{...(formProps({ action: "Share a folder", details }, answers, declines) as unknown as Parameters<
+					typeof ChangeForm
+				>[0])}
+			/>
+			<AccessForm {...(formProps(access, answers, declines) as unknown as Parameters<typeof AccessForm>[0])} />
+		</>
+	));
+	test.after(() => page.close(context));
+	await page.screen.findByText("/private/Sync/Photos");
+	assert.equal(page.screen.getAllByText("Shared with").length, 2, "every recipient is listed");
+	await page.screen.findByText("Tidy the shares");
+	await page.screen.findByText("2 hours");
+	for (const size of [PHONE, DESKTOP])
+		for (const scheme of ["light", "dark"] as const) {
+			await page.behavior.setViewport(size, scheme);
+			assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
+		}
+	await page.user.click(page.screen.getAllByRole("button", { name: "Allow" })[0]!);
+	await waitFor(() => assert.deepEqual(answers, [{ allow: true }]));
+	await page.user.click(page.screen.getAllByRole("button", { name: "Decline" })[1]!);
+	await waitFor(() => assert.deepEqual(declines, [1]));
 });

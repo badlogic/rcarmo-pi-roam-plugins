@@ -6,11 +6,13 @@ import type { FacetSelf, Static } from "@earendil-works/pi-roam/v1";
 import {
 	ErrorLine,
 	type RequestFormProps,
+	RowList,
 	RowNote,
 	requestForm,
 	useAction,
 	useHeld,
 	useMessages,
+	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { useCallback, useEffect, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
@@ -48,7 +50,8 @@ export function OfferReview(props: RequestFormProps<OfferInput, Handled>) {
 	const { t } = useMessages(messages);
 	const hold = useHeld(SyncService, {}, READ);
 	const [snapshot, set] = useState<Snapshot>();
-	const [edit, start] = useState<Edit>();
+	// The draft stays bound to the state it was started from, as in the pane.
+	const [edit, start] = useState<{ change: Edit; snapshot: Snapshot }>();
 	const read = useAction();
 	const write = useAction();
 	const client = hold.kind === "ready" ? hold.held.plain : undefined;
@@ -59,6 +62,10 @@ export function OfferReview(props: RequestFormProps<OfferInput, Handled>) {
 	}, [client, read.overlap]);
 	useEffect(() => {
 		void refresh();
+		const timer = setInterval(() => {
+			if (!document.hidden) void refresh();
+		}, 15_000);
+		return () => clearInterval(timer);
 	}, [refresh]);
 	const { input } = props;
 	if (props.compact)
@@ -79,13 +86,38 @@ export function OfferReview(props: RequestFormProps<OfferInput, Handled>) {
 		) : (
 			<LoadingStatus label={t("loading")} />
 		);
-	const offer =
-		input.kind === "folder"
-			? snapshot.offers.find((o) => o.id === input.folder && o.device === input.device)
-			: undefined;
-	const pending =
-		input.kind === "device" ? snapshot.pending.find((d) => d.id === input.device) : offer && !offer.encrypted;
-	if (!pending)
+	const find = (from: Snapshot) => {
+		const offer =
+			input.kind === "folder"
+				? from.offers.find((o) => o.id === input.folder && o.device === input.device)
+				: undefined;
+		const pending = input.kind === "device" ? from.pending.some((d) => d.id === input.device) : !!offer;
+		return { offer, pending };
+	};
+	if (edit)
+		return (
+			<Editor
+				client={client}
+				initial={edit.change}
+				snapshot={edit.snapshot}
+				busy={write.pending}
+				failure={write.error}
+				unavailable={!!read.error}
+				stale={snapshot.revision !== edit.snapshot.revision}
+				cancel={() => start(undefined)}
+				save={async (change: Change) => {
+					const result = await write.run((ctx) => client.apply({ revision: edit.snapshot.revision, change }, ctx));
+					if (result.kind !== "done") {
+						await refresh();
+						return false;
+					}
+					await props.answer({ handled: true });
+					return true;
+				}}
+			/>
+		);
+	const { offer, pending } = find(snapshot);
+	if (!pending || offer?.encrypted)
 		return (
 			<Stack gap="small">
 				<RowNote>{t(offer?.encrypted ? "encrypted" : "noLongerPending")}</RowNote>
@@ -96,47 +128,88 @@ export function OfferReview(props: RequestFormProps<OfferInput, Handled>) {
 		input.kind === "device"
 			? { kind: "peer", source: "pending", peer: { id: input.device, name: input.name } }
 			: newFolder(snapshot, offer);
-	if (edit)
-		return (
-			<Editor
-				client={client}
-				initial={edit}
-				snapshot={snapshot}
-				busy={write.pending}
-				failure={write.error}
-				unavailable={false}
-				stale={false}
-				cancel={() => start(undefined)}
-				save={async (change: Change) => {
-					const result = await write.run((ctx) => client.apply({ revision: snapshot.revision, change }, ctx));
-					if (result.kind !== "done") {
-						await refresh();
-						return false;
-					}
-					await props.answer({ handled: true });
-					return true;
-				}}
-			/>
-		);
 	return (
 		<Stack gap="small">
-			{input.kind === "device" ? (
-				<>
-					<RowNote>{t("verify")}</RowNote>
-					<code dir="ltr" data-selectable="" className={styles.code}>
-						{input.device}
-					</code>
-				</>
-			) : (
-				<RowNote>{t("offerReview", input.label || input.folder || "")}</RowNote>
-			)}
+			<RowList>
+				<ValueRow label={t("id")} value={<code className={styles.code}>{input.device}</code>} />
+				{input.kind === "device" ? (
+					<ValueRow label={t("name")} value={input.name || t("noName")} />
+				) : (
+					<>
+						<ValueRow label={t("folderID")} value={<code className={styles.code}>{input.folder}</code>} />
+						<ValueRow label={t("label")} value={input.label || t("noName")} />
+					</>
+				)}
+			</RowList>
+			<RowNote>{t(input.kind === "device" ? "verify" : "offerReviewNote")}</RowNote>
 			<div className={styles.bar}>
-				<Button disabled={!props.canAnswer} onClick={() => start(initial)}>
+				<Button disabled={!props.canAnswer} onClick={() => start({ change: initial, snapshot })}>
 					{t(input.kind === "device" ? "reviewDevice" : "reviewFolder")}
 				</Button>
 			</div>
 			<Answers props={props} done={false} />
 		</Stack>
+	);
+}
+
+/** An agent's review: the server's labelled details in full, then Allow or Decline. */
+function AgentReview({
+	props,
+	rows,
+}: {
+	props: RequestFormProps<unknown, { allow: boolean }>;
+	rows: readonly { readonly label: string; readonly value: string }[];
+}) {
+	const { t } = useMessages(messages);
+	if (props.compact)
+		return (
+			<Button disabled={!props.canAnswer} onClick={props.openSheet}>
+				{t("reviewRequest")}
+			</Button>
+		);
+	const busy = !props.canAnswer || props.pending;
+	return (
+		<Stack gap="small">
+			<RowList>
+				{rows.map((row, index) => (
+					// Labels repeat for lists such as recipients; the order is the server's.
+					// biome-ignore lint/suspicious/noArrayIndexKey: rows are a fixed, ordered snapshot.
+					<ValueRow key={index} label={row.label} value={<span className={styles.detail}>{row.value}</span>} />
+				))}
+			</RowList>
+			{props.status === "open" ? (
+				<div className={styles.bar}>
+					<Button disabled={busy} pending={props.pending} onClick={() => void props.answer({ allow: true })}>
+						{t("allow")}
+					</Button>
+					<Button hierarchy="tertiary" disabled={busy} onClick={() => void props.decline()}>
+						{t("decline")}
+					</Button>
+				</div>
+			) : (
+				<RowNote>{t("reviewClosed")}</RowNote>
+			)}
+		</Stack>
+	);
+}
+
+export function ChangeForm(props: RequestFormProps<Static<typeof ChangeReview.input>, { allow: boolean }>) {
+	return <AgentReview props={props as never} rows={props.input.details} />;
+}
+
+export function AccessForm(props: RequestFormProps<Static<typeof AccessReview.input>, { allow: boolean }>) {
+	const { t } = useMessages(messages);
+	const { scope, hours, why } = props.input;
+	return (
+		<AgentReview
+			props={props as never}
+			rows={[
+				{ label: t("accessScope"), value: t(scope === "operate" ? "operateScope" : "inspectScope") },
+				{ label: t("accessFor"), value: t("hoursValue", hours) },
+				{ label: t("agentReason"), value: why || t("noReason") },
+				{ label: t("stillReviewed"), value: t("stillReviewedValue") },
+			]}
+		/>
 	);
 }
 
@@ -159,9 +232,8 @@ export function OutageForm(props: RequestFormProps<Static<typeof DaemonAlert.inp
 }
 
 export function registerInboxForms(self: FacetSelf) {
-	// Agent reviews use the native Allow and Decline form.
-	requestForm(self, AccessReview, undefined, { icon: SyncthingIcon });
-	requestForm(self, ChangeReview, undefined, { icon: SyncthingIcon });
+	requestForm(self, AccessReview, AccessForm, { icon: SyncthingIcon });
+	requestForm(self, ChangeReview, ChangeForm, { icon: SyncthingIcon });
 	requestForm(self, OfferNotice, OfferReview, { icon: SyncthingIcon });
 	requestForm(self, DaemonAlert, OutageForm, { icon: SyncthingIcon });
 }
