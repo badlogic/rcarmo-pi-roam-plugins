@@ -176,6 +176,8 @@ async function resolveSessionFolder(
 	machineHost: MachineHost,
 	callCtx: Ctx<PiRoamPrincipal>,
 ): Promise<string> {
+	// A picker supplies an absolute path, whose final spaces may be part of the name.
+	if (explicitCwd && isFullPath(explicitCwd)) return explicitCwd;
 	let baseFolder = machineHost.home;
 	try {
 		const placeRef = await callCtx.get(PlaceFoldersOf, { workspace: session, machine });

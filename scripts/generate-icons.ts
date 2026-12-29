@@ -411,6 +411,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("portainer"),
 	},
 	{
+		slug: "syncthing",
+		title: "Syncthing",
+		pluginName: "rcarmo.syncthing",
+		issueNumber: null,
+		tier: "tier4",
+		tierLabel: "INFRA",
+		roamManifestIcon: "folder",
+		subtitle: "Folder synchronisation",
+		summary: "Pair devices, share local folders and keep earlier versions with a managed Syncthing daemon.",
+		...itemPaths("syncthing"),
+	},
+	{
 		slug: "restic",
 		title: "Restic",
 		pluginName: "rcarmo.restic",
@@ -1167,6 +1179,26 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 					[2, 0, "blue"],
 					[2, 1, "cyan"],
 					[2, 2, "yellow"],
+				],
+			},
+		],
+	},
+	syncthing: {
+		wire: [
+			`<path d="M14 30A18 18 0 0 1 47 22L49 25M49 16V25H40"/>`,
+			`<path d="M50 34A18 18 0 0 1 17 42L15 39M15 48V39H24"/>`,
+		],
+		groups: [
+			{
+				originX: 24,
+				originY: 24,
+				cellSize: 4.7,
+				cells: [
+					[0, 0, "green"],
+					[0, 1, "green"],
+					[1, 1, "cyan"],
+					[2, 1, "blue"],
+					[2, 2, "blue"],
 				],
 			},
 		],
