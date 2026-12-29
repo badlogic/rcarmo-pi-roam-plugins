@@ -23,7 +23,7 @@ jobs:
       actions: read # Look up guarded main push attempts, never cancel or rerun them.
     outputs:
       plugins: ${{ steps.route.outputs.plugins }}
-      site_only: ${{ steps.route.outputs.site_only }}
+      site_only: ${{ steps.route.outputs.site_only }} # No plugin suites; repository and catalogue checks still run.
       test_matrix: ${{ steps.route.outputs.test_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -80,7 +80,8 @@ jobs:
   plugin-tests:
     name: Plugin tests (shard ${{ matrix.shard }})
     needs: routes
-    if: needs.routes.outputs.site_only != 'true'
+    # An empty selection never reaches test:plugins, where an empty env means all.
+    if: needs.routes.outputs.plugins != ''
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

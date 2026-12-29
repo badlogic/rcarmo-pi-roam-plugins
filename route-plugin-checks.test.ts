@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { lastValidatedMainPush, PUSH_VALIDATION_MARKER, readActions } from "./scripts/lib/main-push-baseline.ts";
+import { readPluginDependencies } from "./scripts/lib/plugin-dependencies.ts";
+import { workspaceVersionChanges } from "./scripts/lib/workspace-lock-impact.ts";
 import {
 	changedFilesForEvent,
 	diffRange,
@@ -53,7 +55,6 @@ describe("route-plugin-checks", () => {
 		for (const file of [
 			"shared/send-to-agent/messages.ts",
 			"shared/target-picker/preview.ts",
-			"plugins/deleted/web.tsx",
 			"bun.lock",
 			"shared/metric-grid/test/fixture.md",
 			"runtime-data.md",
@@ -62,7 +63,6 @@ describe("route-plugin-checks", () => {
 		]) {
 			expect(selectPluginsForChangedFiles([...site, file], slugs)).toEqual(slugs);
 		}
-		expect(selectPluginsForChangedFiles([], slugs)).toEqual(slugs);
 	});
 
 	test("keeps packaged skill Markdown and plugin fixtures in the plugin checks", () => {
@@ -78,44 +78,74 @@ describe("route-plugin-checks", () => {
 			expect(pr.siteOnly).toBe(false);
 			expect(pr.plugins).toBe("hydra");
 			expect(pr.matrix.include).toEqual([{ shard: 1, plugins: "hydra" }]);
-			expect(planPluginChecks("push", [...docs, path], plugins).plugins).toBe(plugins.join(","));
+			expect(planPluginChecks("push", [...docs, path], plugins)).toEqual(pr);
 		}
 	});
 
-	test("builds one test shard per selected plugin for small PRs", () => {
-		expect(planPluginChecks("pull_request", ["plugins/beta/server.ts", "catalog.json"], slugs)).toEqual({
-			plugins: "beta",
-			siteOnly: false,
-			matrix: { include: [{ shard: 1, plugins: "beta" }] },
-		});
-		expect(
-			planPluginChecks("pull_request", ["plugins/gamma/web.tsx", "plugins/alpha/web.tsx"], slugs).matrix.include,
-		).toEqual([
-			{ shard: 1, plugins: "alpha" },
-			{ shard: 2, plugins: "gamma" },
-		]);
+	test("routes one or several changed plugins on PRs and validated main pushes", () => {
+		for (const event of ["pull_request", "push"]) {
+			expect(planPluginChecks(event, ["plugins/beta/server.ts", "catalog.json"], slugs)).toEqual({
+				plugins: "beta",
+				siteOnly: false,
+				matrix: { include: [{ shard: 1, plugins: "beta" }] },
+			});
+			expect(
+				planPluginChecks(
+					event,
+					["plugins/gamma/web.tsx", "plugins/alpha/web.tsx", "plugins/gamma/worker.ts"],
+					slugs,
+				),
+			).toEqual({
+				plugins: "alpha,gamma",
+				siteOnly: false,
+				matrix: {
+					include: [
+						{ shard: 1, plugins: "alpha" },
+						{ shard: 2, plugins: "gamma" },
+					],
+				},
+			});
+		}
+	});
+
+	test("separates a verified empty diff from an unavailable diff and a manual run", () => {
+		const empty = { plugins: "", siteOnly: true, matrix: { include: [] } };
+		for (const event of ["pull_request", "push"]) {
+			expect(planPluginChecks(event, [], slugs)).toEqual(empty);
+			expect(planPluginChecks(event, undefined, slugs).plugins).toBe(slugs.join(","));
+		}
+		for (const files of [undefined, [], ["README.md"], ["plugins/beta/server.ts"]]) {
+			const manual = planPluginChecks("workflow_dispatch", files, slugs);
+			expect(manual.plugins).toBe(slugs.join(","));
+			expect(manual.siteOnly).toBe(false);
+		}
 	});
 
 	test("splits the full test set into at most four nonempty, disjoint shards", () => {
 		const all = Array.from({ length: 23 }, (_, i) => `plugin${i.toString().padStart(2, "0")}`);
-		for (const [event, files] of [
-			["push", ["plugins/plugin00/web.tsx"]],
-			["pull_request", ["shared/component.ts"]],
-			["pull_request", []], // If the diff is unavailable, test everything.
-			["workflow_dispatch", []],
-			["pull_request", ["catalog.json"]],
-			["pull_request", ["README.md", "catalog.json", "shared/component.ts"]],
-		] as const) {
-			const plan = planPluginChecks(event, files, all);
-			expect(plan.siteOnly).toBe(false);
-			expect(plan.plugins).toBe(all.join(","));
-			const groups = plan.matrix.include.map(({ plugins }) => plugins.split(","));
-			expect(groups.map((group) => group.length)).toEqual([6, 6, 6, 5]);
-			expect(groups.flat()).toEqual(all);
+		for (const event of ["pull_request", "push"]) {
+			for (const files of [
+				undefined,
+				["package.json"],
+				["bun.lock"],
+				["BUN_VERSION"],
+				["NODE_VERSION"],
+				[".github/workflows/build.yml"],
+				[".github/actions/setup-pinned-bun/action.yml"],
+				["scripts/run-plugin-tests.ts"],
+				["README.md", "catalog.json", "shared/component.ts"],
+			]) {
+				const plan = planPluginChecks(event, files, all);
+				expect(plan.siteOnly).toBe(false);
+				expect(plan.plugins).toBe(all.join(","));
+				const groups = plan.matrix.include.map(({ plugins }) => plugins.split(","));
+				expect(groups.map((group) => group.length)).toEqual([6, 6, 6, 5]);
+				expect(groups.flat()).toEqual(all);
+			}
 		}
 	});
 
-	test("does not start any plugin test shard for site-only PRs or pushes", () => {
+	test("does not start a plugin shard for docs, site, or repository-test-only diffs", () => {
 		for (const event of ["pull_request", "push"]) {
 			for (const docs of [
 				["README.md"],
@@ -123,6 +153,7 @@ describe("route-plugin-checks", () => {
 				["plugins/beta/CHANGELOG.md", "catalog.json"],
 				["plugins/beta/docs/agent-guide.md"],
 				["docs/design.md"],
+				["route-plugin-checks.test.ts", "catalog-contrast.test.ts"],
 			]) {
 				expect(planPluginChecks(event, docs, slugs)).toEqual({
 					plugins: "",
@@ -185,6 +216,55 @@ const fixtureRead = (runs: unknown, jobs: unknown) => async (path: string) => {
 	if (path.includes("/workflows/")) return { workflow_runs: runs };
 	return jobs;
 };
+
+async function withHistory(
+	run: (fixture: {
+		dir: string;
+		git: (...args: string[]) => string;
+		commit: (name: string) => string;
+	}) => Promise<void>,
+) {
+	const dir = await mkdtemp(join(tmpdir(), "plugin-route-history-"));
+	try {
+		const git = (...args: string[]) => {
+			const res = Bun.spawnSync(
+				[
+					"git",
+					"-c",
+					"user.name=CI fixture",
+					"-c",
+					"user.email=ci@example.invalid",
+					"-c",
+					"commit.gpgsign=false",
+					...args,
+				],
+				{ cwd: dir },
+			);
+			if (res.exitCode !== 0) throw new Error(res.stderr.toString());
+			return res.stdout.toString().trim();
+		};
+		const commit = (name: string) => {
+			git("add", ".");
+			git("commit", "--allow-empty", "-qm", name);
+			return git("rev-parse", "HEAD");
+		};
+		git("init", "-q", "--initial-branch=main", "--object-format=sha1");
+		await run({ dir, git, commit });
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
+const checkedHead = (sha: string, siteOnly = false) =>
+	fixtureRead([pushRun(sha)], jobsPage(attemptJobs(siteOnly), sha));
+
+async function writeFixture(dir: string, files: Record<string, string>) {
+	for (const [relative, content] of Object.entries(files)) {
+		const path = join(dir, relative);
+		await mkdir(dirname(path), { recursive: true });
+		await writeFile(path, content);
+	}
+}
 
 describe("validated main push baseline", () => {
 	test("reads only the latest main push and the exact successful attempt, including a validated stale tip", async () => {
@@ -274,31 +354,7 @@ describe("validated main push baseline", () => {
 	});
 
 	test("routes queued docs behind unseen runtime commits from a checked ancestor", async () => {
-		const dir = await mkdtemp(join(tmpdir(), "plugin-route-history-"));
-		try {
-			const git = (...args: string[]) => {
-				const res = Bun.spawnSync(
-					[
-						"git",
-						"-c",
-						"user.name=CI fixture",
-						"-c",
-						"user.email=ci@example.invalid",
-						"-c",
-						"commit.gpgsign=false",
-						...args,
-					],
-					{ cwd: dir },
-				);
-				if (res.exitCode !== 0) throw new Error(res.stderr.toString());
-				return res.stdout.toString().trim();
-			};
-			const commit = (name: string) => {
-				git("add", ".");
-				git("commit", "-qm", name);
-				return git("rev-parse", "HEAD");
-			};
-			git("init", "-q", "--initial-branch=main", "--object-format=sha1");
+		await withHistory(async ({ dir, git, commit }) => {
 			await mkdir(join(dir, "plugins/alpha"), { recursive: true });
 			await writeFile(join(dir, "plugins/alpha/server.ts"), "previous runtime");
 			await writeFile(join(dir, "README.md"), "previous docs");
@@ -309,24 +365,22 @@ describe("validated main push baseline", () => {
 			const head = commit("docs push");
 			const divergent = git("commit-tree", git("rev-parse", `${trusted}^{tree}`), "-p", trusted, "-m", "sibling");
 			const context = { repository, ref: "refs/heads/main", event: "push", prBase: pendingCode, head };
-			const read = (sha: string, siteOnly = false) =>
-				fixtureRead([pushRun(sha)], jobsPage(attemptJobs(siteOnly), sha));
 			const plugins = ["alpha", "beta"];
 			const plan = async (api: ReturnType<typeof fixtureRead>, change = context) =>
 				planPluginChecks(change.event, await changedFilesForEvent(dir, change, api), plugins);
 			expect(git("diff", "--name-only", `${pendingCode}..${head}`, "--")).toBe("README.md");
-			expect(await changedFilesForEvent(dir, context, read(trusted))).toEqual([
+			expect(await changedFilesForEvent(dir, context, checkedHead(trusted))).toEqual([
 				"README.md",
 				"plugins/alpha/server.ts",
 			]);
-			expect((await plan(read(trusted))).plugins).toBe("alpha,beta");
-			for (const invalid of [divergent, exampleSha, head]) {
-				expect((await plan(read(invalid))).plugins).toBe("alpha,beta");
+			expect((await plan(checkedHead(trusted))).plugins).toBe("alpha");
+			for (const invalid of [divergent, exampleSha]) {
+				expect((await plan(checkedHead(invalid))).plugins).toBe("alpha,beta");
 			}
 			expect((await plan(fixtureRead([], {}))).plugins).toBe("alpha,beta");
-			expect((await plan(read(trusted), { ...context, head: pendingCode })).plugins).toBe("alpha,beta");
-			expect((await plan(read(trusted, true))).siteOnly).toBe(false);
-			expect((await plan(read(pendingCode))).siteOnly).toBe(true);
+			expect((await plan(checkedHead(trusted), { ...context, head: pendingCode })).plugins).toBe("alpha,beta");
+			expect((await plan(checkedHead(trusted, true))).plugins).toBe("alpha");
+			expect((await plan(checkedHead(pendingCode))).siteOnly).toBe(true);
 
 			let lookups = 0;
 			const noLookup = async () => {
@@ -338,9 +392,197 @@ describe("validated main push baseline", () => {
 			expect((await plan(noLookup, { ...context, event: "workflow_dispatch" })).plugins).toBe("alpha,beta");
 			expect((await plan(noLookup, { ...context, ref: "refs/heads/other" })).plugins).toBe("alpha,beta");
 			expect(lookups).toBe(0);
-		} finally {
-			await rm(dir, { recursive: true, force: true });
+		});
+	});
+
+	test("recognizes a checked ancestry with no file changes, but refuses an unverifiable diff", async () => {
+		await withHistory(async ({ dir, commit }) => {
+			await writeFixture(dir, { "plugins/alpha/server.ts": "export const fixture = 1;" });
+			const ancestor = commit("verified baseline");
+			const head = commit("empty commit");
+			const context = { repository, ref: "refs/heads/main", event: "push", prBase: ancestor, head };
+			for (const event of ["pull_request", "push"]) {
+				const verified = await changedFilesForEvent(dir, { ...context, event }, checkedHead(ancestor));
+				expect(verified).toEqual([]);
+				expect(planPluginChecks(event, verified, ["alpha", "beta"]).matrix.include).toEqual([]);
+			}
+			expect(await changedFilesForEvent(dir, context, fixtureRead([], {}))).toBeUndefined();
+			expect(
+				await changedFilesForEvent(
+					dir,
+					{ ...context, event: "pull_request", prBase: exampleSha },
+					checkedHead(ancestor),
+				),
+			).toBeUndefined();
+			expect(
+				await changedFilesForEvent(dir, { ...context, event: "workflow_dispatch" }, checkedHead(ancestor)),
+			).toBeUndefined();
+		});
+	});
+
+	test("routes both ends of a rename and safely skips a deletion of an entire plugin", async () => {
+		await withHistory(async ({ dir, git, commit }) => {
+			await writeFixture(dir, {
+				"plugins/alpha/server.ts": "export const fixture = 1;",
+				"plugins/alpha/worker.ts": "export const keepAlpha = 1;",
+				"plugins/beta/old\nfixture.ts": "export const retiredFixture = 1;",
+				"plugins/beta/web.tsx": "export const fixture = 2;",
+				"plugins/gamma/server.ts": "export const fixture = 3;",
+				"plugins/retired/server.ts": "export const fixture = 4;",
+				"catalog.json": "{}",
+			});
+			const base = commit("verified baseline");
+			git("mv", "plugins/alpha/server.ts", "plugins/beta/server.ts");
+			git("rm", "plugins/beta/old\nfixture.ts");
+			const renamed = commit("move implementation and remove an old fixture");
+			for (const event of ["pull_request", "push"]) {
+				const context = { repository, ref: "refs/heads/main", event, prBase: base, head: renamed };
+				const files = await changedFilesForEvent(dir, context, checkedHead(base));
+				expect(files).toEqual([
+					"plugins/alpha/server.ts",
+					"plugins/beta/old\nfixture.ts",
+					"plugins/beta/server.ts",
+				]);
+				expect(planPluginChecks(event, files, ["alpha", "beta", "gamma", "retired"]).plugins).toBe("alpha,beta");
+			}
+
+			git("rm", "-r", "plugins/retired");
+			await writeFixture(dir, { "catalog.json": '{"retired":false}' });
+			const removed = commit("remove retired plugin");
+			for (const event of ["pull_request", "push"]) {
+				const context = { repository, ref: "refs/heads/main", event, prBase: renamed, head: removed };
+				const files = await changedFilesForEvent(dir, context, checkedHead(renamed));
+				expect(files).toEqual(["catalog.json", "plugins/retired/server.ts"]);
+				const surviving = ["alpha", "beta", "gamma"];
+				const dependencies = await readPluginDependencies(dir, surviving, files);
+				expect(dependencies).toBeDefined();
+				expect(planPluginChecks(event, files, surviving, dependencies)).toEqual({
+					plugins: "",
+					siteOnly: true,
+					matrix: { include: [] },
+				});
+			}
+		});
+	});
+});
+
+describe("dependency-aware routing", () => {
+	test("includes transitive consumers of shared edits and deletions through imports and plugin requirements", async () => {
+		await withHistory(async ({ dir, commit, git }) => {
+			await writeFixture(dir, {
+				"shared/widget/index.ts": 'export { token } from "../tokens/theme.ts";',
+				"shared/tokens/theme.ts": 'export const token = "initial";',
+				"plugins/alpha/contract.ts": 'export { token } from "../../shared/widget/index.ts";',
+				"plugins/beta/web.tsx": 'import { token } from "../alpha/contract.ts"; export const view = token;',
+				"plugins/gamma/server.ts": 'export const unrelated = "gamma";',
+				"plugins/delta/plugin.json": '{"name":"rcarmo.delta","requires":["rcarmo.beta"]}',
+			});
+			const baseline = commit("tracked dependency graph");
+			const slugs = ["alpha", "beta", "delta", "gamma"];
+			await writeFixture(dir, { "shared/tokens/theme.ts": 'export const token = "changed";' });
+			const route = async (before: string, head: string) => {
+				for (const event of ["pull_request", "push"]) {
+					const context = { repository, ref: "refs/heads/main", event, prBase: before, head };
+					const changed = await changedFilesForEvent(dir, context, checkedHead(before));
+					expect(changed).toEqual(["shared/tokens/theme.ts"]);
+					const dependencies = await readPluginDependencies(dir, slugs, changed);
+					expect(dependencies).toBeDefined();
+					expect(planPluginChecks(event, changed, slugs, dependencies).matrix.include).toEqual([
+						{ shard: 1, plugins: "alpha" },
+						{ shard: 2, plugins: "beta" },
+						{ shard: 3, plugins: "delta" },
+					]);
+					// With no reliable graph, don't mistake a shared change for a no-op.
+					expect(planPluginChecks(event, changed, slugs).plugins).toBe("alpha,beta,delta,gamma");
+					expect(planPluginChecks(event, ["plugins/alpha/contract.ts"], slugs, dependencies).plugins).toBe(
+						"alpha,beta,delta",
+					);
+				}
+			};
+			const edited = commit("edit a transitive shared dependency");
+			await route(baseline, edited);
+			git("rm", "shared/tokens/theme.ts");
+			await route(edited, commit("remove the shared input while consumer remains"));
+		});
+	});
+});
+
+const lockFixture = () => ({
+	lockfileVersion: 1,
+	workspaces: {
+		"": { name: "synthetic-repo", devDependencies: { "@example/sdk": "1.0.0" } },
+		"plugins/alpha": { name: "@example/alpha", version: "0.1.0", dependencies: { "@example/sdk": "1.0.0" } },
+		"plugins/beta": { name: "@example/beta", version: "0.2.0" },
+	},
+	packages: { "@example/sdk": ["@example/sdk@1.0.0", "", {}, "sha512-synthetic"] },
+});
+
+function bumpedBeta() {
+	const lock = lockFixture();
+	lock.workspaces["plugins/beta"].version = "0.2.1";
+	return lock;
+}
+
+describe("workspace metadata in bun.lock", () => {
+	test("narrows only plugin workspace version bumps; unproven resolution is not an empty change", () => {
+		const before = JSON.stringify(lockFixture());
+		expect(workspaceVersionChanges(before, JSON.stringify(bumpedBeta()))).toEqual(["beta"]);
+		expect(workspaceVersionChanges(before, `// unchanged lock metadata\n${before}`)).toEqual([]);
+
+		const resolution = bumpedBeta();
+		resolution.packages["@example/sdk"][0] = "@example/sdk@2.0.0";
+		const rootMetadata = bumpedBeta();
+		rootMetadata.workspaces[""].devDependencies["@example/sdk"] = "2.0.0";
+		const workspaceDependency = bumpedBeta();
+		workspaceDependency.workspaces["plugins/alpha"].dependencies["@example/sdk"] = "2.0.0";
+		for (const next of [resolution, rootMetadata, workspaceDependency, { workspaces: lockFixture().workspaces }]) {
+			expect(workspaceVersionChanges(before, JSON.stringify(next))).toBeUndefined();
 		}
+		for (const unreadable of ["", "{not a lockfile"]) {
+			expect(workspaceVersionChanges(before, unreadable)).toBeUndefined();
+			expect(workspaceVersionChanges(unreadable, before)).toBeUndefined();
+		}
+	});
+
+	test("uses the verified range for a lock-only version bump and falls back when a lock endpoint is missing", async () => {
+		await withHistory(async ({ dir, commit, git }) => {
+			await writeFixture(dir, { "bun.lock": JSON.stringify(lockFixture()) });
+			const baseline = commit("initial synthetic lock");
+			await writeFixture(dir, { "bun.lock": JSON.stringify(bumpedBeta()) });
+			const bumped = commit("only beta workspace version metadata changed");
+			const slugs = ["alpha", "beta", "gamma"];
+			for (const event of ["pull_request", "push"]) {
+				const context = { repository, ref: "refs/heads/main", event, prBase: baseline, head: bumped };
+				const files = await changedFilesForEvent(dir, context, checkedHead(baseline));
+				expect(files).toEqual(["plugins/beta/package.json"]);
+				expect(planPluginChecks(event, files, slugs).plugins).toBe("beta");
+			}
+
+			// A base branch's independent SDK update does not belong to this PR's lock diff.
+			git("switch", "-qc", "advanced-base", baseline);
+			const changedSdk = lockFixture();
+			changedSdk.packages["@example/sdk"][0] = "@example/sdk@2.0.0";
+			await writeFixture(dir, { "bun.lock": JSON.stringify(changedSdk) });
+			const advancedBase = commit("unrelated SDK resolution on the PR base");
+			git("switch", "-q", "main");
+			const pr = {
+				repository,
+				ref: "refs/pull/42/merge",
+				event: "pull_request",
+				prBase: advancedBase,
+				head: bumped,
+			};
+			expect(await changedFilesForEvent(dir, pr, fixtureRead([], {}))).toEqual(["plugins/beta/package.json"]);
+
+			git("rm", "bun.lock");
+			const removed = commit("remove synthetic lock");
+			for (const event of ["pull_request", "push"]) {
+				const context = { repository, ref: "refs/heads/main", event, prBase: bumped, head: removed };
+				const files = await changedFilesForEvent(dir, context, checkedHead(bumped));
+				expect(files).toEqual(["bun.lock"]);
+				expect(planPluginChecks(event, files, slugs).plugins).toBe("alpha,beta,gamma");
+			}
+		});
 	});
 });
 
@@ -354,7 +596,13 @@ describe("publication workflow", () => {
 		uses?: string;
 		with?: Record<string, string>;
 	};
-	type Job = { steps: Step[]; needs?: string[]; if?: string; permissions?: Record<string, string> };
+	type Job = {
+		steps: Step[];
+		needs?: string[];
+		if?: string;
+		permissions?: Record<string, string>;
+		strategy?: { matrix?: string };
+	};
 	const workflow = async () =>
 		Bun.YAML.parse(await Bun.file(join(import.meta.dir, ".github/workflows/build.yml")).text()) as {
 			permissions: Record<string, string>;
@@ -374,15 +622,25 @@ describe("publication workflow", () => {
 		expect(build?.steps.map(({ name }) => name)).toEqual(
 			expect.arrayContaining(attemptJobs()[1]!.steps.map(({ name }) => name)),
 		);
-		expect(plugins?.steps.some(({ name }) => name === "Run plugin test suites")).toBe(true);
+		expect(build?.steps.find(({ name }) => name === "Validate catalogue metadata for the site")?.if).toBe(
+			"needs.routes.outputs.site_only == 'true'",
+		);
+		expect(
+			build?.steps.find(({ name }) => name === "Build the catalogue and run repository and site tests")?.if,
+		).toBeUndefined();
+		expect(plugins?.if).toBe("needs.routes.outputs.plugins != ''");
+		expect(plugins?.strategy?.matrix).toBe(`\${{ fromJSON(needs.routes.outputs.test_matrix) }}`);
+		expect(plugins?.steps.find(({ name }) => name === "Run plugin test suites")?.env?.SELECTED_PLUGINS).toBe(
+			`\${{ matrix.plugins }}`,
+		);
 		expect(deploy?.permissions).toEqual({ contents: "write" });
 		expect(deploy?.needs).toEqual(["routes", "build", "plugin-tests"]);
-		expect(deploy?.if).toContain("!cancelled() && needs.build.result == 'success'");
-		expect(deploy?.if).toContain("needs.plugin-tests.result == 'success'");
-		expect(deploy?.if).toContain(
-			"needs.plugin-tests.result == 'skipped' && needs.routes.outputs.site_only == 'true'",
+		expect(deploy?.if?.replace(/\s+/g, " ").trim()).toBe(
+			"!cancelled() && needs.build.result == 'success' && " +
+				"(needs.plugin-tests.result == 'success' || " +
+				"(needs.plugin-tests.result == 'skipped' && needs.routes.outputs.site_only == 'true')) && " +
+				"github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')",
 		);
-		expect(deploy?.if).toContain("github.ref == 'refs/heads/main'");
 		expect(deploy?.steps[0]?.name).toBe(PUSH_VALIDATION_MARKER);
 		expect(deploy?.steps.slice(1).map((step) => step.if)).toEqual([
 			"steps.main-tip.outputs.current == 'true'",
