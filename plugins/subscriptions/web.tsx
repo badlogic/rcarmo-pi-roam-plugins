@@ -79,6 +79,7 @@ import {
 	usageWindowTiming,
 } from "./contract.ts";
 import { SubscriptionAccountOpenSlot, SubscriptionRailDefaultSlot, SubscriptionsPane } from "./contract.web.ts";
+import { DisclosureChevron } from "./disclosure.tsx";
 import { SubscriptionsIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
 import {
@@ -122,22 +123,6 @@ const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeSt
 
 function fmtCountCompact(n: number): string {
 	return Math.abs(n) >= 10_000 ? compactFmt.format(n) : numberFmt.format(n);
-}
-
-function DisclosureChevron() {
-	return (
-		<span aria-hidden="true" className="subscription-chevron">
-			<svg aria-hidden="true" fill="none" height="10" viewBox="0 0 12 12" width="10">
-				<path
-					d="M4.25 2.5L7.75 6L4.25 9.5"
-					stroke="currentColor"
-					strokeLinecap="round"
-					strokeLinejoin="round"
-					strokeWidth="1.5"
-				/>
-			</svg>
-		</span>
-	);
 }
 
 function clampPct(n: number): number {
@@ -223,6 +208,7 @@ function buildWindowView(w: UsageWindow, now: number) {
 		style,
 		used,
 		reference,
+		hasGap: used !== reference,
 		elapsed,
 		diff,
 		resetText,
@@ -1195,7 +1181,6 @@ function SubscriptionsPanelContent({
 		}
 	}, [activeAccountId, compactRail, hasAccounts, railDefault, setRailDefault]);
 	const defaultOpenId = railDefault === undefined ? activeAccountId : railDefault;
-	const showLegend = ordered.length > 0 && ordered.some((a) => (a.usage?.windows.length ?? 0) > 0);
 
 	// Limit the snapshot to the active provider's summary rings. Adapter-provided text,
 	// account identifiers, and credit/billing details must not follow the snapshot.
@@ -1263,7 +1248,7 @@ function SubscriptionsPanelContent({
 				<LoadingStatus className="subscriptions-empty" label={t("checkingAccounts")} />
 			) : null}
 			<div aria-busy={state.loading} className="subscriptions-stack" data-subscriptions-stack="">
-				{modelUsage ? <ModelUsageChart usage={modelUsage} /> : null}
+				{modelUsage ? <ModelUsageChart initiallyOpen={!compactRail} usage={modelUsage} /> : null}
 				{ordered.map((account) => (
 					<SubscriptionAccountCard
 						account={account}
@@ -1279,7 +1264,7 @@ function SubscriptionsPanelContent({
 				) : null}
 			</div>
 
-			{showLegend ? (
+			{activeAccountId ? (
 				<div className="subscriptions-legend" data-subscriptions-legend="">
 					{t("legendPrefix")} <span className="subscription-ahead">{t("legendAhead")}</span> ·{" "}
 					<span className="subscription-behind">{t("legendBehind")}</span>
@@ -1374,7 +1359,14 @@ function FactList({ entries }: { readonly entries: readonly FactPair[] }) {
 
 function RingGauge({ view }: { readonly view: ReturnType<typeof buildWindowView> }) {
 	return (
-		<span aria-label={view.tooltip} className="subscription-ring" role="img" style={view.style} title={view.tooltip}>
+		<span
+			aria-label={view.tooltip}
+			className="subscription-ring"
+			data-subscription-pace-gap={view.hasGap ? "" : undefined}
+			role="img"
+			style={view.style}
+			title={view.tooltip}
+		>
 			{view.short}
 		</span>
 	);
@@ -1410,7 +1402,11 @@ function WindowDetailView({
 				: "subscription-behind";
 
 	return (
-		<div className="subscription-window" data-subscription-window={w.limitName}>
+		<div
+			className="subscription-window"
+			data-subscription-pace-gap={detail.hasGap ? "" : undefined}
+			data-subscription-window={w.limitName}
+		>
 			<div className="subscription-window-title">
 				<b>{detail.label}</b>
 				<span>{fmtPercent(w.usedPercent)} used</span>

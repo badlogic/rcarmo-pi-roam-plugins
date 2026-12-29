@@ -6,7 +6,7 @@ The Coding sidebar and **Subscriptions** session pane show Pi owners the allowan
 
 ## Check whether an allowance will last
 
-Choose **+ → Subscriptions** in a session or run **Open subscriptions pane** from `Cmd+K` / `Ctrl+K`. Compare the percentage of the allowance used with the percentage of time elapsed in each window. The coloured gap shows how far ahead of or behind a steady pace you are. The thin line marks elapsed time in both the pane and the footer popover.
+Choose **+ → Subscriptions** in a session or run **Open subscriptions pane** from `Cmd+K` / `Ctrl+K`. Compare the percentage of the allowance used with the percentage of time elapsed in each window. The coloured gap shows how far ahead of or behind a steady pace you are. The pacing legend appears only when a ring or bar for the active account shows that gap. The thin line marks elapsed time in both the pane and the footer popover.
 
 In this example, Kiteforge AI is **ahead of pace** in its five-hour window (64% used, about 40% elapsed) and **behind pace** for the week (27% used, 50% elapsed). Both screenshots use fictional providers, original logos and sample data.
 
@@ -20,7 +20,7 @@ Open the ring beside **Inbox** to see how much of the current allowance remains.
 
 [![Dark-mode sidebar with the footer gauge expanded beside Inbox. The popover shows 36% of Kiteforge AI’s current allowance left and $48.60 in Mint Lantern credit.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/subscriptions-footer.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/subscriptions-footer.png)
 
-The sidebar puts the active account first. It follows the selected model in the conversation, focused subagent tab or New Session composer. Switching providers does not expand or collapse account cards. The sidebar and session pane remember your manual choices for each account until you reload the page. If the active provider has no account, use the session token chart in the same slot. Open it to see the run and any other accounts.
+The sidebar puts the active account first. It follows the selected model in the conversation, focused subagent tab or New Session composer. Switching providers does not expand or collapse account cards. The sidebar and session pane remember your manual choices for each account until you reload the page. If the active provider has no account, use the collapsible session token card in the same slot. Its compact status stays visible when collapsed. Expand it to see the chart. Other accounts remain available below it.
 
 Choose **Show in sidebar** or **Hide in sidebar** in the footer, or change **Show subscriptions in the sidebar** in **Your preferences → Subscriptions**. The list sits above the optional PowerToys host meters (`order: 20`). The list and footer stay hidden when there is neither an account nor an active model reading.
 
@@ -30,7 +30,7 @@ Each bar shows tokens from replies completed in that interval. Empty intervals l
 
 Hover or tap anywhere in the plot to see the interval in local time and its exact counts, including gaps. With the chart focused, use the arrow keys to move between intervals or Home and End to jump to the first or last. Escape dismisses the detail and keeps focus on the chart.
 
-The chart counts replies that completed in the last 12 hours, within the latest consecutive run for the selected provider account and model in this conversation. A request that started earlier counts if it completed in the window. A successful reply from another provider or model ends the stretch. Copied chat history and failed or aborted replies do not count. Changing the picker without sending a request does not change the recorded history.
+The chart counts replies from the available history of the latest consecutive run for the selected provider account and model in this conversation. Replies are counted by completion time. A successful reply from another provider or model ends the stretch. Copied chat history and failed or aborted replies do not count. Changing the picker without sending a request does not change the recorded history.
 
 The chart updates after a reply is committed. If the pane reaches its history limit, the total is a lower bound. Older replies may be unavailable if their records identify only a provider family, rather than the account that served the request. The chart does not estimate allowances or costs. It is available to owners with Read access to the conversation and stays out of **Send to Agent** and agent tools.
 

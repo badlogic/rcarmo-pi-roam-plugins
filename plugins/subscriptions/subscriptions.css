@@ -614,15 +614,24 @@
 }
 
 .subscriptions-legend {
+	display: none;
 	padding-block: 6px 0;
 	padding-inline-start: calc(var(--sub-inset-inline) + var(--sub-row-start));
 	padding-inline-end: calc(var(--sub-inset-inline) + var(--sub-row-end));
 	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
 	color: var(--semantic-color-text-secondary);
 	font-size: 11.5px;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	overflow-wrap: anywhere;
+}
+
+/* The active account can show a gap in its summary rings or in an open detail row. */
+.subscriptions-stack:has(
+	> [data-subscription-active] > summary [data-subscription-pace-gap],
+	> [data-subscription-active][open] > .subscription-account-body > [data-subscription-pace-gap],
+	> [data-subscription-active][open] .subscription-subfold[open] > [data-subscription-pace-gap]
+)
++ .subscriptions-legend {
+	display: block;
 }
 
 /* Use the transcript's cache-read hue. Mix toward text to keep the bar legible on a custom surface. */
@@ -677,27 +686,36 @@
 }
 
 .subscriptions-model-usage {
-	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-x-small, 6px);
+	display: block;
 	min-inline-size: 0;
 	margin: 0;
-	padding-block: var(--semantic-dimension-space-padding-small, 8px);
-	padding-inline: var(--sub-inset-inline, 0px);
+	padding: 0;
 	font-variant-numeric: tabular-nums;
 }
 
-.subscriptions-model-usage figcaption {
+.subscriptions-model-heading {
 	display: flex;
-	justify-content: space-between;
-	gap: var(--semantic-dimension-space-gap-x-small, 6px);
+	flex: 1;
+	flex-wrap: wrap;
+	align-items: baseline;
+	column-gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
 }
 
-.subscriptions-model-usage figcaption span {
-	min-inline-size: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
+.subscriptions-root .subscriptions-model-heading .subscription-name {
 	white-space: nowrap;
+}
+
+.subscriptions-model-status {
+	margin-inline-start: auto;
+	overflow-wrap: anywhere;
+	text-align: end;
+}
+
+.subscriptions-model-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small, 6px);
 }
 
 .subscriptions-model-usage small,
