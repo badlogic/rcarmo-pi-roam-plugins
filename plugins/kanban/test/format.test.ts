@@ -597,6 +597,78 @@ describe("board-format parser & serializer", () => {
 		assert.equal(tabSepReopened.editable, true);
 		assert.equal(tabSepReopened.lanes[0]!.cards[0]!.title, "New task");
 		assert.equal(serializeKanbanMarkdown(tabSepReopened), tabSepSaved);
+
+		// 7. Editing only the first line of a card with fenced `#!/bin/sh`, `# comment`, `---`, and exact `  ` blank line
+		// preserves all unchanged continuation lines verbatim without adding `\#` or `\---` escapes or dropping `  `!
+		const fencedShellRaw = [
+			"## Backlog",
+			"- [ ] Sample",
+			"  ```sh",
+			"  #!/bin/sh",
+			"  # comment",
+			"  ",
+			"  echo OK",
+			"  ```",
+			"  ```yaml",
+			"  ---",
+			"  env: prod",
+			"  ```",
+			"",
+		].join("\n");
+		const parsedShell = parseKanbanMarkdown(fencedShellRaw);
+		assert.equal(parsedShell.editable, true);
+		const shellCard = parsedShell.lanes[0]!.cards[0]!;
+		const renamedShell = updateCardTitle(
+			parsedShell,
+			parsedShell.lanes[0]!.id,
+			shellCard.id,
+			shellCard.title.replace(/^Sample/, "Renamed"),
+		);
+		assert.equal(serializeKanbanMarkdown(renamedShell), fencedShellRaw.replace("- [ ] Sample", "- [ ] Renamed"));
+
+		// Creating a brand-new card with fenced `#` and `---` lines also keeps code fences unescaped in Markdown
+		const freshShellTitle = ["Fresh script", "```sh", "#!/bin/sh", "# comment", "---", "echo OK", "```"].join("\n");
+		const freshBoard = addCard(parseKanbanMarkdown("## Backlog\n"), "", freshShellTitle);
+		assert.equal(freshBoard.cardId, undefined);
+		const backlogBase = parseKanbanMarkdown("## Backlog\n");
+		const withFreshShell = addCard(backlogBase, backlogBase.lanes[0]!.id, freshShellTitle).board;
+		const freshShellMd = serializeKanbanMarkdown(withFreshShell);
+		assert.match(freshShellMd, / {2}#!/);
+		assert.doesNotMatch(freshShellMd, /\\#!/);
+		assert.doesNotMatch(freshShellMd, /\\---/);
+		assert.equal(parseKanbanMarkdown(freshShellMd).lanes[0]!.cards[0]!.title, freshShellTitle);
+
+		// 8. Deleting the last active lane on `\n \n## Inbox\n  \n\n` retains explicit BOF and EOF boundary whitespace
+		const paddedSingleLane = "\n \n## Inbox\n  \n\n";
+		const parsedPadded = parseKanbanMarkdown(paddedSingleLane);
+		assert.equal(parsedPadded.editable, true);
+		const deletedLastLane = deleteLane(parsedPadded, parsedPadded.lanes[0]!.id);
+		const afterDeleteMd = serializeKanbanMarkdown(deletedLastLane);
+		assert.equal(afterDeleteMd, "\n \n  \n\n");
+		assert.equal(serializeKanbanMarkdown(parseKanbanMarkdown(afterDeleteMd)), afterDeleteMd);
+
+		// 9. Card with empty first line (`- [ ]\n  Sample\n  End`) preserves exact bytes on no-op Edit->Apply AND when editing continuation lines!
+		const emptyHeadCardRaw = "## Backlog\n- [ ]\n  Sample\n  End\n";
+		const parsedEmptyHead = parseKanbanMarkdown(emptyHeadCardRaw);
+		assert.equal(parsedEmptyHead.editable, true);
+		const emptyHeadCard = parsedEmptyHead.lanes[0]!.cards[0]!;
+		assert.equal(emptyHeadCard.title, "\nSample\nEnd");
+		const noopEdited = updateCardTitle(
+			parsedEmptyHead,
+			parsedEmptyHead.lanes[0]!.id,
+			emptyHeadCard.id,
+			emptyHeadCard.title,
+		);
+		assert.equal(noopEdited, parsedEmptyHead);
+		assert.equal(serializeKanbanMarkdown(noopEdited), emptyHeadCardRaw);
+
+		const modifiedEmptyHead = updateCardTitle(
+			parsedEmptyHead,
+			parsedEmptyHead.lanes[0]!.id,
+			emptyHeadCard.id,
+			"\nSample\nUpdated end",
+		);
+		assert.equal(serializeKanbanMarkdown(modifiedEmptyHead), "## Backlog\n- [ ]\n  Sample\n  Updated end\n");
 	});
 
 	it("maintains separator invariants and round-trip fixed points across 400 seeded multi-step operation sequences", () => {
@@ -621,6 +693,7 @@ describe("board-format parser & serializer", () => {
 			"Link [[../shared/ops|Ops]]",
 			"#hash-start\n---\n  indented",
 			"Snippet\n```txt\nstart\n   \nend\n```",
+			"Script\n```sh\n#!/bin/sh\n# comment\n---\necho OK\n```",
 		];
 
 		const assertInvariants = (doc: ReturnType<typeof parseKanbanMarkdown>) => {

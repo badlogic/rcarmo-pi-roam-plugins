@@ -127,6 +127,43 @@ export function unescapeCardLine(line: string): string {
 	return line.replace(/^\\(\\*)((?:#|---))/, "$1$2");
 }
 
+interface CardCodeFence {
+	readonly char: "`" | "~";
+	readonly len: number;
+}
+
+/**
+ * Track CommonMark §4.5 fenced code blocks on card continuation lines (`idx >= 1`).
+ * Returns `{ insideContent: true }` strictly for lines inside an open code fence (where `#` and `---`
+ * are literal code and backslashes are literal), and `{ insideContent: false }` for fence delimiters and prose.
+ */
+function advanceCardCodeFence(
+	currentFence: CardCodeFence | null,
+	contentLine: string,
+): { readonly nextFence: CardCodeFence | null; readonly insideContent: boolean } {
+	if (currentFence === null) {
+		const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(contentLine);
+		if (openMatch) {
+			const fenceSeq = openMatch[1]!;
+			const info = openMatch[2]!;
+			const char = fenceSeq[0] as "`" | "~";
+			if (char === "~" || !info.includes("`")) {
+				return { nextFence: { char, len: fenceSeq.length }, insideContent: false };
+			}
+		}
+		return { nextFence: null, insideContent: false };
+	}
+
+	const closeMatch = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(contentLine);
+	if (closeMatch) {
+		const fenceSeq = closeMatch[1]!;
+		if (fenceSeq[0] === currentFence.char && fenceSeq.length >= currentFence.len) {
+			return { nextFence: null, insideContent: false };
+		}
+	}
+	return { nextFence: currentFence, insideContent: true };
+}
+
 type EolInspection =
 	| { readonly ok: true; readonly eol: "\n" | "\r\n"; readonly normalizedLf: string }
 	| { readonly ok: false; readonly eol: "\n" | "\r\n"; readonly reason: string };
@@ -211,6 +248,7 @@ function parseLaneCardLines(
 		rawLines: string[];
 		checked: boolean;
 		checkChar: string;
+		fence: CardCodeFence | null;
 	} | null = null;
 	let pendingBlankRaw: string[] = [];
 
@@ -258,6 +296,7 @@ function parseLaneCardLines(
 				rawLines: [line],
 				checked: checkChar !== " ",
 				checkChar,
+				fence: null,
 			};
 			continue;
 		}
@@ -289,11 +328,15 @@ function parseLaneCardLines(
 					};
 				}
 				// Preserve 2-space-indented spaces-only lines (`     ` -> `   `) inside multiline/fenced cards!
-				current.lines.push(blank.startsWith("  ") ? unescapeCardLine(blank.slice(2)) : "");
+				const blankContent = blank.startsWith("  ") ? blank.slice(2) : "";
+				current.lines.push(current.fence ? blankContent : unescapeCardLine(blankContent));
 				current.rawLines.push(blank);
 			}
 			pendingBlankRaw = [];
-			current.lines.push(unescapeCardLine(line.slice(2)));
+			const rawCont = line.slice(2);
+			const fenceStep = advanceCardCodeFence(current.fence, rawCont);
+			current.fence = fenceStep.nextFence;
+			current.lines.push(fenceStep.insideContent ? rawCont : unescapeCardLine(rawCont));
 			current.rawLines.push(line);
 			continue;
 		}
@@ -766,27 +809,30 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 	};
 }
 
+function serializeFreshCardLines(checked: boolean, checkChar: string, title: string): string[] {
+	const marker = checked ? (checkChar !== " " && isSingleCodePoint(checkChar) ? checkChar : "x") : " ";
+	const lines = title.split("\n");
+	const first = escapeCardLine(lines[0] ?? "");
+	const out: string[] = [first.length > 0 ? `- [${marker}] ${first}` : `- [${marker}]`];
+	let fence: CardCodeFence | null = null;
+	for (let i = 1; i < lines.length; i += 1) {
+		const cont = lines[i]!;
+		if (cont === "") {
+			out.push("");
+		} else {
+			const step = advanceCardCodeFence(fence, cont);
+			fence = step.nextFence;
+			out.push(`  ${step.insideContent ? cont : escapeCardLine(cont)}`);
+		}
+	}
+	return out;
+}
+
 function serializeCardLines(card: KanbanCard): readonly string[] {
 	if (card.rawLines !== undefined) {
 		return card.rawLines;
 	}
-	const marker = card.checked
-		? card.checkChar !== " " && isSingleCodePoint(card.checkChar)
-			? card.checkChar
-			: "x"
-		: " ";
-	const rawLines = card.title.split("\n");
-	const first = escapeCardLine(rawLines[0] ?? "");
-	const out: string[] = [first.length > 0 ? `- [${marker}] ${first}` : `- [${marker}]`];
-	for (let i = 1; i < rawLines.length; i += 1) {
-		const cont = rawLines[i]!;
-		if (cont === "") {
-			out.push("");
-		} else {
-			out.push(`  ${escapeCardLine(cont)}`);
-		}
-	}
-	return out;
+	return serializeFreshCardLines(card.checked, card.checkChar, card.title);
 }
 
 function serializeCardListWithSeparators(cards: readonly KanbanCard[], separators: readonly string[]): string {
@@ -858,7 +904,18 @@ export function serializeKanbanMarkdown(board: KanbanBoardDocument): string {
 	}
 
 	if (core.length === 0) {
-		const wsOut = board.rawWhitespaceOnly ?? "";
+		let wsOut: string;
+		if (board.rawWhitespaceOnly !== undefined) {
+			wsOut = board.rawWhitespaceOnly;
+		} else if (board.bofPrefix.length > 0 && board.eofSuffix.startsWith("\n")) {
+			wsOut = `${board.bofPrefix}${board.eofSuffix.slice(1)}`;
+		} else if (board.bofPrefix.length > 0) {
+			wsOut = board.bofPrefix;
+		} else if (board.eofSuffix.startsWith("\n")) {
+			wsOut = board.eofSuffix.slice(1);
+		} else {
+			wsOut = board.eofSuffix;
+		}
 		const wsEol = board.eol === "\r\n" ? wsOut.replaceAll("\n", "\r\n") : wsOut;
 		return board.hasBom ? `\uFEFF${wsEol}` : wsEol;
 	}
@@ -877,12 +934,58 @@ export function normalizeLaneTitle(raw: string): string {
 }
 
 export function normalizeCardTitle(raw: string): string {
-	// Strip leading empty lines and trailing blank/whitespace-only lines while keeping all interior continuation whitespace intact!
+	// Keep leading empty lines (`- [ ]\n  Sample`) and all interior continuation whitespace intact;
+	// strip only trailing blank/whitespace-only lines at the end of a card.
 	return raw
 		.replaceAll("\r\n", "\n")
 		.replaceAll("\r", "\n")
-		.replace(/^\n+/, "")
 		.replace(/(?:\n[ \t]*)+$/, "");
+}
+
+/**
+ * Reconcile edited `nextTitle` against `oldCard.rawLines`, retaining unchanged prefix and suffix
+ * raw continuation lines (such as `"  "` blank lines or literal code lines) whenever re-parsing
+ * reproduces `nextTitle` identically.
+ */
+function buildEditedCardRawLines(oldCard: KanbanCard, nextTitle: string): readonly string[] {
+	const fresh = serializeFreshCardLines(oldCard.checked, oldCard.checkChar, nextTitle);
+	if (!oldCard.rawLines) return fresh;
+	const oldLines = oldCard.title.split("\n");
+	const newLines = nextTitle.split("\n");
+	if (oldCard.rawLines.length !== oldLines.length) return fresh;
+
+	let prefixLen = 0;
+	while (prefixLen < oldLines.length && prefixLen < newLines.length && oldLines[prefixLen] === newLines[prefixLen]) {
+		prefixLen += 1;
+	}
+
+	let suffixLen = 0;
+	while (
+		oldLines.length - 1 - suffixLen >= Math.max(1, prefixLen) &&
+		newLines.length - 1 - suffixLen >= Math.max(1, prefixLen) &&
+		oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
+	) {
+		suffixLen += 1;
+	}
+
+	const candidate: string[] = [prefixLen >= 1 ? oldCard.rawLines[0]! : fresh[0]!];
+	for (let i = 1; i < prefixLen; i += 1) {
+		candidate.push(oldCard.rawLines[i]!);
+	}
+	const middleEnd = newLines.length - suffixLen;
+	for (let i = Math.max(1, prefixLen); i < middleEnd; i += 1) {
+		candidate.push(fresh[i]!);
+	}
+	for (let i = Math.max(1, middleEnd); i < newLines.length; i += 1) {
+		const oldIdx = oldLines.length - (newLines.length - i);
+		candidate.push(oldCard.rawLines[oldIdx]!);
+	}
+
+	const verified = parseLaneCardLines(candidate, 1, "edited card");
+	if (!verified.error && verified.cards.length === 1 && verified.cards[0]!.title === nextTitle) {
+		return candidate;
+	}
+	return fresh;
 }
 
 /** Update ONLY the `- [c]` marker in `card.rawLines[0]`, retaining all remaining card bytes verbatim. */
@@ -1047,18 +1150,24 @@ export function updateCardTitle(
 	cardId: string,
 	rawTitle: string,
 ): KanbanBoardDocument {
-	const title = normalizeCardTitle(rawTitle);
-	if (!title.trim() || !board.editable) return board;
+	if (!board.editable) return board;
+	const eolNormalized = rawTitle.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+	const title = normalizeCardTitle(eolNormalized);
+	if (!title.trim()) return board;
 	let changed = false;
 	const lanes = board.lanes.map((lane) => {
 		if (lane.id !== laneId) return lane;
 		let laneChanged = false;
 		const cards = lane.cards.map((card) => {
-			if (card.id !== cardId || card.title === title) return card;
+			if (card.id !== cardId) return card;
+			if (eolNormalized === card.title || title === card.title) return card;
 			changed = true;
 			laneChanged = true;
-			const { rawLines: _raw, ...rest } = card;
-			return { ...rest, title };
+			return {
+				...card,
+				title,
+				rawLines: buildEditedCardRawLines(card, title),
+			};
 		});
 		return laneChanged ? { ...lane, cards } : lane;
 	});
