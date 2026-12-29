@@ -238,7 +238,12 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 			// here and again at the commit boundary, so a revocation meanwhile stops the write.
 			const authorise = async () => {
 				const grant = await services.store().grant(session);
-				if (grant?.scope !== "operate" || grant.generation !== op.generation || grant.until <= Date.now())
+				if (
+					grant?.scope !== "operate" ||
+					grant.generation !== op.generation ||
+					grant.until <= Date.now() ||
+					!(await sessionLive(session, ctx))
+				)
 					throw new AccessEnded();
 			};
 			await authorise();
@@ -439,8 +444,26 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 		};
 	}
 
-	async function direct(session: SessionId, summary: string, change: Change, guard?: (before: Folder) => boolean) {
-		await services.manager().applyDirect(change, guard);
+	async function direct(
+		session: SessionId,
+		grant: Grant,
+		ctx: Ctx<PiRoamPrincipal>,
+		summary: string,
+		change: Change,
+		guard?: (before: Folder) => boolean,
+	) {
+		// Rechecked inside the writer immediately before the write: the same grant, still current.
+		const authorise = async () => {
+			const current = await services.store().grant(session);
+			if (
+				current?.scope !== "operate" ||
+				current.generation !== grant.generation ||
+				current.until <= Date.now() ||
+				!(await sessionLive(session, ctx))
+			)
+				throw new AccessEnded();
+		};
+		await services.manager().applyDirect(change, guard, authorise);
 		await services.store().record({ session, kind: "change", summary });
 		return { applied: true };
 	}
@@ -470,16 +493,16 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 				);
 			}
 			case "edit":
-				return direct(session, "Edit a device", {
+				return direct(session, grant, ctx, "Edit a device", {
 					kind: "peer",
 					source: "edit",
 					peer: peer(change.id, change.name, change.address),
 				});
 			case "dismiss":
-				return direct(session, "Dismiss a pairing request", { kind: "dismiss", device: change.id });
+				return direct(session, grant, ctx, "Dismiss a pairing request", { kind: "dismiss", device: change.id });
 			case "pause":
 			case "resume":
-				return direct(session, change.action === "pause" ? "Pause a device" : "Resume a device", {
+				return direct(session, grant, ctx, change.action === "pause" ? "Pause a device" : "Resume a device", {
 					kind: "control",
 					target: "peer",
 					id: change.id,
@@ -524,8 +547,13 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 	}
 
 	/** An existing folder before and after: everything that grants or removes access or history. */
-	function compare(snapshot: Snapshot, before: Folder, after: Folder) {
-		const details = folderDetails(snapshot, after);
+	function compare(
+		snapshot: Snapshot,
+		before: Folder,
+		after: Folder,
+		destination?: { absolute: string; entries: number },
+	) {
+		const details = folderDetails(snapshot, after, destination);
 		for (const id of after.peers.filter((p) => !before.peers.includes(p)))
 			details.add("Starts sharing with", device(snapshot, id));
 		for (const id of before.peers.filter((p) => !after.peers.includes(p)))
@@ -566,7 +594,7 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 						const existing = snapshot.folders.find((f) => f.folder.id === change.folder.id)?.folder;
 						// Accepting an offer for a folder this Pi already syncs changes that folder.
 						const details = existing
-							? compare(snapshot, existing, change.folder)
+							? compare(snapshot, existing, change.folder, current)
 							: folderDetails(snapshot, change.folder, current);
 						if (change.action === "accept") details.add("Offered by", device(snapshot, change.from));
 						return details;
@@ -578,7 +606,7 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 				const next: Change = { kind: "folder", source: "edit", folder: change.folder, entries: 0 };
 				try {
 					// Decided against the record about to be written, inside the single writer.
-					return await direct(session, "Edit a folder", next, (before) => {
+					return await direct(session, grant, ctx, "Edit a folder", next, (before) => {
 						if (change.folder.path !== before.path) return false;
 						return editIsDirect(before, change.folder);
 					});
@@ -600,14 +628,14 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, s
 				);
 			}
 			case "dismiss":
-				return direct(session, "Dismiss a folder offer", {
+				return direct(session, grant, ctx, "Dismiss a folder offer", {
 					kind: "dismiss",
 					device: change.from,
 					folder: change.id,
 				});
 			case "pause":
 			case "resume":
-				return direct(session, change.action === "pause" ? "Pause a folder" : "Resume a folder", {
+				return direct(session, grant, ctx, change.action === "pause" ? "Pause a folder" : "Resume a folder", {
 					kind: "control",
 					target: "folder",
 					id: change.id,

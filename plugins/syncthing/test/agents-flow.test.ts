@@ -22,13 +22,14 @@ import { SyncService } from "../contract.ts";
 
 const PEER = "PEERAAA-PEERAAA-PEERAAA-PEERAAA-PEERAAA-PEERAAA-PEERAAA-PEERAAA";
 const OTHER = "OTHERBB-OTHERBB-OTHERBB-OTHERBB-OTHERBB-OTHERBB-OTHERBB-OTHERBB";
+const THIRD = "THIRDCC-THIRDCC-THIRDCC-THIRDCC-THIRDCC-THIRDCC-THIRDCC-THIRDCC";
 type Detail = { label: string; value: string };
 /** The stand-in daemon's state file, as far as this test changes it. */
 type FakeState = {
 	pendingDevices: Record<string, { name: string; time: string }>;
 	pendingFolders: Record<string, { offeredBy: Record<string, { label: string; time: string }> }>;
 	folderErrors: Record<string, string>;
-	config: { folders: Record<string, unknown>[] };
+	config: { folders: Record<string, unknown>[]; devices: Record<string, unknown>[] };
 };
 
 it(
@@ -225,33 +226,57 @@ it(
 				await allow(removeRequest);
 				assert.equal(await settled(remove.operation!), "stale");
 
-				// Accepting an offer for a folder this Pi already syncs shows what it takes away.
+				// Accepting an offer for a folder this Pi already syncs, from a newly offering peer, shows
+				// the destination with its entries and every recipient it adds or removes.
 				await fake((s) => {
+					s.config.devices.push({
+						deviceID: THIRD,
+						name: "Tablet",
+						addresses: ["dynamic"],
+						paused: false,
+						autoAcceptFolders: false,
+						introducer: false,
+					});
 					s.pendingFolders = {
-						photos: { offeredBy: { [OTHER]: { label: "Photos", time: "2026-12-29T10:00:00Z" } } },
+						photos: { offeredBy: { [THIRD]: { label: "Photos", time: "2026-12-29T10:00:00Z" } } },
 					};
 				});
+				const narrowed = { ...folder, label: "Pictures", peers: [OTHER, THIRD] };
 				const narrow = await agent(async (c) =>
-					(await c.get(SyncAgents, {})).folder(
-						{
-							change: {
-								action: "accept",
-								from: OTHER,
-								folder: { ...folder, label: "Pictures", peers: [OTHER] },
-							},
-						},
-						c,
-					),
+					(await c.get(SyncAgents, {})).folder({ change: { action: "accept", from: THIRD, folder: narrowed } }, c),
 				);
 				const narrowRequest = await latest(ChangeReview.name, removeRequest);
 				const narrowDetails = await detailsOf(narrowRequest);
 				assert.ok(narrowDetails.some((d) => d.label === "Stops sharing with" && d.value.includes(PEER)));
-				await asOwner(async (c) => (await c.get(Request, { request: narrowRequest as never })).decline!({}, c));
-				assert.equal(await settled(narrow.operation!), "refused");
+				assert.ok(narrowDetails.some((d) => d.label === "Starts sharing with" && d.value.includes(THIRD)));
+				assert.ok(
+					narrowDetails.some((d) => d.label === "Directory on this Pi" && d.value === join(root, "Photos")),
+				);
+				assert.ok(narrowDetails.some((d) => d.label === "Existing entries" && d.value.startsWith("2.")));
+				// The offer is withdrawn before approval: nothing changes.
+				await fake((s) => {
+					s.pendingFolders = {};
+				});
+				await allow(narrowRequest);
+				assert.equal(await settled(narrow.operation!), "stale");
+				assert.deepEqual((await config()).folders[0]?.folder.peers.sort(), [OTHER, PEER].sort());
+				// Offered again and approved: applied once, as reviewed.
+				await fake((s) => {
+					s.pendingFolders = {
+						photos: { offeredBy: { [THIRD]: { label: "Photos", time: "2026-12-29T11:00:00Z" } } },
+					};
+				});
+				const accepted = await agent(async (c) =>
+					(await c.get(SyncAgents, {})).folder({ change: { action: "accept", from: THIRD, folder: narrowed } }, c),
+				);
+				const acceptedRequest = await latest(ChangeReview.name, narrowRequest);
+				await allow(acceptedRequest);
+				assert.equal(await settled(accepted.operation!), "applied");
+				assert.deepEqual((await config()).folders[0]?.folder.peers.sort(), [OTHER, THIRD].sort());
 
 				// A restart is applied only once a new process is ready.
 				const restart = await agent(async (c) => (await c.get(SyncAgents, {})).control({ action: "restart" }, c));
-				const restartRequest = await latest(ChangeReview.name, narrowRequest);
+				const restartRequest = await latest(ChangeReview.name, acceptedRequest);
 				await allow(restartRequest);
 				assert.equal(await settled(restart.operation!), "applied");
 				assert.equal((await asOwner(async (c) => (await c.get(SyncOwner, {})).daemon({}, c))).phase, "running");

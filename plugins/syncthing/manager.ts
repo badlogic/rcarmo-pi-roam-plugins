@@ -450,7 +450,7 @@ export class Manager {
 	 * Apply a change that needs no review. For a folder edit, `direct` decides against the
 	 * record about to be written, inside the single writer; otherwise it throws NeedsReview.
 	 */
-	applyDirect(change: Change, direct?: (before: Folder) => boolean) {
+	applyDirect(change: Change, direct?: (before: Folder) => boolean, authorise?: () => Promise<void>) {
 		const result = this.tail.then(async () => {
 			const config = await this.rest<Config>("config");
 			if (direct && change.kind === "folder" && change.source === "edit") {
@@ -460,7 +460,7 @@ export class Manager {
 				const before = display(found, this.root, myID);
 				if (!direct(before)) throw new NeedsReview(before, await this.scope(config, change));
 			}
-			await this.save(revision(config), change);
+			await this.save(revision(config), change, authorise);
 		});
 		this.tail = result.catch(() => undefined);
 		return result;
@@ -473,14 +473,16 @@ export class Manager {
 		const result = this.tail.then(async () => {
 			const config = await this.rest<Config>("config");
 			if ((await this.scope(config, change)) !== fingerprint) conflict();
-			// The last check before the write, inside the single writer.
-			await authorise?.();
-			await this.save(revision(config), change);
+			await this.save(revision(config), change, authorise);
 		});
 		this.tail = result.catch(() => undefined);
 		return result;
 	}
-	private async save(expected: string, c: Change) {
+	/**
+	 * Write one change. `authorise`, when given, runs immediately before the mutation, after
+	 * every read the write depends on, so an authority that ended meanwhile stops it.
+	 */
+	private async save(expected: string, c: Change, authorise?: () => Promise<void>) {
 		const config = await this.rest<Config>("config");
 		if (expected !== revision(config)) conflict();
 		const { myID } = await this.rest<{ myID: string }>("system/status");
@@ -489,6 +491,7 @@ export class Manager {
 		switch (c.kind) {
 			case "dismiss": {
 				const device = encodeURIComponent(c.device);
+				await authorise?.();
 				await this.rest(
 					c.folder
 						? `cluster/pending/folders?folder=${encodeURIComponent(c.folder)}&device=${device}`
@@ -597,6 +600,7 @@ export class Manager {
 				break;
 			}
 		}
+		await authorise?.();
 		await this.rest("config", "PUT", config);
 	}
 }

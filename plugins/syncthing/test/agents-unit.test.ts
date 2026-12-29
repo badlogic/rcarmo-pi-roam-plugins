@@ -317,9 +317,10 @@ it("lists retained versions and restores one to a new path without replacing any
 	const { versions } = await listVersions(root, folder);
 	assert.deepEqual(
 		versions.map((v) => [v.version, v.original, v.archived]),
+		// Within each directory, files come before subdirectories.
 		[
-			["notes/plan~20261229-101500.md", "notes/plan.md", "2026-12-29T10:15:00"],
 			["untagged.txt", "untagged.txt", ""],
+			["notes/plan~20261229-101500.md", "notes/plan.md", "2026-12-29T10:15:00"],
 		],
 	);
 	assert.deepEqual(
@@ -392,6 +393,49 @@ it("lists the first rows of a large archive instead of nothing", async (t) => {
 	const { versions, truncated } = await listVersions(root, folder);
 	assert.equal(truncated, true);
 	assert.equal(versions.length, 500);
+	// A subdirectory sorted first must not use up the budget before the files are read.
+	await mkdir(join(folder, ".stversions", "a-first"));
+	await writeFile(join(folder, ".stversions", "a-first", "inner~20261229-101500.txt"), "");
+	const mixed = await listVersions(root, folder);
+	assert.equal(mixed.truncated, true);
+	assert.equal(mixed.versions.length, 500);
+});
+
+it("never raises a reminder key that failed to reach disk", async (t) => {
+	const dir = await temp(t, "st-reminder-disk-");
+	const raised: string[] = [];
+	const state = new ReminderState(dir);
+	let fail = true;
+	const commit = state.commit.bind(state);
+	state.commit = async (next) => {
+		if (fail) {
+			fail = false;
+			throw new Error("disk full");
+		}
+		return commit(next);
+	};
+	const reminders = new Reminders(async (_type, _input, _why, key) => {
+		raised.push(key);
+	}, state);
+	const daemon = { state: () => ({ phase: "running", since: 0 }) } as unknown as Daemon;
+	const item: PendingItem = { kind: "device", device: "DEVICE-1", name: "", time: "" };
+	const manager = { pendingItems: async () => [item] } as unknown as Manager;
+	await assert.rejects(reminders.check(daemon, manager), /disk full/);
+	assert.equal(raised.length, 0);
+	await reminders.check(daemon, manager);
+	// After a restart, the same key: exactly one Inbox item for the unresolved request.
+	await new Reminders(async (_type, _input, _why, key) => {
+		raised.push(key);
+	}, new ReminderState(dir)).check(daemon, manager);
+	assert.equal(raised.length, 2);
+	assert.equal(raised[0], raised[1]);
+	// An unreadable state file is set aside, not reused.
+	await writeFile(join(dir, "rcarmo.syncthing-reminders.json"), "{ broken");
+	await new Reminders(async () => {}, new ReminderState(dir)).check(daemon, manager);
+	assert.equal(
+		(await readdir(dir)).some((name) => name.includes(".unreadable-")),
+		true,
+	);
 });
 
 it("raises a new reminder after a forgotten subject returns", async () => {

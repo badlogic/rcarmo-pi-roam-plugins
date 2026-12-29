@@ -108,23 +108,30 @@ export async function listVersions(
 		} finally {
 			await handle.close().catch(() => undefined);
 		}
-		// Process what was read before stopping, so a large archive still answers its first rows.
+		// Process what was read before stopping, files first, so a large archive still answers
+		// its first rows even when a subdirectory would use up the budget.
 		names.sort((a, b) => a.name.localeCompare(b.name));
 		for (const entry of names) {
-			if (truncated) return;
+			if (!entry.file) continue;
 			if (versions.length >= MAX_LISTED) {
 				truncated = true;
 				return;
 			}
 			const rel = dir ? join(dir, entry.name) : entry.name;
-			if (entry.directory) await walk(rel, depth + 1);
-			else if (entry.file) {
-				const { original, archived } = originalOf(rel);
-				if (prefix && original !== prefix && !original.startsWith(`${prefix}/`)) continue;
-				const info = await lstat(join(root, rel)).catch(() => undefined);
-				if (!info?.isFile()) continue;
-				versions.push({ version: rel.split(sep).join("/"), original, archived, size: info.size });
+			const { original, archived } = originalOf(rel);
+			if (prefix && original !== prefix && !original.startsWith(`${prefix}/`)) continue;
+			const info = await lstat(join(root, rel)).catch(() => undefined);
+			if (!info?.isFile()) continue;
+			versions.push({ version: rel.split(sep).join("/"), original, archived, size: info.size });
+		}
+		for (const entry of names) {
+			if (!entry.directory) continue;
+			// Out of enumeration budget: stop descending, but keep the rows already found.
+			if (visited > MAX_VISITED || versions.length >= MAX_LISTED) {
+				truncated = true;
+				return;
 			}
+			await walk(dir ? join(dir, entry.name) : entry.name, depth + 1);
 		}
 		if (budget) truncated = true;
 	};

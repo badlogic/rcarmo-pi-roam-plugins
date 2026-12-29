@@ -61,7 +61,10 @@ export function raiser(runtime: () => ServerRuntime, signal: AbortSignal): Raise
 type Subject = { generation: string; active: boolean; missed: number };
 type Saved = { version: 2; subjects: Record<string, Subject> };
 
-/** Generations per request subject, kept on disk so a restart reuses the same reminders. */
+/**
+ * Generations per request subject, kept on disk so a restart reuses the same reminders. A new
+ * state is written before it is used, so a key is never raised unless it is on disk.
+ */
 export class ReminderState {
 	private readonly file: string | undefined;
 	private data: Saved | undefined;
@@ -70,27 +73,50 @@ export class ReminderState {
 	}
 	async load(): Promise<Saved> {
 		if (this.data) return this.data;
-		this.data = { version: 2, subjects: {} };
-		if (!this.file) return this.data;
-		try {
-			const parsed = JSON.parse(await readFile(this.file, "utf8")) as Saved;
-			if (parsed?.version === 2 && parsed.subjects && typeof parsed.subjects === "object") this.data = parsed;
-		} catch {
-			// Missing or unreadable: start over. The Inbox key still deduplicates open reminders.
+		const fresh: Saved = { version: 2, subjects: {} };
+		if (!this.file) {
+			this.data = fresh;
+			return this.data;
 		}
+		let text: string | undefined;
+		try {
+			text = await readFile(this.file, "utf8");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		if (text === undefined) {
+			this.data = fresh;
+			return this.data;
+		}
+		try {
+			const parsed = JSON.parse(text) as Saved;
+			if (parsed?.version === 2 && parsed.subjects && typeof parsed.subjects === "object") {
+				this.data = parsed;
+				return this.data;
+			}
+		} catch {
+			// Unreadable below.
+		}
+		// Keep the unreadable file for inspection and start again. Open reminders may be raised
+		// once more under new keys; reminders never change Syncthing.
+		await rename(this.file, `${this.file}.unreadable-${Date.now()}`);
+		this.data = fresh;
 		return this.data;
 	}
-	async save(): Promise<void> {
-		if (!this.file || !this.data) return;
-		await mkdir(dirname(this.file), { recursive: true });
-		const temp = `${this.file}.tmp`;
-		try {
-			await writeFile(temp, JSON.stringify(this.data), { mode: 0o600 });
-			await rename(temp, this.file);
-		} catch (error) {
-			await rm(temp, { force: true }).catch(() => undefined);
-			throw error;
+	/** Write `next`, then make it current. On failure nothing changes. */
+	async commit(next: Saved): Promise<void> {
+		if (this.file) {
+			await mkdir(dirname(this.file), { recursive: true });
+			const temp = `${this.file}.tmp`;
+			try {
+				await writeFile(temp, JSON.stringify(next), { mode: 0o600 });
+				await rename(temp, this.file);
+			} catch (error) {
+				await rm(temp, { force: true }).catch(() => undefined);
+				throw error;
+			}
 		}
+		this.data = next;
 	}
 }
 
@@ -141,13 +167,14 @@ export class Reminders {
 		this.alerted = since;
 	}
 	private async remind(items: PendingItem[]) {
-		const saved = await this.state.load();
+		// Work on a copy and commit it before raising, so no key is raised that is not on disk.
+		const draft: Saved = structuredClone(await this.state.load());
 		let changed = false;
 		const seen = new Set<string>();
 		for (const item of items) {
 			const subject = subjectOf(item);
 			seen.add(subject);
-			const entry = saved.subjects[subject] ?? { generation: "", active: false, missed: 0 };
+			const entry = draft.subjects[subject] ?? { generation: "", active: false, missed: 0 };
 			if (!entry.active) {
 				entry.generation = randomUUID();
 				entry.active = true;
@@ -157,14 +184,27 @@ export class Reminders {
 				entry.missed = 0;
 				changed = true;
 			}
-			saved.subjects[subject] = entry;
-			const key = `offer:${subject}:${entry.generation}`;
+			draft.subjects[subject] = entry;
+		}
+		for (const [subject, entry] of Object.entries(draft.subjects)) {
+			if (seen.has(subject) || !entry.active) continue;
+			entry.missed += 1;
+			if (entry.missed >= GONE_AFTER) entry.active = false;
+			changed = true;
+		}
+		// Forget subjects long gone, keeping the file small. Generations are unique, so a
+		// forgotten subject that returns gets a new key.
+		const inactive = Object.entries(draft.subjects).filter(([, entry]) => !entry.active);
+		if (inactive.length > 1000) {
+			for (const [subject] of inactive.slice(0, inactive.length - 1000)) delete draft.subjects[subject];
+			changed = true;
+		}
+		if (changed) await this.state.commit(draft);
+		for (const subject of [...this.raised.keys()]) if (!draft.subjects[subject]?.active) this.raised.delete(subject);
+		for (const item of items) {
+			const subject = subjectOf(item);
+			const key = `offer:${subject}:${draft.subjects[subject]!.generation}`;
 			if (this.raised.get(subject) === key) continue;
-			if (changed) {
-				// Record the generation before raising, so a crash cannot raise it twice under different keys.
-				await this.state.save();
-				changed = false;
-			}
 			await this.raise(
 				OfferNotice,
 				item.kind === "device"
@@ -184,22 +224,6 @@ export class Reminders {
 			);
 			this.raised.set(subject, key);
 		}
-		for (const [subject, entry] of Object.entries(saved.subjects)) {
-			if (seen.has(subject) || !entry.active) continue;
-			entry.missed += 1;
-			if (entry.missed >= GONE_AFTER) {
-				entry.active = false;
-				this.raised.delete(subject);
-			}
-			changed = true;
-		}
-		// Forget subjects long gone, keeping the file small.
-		const inactive = Object.entries(saved.subjects).filter(([, entry]) => !entry.active);
-		if (inactive.length > 1000) {
-			for (const [subject] of inactive.slice(0, inactive.length - 1000)) delete saved.subjects[subject];
-			changed = true;
-		}
-		if (changed) await this.state.save();
 	}
 }
 
