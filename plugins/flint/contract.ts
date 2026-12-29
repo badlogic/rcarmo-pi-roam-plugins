@@ -120,8 +120,6 @@ export const FlintFontSizePreference = flintPlugin.preference<FlintFontSize>("fo
 	version: 1,
 	schema: FlintFontSizeSchema,
 	default: 16,
-	migrate: (old) =>
-		typeof old === "number" && FLINT_FONT_SIZES.includes(old as FlintFontSize) ? (old as FlintFontSize) : 16,
 });
 
 export const FlintProseFontPreference = flintPlugin.preference<FlintProseFont>("prose-font", {
