@@ -17,4 +17,4 @@ For a reviewed write, call with `{ preview: true }` as the fifth argument to res
 
 These are best-effort pathname checks. `ExecutionEnv.writeFile` has no no-follow or exclusive-create option. Another process can replace the target or any directory on the path between operations. The helper is not an authorization boundary, an atomic overwrite check or a compare-and-swap.
 
-Run the Draw.io and Office worker tests separately with `SELECTED_PLUGINS=<slug> bun run test:plugins`. Each stages the plugin with `shared/` and checks nested creation, overwrite and the path policy.
+Run the Draw.io and Office worker tests separately with `SELECTED_PLUGINS=<slug> bun run test:plugins`. Each stages the plugin with `shared/` and checks nested creation, overwrite and the path policy. The [Images worker test](../../plugins/images/test/worker.test.ts) checks that Images refuses to replace a file without `overwrite: true`, rejects symlinked paths and skips the write if the session moves.
