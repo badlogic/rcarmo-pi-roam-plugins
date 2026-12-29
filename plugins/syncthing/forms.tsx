@@ -85,7 +85,7 @@ export function Editor({
 	client: Client;
 	initial: Edit;
 	snapshot: Snapshot;
-	save: (edit: Edit) => void;
+	save: (edit: Edit) => Promise<boolean>;
 	cancel: () => void;
 	busy: boolean;
 	stale: boolean;
@@ -115,17 +115,19 @@ export function Editor({
 				e.preventDefault();
 				if (disabled || stale) return;
 				if (edit.kind !== "folder") {
-					save(edit);
+					void save(edit);
 					return;
 				}
 				if (review) {
-					save({ ...edit, entries: review.entries });
+					void save({ ...edit, entries: review.entries }).then((saved) => {
+						if (!saved) show(undefined);
+					});
 					return;
 				}
 				void action.run(async (ctx) => show(await client.browse({ path: edit.folder.path }, ctx)));
 			}}
 		>
-			<Stack gap="medium">
+			<Stack gap="medium" inert={disabled}>
 				{edit.kind === "settings" && <Network s={edit.settings} set={(settings) => set({ ...edit, settings })} />}
 				{edit.kind === "peer" && (
 					<>
@@ -150,6 +152,15 @@ export function Editor({
 								onValueChange={(name) => set({ ...edit, peer: { ...edit.peer, name } })}
 							/>
 						</Field.Root>
+						<Field.Root>
+							<Field.Label>{t("address")}</Field.Label>
+							<Input
+								maxLength={320}
+								value={edit.peer.address ?? ""}
+								onValueChange={(address) => set({ ...edit, peer: { ...edit.peer, address } })}
+							/>
+						</Field.Root>
+						<RowNote>{t("addressHelp")}</RowNote>
 					</>
 				)}
 				{f &&

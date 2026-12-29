@@ -64,6 +64,11 @@ it(
 			};
 			await apply({ kind: "settings", settings: { ...state.settings, name: "Test", upload: 100 } });
 			assert.equal(state.settings.upload, 100);
+			await assert.rejects(
+				apply({ kind: "peer", peer: { ...peer, address: "https://example.net:443" }, source: "manual" }),
+				/TCP address/,
+			);
+			await assert.rejects(apply({ kind: "peer", peer, source: "pending" }), /invitation changed/);
 			await apply({ kind: "peer", peer, source: "manual" });
 			assert.equal(state.folders.length, 0);
 			const folder: Folder = {
@@ -76,6 +81,7 @@ it(
 				keep: 5,
 				days: 30,
 			};
+			await assert.rejects(apply({ kind: "folder", source: "new", folder, entries: 1 }), /destination changed/);
 			await apply({ kind: "folder", source: "new", folder, entries: 0 });
 			assert.deepEqual(state.folders[0]?.folder, folder);
 			await assert.rejects(
@@ -171,15 +177,10 @@ it(
 		try {
 			const a = await start("a"),
 				b = await start("b");
-			await a.save({ kind: "peer", source: "manual", peer: { id: b.id, name: "B" } });
-			// The two test instances cannot discover one another on the LAN.
-			const remote = await a.daemon.request<object>(`config/devices/${b.id}`);
-			await a.daemon.request(`config/devices/${b.id}`, "PUT", { ...remote, addresses: [b.address] });
+			await a.save({ kind: "peer", source: "manual", peer: { id: b.id, name: "B", address: b.address } });
 			await eventually(async () => (await b.manager.status()).pending.some((d) => d.id === a.id), "peer request");
-			await b.save({ kind: "peer", source: "pending", peer: { id: a.id, name: "A" } });
+			await b.save({ kind: "peer", source: "pending", peer: { id: a.id, name: "A", address: a.address } });
 			assert.equal((await b.manager.status()).folders.length, 0);
-			const other = await b.daemon.request<object>(`config/devices/${a.id}`);
-			await b.daemon.request(`config/devices/${a.id}`, "PUT", { ...other, addresses: [a.address] });
 			const folder: Folder = {
 				id: "photos",
 				label: "Family",
@@ -197,6 +198,7 @@ it(
 				async () => (await b.manager.status()).offers.some((o) => o.id === folder.id && o.device === a.id),
 				"share offer",
 			);
+			assert.equal((await a.manager.status()).folders[0]?.completion[0]?.state, "notSharing");
 			await b.save({
 				kind: "folder",
 				source: "offer",
@@ -208,6 +210,18 @@ it(
 				async () =>
 					(await readFile(join(b.manager.root, "Files", "proof.txt"), "utf8").catch(() => undefined)) === "test",
 				"transfer",
+			);
+			await eventually(async () => {
+				const p = (await a.manager.status()).folders[0]?.completion[0];
+				return p?.state === "valid" && p.percent === 100;
+			}, "sender sees completion");
+			await writeFile(join(a.manager.root, "Files", "proof.txt"), "second version");
+			await eventually(
+				async () =>
+					(await readFile(join(b.manager.root, "Files", ".stversions", "proof.txt"), "utf8").catch(
+						() => undefined,
+					)) === "test",
+				"archive the first version",
 			);
 		} finally {
 			stop.abort();

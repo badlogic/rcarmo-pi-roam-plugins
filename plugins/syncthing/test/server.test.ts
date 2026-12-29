@@ -5,7 +5,14 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type ShownPart, ShownThings } from "@earendil-works/pi-roam/v1/harness";
-import { person, TEST_MODEL_PROVIDER, TEST_PLACES, testHarness, testServer } from "@earendil-works/pi-roam/v1/testing";
+import {
+	owner,
+	person,
+	TEST_MODEL_PROVIDER,
+	TEST_PLACES,
+	testHarness,
+	testServer,
+} from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { SyncService, SyncthingPaneClose } from "../contract.ts";
@@ -17,6 +24,11 @@ it("runs both pane tools in Code Mode without granting viewers or workers sync a
 	process.env.PI_SYNCTHING_BIN = join(dir, "missing-syncthing");
 	const server = await testServer({ plugins: [dir, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 	try {
+		const admin = await server.client(await owner(server, context), context);
+		await admin.root(async (ctx) => {
+			const service = await ctx.get(SyncService, {});
+			await assert.rejects(service.status({}, ctx), /Syncthing is unavailable/);
+		}, context);
 		const harness = await testHarness(server, { plugins: [pluginDir, TEST_PLACES] }, context);
 		try {
 			const { session } = harness;

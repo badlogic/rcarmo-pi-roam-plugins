@@ -34,11 +34,14 @@ function transport(socketPath: string, key: string, signal: AbortSignal): Rest {
 					res.on("error", reject);
 					res.on("end", () => {
 						if (!res.statusCode || res.statusCode >= 300) {
-							reject(
-								new Error(
-									`Syncthing refused ${method ?? "GET"} (${res.statusCode}). Check the device ID and folder settings.`,
-								),
-							);
+							// Never forward a raw error body from the configuration endpoint.
+							const reason = Buffer.concat(parts).toString();
+							const hint = /device id|deviceid|luhn|check digit/i.test(reason)
+								? "Copy the full device ID from the other device and try again."
+								: /folder|path/i.test(reason)
+									? "Check the folder ID, path and permissions."
+									: "Refresh and check the daemon settings.";
+							reject(new Error(`Syncthing refused the request (${res.statusCode}). ${hint}`));
 							return;
 						}
 						try {
@@ -55,7 +58,7 @@ function transport(socketPath: string, key: string, signal: AbortSignal): Rest {
 }
 
 const local = join(homedir(), ".local", "bin", "syncthing");
-export const binary = process.env.PI_SYNCTHING_BIN || (existsSync(local) ? local : "syncthing");
+const binary = process.env.PI_SYNCTHING_BIN || (existsSync(local) ? local : "syncthing");
 // Do not inherit STGUI*, proxy settings or Pi's credentials.
 const env = { HOME: homedir(), PATH: process.env.PATH };
 export async function profile(home: string, signal: AbortSignal) {

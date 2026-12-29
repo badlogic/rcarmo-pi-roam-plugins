@@ -16,7 +16,7 @@ import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { type Change, type Folder, type Offer, type Snapshot, SyncService } from "./contract.ts";
 import { SyncthingPane } from "./contract.web.ts";
-import { type Client, type Edit, Editor, recipients } from "./forms.tsx";
+import { type Client, type Edit, Editor } from "./forms.tsx";
 import { messages } from "./messages.ts";
 import styles from "./pane.module.css";
 
@@ -33,7 +33,7 @@ export function Management(props: Props) {
 function newFolder(snapshot: Snapshot, offer?: Offer): Edit {
 	const existing = snapshot.folders.find((d) => d.folder.id === offer?.id)?.folder;
 	const base: Folder = existing ?? {
-		id: offer?.id ?? crypto.randomUUID().slice(0, 13),
+		id: offer?.id ?? crypto.getRandomValues(new Uint32Array(2)).join("-"),
 		label: offer?.label ?? "",
 		path: "",
 		direction: offer ? "receiveonly" : "sendreceive",
@@ -116,13 +116,14 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 		notify("");
 		refuse(undefined);
 		const result = await write.run((ctx) => client.apply({ revision, change }, ctx));
-		if (result.kind === "busy") return;
+		if (result.kind === "busy") return false;
 		if (result.kind === "done") {
 			cancel();
 			notify(t("saved"));
 			if (change.kind === "control" && change.action === "remove") title.current?.focus();
 		} else refuse(result.error);
 		await refresh();
+		return result.kind === "done";
 	};
 	const disabled = write.pending || !!draft || !!error;
 	const controls = (target: "folder" | "peer", id: string, name: string, paused: boolean, change: Edit) => {
@@ -135,10 +136,11 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 				: "";
 		return (
 			<div className={styles.bar}>
-				<Button density="compact" disabled={disabled} onClick={() => start(change)}>
+				<Button hierarchy="secondary" density="compact" disabled={disabled} onClick={() => start(change)}>
 					{t("edit")}
 				</Button>
 				<Button
+					hierarchy="secondary"
 					density="compact"
 					disabled={disabled}
 					onClick={() => void apply({ kind: "control", target, id, action: paused ? "resume" : "pause" })}
@@ -149,7 +151,9 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 					act={t("remove")}
 					title={t("removeTitle", name || id)}
 					text={`${shares ? t("affected", shares) : ""} ${t("keepFiles")}`}
-					onConfirm={() => apply({ kind: "control", target, id, action: "remove" })}
+					onConfirm={async () => {
+						await apply({ kind: "control", target, id, action: "remove" });
+					}}
 					trigger={
 						<Button density="compact" hierarchy="tertiary" disabled={disabled}>
 							{t("remove")}
@@ -206,7 +210,7 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 						client={client}
 						initial={draft.change}
 						snapshot={draft.snapshot}
-						save={(v) => void apply(v)}
+						save={apply}
 						cancel={cancel}
 						busy={write.pending}
 						stale={draft.snapshot.revision !== state.revision}
@@ -217,6 +221,10 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 					<Stack gap="medium" className={styles.group}>
 						<strong>{t("network")}</strong>
 						<RowNote>{t("shared")}</RowNote>
+						<div>
+							{t("listening")}
+							<div className={styles.code}>{state.listen.join(", ")}</div>
+						</div>
 						<div>
 							{t("root")}
 							<div className={styles.code}>{state.root}</div>
@@ -235,7 +243,7 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 							<Stack gap="medium" className={styles.group}>
 								<strong>{t("pending")}</strong>
 								{state.pending.map((peer) => (
-									<Stack key={peer.id} gap="small">
+									<Stack key={peer.id} className={styles.item} gap="small">
 										<strong>{peer.name}</strong>
 										<div className={styles.code}>{peer.id}</div>
 										<div className={styles.bar}>
@@ -289,37 +297,56 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 							</Button>
 						</div>
 						{!state.folders.length && <RowNote>{t("noFolders")}</RowNote>}
-						{state.folders.map(({ folder: f, paused, state: status, errors, error: reason, needed }) => (
-							<Stack key={f.id} gap="small">
-								<div className={styles.bar}>
-									<strong>{f.label || f.id}</strong>
-									{paused
-										? t("paused")
-										: reason
-											? `${reason} ${t("check")}`
-											: errors
-												? t("errors", errors)
-												: needed
-													? t("needed", needed)
-													: status === "idle" || status === "unknown"
-														? t(status)
-														: status}
-								</div>
-								<div className={styles.code}>
-									{f.id} · {state.root}/{f.path}
-								</div>
-								<RowNote>
-									{t(f.direction)} · {t("versioning")}: {t(f.policy)}
-								</RowNote>
-								<div>{recipients(state, f) || t("noShares")}</div>
-								{controls("folder", f.id, f.label, paused, {
-									kind: "folder",
-									source: "edit",
-									folder: f,
-									entries: 0,
-								})}
-							</Stack>
-						))}
+						{state.folders.map(
+							({ folder: f, completion, paused, state: status, errors, error: reason, needed }) => (
+								<Stack key={f.id} className={styles.item} gap="small">
+									<div className={styles.bar}>
+										<strong>{f.label || f.id}</strong>
+										{paused
+											? t("paused")
+											: reason
+												? `${reason} ${t("check")}`
+												: errors
+													? t("errors", errors)
+													: needed
+														? t("needed", needed)
+														: status === "idle" || status === "scanning" || status === "syncing"
+															? t(status)
+															: t("unknown")}
+									</div>
+									<div className={styles.code}>
+										{f.id} · {state.root}/{f.path}
+									</div>
+									<RowNote>
+										{t(f.direction)} · {t("versioning")}: {t(f.policy)}
+									</RowNote>
+									{!f.peers.length && <RowNote>{t("noShares")}</RowNote>}
+									{f.peers.map((id) => {
+										const peer = state.peers.find((p) => p.peer.id === id);
+										const progress = completion.find((p) => p.id === id);
+										const peerStatus = () => {
+											if (paused || peer?.paused || progress?.state === "paused") return t("paused");
+											if (!peer?.connected) return t("offline");
+											if (progress?.state === "notSharing") return t("waitingShare");
+											if (progress?.state === "valid")
+												return progress.percent >= 100 ? t("matched") : t("progress", progress.percent);
+											return t("unknown");
+										};
+										return (
+											<div key={id}>
+												{peer?.peer.name || id.slice(0, 7)} · {peerStatus()}
+											</div>
+										);
+									})}
+									{controls("folder", f.id, f.label, paused, {
+										kind: "folder",
+										source: "edit",
+										folder: f,
+										entries: 0,
+									})}
+								</Stack>
+							),
+						)}
 						<div className={`${styles.group} ${styles.bar}`}>
 							<strong>
 								{t("devices")} · {state.peers.length}
@@ -339,6 +366,8 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 									{t(paused ? "paused" : connected ? "connected" : "waiting")}
 								</div>
 								<div className={styles.code}>{peer.id}</div>
+								{peer.address && <div className={styles.code}>{peer.address}</div>}
+								{!connected && !paused && !s.global && <RowNote>{t("lanHint")}</RowNote>}
 								<RowNote>
 									{state.folders
 										.filter((d) => d.folder.peers.includes(peer.id))

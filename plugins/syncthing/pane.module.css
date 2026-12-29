@@ -1,8 +1,8 @@
 .pane {
 	flex: 1 1 0;
+	padding: var(--semantic-dimension-space-padding-medium);
 	min-height: 0;
 	overflow: auto;
-	padding: var(--semantic-dimension-space-padding-small);
 }
 .content {
 	min-width: 0;
@@ -48,4 +48,10 @@
 	max-width: 100%;
 	white-space: normal;
 	overflow-wrap: anywhere;
+}
+.item,
+.content,
+.group,
+.bar {
+	align-self: stretch;
 }

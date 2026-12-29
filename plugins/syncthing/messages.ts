@@ -3,6 +3,17 @@ export const messages = syncthingPlugin.messages({
 	en: {
 		title: "Syncthing",
 		open: "Open Syncthing",
+		address: "Direct address (optional)",
+		addressHelp: "Use tcp://host:port to reach a trusted peer directly. Leave blank for discovery.",
+		listening: "Sync listeners",
+		lanHint: "For another network, enter a reachable address in Edit or review discovery and relays in preferences.",
+		scanning: "Scanning",
+		syncing: "Syncing",
+		waitingShare: "Waiting for acceptance",
+		offline: "Offline",
+		matched: "Up to date",
+		progress: (percent: number) => `${percent}% synced`,
+
 		prefs: "Syncthing preferences",
 		loading: "Connecting to Syncthing…",
 		owner: "Only a Pi owner can manage Syncthing.",

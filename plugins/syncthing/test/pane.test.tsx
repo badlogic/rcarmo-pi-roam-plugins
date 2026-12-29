@@ -1,4 +1,6 @@
 // roam-test: server shared/test/scheme.node.ts
+// roam-test: server plugins/syncthing/test/screenshot.node.ts
+
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, invalid } from "@earendil-works/pi-roam/v1";
@@ -8,13 +10,15 @@ import { fixturePage } from "../../../shared/test/component.ts";
 import { type Change, type Snapshot, SyncService } from "../contract.ts";
 import { Management } from "../pane.tsx";
 import web from "../web.tsx";
+import { capture } from "./screenshot.node.ts";
 
-const device = "ABCDEFG-ABCDEFG-ABCDEFG-ABCDEFG-ABCDEFG-ABCDEFG-ABCDEFG-ABCDEFG";
+const device = "S3FNM6H-QZ5MKPS-W7TYZSN-DZQLE4F-IHXJGRD-LPBK6RU-A3TEKX4-MTV4RNY";
 async function open(preferences = false) {
 	const changes: Change[] = [];
 	const state: Snapshot = {
-		localID: "ZYXWVUT-ZYXWVUT-ZYXWVUT-ZYXWVUT-ZYXWVUT-ZYXWVUT-ZYXWVUT-ZYXWVUT",
-		version: "v2",
+		localID: "6SDYJLU-ZE2QKIL-D5AZCUK-YXUG6RQ-3C2J2BS-QVIW4GA-Z3S2PWT-RXYRPF4",
+		version: "v2.2.0",
+		listen: ["tcp://0.0.0.0:22000"],
 		settings: { name: "Pi", upload: 0, download: 0, global: false, nat: false, relays: false, local: true },
 		folders: [],
 		revision: "1",
@@ -68,7 +72,7 @@ async function open(preferences = false) {
 		<div
 			style={{
 				width: "min(640px, 100vw)",
-				height: "640px",
+				height: "100vh",
 				display: "flex",
 				flexDirection: "column",
 				overflow: "auto",
@@ -94,6 +98,7 @@ it("reviews a pending folder, warns before merge and keeps keyboard focus and th
 		for (const scheme of ["dark", "light"] as const) {
 			await page.behavior.setViewport(size, scheme);
 			assert.ok(document.activeElement === field);
+			await capture("form", size.width, scheme);
 			assert.equal(field.value, "Photos 2026");
 			assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
 		}
@@ -147,3 +152,39 @@ it("edits daemon preferences without sending identifiers", async (test) => {
 		settings: { name: "Pi 2", local: true, global: false, nat: false, relays: false, upload: 0, download: 0 },
 	});
 });
+for (const preferences of [false, true])
+	it(`shows ${preferences ? "settings" : "folders and devices"} at phone and desktop widths`, async (test) => {
+		const { page, click, state } = await open(preferences);
+		test.after(() => page.close(context));
+		state.offers = [];
+		state.folders = [
+			{
+				completion: [{ id: device, state: "valid", percent: 100 }],
+				folder: {
+					id: "docs-2026",
+					path: "Projects",
+					label: "Projects",
+					peers: [device],
+					policy: "simple",
+					direction: "sendreceive",
+					days: 30,
+					keep: 5,
+				},
+				paused: false,
+				errors: 0,
+				error: "",
+				needed: 0,
+				state: "idle",
+			},
+		];
+		await page.screen.findByText("Copy device ID");
+		await click("Refresh");
+		if (preferences) await click("Edit settings");
+		else await page.screen.findByText("Up to date locally");
+		for (const width of [390, 580])
+			for (const scheme of ["light", "dark"] as const) {
+				await page.behavior.setViewport({ width, height: 700, phone: width < 500 }, scheme);
+				assert.ok(document.documentElement.scrollWidth <= width);
+				await capture(preferences ? "settings" : "pane", width, scheme);
+			}
+	});

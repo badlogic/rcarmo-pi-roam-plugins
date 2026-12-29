@@ -1,6 +1,6 @@
 # Agent pane controls and collaboration
 
-The catalogue has 18 session side panes and two workspace Things. Each has an agent open path and a close request. Themes and Telemetry have settings but no session pane of their own. An agent can inspect both without opening personal preferences. Turnstile has no session pane or agent tools.
+The catalogue has 19 session side panes and two workspace Things. Each has an agent open path and a close request. Themes and Telemetry have settings but no session pane of their own. An agent can inspect both without opening personal preferences. Turnstile has no session pane or agent tools.
 
 ## Open and close a view
 
@@ -33,6 +33,7 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 | [Sample counter](plugins/sample/) | `pi__things__workspace__open` | `rcarmo__sample__counter__close({ thing })` | Live shared count. Preview the name and count for the owning session. |
 | [Scheduler](plugins/scheduler/) | `rcarmo__scheduler__pane__open` | `rcarmo__scheduler__pane__close` | Owner selects one task or run from this session. No prompts, scripts, output or errors. Saves check the task’s last update. |
 | [Subscriptions](plugins/subscriptions/) | `rcarmo__subscriptions__pane__open` | `rcarmo__subscriptions__pane__close` | Active provider quota percentages. No account names, credit balances or billing details. The sidebar and session pane share browser-page expand and collapse choices by account; provider changes only reorder the cards. Codex credit details and the Mistral Vibe allowance are owner-UI only. An unmatched model shows bounded token bars and totals from its last 12 hours of its latest request stretch for owners with session Read. Hover, tap or use the keyboard to inspect exact bin counts; no token chart data in Send or agent tools. |
+| [Syncthing](plugins/syncthing/) | `rcarmo__syncthing__pane__open` | `rcarmo__syncthing__pane__close` | Owner-only daemon, devices, directories and retention. Shared across the Pi. No Send action or agent data access. Close requests skip drafts and saves. |
 | [System Map](plugins/systemmap/) | `pi__things__workspace__open` | `rcarmo__systemmap__map__close({ map })` | Shared cursors, selections and callouts. Send a selection with its revision. An editor or send preview can block a close request. |
 | [Telemetry](plugins/telemetry/) | No pane | No pane | `rcarmo__telemetry__status` inspects the exporter. Use Usage to share aggregate readings, not the exporter configuration. |
 | [Themes](plugins/themes/) | No pane | No pane | `rcarmo__themes__catalog__list` reads the catalogue. Personal appearance settings stay local to the person. |
@@ -48,6 +49,7 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 | Usage | Page cache for the admitted reader, scope, UTC window and ledger revision. Warm for up to a minute; manual refresh bypasses completed reads. | Pinned chart details and each reviewed send preview. |
 | PowerToys | One browser controller for all System meter rails; one recent admitted host sample at the server. Timing pages share session, conversation, entry window and pulse. Open Active agents Popovers share matching context samples by session and conversation. | Timing scroll position, zoom and expanded turns. |
 | Proxmox and Portainer | Credential-checked server overview cache per Thing and, for Portainer, environment. Matching pending overview, RRD chart and container snapshot requests join in the browser. RRD and container snapshots do not retain completed browser results. | Host, resource and timeframe selection and expanded cards. |
+| Syncthing | A single managed daemon per Pi. Each pane polls status every 15 seconds. Writes check the configuration revision and recheck incoming offers. | Folder and peer drafts, directory browsing, merge review and preference edits. |
 | Hydra | Live metrics keyed by workspace, machine and scale; the server shares refresh work by machine and window. | Selected machine, window and navigation. |
 | GitHub and Gitea Tracker | One server-owned tracker snapshot feeds all panes. Gitea's selected detail and diff requests stay separate from the tracker snapshot. | Repository expansion, selected item and diff review. |
 | Dream, Notify and Scheduler | Page caches use the admitted client and revision. Notify and Scheduler include the selected session scope. Dream note excerpts join pending identical searches only. | Query, selection, local formats, edit drafts and send previews. |

@@ -4,7 +4,14 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Change, Folder, Offer, Snapshot } from "./contract.ts";
 import type { Rest } from "./daemon.ts";
 
-type Device = { deviceID: string; name: string; paused: boolean };
+type Device = {
+	addresses: string[];
+	autoAcceptFolders: boolean;
+	introducer: boolean;
+	deviceID: string;
+	name: string;
+	paused: boolean;
+};
 type Directory = {
 	id: string;
 	label: string;
@@ -18,6 +25,7 @@ type Config = {
 	devices: Device[];
 	folders: Directory[];
 	options: {
+		listenAddresses: string[];
 		globalAnnounceEnabled: boolean;
 		localAnnounceEnabled: boolean;
 		relaysEnabled: boolean;
@@ -43,6 +51,17 @@ function conflict(): never {
 	throw new Error(
 		"Configuration or invitation changed. Your draft was not saved. Compare it with the refreshed list and reopen to edit.",
 	);
+}
+function peerAddresses(raw = "") {
+	const address = raw.trim();
+	if (!address) return ["dynamic"];
+	if (
+		!/^tcp:\/\/(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\]):[0-9]{1,5}$/.test(address) ||
+		Number(address.split(":").at(-1)) < 1 ||
+		Number(address.split(":").at(-1)) > 65535
+	)
+		throw new Error("Use a TCP address with a host and port, for example tcp://studio.local:22000.");
+	return [address, "dynamic"];
 }
 function validateID(id: string) {
 	if (!/^[A-Z2-7]{7}(-[A-Z2-7]{7}){7}$/.test(id))
@@ -157,7 +176,28 @@ export class Manager {
 					/* A new folder may still be starting. */
 				}
 			}
+			const completion: Snapshot["folders"][number]["completion"] = [];
+			if (!f.paused)
+				for (const id of folder.peers) {
+					if (!connections[id]?.connected) {
+						completion.push({ id, state: "offline", percent: 0 });
+						continue;
+					}
+					try {
+						const result = await this.rest<{ remoteState: string; completion: number }>(
+							`db/completion?folder=${encodeURIComponent(f.id)}&device=${encodeURIComponent(id)}`,
+						);
+						completion.push({
+							id,
+							state: result.remoteState ?? "unknown",
+							percent: Math.floor(result.completion ?? 0),
+						});
+					} catch {
+						completion.push({ id, state: "unknown", percent: 0 });
+					}
+				}
 			folders.push({
+				completion,
 				folder,
 				paused: f.paused,
 				state: status.state ?? "unknown",
@@ -170,6 +210,9 @@ export class Manager {
 			revision: revision(config),
 			localID,
 			version,
+			listen: opt.listenAddresses
+				.map((address) => (address === "default" ? "tcp://0.0.0.0:22000" : address))
+				.filter((address) => address.startsWith("tcp://")),
 			root: this.root,
 			...requests,
 			settings: {
@@ -184,7 +227,7 @@ export class Manager {
 			peers: config.devices
 				.filter((d) => d.deviceID !== localID)
 				.map((d) => ({
-					peer: { id: d.deviceID, name: d.name },
+					peer: { id: d.deviceID, name: d.name, address: d.addresses.find((a) => a.startsWith("tcp://")) ?? "" },
 					paused: d.paused,
 					connected: !!connections[d.deviceID]?.connected,
 				})),
@@ -231,23 +274,26 @@ export class Manager {
 			}
 			case "peer": {
 				const { id, name } = c.peer;
+				const addresses = peerAddresses(c.peer.address);
 				validateID(id);
 				if (id === myID) throw new Error("Enter the other device’s ID.");
 				const existing = config.devices.find((d) => d.deviceID === id);
 				if (c.source === "edit") {
 					if (!existing) conflict();
 					existing.name = name.trim();
+					existing.addresses = addresses;
 				} else {
 					if (existing) throw new Error("Already paired with this device.");
 					if (c.source === "pending" && !(await this.requests()).pending.some((d) => d.id === id)) conflict();
 					config.devices.push({
 						...config.defaults.device,
+						addresses,
 						deviceID: id,
 						name: name.trim(),
 						paused: false,
 						autoAcceptFolders: false,
 						introducer: false,
-					} as Device);
+					});
 				}
 				break;
 			}
@@ -270,7 +316,7 @@ export class Manager {
 					conflict();
 				const { absolute, entries } = await this.browse(f.path);
 				if (existing ? existing.path !== absolute : entries !== c.entries)
-					throw new Error("Destination changed. Review the path again.");
+					throw new Error("The destination changed. Review its current contents before saving.");
 				if (
 					config.folders.some((d) => d !== existing && (contains(d.path, absolute) || contains(absolute, d.path)))
 				)

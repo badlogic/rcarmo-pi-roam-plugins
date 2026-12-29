@@ -85,3 +85,20 @@ Feature: Manage local synchronisation as a Pi owner
     Given I am not a Pi owner
     When I open the pane
     Then I cannot list paths, inspect devices or change synchronisation
+
+  Scenario: Pair across networks without public discovery
+    Given I have a trusted peer's ID and reachable TCP address
+    When I add that device by ID and address and the peer accepts
+    Then we can connect without publishing either device ID
+
+  Scenario: Distinguish sharing from synchronisation
+    Given I shared a folder with a connected peer
+    Then I see that the peer has not accepted yet
+    When the peer accepts and receives all files
+    Then the folder shows that peer as up to date
+
+  Scenario: Files arrive during review
+    Given I reviewed an empty directory for an incoming folder
+    When it gains files before I save
+    Then the save is refused and my choices are kept
+    And I must review the new entry count before confirming

@@ -29,7 +29,7 @@ const settings = obj({
 	upload: rate,
 	download: rate,
 });
-const peer = obj({ id, name: label });
+const peer = obj({ id, name: label, address: opt(str({ max: 320 })) });
 const offer = obj({ id, device: id, label, encrypted: bool() });
 const folder = obj({
 	id,
@@ -50,11 +50,22 @@ const snapshot = obj({
 	root: path,
 	localID: id,
 	version: str(),
+	listen: arr(str()),
 	settings,
 	pending: arr(peer),
 	offers: arr(offer),
 	peers: arr(obj({ peer, connected: bool(), paused: bool() })),
-	folders: arr(obj({ folder, paused: bool(), state: str(), needed: int(), errors: int(), error: str() })),
+	folders: arr(
+		obj({
+			folder,
+			completion: arr(obj({ id, state: str(), percent: int() })),
+			paused: bool(),
+			state: str(),
+			needed: int(),
+			errors: int(),
+			error: str(),
+		}),
+	),
 });
 export type Snapshot = Static<typeof snapshot>;
 const change = union([
