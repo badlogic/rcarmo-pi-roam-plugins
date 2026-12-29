@@ -1041,6 +1041,7 @@
         "pi.transcript"
       ],
       "tags": [
+        "experimental",
         "folders",
         "sharing",
         "synchronisation",

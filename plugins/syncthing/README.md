@@ -2,6 +2,8 @@
 
 Open **Syncthing** from the session’s **+** menu to pair devices, share folders and keep earlier versions of files. Only a Pi owner can see or change this machine’s sync settings.
 
+**Experimental.** Syncthing is off by default. Try it with a test folder before sharing files you rely on.
+
 ## Start the daemon
 
 Install the [official Syncthing 2 binary](https://syncthing.net/downloads/) on the Unix host running Pi Roam. Put it in `~/.local/bin/syncthing` or on the server’s `PATH`, or set `PI_SYNCTHING_BIN` to its absolute path in the server environment. Tested with Syncthing 2.2.0 on Linux.
