@@ -1,6 +1,7 @@
 // All provider reads are scoped to Pi's effective model Use grants. Owner UI and worker caches are separate.
 
 import {
+	type AdmitSelf,
 	allow,
 	type Context,
 	type Ctx,
@@ -15,7 +16,6 @@ import {
 	type ThingId,
 	until,
 	type Watchable,
-	Workspace,
 	type WorkspaceId,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
@@ -259,12 +259,9 @@ async function readScope(
 	service: SubscriptionService,
 	refresh: boolean,
 	providerId?: ProviderId,
-	mayRead = () => true,
 ) {
-	if (!mayRead()) return { accounts: [] };
 	const models = await scopeModels(server, scope);
-	const allows = (provider: ProviderId) =>
-		!server.abortSignal?.aborted && mayRead() && models.providers.value.includes(provider);
+	const allows = (provider: ProviderId) => !server.abortSignal?.aborted && models.providers.value.includes(provider);
 	const accounts = await service(
 		providerId,
 		refresh,
@@ -273,6 +270,31 @@ async function readScope(
 	);
 	// Use can change while another provider polls. Check even cached and status-only rows just before returning.
 	return { accounts: accounts.filter((account) => allows(account.providerId)) };
+}
+
+export function admitSubscriptions(
+	{ workspace, agents }: SubscriptionScope,
+	principal: PiRoamPrincipal,
+	self: AdmitSelf,
+) {
+	if (principal.kind !== "person") return constant(deny("Person only"));
+	const key = callerKey(principal);
+	const { owner } = self.get(OwnerAccess, { callerKey: key });
+	if (agents === "own") {
+		const { answer } = self.get(SessionAccess, { session: sessionOf(workspace), callerKey: key });
+		return self.derive([owner, answer], ([isOwner, grant]) =>
+			isOwner && grant?.ticks.includes("read") ? allow({}) : deny("Owner with session read only"),
+		);
+	}
+	// Use the caller's live workspace answer, including the same Makes list the Start composer reads.
+	// Being present is insufficient: "new" must not be another way to read an existing session.
+	const given = givesTo(self, workspace, callerOfPrincipal(principal));
+	return self.derive([owner, given], ([isOwner, answers]) => {
+		const makes = Object.hasOwn(answers, workspace) ? answers[workspace]?.makes : undefined;
+		return isOwner && makes !== undefined && mayMake(makes, SessionWorkspace)
+			? allow({})
+			: deny("Owner who can make a session here only");
+	});
 }
 
 export default defineFacet((host, self) => {
@@ -284,54 +306,15 @@ export default defineFacet((host, self) => {
 			const runtime = objSelf.registry(ServerRuntime);
 			const service = createSubscriptionService({ billingDetails: true, redact: redactedAnswer });
 			return {
-				list: async ({ refresh, providerId }, ctx) => {
-					const poll = (mayRead?: () => boolean) =>
-						runtime.value.host.root(
-							(root) => readScope(root, scope, service, refresh === true, providerId, mayRead),
-							ctx,
-						);
-					try {
-						if (scope.agents === "own") return await poll();
-						// Check the caller's Make grant, not the server's. "new" is only for a place where
-						// this person may start a session, not an alternative way to read an existing session.
-						const place = await ctx.get(Workspace, { workspace: scope.workspace });
-						if (!place.makes || !place.makeWorkspace) return { accounts: [] };
-						const makes = await place.makes.watch(ctx);
-						try {
-							makes.start(() => Promise.resolve());
-							return await poll(
-								() =>
-									place.makeWorkspace !== undefined &&
-									place.makes !== undefined &&
-									mayMake(makes.value, SessionWorkspace),
-							);
-						} finally {
-							await makes.stop();
-						}
-					} catch {
-						return { accounts: [] };
-					}
-				},
+				// Chord aborts this uncommitted call if its admission is withdrawn. Forward that signal to
+				// the root context so both credential resolution and outbound reads stop at the guard.
+				list: ({ refresh, providerId }, ctx) =>
+					runtime.value.host
+						.root((root) => readScope(root, scope, service, refresh === true, providerId), ctx)
+						.catch(() => ({ accounts: [] })),
 			};
 		},
-		{
-			admit: ({ workspace, agents }, principal, self) => {
-				if (principal.kind !== "person") return constant(deny("Person only"));
-				const key = callerKey(principal);
-				const { owner } = self.get(OwnerAccess, { callerKey: key });
-				if (agents === "own") {
-					const { answer } = self.get(SessionAccess, { session: sessionOf(workspace), callerKey: key });
-					return self.derive([owner, answer], ([isOwner, grant]) =>
-						isOwner && grant?.ticks.includes("read") ? allow({}) : deny("Owner with session read only"),
-					);
-				}
-				// Same presence rule as SessionModels of a new session. Owner is an additional UI requirement.
-				const given = givesTo(self, workspace, callerOfPrincipal(principal));
-				return self.derive([owner, given], ([isOwner, answers]) =>
-					isOwner && Object.hasOwn(answers, workspace) ? allow({}) : deny("Owner present in workspace only"),
-				);
-			},
-		},
+		{ admit: admitSubscriptions },
 	);
 
 	host.serve(
@@ -371,15 +354,8 @@ export default defineFacet((host, self) => {
 			};
 		},
 		{
-			admit: ({ session }, principal, self) => {
-				if (principal.kind !== "person") return constant(deny("Person only"));
-				const key = callerKey(principal);
-				const { owner } = self.get(OwnerAccess, { callerKey: key });
-				const { answer } = self.get(SessionAccess, { session, callerKey: key });
-				return self.derive([owner, answer], ([isOwner, grant]) =>
-					isOwner && grant?.ticks.includes("read") ? allow({}) : deny("Owner with session read only"),
-				);
-			},
+			admit: ({ session }, principal, self) =>
+				admitSubscriptions({ workspace: session, agents: "own" }, principal, self),
 		},
 	);
 

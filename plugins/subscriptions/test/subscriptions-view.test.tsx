@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import {
 	allow,
+	bool,
 	constant,
 	BACKGROUND_CONTEXT as context,
 	deny,
@@ -98,6 +99,11 @@ const ModelProviderModels = plugin("pi.providers").remote("model-provider-models
 	admission: obj({}),
 	state: { providerName: str(), refreshedAt: ModelsRefreshedAt, defined: str(), models: listOf(ModelInfo) },
 });
+const FixtureAdmission = plugin("test.services").local("subscription-admission", {
+	version: 1,
+	params: {},
+	members: { allowed: bool() },
+});
 const modelName = "Fixture model";
 const addFakeComposer = async () => {
 	const root = await waitFor(() => {
@@ -140,6 +146,7 @@ async function startPage(
 ) {
 	let servedAccounts = accounts;
 	let listCalls = 0;
+	const admission = standInValue<boolean>(true);
 	const rosters = new Map<
 		string,
 		ReturnType<typeof standInValue<{ rows: { provider: ProviderId; name: string; at: number }[]; moreAfter: false }>>
@@ -243,6 +250,7 @@ async function startPage(
 							},
 							{ admit: () => constant(deny("Plugin management is outside this fixture")) },
 						);
+						host.serve(FixtureAdmission, (_params, self) => ({ allowed: admission.watch(self) }));
 						host.serve(
 							Subscriptions,
 							(scope) => ({
@@ -258,8 +266,10 @@ async function startPage(
 								},
 							}),
 							{
-								admit: (scope) =>
-									constant(options?.mayRead?.(scope) === false ? deny("No session Read") : allow({})),
+								admit: (scope, _principal, self) =>
+									self.derive([self.get(FixtureAdmission, {}).allowed], ([allowed]) =>
+										allowed && options?.mayRead?.(scope) !== false ? allow({}) : deny("No scope access"),
+									),
 							},
 						);
 					},
@@ -290,6 +300,7 @@ async function startPage(
 	return {
 		...page,
 		listCalls: () => listCalls,
+		setAdmission: admission.set,
 		setAccounts(next: SubscriptionAccount[]) {
 			servedAccounts = next;
 		},
@@ -1374,6 +1385,20 @@ it(
 			);
 			assert.ok(!document.querySelector(`[data-subscriptions-pop-account="${copilotId}"]`));
 			page.setRoster({ workspace: other, agents: "new" }, []);
+			await waitFor(() => {
+				assert.deepEqual(railIds(), []);
+				assert.equal(Boolean(gauge()), false);
+				assert.ok(!document.querySelector("[data-subscriptions-popover]"));
+			});
+
+			// With the provider roster restored and unchanged, a lost Start admission still withdraws both surfaces.
+			page.setRoster({ workspace: other, agents: "new" }, [RADIUS_ACCOUNT]);
+			await waitFor(() => assert.deepEqual(railIds(), [radiusId]));
+			await page.user.click(gauge()!);
+			await waitFor(() =>
+				assert.ok(Boolean(document.querySelector(`[data-subscriptions-pop-account="${radiusId}"]`))),
+			);
+			page.setAdmission(false);
 			await waitFor(() => {
 				assert.deepEqual(railIds(), []);
 				assert.equal(Boolean(gauge()), false);

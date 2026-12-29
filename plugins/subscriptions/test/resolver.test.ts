@@ -2,15 +2,23 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
 	BACKGROUND_CONTEXT,
+	type Context,
 	type Ctx,
 	constant,
+	createHost,
+	defineFacet,
 	type PiRoamPrincipal,
+	Server,
 	type SessionId,
-	Workspace,
+	until,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { builtInKindOf, ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { Gives, OneThing, OwnerAccess, SessionAccess, ThingRecords, Things } from "@earendil-works/pi-roam/v1/server";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { standInValue } from "../../../shared/test/tree.ts";
 import { fetchCodexSubscriptionUsage } from "../adapters.ts";
 import {
 	type SubscriptionAccount,
@@ -18,7 +26,7 @@ import {
 	Subscriptions,
 	SubscriptionsWorkerReader,
 } from "../contract.ts";
-import facet, { resolveScopedAccounts } from "../server.ts";
+import facet, { admitSubscriptions, resolveScopedAccounts } from "../server.ts";
 
 const direct = "direct" as ProviderId;
 const codex = "codex" as ProviderId;
@@ -345,11 +353,11 @@ it("drops a ready status row when its Use grant is revoked during another provid
 	);
 });
 
-function ownerReader(server: Ctx<PiRoamPrincipal>) {
+function ownerBinding() {
 	type Reader = {
 		list: (
 			args: { refresh?: boolean; providerId?: ProviderId },
-			ctx: unknown,
+			ctx: Context,
 		) => Promise<{ accounts: SubscriptionAccount[] }>;
 	};
 	type Factory = (scope: SubscriptionScope, principal: object, admitted: object, self: object) => Reader;
@@ -369,6 +377,11 @@ function ownerReader(server: Ctx<PiRoamPrincipal>) {
 			contribute: () => {},
 		} as unknown as Parameters<typeof facet.setup>[1],
 	);
+	return { factory, options };
+}
+
+function ownerReader(server: Ctx<PiRoamPrincipal>) {
+	const { factory, options } = ownerBinding();
 	const flags = { owner: true, sessionTicks: ["read"], present: true, canMake: true };
 	const self = {
 		get(contract: unknown, key: { workspace?: string; session?: string }) {
@@ -392,7 +405,9 @@ function ownerReader(server: Ctx<PiRoamPrincipal>) {
 				return {
 					answers: {
 						get value() {
-							return flags.present ? { [key.workspace!]: {} } : {};
+							return flags.present
+								? { [key.workspace!]: { makes: flags.canMake ? ["pi.sessions.session"] : [] } }
+								: {};
 						},
 					},
 				};
@@ -416,28 +431,12 @@ function ownerReader(server: Ctx<PiRoamPrincipal>) {
 			const runtime = { host: { root: async (fn: (ctx: unknown) => Promise<unknown>) => fn(server) } };
 			const model = factory(scope, principal, {}, { registry: () => ({ value: runtime }) });
 			return async (providerId?: ProviderId) =>
-				(
-					await model.list(
-						{ refresh: true, providerId },
-						{
-							...BACKGROUND_CONTEXT,
-							get: async (contract: unknown) => {
-								assert.equal(contract === Workspace, true);
-								return {
-									makeWorkspace: () => {
-										throw new Error("read only");
-									},
-									makes: constant(flags.canMake ? ["pi.sessions.session"] : []),
-								};
-							},
-						},
-					)
-				).accounts;
+				(await model.list({ refresh: true, providerId }, BACKGROUND_CONTEXT)).accounts;
 		},
 	};
 }
 
-it("requires a person who is owner and still has Read or workspace presence, according to the requested mode", () => {
+it("requires a person who is owner and still has session Read or can make a session, according to the requested mode", () => {
 	const { server } = providers();
 	const reader = ownerReader(server);
 	const own = { workspace: work, agents: "own" } as const;
@@ -453,7 +452,10 @@ it("requires a person who is owner and still has Read or workspace presence, acc
 	reader.flags.owner = true;
 	reader.flags.sessionTicks = ["use"];
 	assert.equal(sessionAdmission.value.kind, "deny");
-	assert.equal(startAdmission.value.kind, "allow", "start uses workspace presence, not the session's Read tick");
+	assert.equal(startAdmission.value.kind, "allow", "start uses workspace Make, not the session's Read tick");
+	reader.flags.canMake = false;
+	assert.equal(startAdmission.value.kind, "deny", "new mode cannot bypass Make even if the owner stays present");
+	reader.flags.canMake = true;
 	reader.flags.present = false;
 	assert.equal(startAdmission.value.kind, "deny");
 });
@@ -477,10 +479,6 @@ it("scopes owner UI refreshes before credential reads and keeps a late result ou
 	assert.deepEqual(await one(codex), []);
 	assert.deepEqual(await two(direct), []);
 	assert.deepEqual(calls, ["scope:work:own", "scope:home:new"], "forged refreshes cannot touch metadata or secrets");
-	reader.flags.canMake = false;
-	assert.deepEqual(await two(), []);
-	assert.deepEqual(calls, ["scope:work:own", "scope:home:new"], "new mode cannot bypass Make");
-	reader.flags.canMake = true;
 	const late = two();
 	try {
 		await Promise.race([
@@ -510,3 +508,94 @@ it("scopes owner UI refreshes before credential reads and keeps a late result ou
 	assert.equal((await workerReader(server)(home)()).length, 1);
 	assert.equal(requests.length, 3, "the worker cannot reuse richer owner UI responses");
 });
+
+for (const revoked of ["Make", "Read", "owner"] as const) {
+	it(
+		`withdraws an admitted hold and aborts its in-flight provider read when ${revoked} is lost`,
+		{ timeout: 5000 },
+		async (t) => {
+			const { server } = providers();
+			const { factory } = ownerBinding();
+			const principal = { kind: "person", person: ids.person("owner"), name: "Owner" } as const;
+			const owner = standInValue<boolean>(true);
+			const access = standInValue({ agentThing: ids.thing("agent", ModelProvider), ticks: ["read"] });
+			const workspace = {
+				kind: ids.kind("pi.things.workspace"),
+				version: 1,
+				ticks: ["present", "make"],
+				depth: 0,
+				name: "A workspace",
+				implements: ids.kind(""),
+				makes: [SessionWorkspace.name],
+			};
+			const given = standInValue({ [home]: workspace });
+			const started = Promise.withResolvers<AbortSignal>();
+			const released = Promise.withResolvers<void>();
+			t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+				assert.ok(init.signal);
+				started.resolve(init.signal);
+				await released.promise;
+				return Response.json({ plan_type: "discard me" });
+			});
+			const errors: unknown[] = [];
+			const host = createHost<PiRoamPrincipal>({
+				address: Server(),
+				principal: { kind: "server" },
+				onError: (error) => {
+					errors.push(error);
+				},
+			});
+			const isolated = defineFacet((host) => {
+				host.serve(OwnerAccess, (_params, self) => ({ owner: owner.watch(self) }));
+				host.serve(Gives, (_params, self) => ({ answers: given.watch(self) }));
+				host.serve(SessionAccess, (_params, _principal, self) => ({ answer: access.watch(self) }));
+				host.serve(
+					Subscriptions,
+					(params, actor, admitted) =>
+						factory(params, actor, admitted, {
+							registry: () => ({
+								value: {
+									host: {
+										root: (fn: (ctx: unknown) => Promise<unknown>, ctx: Context) =>
+											fn({ ...server, abortSignal: ctx.abortSignal }),
+									},
+								},
+							}),
+						}),
+					{ admit: admitSubscriptions },
+				);
+			});
+			try {
+				const { failed } = await host.load([{ name: "test.subscriptions", facet: isolated }], BACKGROUND_CONTEXT);
+				assert.equal(failed.length, 0, String(failed[0]?.error));
+				await host.root(
+					async (ctx) => {
+						const ref = await ctx.get(Subscriptions, {
+							workspace: home,
+							agents: revoked === "Make" ? "new" : "own",
+						});
+						const result = ref.list({}, ctx).then(
+							() => "published",
+							() => "refused",
+						);
+						const signal = await Promise.race([started.promise, result]);
+						assert.equal(typeof signal === "object", true, `provider read must start, got ${String(signal)}`);
+						if (revoked === "Make")
+							given.set({ [home]: { ...workspace, makes: [ids.kind("pi.coding.project")] } });
+						else if (revoked === "Read") access.set({ ...access.value, ticks: ["use"] });
+						else owner.set(false);
+						await until(ref.state, (state) => state.kind === "failed", ctx);
+						assert.equal((signal as AbortSignal).aborted, true);
+						assert.equal(await result, "refused");
+					},
+					withAbortSignal(AbortSignal.timeout(3000), BACKGROUND_CONTEXT),
+					{ principal },
+				);
+			} finally {
+				released.resolve();
+				await host.close(BACKGROUND_CONTEXT);
+			}
+			assert.deepEqual(errors, []);
+		},
+	);
+}
