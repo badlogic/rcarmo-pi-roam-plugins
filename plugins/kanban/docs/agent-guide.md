@@ -2,6 +2,8 @@
 
 Use the Kanban tools to inspect, edit or point out work in a session’s `.kanban.md` boards. Markdown is the source of truth. The tools do not see browser drafts.
 
+A person opens an agent callout to locate an item and can return with **Back to previous position**. These controls do not edit the file.
+
 ## Read and open
 
 Inspect `api("rcarmo__kanban")` in Code Mode. Use `rcarmo__kanban__board__read({ path, machine? })` to get the canonical path, full revision, lanes, cards, links and active views. Relative paths resolve from the conversation’s working folder. For a different machine, pass its ID and a full path. The tools require Work on that machine, a path inside the session’s folders and an enabled switch. They refuse ordinary Markdown and symbolic links that escape those folders.

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.1] - 2026-12-29
+
+- Return to the previous board position after opening an agent’s callout. Following another viewer leaves an open form in place.
+
 ## [0.5.0] - 2026-12-29
 
 - Version milestone for Markdown boards and revision-checked card edits. File format and behaviour are unchanged.

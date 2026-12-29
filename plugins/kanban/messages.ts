@@ -110,6 +110,7 @@ export const messages = kanbanPlugin.messages({
 		followPeerAria: (name: string) => `Follow ${name}`,
 		followingPeerAria: (name: string) => `Stop following ${name}`,
 		peerEditingBadge: (name: string) => `${name} editing`,
+		backToBoardPosition: "Back to previous position",
 		dismissGuidance: "Dismiss guidance",
 		locateChange: "Locate",
 		viewersLabel: "Board viewers",

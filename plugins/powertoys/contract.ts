@@ -380,6 +380,13 @@ export const ActiveAgentsPreference = powertoysPlugin.preference<boolean>("activ
 	default: false,
 });
 
+/** Opts this person into a reminder under the composer when the chat is waiting for an answer to a Question. */
+export const QuestionReminderPreference = powertoysPlugin.preference<boolean>("question-reminder", {
+	version: 1,
+	schema: bool(),
+	default: false,
+});
+
 /** Enables the vertical thumb dragger on Pi Roam compose boxes when `rcarmo.powertoys` is active. */
 export const ComposerResizePreference = powertoysPlugin.preference<boolean>("composer-resize", {
 	version: 1,

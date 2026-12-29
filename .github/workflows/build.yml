@@ -65,6 +65,9 @@ jobs:
         run: bun run check:catalog
       - name: Build the catalogue and run repository and site tests
         run: bun run test:repo
+      - name: Run shared component tests
+        if: needs.routes.outputs.site_only != 'true'
+        run: bun run test:shared
       # site-layout.test.ts rebuilds docs/ from scratch. Publish the exact output it checked.
       - name: Upload the publication build
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')

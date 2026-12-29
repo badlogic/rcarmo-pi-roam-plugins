@@ -1,0 +1,13 @@
+{
+	"extends": "@earendil-works/pi-roam/tsconfig.plugin.json",
+	"include": [
+		"viewport/**/*.ts",
+		"viewport/**/*.tsx",
+		"canvas-gestures/**/*.ts",
+		"canvas-gestures/**/*.tsx",
+		"navigation-controls/**/*.ts",
+		"navigation-controls/**/*.tsx",
+		"guided-navigation/**/*.ts",
+		"guided-navigation/**/*.tsx"
+	]
+}

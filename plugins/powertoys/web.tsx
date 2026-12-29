@@ -68,6 +68,7 @@ import {
 	PaneControlsPreference,
 	PowertoysSettingsKind,
 	PowertoysTerminalUpload,
+	QuestionReminderPreference,
 	SystemMetersPreference,
 	TerminalDropPastePreference,
 	TimingPanePreference,
@@ -82,6 +83,7 @@ import { PowertoysModelCommands } from "./model-commands.tsx";
 import { ModelAllowlistSection, PowertoysModelChoices, PowertoysModelPicker } from "./model-picker.tsx";
 import { mountPaneControlsController } from "./pane-controls.ts";
 import { powertoysPlugin } from "./plugin.ts";
+import { contributeQuestionReminder } from "./question-reminder.tsx";
 import { PowertoysComposerFooter } from "./remote-location.tsx";
 import { mountComposerResizeController } from "./resize.ts";
 import { isIPadWebKit, mountScribbleWorkaround } from "./scribble.ts";
@@ -192,6 +194,7 @@ export default defineFacet((host, self) => {
 		componentOf(ComposerFooterView, PowertoysComposerFooter, { replaces: true }),
 	]);
 	pageHold(self, PowertoysPageHold);
+	contributeQuestionReminder(host, self);
 	contributeDictation(host, self);
 	for (const each of [
 		OpenPowertoysCommand,
@@ -559,6 +562,8 @@ function PowertoysPreferenceSection() {
 	const [systemMetersEnabled, setSystemMetersEnabled] = usePreference(SystemMetersPreference);
 	const [activeAgentsEnabled, setActiveAgentsEnabled] = usePreference(ActiveAgentsPreference);
 	const activeAgentsAction = useAction();
+	const [questionReminderEnabled, setQuestionReminderEnabled] = usePreference(QuestionReminderPreference);
+	const questionReminderAction = useAction();
 	const [resizeEnabled, setResizeEnabled] = usePreference(ComposerResizePreference);
 	const [dictationEnabled, setDictationEnabled] = usePreference(VoiceDictationPreference);
 	const [scribbleEnabled, setScribbleEnabled] = usePreference(IPadScribblePreference);
@@ -588,6 +593,7 @@ function PowertoysPreferenceSection() {
 		timingPaneAction.error ??
 		systemMetersAction.error ??
 		activeAgentsAction.error ??
+		questionReminderAction.error ??
 		resizeAction.error ??
 		dictationAction.error ??
 		scribbleAction.error ??
@@ -628,6 +634,14 @@ function PowertoysPreferenceSection() {
 					disabled={activeAgentsAction.pending}
 					label={t("activeAgentsLabel")}
 					onChange={(next) => void activeAgentsAction.run((ctx) => setActiveAgentsEnabled(next, ctx))}
+				/>
+				<CheckRow
+					checked={questionReminderEnabled}
+					data={{ "data-powertoys-question-reminder-checkbox": "" }}
+					description={t("questionReminderDescription")}
+					disabled={questionReminderAction.pending}
+					label={t("questionReminderLabel")}
+					onChange={(next) => void questionReminderAction.run((ctx) => setQuestionReminderEnabled(next, ctx))}
 				/>
 				{me?.kind === "person" && me.owner ? (
 					<CheckRow

@@ -1,0 +1,22 @@
+.navigation-demo {
+	display: grid;
+	gap: 0.5rem;
+}
+.navigation-demo svg {
+	display: block;
+	width: 100%;
+	fill: var(--muted);
+}
+.navigation-demo [data-world] {
+	max-block-size: 10rem;
+	background: var(--surface);
+}
+.navigation-demo [data-overview] {
+	width: min(7.5rem, 100%);
+	padding: 0;
+}
+.navigation-demo [data-window] {
+	fill: none;
+	stroke: var(--fg);
+	stroke-width: 2;
+}
