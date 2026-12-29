@@ -34,6 +34,7 @@ test("server-side broker helper scopes, streams and removes a custom-provider se
 			);
 			let checks = 0;
 			const secrets: string[] = [];
+			const begin = performance.now();
 			const broker = await openNativeBroker(
 				{
 					home,
@@ -51,6 +52,7 @@ test("server-side broker helper scopes, streams and removes a custom-provider se
 					},
 				},
 			);
+			const opened = performance.now();
 			assert.equal(broker.identity.fingerprint, null);
 			const events = [];
 			for await (const event of broker.events) events.push(event);
@@ -59,7 +61,29 @@ test("server-side broker helper scopes, streams and removes a custom-provider se
 			assert.ok(checks >= 5);
 			assert.ok(secrets.includes(KEY));
 			await broker.close();
+			t.diagnostic(
+				`synthetic broker: open ${Math.round(opened - begin)} ms; stream and close ${Math.round(performance.now() - opened)} ms`,
+			);
 			assert.deepEqual(await things.archivedOf({ workspaces: [broker.identity.session] }, ctx), []);
+			const controller = new AbortController();
+			const active = await openNativeBroker(
+				{
+					home,
+					person: by.person,
+					provider,
+					model: "custom-model" as never,
+					context: { messages: [{ role: "user", content: "SYNTHETIC_HOLD_UNTIL_CANCEL", timestamp: 1 }] },
+				},
+				ctx,
+				{ host: server!.host, verify: async () => {}, signal: controller.signal },
+			);
+			const iterator = active.events[Symbol.asyncIterator]();
+			const first = await iterator.next();
+			assert.equal(first.done, false);
+			controller.abort();
+			await Promise.all([active.close(), active.close()]);
+			await iterator.return?.();
+			assert.deepEqual(await things.archivedOf({ workspaces: [active.identity.session] }, ctx), []);
 		},
 		withAbortSignal(AbortSignal.timeout(45000), context),
 	);
