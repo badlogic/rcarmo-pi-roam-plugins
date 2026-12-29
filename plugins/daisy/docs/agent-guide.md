@@ -2,6 +2,8 @@
 
 When someone asks what is using space on a machine, scan it with Daisy and report the total, the method, and the largest entries. Daisy is read-only: it never deletes, moves or changes files.
 
+In the pane, people use **Scan setup** to change the folder, scan options and Follow. The chart stays in place during local drill-down; scan status and warnings sit beside or below it.
+
 ## Find a target, then scan
 
 Inspect `api("rcarmo__daisy")` in Code Mode. Call `rcarmo__daisy__storage__targets({})` first: it lists every machine in the session's workspace that implements the machine interface — This device, SSH hosts, Radius and Hydra machines, and future kinds — with access and last-seen status. Then call `rcarmo__daisy__storage__scan({ machine, root })` with a machine id from that list. `root` defaults to `~`, the machine account's home; pass an absolute path for anything else. Optional `depth` (1–12, default 6), `ignoreDefaults`, `extraIgnores` and `oneFileSystem` mirror the pane's controls.

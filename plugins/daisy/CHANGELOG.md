@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.2] - 2026-12-29
+
+- Put the sunburst directly below a compact toolbar. Move folder and Follow controls into **Scan setup**, and move scan details and actions beside the chart or below it on narrow panes.
+- Keep chart bounds and scroll position stable during drill-down and shared-view updates. Show each scan warning once.
+- Give each top-level branch a consistent Elanor hue and shade its descendants by depth.
+
 ## [0.1.1] - 2026-12-29
 
 - Use native machine and preference controls. Keep the main scan actions in the toolbar and group advanced scan options separately.

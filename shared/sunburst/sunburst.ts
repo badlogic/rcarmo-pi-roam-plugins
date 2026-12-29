@@ -137,7 +137,7 @@ const THEME_SEEDS = [
 	"var(--semantic-color-background-fill-data-viz-600, var(--semantic-color-text-code-type, AccentColor))",
 ] as const;
 
-/** Stable path slots like PiClaw's workspace chart, with Elanor colour roles.
+/** Stable branch slots from Elanor colour roles, shaded by absolute depth.
  * CSS resolves the active theme; the chart does not need to watch or rebuild it.
  */
 export function sunburstColor(path: string, depth: number): string {
