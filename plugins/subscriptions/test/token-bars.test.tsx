@@ -33,10 +33,17 @@ const histogram: ModelUsageHistogram = {
 	total: bars.reduce((sum, { total }) => sum + total, 0),
 };
 
-function Chart({ data = histogram }: { data?: ModelUsageHistogram | null }) {
+function Chart({
+	data = histogram,
+	initiallyOpen = true,
+}: {
+	data?: ModelUsageHistogram | null;
+	initiallyOpen?: boolean;
+}) {
 	return (
 		<div className="subscriptions-root" style={{ inlineSize: "min(42rem, calc(100vw - 32px))" }}>
 			<ModelUsageChart
+				initiallyOpen={initiallyOpen}
 				usage={{
 					kind: "ready",
 					model: "Fixture model",
@@ -123,7 +130,7 @@ it(
 		const { screen, user } = page;
 		const slider = await screen.findByRole<HTMLInputElement>("slider", { name: /Tokens per time interval/ });
 		await waitFor(() => assertAxis(slider));
-		await screen.findByText("1.2M tokens in the last 12 hours");
+		await screen.findByText("1.2M tokens recorded");
 		const wideCount = ticks().length;
 		const chartBox = rect(slider).toJSON();
 		const first = "130,000 tokens";
@@ -151,7 +158,7 @@ it(
 		await user.mouse.move(cell(slider, 22));
 		await waitFor(() => assert.ok(rect(topTip()).left - firstTipX > 150));
 		assert.deepEqual(rect(slider).toJSON(), chartBox, "showing details does not move the chart");
-		await user.tab();
+		slider.focus();
 		assert.equal(document.activeElement === slider, true);
 		await user.keyboard("{Home}{ArrowRight}");
 		await screen.findByText("0 tokens");
@@ -290,8 +297,35 @@ it(
 		assert.equal(ticks().length, 1);
 		assert.match(sole.getAttribute("aria-valuetext") ?? "", /130,000 tokens/);
 		page.render(<Chart data={null} />);
-		await screen.findByText(/No tokens found/);
+		await screen.findByText(/No session tokens recorded/);
 		assert.equal(Boolean(screen.queryByRole("slider")), false);
 		assert.deepEqual(page.errors, []);
 	},
 );
+
+it("keeps compact status visible when the generic model disclosure is collapsed", async () => {
+	const page = await appearancePage();
+	page.render(<Chart initiallyOpen={false} />);
+	const { screen, user } = page;
+	const graph = await waitFor(() => {
+		const element = document.querySelector<HTMLDetailsElement>("[data-subscriptions-model-usage]");
+		assert.ok(element);
+		return element;
+	});
+	assert.equal(graph.open, false);
+	assert.equal(graph.querySelector("[data-subscriptions-model-status]")?.textContent?.trim(), "1.2M tokens recorded");
+	assert.ok(graph.querySelector("input[type='range']") === null);
+
+	await user.click(graph.querySelector("summary")!);
+	await waitFor(() => assert.equal(graph.open, true));
+	assert.ok(await screen.findByRole<HTMLInputElement>("slider"));
+	await user.click(graph.querySelector("summary")!);
+	await waitFor(() => {
+		assert.equal(graph.open, false);
+		assert.equal(
+			graph.querySelector("[data-subscriptions-model-status]")?.textContent?.trim(),
+			"1.2M tokens recorded",
+		);
+	});
+	assert.deepEqual(page.errors, []);
+});

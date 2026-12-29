@@ -677,27 +677,17 @@
 }
 
 .subscriptions-model-usage {
-	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-x-small, 6px);
+	display: block;
 	min-inline-size: 0;
 	margin: 0;
-	padding-block: var(--semantic-dimension-space-padding-small, 8px);
-	padding-inline: var(--sub-inset-inline, 0px);
+	padding: 0;
 	font-variant-numeric: tabular-nums;
 }
 
-.subscriptions-model-usage figcaption {
+.subscriptions-model-body {
 	display: flex;
-	justify-content: space-between;
+	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-x-small, 6px);
-}
-
-.subscriptions-model-usage figcaption span {
-	min-inline-size: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 
 .subscriptions-model-usage small,

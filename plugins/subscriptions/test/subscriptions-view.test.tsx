@@ -281,6 +281,29 @@ it("separates Codex monthly amounts, banked expiries and a zero-use Vibe allowan
 	assert.deepEqual(page.errors, []);
 });
 
+it("shows the pacing legend only when a visible window has an ahead or behind gap", async (t) => {
+	const activePage = await startPage(t, [RADIUS_ACCOUNT]);
+	await waitFor(() => assert.ok(document.querySelector("[data-subscriptions-refresh]")));
+	await waitFor(() => assert.ok(document.querySelector("[data-subscriptions-legend]") === null));
+	const withoutTiming = {
+		...COPILOT_ACCOUNT,
+		usage: {
+			...COPILOT_ACCOUNT.usage!,
+			windows: [{ ...COPILOT_ACCOUNT.usage!.windows[0]!, resetsAt: null }],
+		},
+	};
+	activePage.setAccounts([withoutTiming]);
+	await activePage.user.click(document.querySelector<HTMLElement>("[data-subscriptions-refresh]")!);
+	await waitFor(() => {
+		assert.ok(document.querySelector('[data-subscription-provider="github-copilot"]'));
+		assert.ok(document.querySelector("[data-subscriptions-legend]") === null);
+	});
+	activePage.setAccounts([COPILOT_ACCOUNT]);
+	await activePage.user.click(document.querySelector<HTMLElement>("[data-subscriptions-refresh]")!);
+	await waitFor(() => assert.ok(document.querySelector("[data-subscriptions-legend]")));
+	assert.deepEqual(activePage.errors, []);
+});
+
 it("hides the sidebar dock, footer gauge, and pacing legend when no supported provider is connected", async (t) => {
 	const activePage = await startPage(t, [], "/?modal=pi.chrome.me/subscriptions");
 	await waitFor(() => {
@@ -861,6 +884,53 @@ it("selects a visible subagent by conversation key in both layout forms", () => 
 	assert.equal(readFocusedSubagent(session), undefined);
 });
 
+it("keeps the compact generic-model status in the footer and collapsible rail card", async (t) => {
+	const session = ids.session("unmetered-footer-fixture");
+	const choice = {
+		provider: ids.thing("unmetered-footer", ModelProvider),
+		model: "Small model" as ModelId,
+		thinking: "off",
+	} as const;
+	const revision = standInValue<number>(0);
+	const activePage = await startPage(t, [], "/", DESKTOP, {
+		session,
+		model: standInValue<ModelChoice | null>(choice),
+		usage: {
+			revision,
+			stretch: async () => ({
+				histogram: {
+					start: 1798448820000,
+					end: 1798448850000,
+					bars: [{ total: 90, cacheRead: 30 }],
+					total: 90,
+				},
+				partial: false,
+				refreshAfterMs: null,
+			}),
+		},
+	});
+	const codingSession = document.body.appendChild(document.createElement("div"));
+	codingSession.dataset.codingSession = session;
+	const graph = await waitFor(() => {
+		const element = document.querySelector<HTMLDetailsElement>(
+			"[data-subscriptions-rail] [data-subscriptions-model-usage]",
+		);
+		assert.ok(element);
+		return element;
+	});
+	assert.equal(graph.open, false, "compact rail starts with the fallback card collapsed");
+	await waitFor(() => {
+		assert.match(graph.querySelector("[data-subscriptions-model-status]")?.textContent ?? "", /90 tokens recorded/);
+		const gauge = document.querySelector<HTMLElement>("[data-subscriptions-foot-gauge]");
+		assert.ok(gauge);
+		assert.match(gauge.getAttribute("aria-label") ?? "", /90 tokens for Small model/);
+	});
+	await activePage.user.click(graph.querySelector("summary")!);
+	await waitFor(() => assert.equal(graph.open, true));
+	await waitFor(() => assert.ok(graph.querySelector("input[type='range']")));
+	assert.deepEqual(activePage.errors, []);
+});
+
 it(
 	"shows the unmatched model’s own bars and ignores a late result after switching models",
 	{ timeout: 25_000 },
@@ -933,12 +1003,12 @@ it(
 			await screen.findByText("Checking session token usage…");
 			await waitFor(() => assert.deepEqual(requests, ["Small model"]));
 			model.set({ ...choice, model: "Large model" as ModelId });
-			await screen.findByText("90 tokens in the last 12 hours");
-			await secondScreen.findByText("90 tokens in the last 12 hours");
+			await screen.findByText("90 tokens recorded");
+			await secondScreen.findByText("90 tokens recorded");
 			slow.resolve(stretch(42));
 			await slow.promise;
 			await activePage.loaded();
-			assert.ok(!screen.queryByText("42 tokens in the last 12 hours"));
+			assert.ok(!screen.queryByText("42 tokens recorded"));
 			assert.ok(!screen.queryByText("Small model"));
 			const bars = graph()?.querySelectorAll("[data-token-bin]");
 			assert.equal(bars?.length, 2, "the empty time interval stays blank");
@@ -962,11 +1032,11 @@ it(
 			const drawing = graph();
 			await activePage.behavior.setViewport(DESKTOP, "light");
 			assert.equal(graph() === drawing, true);
-			assert.ok(screen.getByText("90 tokens in the last 12 hours"));
+			assert.ok(screen.getByText("90 tokens recorded"));
 			total = 120;
 			revision.set(1);
-			await screen.findByText("120 tokens in the last 12 hours");
-			await secondScreen.findByText("120 tokens in the last 12 hours");
+			await screen.findByText("120 tokens recorded");
+			await secondScreen.findByText("120 tokens recorded");
 			assert.deepEqual(requests, ["Small model", "Large model", "Large model"]);
 			model.set({ ...choice, provider: copilotId });
 			await waitFor(() => assert.equal(Boolean(graph()), false));
@@ -980,7 +1050,7 @@ it(
 );
 
 it(
-	"expires the 12-hour chart once, skips clock reads in hidden panes and resumes on reveal",
+	"expires the bounded chart once, skips clock reads in hidden panes and resumes on reveal",
 	{ timeout: 35_000 },
 	async (t) => {
 		const session = ids.session("rolling-window-fixture");
@@ -1022,7 +1092,7 @@ it(
 		}
 		activePage.render(<VisiblePane />);
 		const { screen } = activePage;
-		await screen.findByText("17 tokens in the last 12 hours");
+		await screen.findByText("17 tokens recorded");
 		const chart = document.querySelector<HTMLElement>("[data-rolling-chart]")!;
 		const dates = Array.from(chart.querySelectorAll<HTMLTimeElement>(".subscriptions-model-tick time"));
 		assert.equal(Date.parse(dates[0]!.dateTime), cutoff);
@@ -1031,10 +1101,10 @@ it(
 		await new Promise((resolve) => setTimeout(resolve, 1450));
 		assert.equal(calls, 1, "a hidden pane must not refresh when its deadline passes");
 		chart.style.removeProperty("display");
-		await screen.findByText("At least 1.9K tokens in the last 12 hours");
+		await screen.findByText("At least 1.9K tokens recorded");
 		assert.match(screen.getByRole("slider").getAttribute("aria-valuetext") ?? "", /^1,999 tokens/);
 		assert.equal(calls, 2);
-		await screen.findByText("No observed tokens in the last 12 hours.");
+		await screen.findByText("No observed session tokens in the available history.");
 		assert.equal(calls, 3, "a visible pane expires without a new reply or manual refresh");
 		assert.equal(Boolean(screen.queryByText(/Earlier history not included|At least/)), false);
 		assert.equal(Boolean(screen.queryByRole("slider")), false);

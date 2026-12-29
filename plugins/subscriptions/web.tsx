@@ -79,6 +79,7 @@ import {
 	usageWindowTiming,
 } from "./contract.ts";
 import { SubscriptionAccountOpenSlot, SubscriptionRailDefaultSlot, SubscriptionsPane } from "./contract.web.ts";
+import { DisclosureChevron } from "./disclosure.tsx";
 import { SubscriptionsIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
 import {
@@ -122,22 +123,6 @@ const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeSt
 
 function fmtCountCompact(n: number): string {
 	return Math.abs(n) >= 10_000 ? compactFmt.format(n) : numberFmt.format(n);
-}
-
-function DisclosureChevron() {
-	return (
-		<span aria-hidden="true" className="subscription-chevron">
-			<svg aria-hidden="true" fill="none" height="10" viewBox="0 0 12 12" width="10">
-				<path
-					d="M4.25 2.5L7.75 6L4.25 9.5"
-					stroke="currentColor"
-					strokeLinecap="round"
-					strokeLinejoin="round"
-					strokeWidth="1.5"
-				/>
-			</svg>
-		</span>
-	);
 }
 
 function clampPct(n: number): number {
@@ -1195,7 +1180,14 @@ function SubscriptionsPanelContent({
 		}
 	}, [activeAccountId, compactRail, hasAccounts, railDefault, setRailDefault]);
 	const defaultOpenId = railDefault === undefined ? activeAccountId : railDefault;
-	const showLegend = ordered.length > 0 && ordered.some((a) => (a.usage?.windows.length ?? 0) > 0);
+	// The legend explains coloured pacing gaps, so require a visible window that
+	// actually renders the ahead/behind state rather than an unknown or on-pace reading.
+	const showLegend = ordered.some((account) =>
+		shownWindows(account.usage?.windows ?? []).some((window) => {
+			const diff = buildWindowView(window, state.now).diff;
+			return diff !== null && Math.abs(diff) >= 60;
+		}),
+	);
 
 	// Limit the snapshot to the active provider's summary rings. Adapter-provided text,
 	// account identifiers, and credit/billing details must not follow the snapshot.
@@ -1263,7 +1255,9 @@ function SubscriptionsPanelContent({
 				<LoadingStatus className="subscriptions-empty" label={t("checkingAccounts")} />
 			) : null}
 			<div aria-busy={state.loading} className="subscriptions-stack" data-subscriptions-stack="">
-				{modelUsage ? <ModelUsageChart usage={modelUsage} /> : null}
+				{modelUsage ? (
+					<ModelUsageChart key={modelUsage.model} initiallyOpen={!compactRail} usage={modelUsage} />
+				) : null}
 				{ordered.map((account) => (
 					<SubscriptionAccountCard
 						account={account}
