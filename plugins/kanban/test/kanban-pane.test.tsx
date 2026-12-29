@@ -822,6 +822,40 @@ it("handles read-only access, revoked Use on save, unsupported Markdown, failed 
 		assert.equal(document.querySelector("[data-kanban-readonly]") === null, true);
 		assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-editable"), "true");
 	});
+
+	// 5. UI defense-in-depth against symlink retargeting on reload: if openBoard ever returned a different canonical path B,
+	// KanbanBoardEditor refuses to retarget, displays an error, and preserves the mounted board A and local draft!
+	await page.user.click(within(document.body).getByRole("button", { name: "Add card to Updated Externally" }));
+	const retargetDraftInput = document.querySelector<HTMLTextAreaElement>("[data-kanban-new-card-input]")!;
+	await page.user.type(retargetDraftInput, "Protected A draft");
+	await page.user.click(within(document.body).getByRole("button", { name: "Add card" }));
+	await waitFor(() => {
+		assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
+	});
+
+	saveBehavior = "conflict";
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-save]")!);
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-conflict]") !== null, true);
+	});
+
+	reloadGate = Promise.resolve(
+		makeSnapshot(
+			"## Victim B\n\n- [ ] Secret B\n",
+			"/workspace/boards/team/victim-b.kanban.md",
+			true,
+			"b".repeat(64),
+		),
+	);
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-reload-disk]")!);
+	await page.user.click(await within(document.body).findByRole("button", { name: "Discard and reload" }));
+	await waitFor(() => {
+		assert.match(document.body.textContent ?? "", /canonical target changed; refusing to retarget/i);
+	});
+	reloadGate = null;
+	assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"), INITIAL_BOARD_PATH);
+	assert.match(document.body.textContent ?? "", /Protected A draft/);
+	assert.doesNotMatch(document.body.textContent ?? "", /Victim B|Secret B/);
 });
 
 it("verifies canonical route formatting, folder-change immunity, form contention, focus return, last-lane archive guard, refused route clear and live Send guard", async () => {
@@ -846,6 +880,8 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 	let openBoardCalls = 0;
 	let allowResolve = true;
 	let boardMarkdown = "## Only Active Lane\n\n- [ ] Card A\n- [ ] Card B\n\n---\n\n## Archive\n\n- [x] Old\n";
+	const slowAGate = Promise.withResolvers<{ kind: "board"; machine: typeof machine; resolvedPath: string }>();
+	const delayedCGate = Promise.withResolvers<{ kind: "board"; machine: typeof machine; resolvedPath: string }>();
 	const sentPayloads: unknown[] = [];
 
 	const page = await fixturePage(
@@ -900,6 +936,12 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 								resolveTarget: async ({ target }) => {
 									if (!allowResolve || target.endsWith("refused.kanban.md")) {
 										throw forbidden("Access revoked.");
+									}
+									if (target.endsWith("slow-a.kanban.md")) {
+										return slowAGate.promise;
+									}
+									if (target.endsWith("delayed-c.kanban.md")) {
+										return delayedCGate.promise;
 									}
 									return { kind: "board" as const, machine, resolvedPath: target };
 								},
@@ -1040,4 +1082,65 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 		assert.match(document.body.textContent ?? "", /Access revoked/);
 	});
 	assert.equal(document.querySelector("[data-kanban-board]") === null, true);
+
+	// 8. Picker race: slow resolveTarget for A finishing AFTER user opened B must NOT switch the editor back to A!
+	locationCell.set({ machine, folder: "/workspace/boards" as FolderPath });
+	await page.render(<HostedKanban key="picker-race" piece={[]} width="100%" />);
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-observed-machine]")?.getAttribute("data-observed-machine"), machine);
+	});
+	const finderInput = document.querySelector<HTMLInputElement>('input[aria-label="Find a .kanban.md board…"]')!;
+	const openPickerBtn = within(document.body).getByRole("button", { name: "Open" });
+
+	await page.user.clear(finderInput);
+	await page.user.type(finderInput, "/workspace/boards/team/slow-a.kanban.md");
+	await page.user.click(openPickerBtn);
+
+	await page.user.clear(finderInput);
+	await page.user.type(finderInput, "/workspace/boards/team/fast-b.kanban.md");
+	await page.user.click(openPickerBtn);
+	await waitFor(() => {
+		assert.equal(
+			document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"),
+			"/workspace/boards/team/fast-b.kanban.md",
+		);
+	});
+
+	slowAGate.resolve({
+		kind: "board",
+		machine,
+		resolvedPath: "/workspace/boards/team/slow-a.kanban.md",
+	});
+	await Promise.resolve();
+	assert.equal(
+		document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"),
+		"/workspace/boards/team/fast-b.kanban.md",
+	);
+
+	// 9. Delayed picker resolution completing AFTER user dirties the currently open board must NOT discard the new draft!
+	const nextFinderInput = document.querySelector<HTMLInputElement>('input[aria-label="Find a .kanban.md board…"]')!;
+	await page.user.clear(nextFinderInput);
+	await page.user.type(nextFinderInput, "/workspace/boards/team/delayed-c.kanban.md");
+	await page.user.click(within(document.body).getByRole("button", { name: "Open" }));
+
+	// Make current board (`fast-b.kanban.md`) dirty while `delayed-c` is still resolving
+	const cardACheck = within(document.body).getByRole("checkbox", { name: 'Mark "Card A" complete' });
+	await page.user.click(cardACheck);
+	await waitFor(() => {
+		assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
+	});
+
+	delayedCGate.resolve({
+		kind: "board",
+		machine,
+		resolvedPath: "/workspace/boards/team/delayed-c.kanban.md",
+	});
+	await waitFor(() => {
+		assert.match(document.body.textContent ?? "", /Save or revert your changes before replacing this board/);
+	});
+	assert.equal(
+		document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-board"),
+		"/workspace/boards/team/fast-b.kanban.md",
+	);
+	assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
 });

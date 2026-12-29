@@ -151,6 +151,7 @@ export const KanbanService = kanbanPlugin.remote("service", {
 				machine: MachineId,
 				folder: opt(str({ max: 4096 })),
 				path: str({ min: 1, max: 4096 }),
+				expectedCanonicalPath: opt(str({ min: 1, max: 4096 })),
 			}),
 			KanbanBoardSnapshotSchema,
 		),

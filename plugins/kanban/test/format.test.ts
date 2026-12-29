@@ -228,6 +228,11 @@ describe("board-format parser & serializer", () => {
 				"tab-only blank line inside fenced snippet in card",
 				"## Backlog\n\n- [ ] Code sample\n  ```js\n  start\n\t\t\n  end\n  ```\n",
 			],
+			["double-space ATX H2 heading in preamble", "##  Backlog\n\n- [ ] Task\n"],
+			["tab-separated ATX H2 heading in preamble", "##\tBacklog\n\n- [ ] Task\n"],
+			["1-space indented ATX H2 heading", " ## Backlog\n\n- [ ] Task\n"],
+			["3-space indented ATX H2 heading", "   ## Backlog\n\n- [ ] Task\n"],
+			["indented H3 heading in lane-less board", "  ### Subheading\n"],
 		];
 
 		for (const [label, input] of unsupportedFixtures) {
@@ -705,6 +710,101 @@ describe("board-format parser & serializer", () => {
 			serializeKanbanMarkdown(dualEditedTwoSpace),
 			["## Backlog", "- [ ] Renamed", "  ```sh", "  #!/bin/sh", "  ", "  echo DONE", "  ```", ""].join("\n"),
 		);
+
+		// 11. Large (>520 continuation lines, >262k DP cells) dual edit at top & bottom preserves interior raw lines (`  ## details`)
+		const largeCont = ["## details", ...Array.from({ length: 525 }, (_, i) => `item-${i}`), "tail-old"];
+		const largeRaw = ["## Backlog", "- [ ] Large card", ...largeCont.map((line) => `  ${line}`), ""].join("\n");
+		const parsedLarge = parseKanbanMarkdown(largeRaw);
+		const largeCard = parsedLarge.lanes[0]!.cards[0]!;
+		// Equal-length edit at line 0 and line 526
+		const largeEqualEdited = updateCardTitle(
+			parsedLarge,
+			parsedLarge.lanes[0]!.id,
+			largeCard.id,
+			["Large renamed", "## details", ...Array.from({ length: 525 }, (_, i) => `item-${i}`), "tail-new"].join("\n"),
+		);
+		assert.match(serializeKanbanMarkdown(largeEqualEdited), /- \[ \] Large renamed\n {2}## details\n {2}item-0/);
+		// Unequal-length edit (inserting a line at bottom too!)
+		const largeUnequalEdited = updateCardTitle(
+			parsedLarge,
+			parsedLarge.lanes[0]!.id,
+			largeCard.id,
+			[
+				"Large renamed",
+				"inserted-top",
+				"## details",
+				...Array.from({ length: 525 }, (_, i) => `item-${i}`),
+				"tail-new",
+			].join("\n"),
+		);
+		assert.match(
+			serializeKanbanMarkdown(largeUnequalEdited),
+			/- \[ \] Large renamed\n {2}inserted-top\n {2}## details\n {2}item-0/,
+		);
+
+		// 12. CommonMark 1-3 space indented fences (and inline triple-backtick spans) in preamble:
+		// fenced `## Example Lane` and `- [ ] Example Task` stay in preamble and are never parsed as real lanes/cards!
+		const indentedPreambleFenceRaw = [
+			"# Board Guide",
+			"",
+			"Use ```inline``` code or a fenced example:",
+			"",
+			" ```md",
+			"## Example Lane",
+			"- [ ] Example Task",
+			"### Example H3",
+			"  ```",
+			"",
+			"## Actual Backlog",
+			"",
+			"- [ ] Real Task",
+			"",
+		].join("\n");
+		const parsedIndentedFence = parseKanbanMarkdown(indentedPreambleFenceRaw);
+		assert.equal(parsedIndentedFence.editable, true);
+		assert.equal(parsedIndentedFence.lanes.length, 1);
+		assert.equal(parsedIndentedFence.lanes[0]!.title, "Actual Backlog");
+		const afterDeletingRealTask = deleteCard(
+			parsedIndentedFence,
+			parsedIndentedFence.lanes[0]!.id,
+			parsedIndentedFence.lanes[0]!.cards[0]!.id,
+		);
+		assert.equal(
+			serializeKanbanMarkdown(afterDeletingRealTask),
+			indentedPreambleFenceRaw.replace("\n\n- [ ] Real Task\n", "\n"),
+		);
+
+		// Lane-less preamble with 1-3 space indented fenced `###` also remains editable!
+		const lanelessFencedH3 = " ```md\n### Example\n  ```\n";
+		const parsedLanelessFenced = parseKanbanMarkdown(lanelessFencedH3);
+		assert.equal(parsedLanelessFenced.editable, true);
+		assert.equal(serializeKanbanMarkdown(parsedLanelessFenced), lanelessFencedH3);
+
+		// 13. Unicode trailing and interior whitespace (`\u00A0`, `\u2003`) in card titles:
+		// trailing `\n\u00A0` normalizes consistently with `.trim()`, interior `\n\u00A0\n` preserves `\u00A0`, and no-op edit stays untouched!
+		const baseUnicodeBoard = parseKanbanMarkdown("## Backlog\n");
+		const trailingNbspAdded = addCard(baseUnicodeBoard, baseUnicodeBoard.lanes[0]!.id, "First\n\u00A0\n\u2003");
+		const trailingNbspMd = serializeKanbanMarkdown(trailingNbspAdded.board);
+		const reopenedTrailingNbsp = parseKanbanMarkdown(trailingNbspMd);
+		assert.equal(reopenedTrailingNbsp.lanes[0]!.cards[0]!.title, "First");
+		assert.equal(serializeKanbanMarkdown(reopenedTrailingNbsp), trailingNbspMd);
+
+		const interiorNbspAdded = addCard(baseUnicodeBoard, baseUnicodeBoard.lanes[0]!.id, "First\n\u00A0\nEnd");
+		const interiorNbspMd = serializeKanbanMarkdown(interiorNbspAdded.board);
+		const reopenedInteriorNbsp = parseKanbanMarkdown(interiorNbspMd);
+		assert.equal(reopenedInteriorNbsp.lanes[0]!.cards[0]!.title, "First\n\u00A0\nEnd");
+		assert.equal(serializeKanbanMarkdown(reopenedInteriorNbsp), interiorNbspMd);
+
+		const diskNbspLine0Raw = "## Backlog\n- [ ] \u00A0\n  Body\n";
+		const parsedDiskNbsp = parseKanbanMarkdown(diskNbspLine0Raw);
+		const noopDiskNbsp = updateCardTitle(
+			parsedDiskNbsp,
+			parsedDiskNbsp.lanes[0]!.id,
+			parsedDiskNbsp.lanes[0]!.cards[0]!.id,
+			parsedDiskNbsp.lanes[0]!.cards[0]!.title,
+		);
+		assert.equal(noopDiskNbsp, parsedDiskNbsp);
+		assert.equal(serializeKanbanMarkdown(noopDiskNbsp), diskNbspLine0Raw);
 	});
 
 	it("maintains separator invariants and round-trip fixed points across 400 seeded multi-step operation sequences", () => {

@@ -236,6 +236,97 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 					reason: "missing",
 					error: "The board file was removed on disk. Your draft was not saved.",
 				});
+
+				// In-workspace symlink retargeting guard (both file-level A -> B and parent-dir sub -> other-sub):
+				// Rejects saveBoard AND openBoard reload when resolved canonical path != frozen canonical target,
+				// without writing B or leaking B's revision/content!
+				const retargetA = join(teamDir, "board-a.kanban.md");
+				const retargetB = join(teamDir, "victim-b.kanban.md");
+				const victimContent = "## Victim B\n\n- [ ] Secret B item\n";
+				await writeFile(retargetA, "## Board A\n\n- [ ] Original A\n", "utf8");
+				await writeFile(retargetB, victimContent, "utf8");
+
+				const snapA = await service.openBoard({ workspace, machine, path: retargetA }, call);
+				const snapB = await service.openBoard({ workspace, machine, path: retargetB }, call);
+				assert.notEqual(snapA.path, snapB.path);
+
+				// Replace A with an in-workspace symlink pointing to B
+				await unlink(retargetA);
+				await symlink(retargetB, retargetA);
+
+				let saveRetargetErr = "";
+				try {
+					await service.saveBoard(
+						{
+							workspace,
+							machine,
+							path: snapA.path,
+							content: "## Board A\n\n- [x] Edited A\n",
+							expectedRevision: snapA.revision,
+						},
+						call,
+					);
+				} catch (err) {
+					saveRetargetErr = String(err);
+				}
+				assert.match(saveRetargetErr, /symbolic link/i);
+				assert.doesNotMatch(saveRetargetErr, new RegExp(snapB.revision));
+				assert.doesNotMatch(saveRetargetErr, /Secret B item/);
+				assert.equal(await readFile(retargetB, "utf8"), victimContent);
+
+				// Reloading with expectedCanonicalPath = snapA.path ALSO refuses retargeting without reading B!
+				await assert.rejects(
+					service.openBoard(
+						{
+							workspace,
+							machine,
+							path: snapA.path,
+							expectedCanonicalPath: snapA.path,
+						},
+						call,
+					),
+					/symbolic link.*retarget/i,
+				);
+
+				// Parent-directory symlink retargeting inside allowed workspace (`sub-a -> sub-b`)
+				const subA = join(teamDir, "sub-a");
+				const subB = join(teamDir, "sub-b");
+				await mkdir(subA, { recursive: true });
+				await mkdir(subB, { recursive: true });
+				const nestedA = join(subA, "plan.kanban.md");
+				const nestedB = join(subB, "plan.kanban.md");
+				await writeFile(nestedA, "## Sub A\n\n- [ ] A\n", "utf8");
+				await writeFile(nestedB, victimContent, "utf8");
+				const snapNestedA = await service.openBoard({ workspace, machine, path: nestedA }, call);
+				await rm(subA, { recursive: true, force: true });
+				await symlink(subB, subA);
+
+				await assert.rejects(
+					service.saveBoard(
+						{
+							workspace,
+							machine,
+							path: snapNestedA.path,
+							content: "## Sub A\n\n- [x] A\n",
+							expectedRevision: snapNestedA.revision,
+						},
+						call,
+					),
+					/symbolic link/i,
+				);
+				await assert.rejects(
+					service.openBoard(
+						{
+							workspace,
+							machine,
+							path: snapNestedA.path,
+							expectedCanonicalPath: snapNestedA.path,
+						},
+						call,
+					),
+					/symbolic link.*retarget/i,
+				);
+				assert.equal(await readFile(nestedB, "utf8"), victimContent);
 			}, ctx);
 
 			// Viewer (Read-only) receives writable: false, gets typed readonly refusal on save, and cannot follow escaping symlinks

@@ -339,7 +339,7 @@ export default defineFacet((host) => {
 					return { kind: "board" as const, machine, resolvedPath };
 				},
 
-				openBoard: async ({ workspace, machine, folder, path }, callCtx) => {
+				openBoard: async ({ workspace, machine, folder, path, expectedCanonicalPath }, callCtx) => {
 					const { reach, machineHost } = await resolveAuthorizedMachine(workspace, machine, callCtx);
 					const rootFolder =
 						isFullPath(path.trim()) && !path.trim().startsWith("~")
@@ -348,9 +348,26 @@ export default defineFacet((host) => {
 					const candidatePath = expandPathAgainstRoot(path, rootFolder, machineHost.home);
 					requireKanbanPath(candidatePath);
 
+					if (expectedCanonicalPath !== undefined) {
+						if (!isFullPath(expectedCanonicalPath)) {
+							throw invalid("args", "Expected canonical board path must be a full path.");
+						}
+						requireKanbanPath(expectedCanonicalPath);
+						const entryInfo = await machineHost.env.fileInfo(expectedCanonicalPath, callCtx);
+						if (entryInfo.ok && entryInfo.value.kind === "symlink") {
+							throw invalid("args", "Board path was replaced by a symbolic link; refusing to retarget.");
+						}
+					}
+
 					const resolvedPath = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx);
 					if (!isKanbanBoardPath(resolvedPath)) {
 						throw invalid("args", "Board path changes file format through a symbolic link.");
+					}
+					if (expectedCanonicalPath !== undefined && resolvedPath !== expectedCanonicalPath) {
+						throw invalid(
+							"args",
+							"Board canonical target changed through a symbolic link; refusing to retarget.",
+						);
 					}
 
 					const snapshot = await readRevisionText(machineHost.env, resolvedPath, KANBAN_MAX_BYTES, callCtx);
@@ -397,6 +414,26 @@ export default defineFacet((host) => {
 					const resolvedPath = checked.path;
 					if (!isKanbanBoardPath(resolvedPath)) {
 						throw invalid("args", "Board path changes file format through a symbolic link.");
+					}
+					// `saveBoard` always receives the frozen canonical path from `openBoard`.
+					// If `path` or an ancestor directory was replaced with an in-workspace symlink to another board `B`,
+					// refuse BEFORE reading `B` so we never overwrite `B` or leak `B`'s content/revision in a conflict reply!
+					if (resolvedPath !== path) {
+						throw invalid("args", "Board canonical target changed through a symbolic link; refusing to save.");
+					}
+					const directInfo = await machineHost.env.fileInfo(path, callCtx);
+					if (!directInfo.ok) {
+						if (directInfo.error.code === "not_found") {
+							return {
+								ok: false as const,
+								reason: "missing" as const,
+								error: "The board file was removed on disk. Your draft was not saved.",
+							};
+						}
+						throw invalid("args", `Cannot inspect "${path}": ${directInfo.error.message}`);
+					}
+					if (directInfo.value.kind !== "file") {
+						throw invalid("args", "Board path is no longer a regular file; refusing to save.");
 					}
 
 					// Validate outgoing UTF-8, NUL bytes, byte budget and lossless Kanban structure before touching disk.

@@ -552,8 +552,8 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 					fmClose = i;
 					break;
 				}
-				if (/^#{2,}(?:\s|$)/.test(line) || isTaskItemLine(line)) {
-					if (!sawNonBlankBeforeLane && /^## /.test(line)) {
+				if (/^ {0,3}#{2,6}(?:[ \t]|$)/.test(line) || isTaskItemLine(line)) {
+					if (!sawNonBlankBeforeLane && /^## \S/.test(line)) {
 						// Starter board pattern: `---\n\n## Backlog` (standalone horizontal rule followed by blank lines).
 						break;
 					}
@@ -580,22 +580,17 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		}
 	}
 
-	// 3. Locate the first `## ` lane heading outside fenced code blocks in the preamble.
+	// 3. Locate the first `## ` lane heading outside CommonMark §4.5 fenced code blocks (0-3 leading spaces).
 	let firstLaneIdx = -1;
-	let inFence: string | null = null;
+	let preambleFence: CardCodeFence | null = null;
 	for (let i = scanStart; i < bodyLines.length; i += 1) {
 		const line = bodyLines[i]!;
-		const fenceMatch = /^(`{3,}|~{3,})/.exec(line);
-		if (fenceMatch) {
-			const marker = fenceMatch[1]!;
-			if (!inFence) {
-				inFence = marker[0]!.repeat(marker.length);
-			} else if (line.startsWith(inFence) && line.slice(inFence.length).trim() === "") {
-				inFence = null;
-			}
+		const wasInFence = preambleFence !== null;
+		const fenceStep = advanceCardCodeFence(preambleFence, line);
+		preambleFence = fenceStep.nextFence;
+		if (wasInFence || preambleFence !== null) {
 			continue;
 		}
-		if (inFence) continue;
 
 		if (/^---\s*$/.test(line)) {
 			return nonEditableDoc(
@@ -607,19 +602,21 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 			);
 		}
 
-		if (/^##(\s*)$/.test(line)) {
+		if (/^## \S/.test(line)) {
+			firstLaneIdx = i;
+			break;
+		}
+
+		// Refuse non-canonical CommonMark ATX H2 headings (`##`, `##  Title`, `##\tTitle`, ` ## Title`) outside fences
+		// rather than silently swallowing them into preamble!
+		if (/^ {0,3}##(?:[ \t]+.*|[ \t]*)$/.test(line)) {
 			return nonEditableDoc(
 				hasBom,
 				eol,
 				eofSuffix,
 				settingsFooter,
-				`Line ${lineOffset + i + 1}: lane heading "##" must have a title.`,
+				`Line ${lineOffset + i + 1}: unsupported "##" lane heading format; expected "## Title" at column 0 with a single space.`,
 			);
-		}
-
-		if (/^## \S/.test(line)) {
-			firstLaneIdx = i;
-			break;
 		}
 
 		if (isTaskItemLine(line)) {
@@ -633,13 +630,20 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		}
 	}
 
-	if (inFence) {
+	if (preambleFence !== null) {
 		return nonEditableDoc(hasBom, eol, eofSuffix, settingsFooter, "Unclosed fenced code block in board preamble.");
 	}
 
 	if (firstLaneIdx === -1) {
+		let lanelessFence: CardCodeFence | null = null;
 		for (let i = scanStart; i < bodyLines.length; i += 1) {
-			if (/^#{3,}\s/.test(bodyLines[i]!)) {
+			const line = bodyLines[i]!;
+			const wasInFence = lanelessFence !== null;
+			const fenceStep = advanceCardCodeFence(lanelessFence, line);
+			lanelessFence = fenceStep.nextFence;
+			if (wasInFence || lanelessFence !== null) continue;
+
+			if (/^ {0,3}#{3,6}(?:[ \t]|$)/.test(line)) {
 				return nonEditableDoc(
 					hasBom,
 					eol,
@@ -935,11 +939,12 @@ export function normalizeLaneTitle(raw: string): string {
 
 export function normalizeCardTitle(raw: string): string {
 	// Keep leading empty lines (`- [ ]\n  Sample`) and all interior continuation whitespace intact;
-	// strip only trailing blank/whitespace-only lines at the end of a card.
-	return raw
-		.replaceAll("\r\n", "\n")
-		.replaceAll("\r", "\n")
-		.replace(/(?:\n[ \t]*)+$/, "");
+	// strip trailing blank/whitespace-only lines using the exact same `.trim() === ""` predicate as `parseLaneCardLines`!
+	const lines = raw.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
+	while (lines.length > 1 && lines[lines.length - 1]!.trim() === "") {
+		lines.pop();
+	}
+	return lines.join("\n");
 }
 
 function continuationFenceFlags(lines: readonly string[]): boolean[] {
@@ -958,10 +963,170 @@ function continuationFenceFlags(lines: readonly string[]): boolean[] {
 	return flags;
 }
 
+function findUniqueAnchorLis(
+	oldCont: readonly string[],
+	newCont: readonly string[],
+	oldStart: number,
+	oldEnd: number,
+	newStart: number,
+	newEnd: number,
+): Array<{ readonly oldIdx: number; readonly newIdx: number }> {
+	const oldIndexOrDup = new Map<string, number>();
+	for (let i = oldStart; i < oldEnd; i += 1) {
+		const line = oldCont[i]!;
+		oldIndexOrDup.set(line, oldIndexOrDup.has(line) ? -1 : i);
+	}
+	const newCounts = new Map<string, number>();
+	for (let j = newStart; j < newEnd; j += 1) {
+		const line = newCont[j]!;
+		if ((oldIndexOrDup.get(line) ?? -1) >= 0) {
+			newCounts.set(line, (newCounts.get(line) ?? 0) + 1);
+		}
+	}
+
+	const pairs: Array<{ readonly oldIdx: number; readonly newIdx: number }> = [];
+	for (let j = newStart; j < newEnd; j += 1) {
+		const line = newCont[j]!;
+		if (newCounts.get(line) === 1) {
+			const oldIdx = oldIndexOrDup.get(line);
+			if (oldIdx !== undefined && oldIdx >= 0) {
+				pairs.push({ oldIdx, newIdx: j });
+			}
+		}
+	}
+
+	if (pairs.length <= 1) return pairs;
+
+	// O(K log K) Longest Increasing Subsequence over `oldIdx`
+	const tails: number[] = [];
+	const prev = new Int32Array(pairs.length).fill(-1);
+	for (let k = 0; k < pairs.length; k += 1) {
+		const target = pairs[k]!.oldIdx;
+		let lo = 0;
+		let hi = tails.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if (pairs[tails[mid]!]!.oldIdx < target) lo = mid + 1;
+			else hi = mid;
+		}
+		if (lo > 0) prev[k] = tails[lo - 1]!;
+		tails[lo] = k;
+	}
+
+	const lis: Array<{ readonly oldIdx: number; readonly newIdx: number }> = [];
+	let cur = tails[tails.length - 1]!;
+	while (cur >= 0) {
+		lis.push(pairs[cur]!);
+		cur = prev[cur]!;
+	}
+	lis.reverse();
+	return lis;
+}
+
+function alignContinuationSlice(
+	oldCont: readonly string[],
+	newCont: readonly string[],
+	rawOldStart: number,
+	rawOldEnd: number,
+	rawNewStart: number,
+	rawNewEnd: number,
+	matchedOldForNew: Array<number | undefined>,
+): void {
+	let oldStart = rawOldStart;
+	let oldEnd = rawOldEnd;
+	let newStart = rawNewStart;
+	let newEnd = rawNewEnd;
+
+	while (oldStart < oldEnd && newStart < newEnd && oldCont[oldStart] === newCont[newStart]) {
+		matchedOldForNew[newStart] = oldStart;
+		oldStart += 1;
+		newStart += 1;
+	}
+	while (oldStart < oldEnd && newStart < newEnd && oldCont[oldEnd - 1] === newCont[newEnd - 1]) {
+		oldEnd -= 1;
+		newEnd -= 1;
+		matchedOldForNew[newEnd] = oldEnd;
+	}
+
+	const m = oldEnd - oldStart;
+	const n = newEnd - newStart;
+	if (m <= 0 || n <= 0) return;
+
+	if (m * n <= 262_144) {
+		const cols = n + 1;
+		const dp = new Uint32Array((m + 1) * cols);
+		for (let i = m - 1; i >= 0; i -= 1) {
+			const rowOff = i * cols;
+			const nextRowOff = (i + 1) * cols;
+			const oldVal = oldCont[oldStart + i]!;
+			for (let j = n - 1; j >= 0; j -= 1) {
+				if (oldVal === newCont[newStart + j]!) {
+					dp[rowOff + j] = dp[nextRowOff + j + 1]! + 1;
+				} else {
+					const down = dp[nextRowOff + j]!;
+					const right = dp[rowOff + j + 1]!;
+					dp[rowOff + j] = down >= right ? down : right;
+				}
+			}
+		}
+		let i = 0;
+		let j = 0;
+		while (i < m && j < n) {
+			if (oldCont[oldStart + i] === newCont[newStart + j]) {
+				matchedOldForNew[newStart + j] = oldStart + i;
+				i += 1;
+				j += 1;
+			} else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) {
+				i += 1;
+			} else {
+				j += 1;
+			}
+		}
+		return;
+	}
+
+	// Patience Diff unique-line anchors split arbitrarily large cards into small DP slices in O(N log N).
+	const anchors = findUniqueAnchorLis(oldCont, newCont, oldStart, oldEnd, newStart, newEnd);
+	if (anchors.length > 0) {
+		let curOld = oldStart;
+		let curNew = newStart;
+		for (const anchor of anchors) {
+			alignContinuationSlice(oldCont, newCont, curOld, anchor.oldIdx, curNew, anchor.newIdx, matchedOldForNew);
+			matchedOldForNew[anchor.newIdx] = anchor.oldIdx;
+			curOld = anchor.oldIdx + 1;
+			curNew = anchor.newIdx + 1;
+		}
+		alignContinuationSlice(oldCont, newCont, curOld, oldEnd, curNew, newEnd, matchedOldForNew);
+		return;
+	}
+
+	if (m === n) {
+		for (let k = 0; k < m; k += 1) {
+			if (oldCont[oldStart + k] === newCont[newStart + k]) {
+				matchedOldForNew[newStart + k] = oldStart + k;
+			}
+		}
+		return;
+	}
+
+	let oi = oldStart;
+	for (let nj = newStart; nj < newEnd && oi < oldEnd; nj += 1) {
+		const want = newCont[nj]!;
+		const limit = Math.min(oldEnd, oi + 32);
+		for (let scan = oi; scan < limit; scan += 1) {
+			if (oldCont[scan] === want) {
+				matchedOldForNew[nj] = scan;
+				oi = scan + 1;
+				break;
+			}
+		}
+	}
+}
+
 /**
- * Reconcile edited `nextTitle` against `oldCard.rawLines` using Longest Common Subsequence (LCS)
+ * Reconcile edited `nextTitle` against `oldCard.rawLines` using Patience-anchored LCS
  * over continuation lines, retaining every verified matching prefix, interior and suffix raw line
- * (such as unescaped `  ## details`, `  ---`, or exact `"  "` blank lines) across multi-line edits.
+ * (such as unescaped `  ## details`, `  ---`, or exact `"  "` blank lines) across multi-line edits of any size.
  */
 function buildEditedCardRawLines(oldCard: KanbanCard, nextTitle: string): readonly string[] {
 	const fresh = serializeFreshCardLines(oldCard.checked, oldCard.checkChar, nextTitle);
@@ -985,52 +1150,7 @@ function buildEditedCardRawLines(oldCard: KanbanCard, nextTitle: string): readon
 	}
 
 	const matchedOldForNew = new Array<number | undefined>(n);
-	let p = 0;
-	while (p < m && p < n && oldCont[p] === newCont[p]) {
-		matchedOldForNew[p] = p;
-		p += 1;
-	}
-
-	let s = 0;
-	while (s < m - p && s < n - p && oldCont[m - 1 - s] === newCont[n - 1 - s]) {
-		matchedOldForNew[n - 1 - s] = m - 1 - s;
-		s += 1;
-	}
-
-	const mMid = m - p - s;
-	const nMid = n - p - s;
-	if (mMid > 0 && nMid > 0 && mMid * nMid <= 262_144) {
-		const cols = nMid + 1;
-		const dp = new Uint32Array((mMid + 1) * cols);
-		for (let i = mMid - 1; i >= 0; i -= 1) {
-			const rowOff = i * cols;
-			const nextRowOff = (i + 1) * cols;
-			const oldVal = oldCont[p + i]!;
-			for (let j = nMid - 1; j >= 0; j -= 1) {
-				if (oldVal === newCont[p + j]!) {
-					dp[rowOff + j] = dp[nextRowOff + j + 1]! + 1;
-				} else {
-					const down = dp[nextRowOff + j]!;
-					const right = dp[rowOff + j + 1]!;
-					dp[rowOff + j] = down >= right ? down : right;
-				}
-			}
-		}
-
-		let i = 0;
-		let j = 0;
-		while (i < mMid && j < nMid) {
-			if (oldCont[p + i] === newCont[p + j]) {
-				matchedOldForNew[p + j] = p + i;
-				i += 1;
-				j += 1;
-			} else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) {
-				i += 1;
-			} else {
-				j += 1;
-			}
-		}
-	}
+	alignContinuationSlice(oldCont, newCont, 0, m, 0, n, matchedOldForNew);
 
 	const oldInsideFence = continuationFenceFlags(oldLines);
 	const newInsideFence = continuationFenceFlags(newLines);

@@ -8,7 +8,7 @@ Inspect `api("rcarmo__kanban")` in Code Mode. Call `rcarmo__kanban__board__open(
 
 Each person’s browser checks its own live machine and folder access through `KanbanService`. **Read** access opens a read-only board; **Use** access enables editing and saving when the file’s Markdown structure is lossless.
 
-Call `rcarmo__kanban__board__close({ path, machine })` (or omit both for all clean Kanban tabs in the session) to request closure. Targeted requests match both `machine` and `path`, returning `{ requested: true }` without confirming whether a browser closed a tab. Tabs with unsaved edits, open card or lane forms, unresolved save conflicts or loads/saves in progress stay open.
+Call `rcarmo__kanban__board__close({ path, machine })` (or omit both for all clean Kanban tabs in the session) to request closure. Targeted requests match both `machine` and `path`, returning `{ requested: true }` without confirming whether a browser closed a tab. Tabs with unsaved edits, open card or lane forms, or loads or saves in progress stay open; reverting local edits after a save conflict leaves the tab clean and closable while keeping the stale-disk reload notice visible.
 
 ## Respect local drafts and UI-only actions
 

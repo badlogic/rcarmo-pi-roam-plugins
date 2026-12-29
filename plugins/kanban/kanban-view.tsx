@@ -1151,6 +1151,14 @@ export function KanbanBoardEditor({
 	const dragStateRef = useRef<DragCardState | null>(null);
 	const pendingFocusSelectorRef = useRef<string | null>(null);
 	const addLaneInputRef = useRef<HTMLInputElement>(null);
+	const linkSeqRef = useRef(0);
+	const linkAbortRef = useRef<AbortController | null>(null);
+
+	useEffect(() => {
+		return () => {
+			linkAbortRef.current?.abort();
+		};
+	}, []);
 
 	const isAddingLaneOpen = addingLane !== null;
 
@@ -1179,12 +1187,23 @@ export function KanbanBoardEditor({
 					workspace,
 					machine: target.machine,
 					path: target.path,
+					expectedCanonicalPath: target.path,
 				},
 				withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
 			)
 			.then(
 				(snap) => {
 					if (controller.signal.aborted) return;
+					if (snap.machine !== target.machine || snap.path !== target.path) {
+						const mismatch = "Board canonical target changed; refusing to retarget.";
+						if (loadedRef.current !== null) {
+							setActionError(mismatch);
+						} else {
+							setLoadError(mismatch);
+						}
+						setLoading(false);
+						return;
+					}
 					const initialBoard = parseKanbanMarkdown(snap.content);
 					setLoaded({ epoch, workspace, snapshot: snap, initialBoard });
 					setBoard(initialBoard);
@@ -1393,6 +1412,10 @@ export function KanbanBoardEditor({
 	const handleFollowBoardLink = useCallback(
 		async (rawLinkTarget: string) => {
 			if (!loaded) return;
+			linkAbortRef.current?.abort();
+			const controller = new AbortController();
+			linkAbortRef.current = controller;
+			const seq = ++linkSeqRef.current;
 			setActionError(undefined);
 			try {
 				const res = await client.resolveTarget(
@@ -1402,8 +1425,9 @@ export function KanbanBoardEditor({
 						baseBoardPath: loaded.snapshot.path,
 						target: rawLinkTarget,
 					},
-					BACKGROUND_CONTEXT,
+					withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
 				);
+				if (controller.signal.aborted || seq !== linkSeqRef.current) return;
 				if (res.kind === "board") {
 					onOpenBoard({ machine: res.machine, path: res.resolvedPath });
 					return;
@@ -1417,7 +1441,12 @@ export function KanbanBoardEditor({
 					return;
 				}
 			} catch (err) {
+				if (controller.signal.aborted || seq !== linkSeqRef.current) return;
 				setActionError(t("unavailableLinkedBoard", rawLinkTarget, errorMessage(err)));
+			} finally {
+				if (linkAbortRef.current === controller) {
+					linkAbortRef.current = null;
+				}
 			}
 		},
 		[client, loaded, onOpenBoard, t],
@@ -2025,6 +2054,15 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 
 	const guardRef = useRef<(() => boolean) | undefined>(undefined);
 	const replacingRef = useRef<{ from: PaneId; to: KanbanSpot } | null>(null);
+	const navSeqRef = useRef(0);
+	const navAbortRef = useRef<AbortController | null>(null);
+	const resolvedNavRef = useRef<{ readonly seq: number; readonly spot: KanbanSpot } | null>(null);
+
+	useEffect(() => {
+		return () => {
+			navAbortRef.current?.abort();
+		};
+	}, []);
 
 	const onGuardChange = useCallback((next: (() => boolean) | undefined) => {
 		guardRef.current = next;
@@ -2046,6 +2084,10 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 		effectiveMachine !== undefined && effectiveMachine === sessionMachine ? sessionFolder : undefined;
 
 	useEffect(() => {
+		navSeqRef.current += 1;
+		navAbortRef.current?.abort();
+		navAbortRef.current = null;
+		resolvedNavRef.current = null;
 		if (!routeKey) {
 			setPathInput("");
 		} else if (routePath) {
@@ -2062,6 +2104,14 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 				setLoadErr(t("selectMachineFirst"));
 				return undefined;
 			}
+			navAbortRef.current?.abort();
+			const controller = new AbortController();
+			navAbortRef.current = controller;
+			const seq = ++navSeqRef.current;
+			resolvedNavRef.current = null;
+			const onCallerAbort = () => controller.abort();
+			context.abortSignal?.addEventListener("abort", onCallerAbort, { once: true });
+
 			setLoadErr(undefined);
 			try {
 				const target = await client.resolveTarget(
@@ -2071,9 +2121,11 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 						...(effectiveFolder !== undefined ? { folder: effectiveFolder } : {}),
 						target: path,
 					},
-					context,
+					withAbortSignal(controller.signal, context),
 				);
-				if (context.abortSignal?.aborted) return undefined;
+				if (controller.signal.aborted || context.abortSignal?.aborted || seq !== navSeqRef.current) {
+					return undefined;
+				}
 				if (target.kind === "missing") {
 					setLoadErr(t("missingBoard"));
 					return undefined;
@@ -2082,16 +2134,29 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 					setLoadErr(target.error);
 					return undefined;
 				}
+				if (target.kind === "board") {
+					// Re-check draft guard after async resolution so edits started while resolving are never replaced!
+					if (guardRef.current?.()) return undefined;
+					resolvedNavRef.current = {
+						seq,
+						spot: { machine: target.machine, path: target.resolvedPath },
+					};
+				}
 				return {
 					kind: target.kind === "directory" ? ("directory" as const) : ("file" as const),
 					machine: target.machine,
 					path: target.resolvedPath,
 				};
 			} catch (err) {
-				if (!context.abortSignal?.aborted) {
+				if (!controller.signal.aborted && !context.abortSignal?.aborted && seq === navSeqRef.current) {
 					setLoadErr(errorMessage(err));
 				}
 				return undefined;
+			} finally {
+				context.abortSignal?.removeEventListener("abort", onCallerAbort);
+				if (navAbortRef.current === controller) {
+					navAbortRef.current = null;
+				}
 			}
 		},
 		[client, effectiveFolder, effectiveMachine, session, t],
@@ -2157,16 +2222,11 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 			? checkedRoute.resolved
 			: undefined);
 
-	const replaceBoardInPane = useCallback(
-		(path: string, machine = effectiveMachine) => {
-			if (!machine) {
-				setLoadErr(t("selectMachineFirst"));
-				return;
-			}
+	const commitReplaceSpot = useCallback(
+		(nextSpot: KanbanSpot) => {
 			if (guardRef.current?.()) return;
-			const nextSpot: KanbanSpot = { machine, path };
 			setLoadErr(undefined);
-			setPathInput(path);
+			setPathInput(nextSpot.path);
 
 			if (!side || !tabs) {
 				setLocalSpot(nextSpot);
@@ -2189,12 +2249,84 @@ export function KanbanSidePane({ session, conversation, route }: SidePartProps<K
 			if (existing) tabs.show(existing);
 			else route.replace(nextSpot);
 		},
-		[effectiveMachine, route, routeSpot, session, side, t, tabs],
+		[route, routeSpot, session, side, tabs],
+	);
+
+	const replaceBoardInPane = useCallback(
+		(path: string, machine = effectiveMachine) => {
+			if (!machine) {
+				setLoadErr(t("selectMachineFirst"));
+				return;
+			}
+			if (guardRef.current?.()) return;
+
+			// Fast-path when `resolvePath` already canonicalized this exact navigation request at `navSeqRef.current`.
+			const preResolved = resolvedNavRef.current;
+			if (
+				preResolved &&
+				preResolved.seq === navSeqRef.current &&
+				preResolved.spot.machine === machine &&
+				preResolved.spot.path === path
+			) {
+				resolvedNavRef.current = null;
+				commitReplaceSpot(preResolved.spot);
+				return;
+			}
+
+			// Otherwise (e.g. clicking a typeahead candidate directly), canonicalize under `navSeqRef` + `navAbortRef`!
+			if (!client) return;
+			navAbortRef.current?.abort();
+			const controller = new AbortController();
+			navAbortRef.current = controller;
+			const seq = ++navSeqRef.current;
+			resolvedNavRef.current = null;
+			setResolving(true);
+			setLoadErr(undefined);
+
+			void client
+				.resolveTarget(
+					{
+						workspace: session,
+						machine,
+						...(effectiveFolder !== undefined && machine === sessionMachine ? { folder: effectiveFolder } : {}),
+						target: path,
+					},
+					withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
+				)
+				.then(
+					(res) => {
+						if (controller.signal.aborted || seq !== navSeqRef.current) return;
+						setResolving(false);
+						if (res.kind === "board") {
+							commitReplaceSpot({ machine: res.machine, path: res.resolvedPath });
+						} else if (res.kind === "missing") {
+							setLoadErr(t("missingBoard"));
+						} else if (res.kind === "invalid") {
+							setLoadErr(res.error);
+						}
+					},
+					(err) => {
+						if (controller.signal.aborted || seq !== navSeqRef.current) return;
+						setResolving(false);
+						setLoadErr(errorMessage(err));
+					},
+				)
+				.finally(() => {
+					if (navAbortRef.current === controller) {
+						navAbortRef.current = null;
+					}
+				});
+		},
+		[client, commitReplaceSpot, effectiveFolder, effectiveMachine, session, sessionMachine, t],
 	);
 
 	// Following a board link opens (or focuses) a kept tab for the target board without replacing a dirty current board.
 	const openLinkedBoard = useCallback(
 		(spot: KanbanSpot) => {
+			navSeqRef.current += 1;
+			navAbortRef.current?.abort();
+			navAbortRef.current = null;
+			resolvedNavRef.current = null;
 			if (tabs) {
 				const existing = kanbanTabs(tabs, spot)[0];
 				if (existing) {
