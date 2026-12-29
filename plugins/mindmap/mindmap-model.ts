@@ -1,0 +1,646 @@
+import type {
+	MindmapDocument,
+	MindmapLayout,
+	MindmapLink,
+	MindmapNode,
+	MindmapPosition,
+	MindmapSide,
+} from "./yaml-codec.ts";
+
+export interface MindmapHistoryEntry {
+	readonly document: MindmapDocument;
+	readonly label: string;
+}
+
+export interface MindmapHistory {
+	readonly undoStack: readonly MindmapHistoryEntry[];
+	readonly redoStack: readonly MindmapHistoryEntry[];
+}
+
+export const EMPTY_MINDMAP_HISTORY: MindmapHistory = {
+	undoStack: [],
+	redoStack: [],
+};
+
+export const MAX_MINDMAP_HISTORY = 100;
+
+export function cloneMindmapNode(node: MindmapNode): MindmapNode {
+	return {
+		id: node.id,
+		text: node.text,
+		children: node.children.map(cloneMindmapNode),
+		...(node.side ? { side: node.side } : {}),
+		...(node.collapsed ? { collapsed: true } : {}),
+		...(node.image ? { image: node.image } : {}),
+		...(node.position ? { position: { x: node.position.x, y: node.position.y } } : {}),
+	};
+}
+
+export function cloneMindmapDocument(doc: MindmapDocument): MindmapDocument {
+	return {
+		version: 1,
+		layout: doc.layout,
+		root: cloneMindmapNode(doc.root),
+		links: doc.links.map((link) => ({
+			from: link.from,
+			to: link.to,
+			...(link.label !== undefined ? { label: link.label } : {}),
+		})),
+		...(doc.format ? { format: { ...doc.format } } : {}),
+	};
+}
+
+export function recordHistory(history: MindmapHistory, previous: MindmapDocument, label: string): MindmapHistory {
+	const nextUndo = [...history.undoStack, { document: cloneMindmapDocument(previous), label }];
+	return {
+		undoStack:
+			nextUndo.length > MAX_MINDMAP_HISTORY ? nextUndo.slice(nextUndo.length - MAX_MINDMAP_HISTORY) : nextUndo,
+		redoStack: [],
+	};
+}
+
+export function undoHistory(
+	history: MindmapHistory,
+	current: MindmapDocument,
+): { readonly history: MindmapHistory; readonly restored: MindmapDocument | null; readonly label: string | null } {
+	if (history.undoStack.length === 0) {
+		return { history, restored: null, label: null };
+	}
+	const entry = history.undoStack[history.undoStack.length - 1]!;
+	return {
+		history: {
+			undoStack: history.undoStack.slice(0, -1),
+			redoStack: [...history.redoStack, { document: cloneMindmapDocument(current), label: entry.label }],
+		},
+		restored: cloneMindmapDocument(entry.document),
+		label: entry.label,
+	};
+}
+
+export function redoHistory(
+	history: MindmapHistory,
+	current: MindmapDocument,
+): { readonly history: MindmapHistory; readonly restored: MindmapDocument | null; readonly label: string | null } {
+	if (history.redoStack.length === 0) {
+		return { history, restored: null, label: null };
+	}
+	const entry = history.redoStack[history.redoStack.length - 1]!;
+	return {
+		history: {
+			undoStack: [...history.undoStack, { document: cloneMindmapDocument(current), label: entry.label }],
+			redoStack: history.redoStack.slice(0, -1),
+		},
+		restored: cloneMindmapDocument(entry.document),
+		label: entry.label,
+	};
+}
+
+export function describeNodeTitle(node: MindmapNode | undefined): string {
+	const firstLine = (node?.text ?? "").split(/\r?\n/)[0]?.trim() ?? "";
+	if (!firstLine) return "node";
+	return firstLine.length > 40 ? `${firstLine.slice(0, 39)}…` : firstLine;
+}
+
+export function findNode(root: MindmapNode, id: string): MindmapNode | undefined {
+	if (root.id === id) return root;
+	for (const child of root.children) {
+		const found = findNode(child, id);
+		if (found) return found;
+	}
+	return undefined;
+}
+
+export function findParent(
+	root: MindmapNode,
+	childId: string,
+): { readonly parent: MindmapNode; readonly index: number } | undefined {
+	const idx = root.children.findIndex((c) => c.id === childId);
+	if (idx >= 0) return { parent: root, index: idx };
+	for (const child of root.children) {
+		const found = findParent(child, childId);
+		if (found) return found;
+	}
+	return undefined;
+}
+
+export function collectNodeIds(node: MindmapNode, out = new Set<string>()): Set<string> {
+	out.add(node.id);
+	for (const child of node.children) {
+		collectNodeIds(child, out);
+	}
+	return out;
+}
+
+export function isDescendantOrSelf(node: MindmapNode, candidateId: string): boolean {
+	if (node.id === candidateId) return true;
+	for (const child of node.children) {
+		if (isDescendantOrSelf(child, candidateId)) return true;
+	}
+	return false;
+}
+
+export interface FlattenedNodeEntry {
+	readonly node: MindmapNode;
+	readonly depth: number;
+	readonly parentId: string | null;
+}
+
+export function flattenAllNodes(
+	node: MindmapNode,
+	depth = 0,
+	parentId: string | null = null,
+	out: FlattenedNodeEntry[] = [],
+): readonly FlattenedNodeEntry[] {
+	out.push({ node, depth, parentId });
+	for (const child of node.children) {
+		flattenAllNodes(child, depth + 1, node.id, out);
+	}
+	return out;
+}
+
+export function createUniqueNodeId(doc: MindmapDocument, prefix = "node"): string {
+	const existing = collectNodeIds(doc.root);
+	let seq = existing.size + 1;
+	while (existing.has(`${prefix}-${seq}`)) {
+		seq += 1;
+	}
+	return `${prefix}-${seq}`;
+}
+
+function mapTree(node: MindmapNode, fn: (current: MindmapNode) => MindmapNode): MindmapNode {
+	const updatedChildren = node.children.map((child) => mapTree(child, fn));
+	const withChildren = updatedChildren.every((c, i) => c === node.children[i])
+		? node
+		: { ...node, children: updatedChildren };
+	return fn(withChildren);
+}
+
+function balancedRootChildSide(root: MindmapNode): MindmapSide {
+	let left = 0;
+	let right = 0;
+	for (let i = 0; i < root.children.length; i += 1) {
+		const side = root.children[i]!.side ?? (i % 2 === 0 ? "right" : "left");
+		if (side === "left") left += 1;
+		else right += 1;
+	}
+	return left < right ? "left" : "right";
+}
+
+export function addChildNode(
+	doc: MindmapDocument,
+	parentId: string,
+	text = "New node",
+): { readonly document: MindmapDocument; readonly createdId: string; readonly label: string } | null {
+	const parent = findNode(doc.root, parentId);
+	if (!parent) return null;
+
+	const newId = createUniqueNodeId(doc);
+	const side: MindmapSide | undefined =
+		parentId === doc.root.id && doc.layout === "horizontal-tree" ? balancedRootChildSide(doc.root) : undefined;
+
+	const child: MindmapNode = {
+		id: newId,
+		text,
+		children: [],
+		...(side ? { side } : {}),
+	};
+
+	const nextRoot = mapTree(doc.root, (n) => {
+		if (n.id !== parentId) return n;
+		const { collapsed: _collapsed, ...rest } = n;
+		return {
+			...rest,
+			children: [...n.children, child],
+		};
+	});
+
+	return {
+		document: { ...doc, root: nextRoot },
+		createdId: newId,
+		label: "Added child node",
+	};
+}
+
+export function addSiblingNode(
+	doc: MindmapDocument,
+	siblingId: string,
+	text = "New node",
+): { readonly document: MindmapDocument; readonly createdId: string; readonly label: string } | null {
+	if (siblingId === doc.root.id) return null;
+	const located = findParent(doc.root, siblingId);
+	if (!located) return null;
+
+	const sibling = located.parent.children[located.index]!;
+	const newId = createUniqueNodeId(doc);
+	const side: MindmapSide | undefined = located.parent.id === doc.root.id && sibling.side ? sibling.side : undefined;
+
+	const created: MindmapNode = {
+		id: newId,
+		text,
+		children: [],
+		...(side ? { side } : {}),
+	};
+
+	const nextRoot = mapTree(doc.root, (n) => {
+		if (n.id !== located.parent.id) return n;
+		const nextChildren = [...n.children];
+		nextChildren.splice(located.index + 1, 0, created);
+		return { ...n, children: nextChildren };
+	});
+
+	return {
+		document: { ...doc, root: nextRoot },
+		createdId: newId,
+		label: "Added sibling node",
+	};
+}
+
+export function updateNodeText(
+	doc: MindmapDocument,
+	nodeId: string,
+	rawText: string,
+): { readonly document: MindmapDocument; readonly label: string } | null {
+	const existing = findNode(doc.root, nodeId);
+	if (!existing) return null;
+	const normalized = rawText.trim() ? rawText : "Node";
+	if (existing.text === normalized) return null;
+
+	const nextRoot = mapTree(doc.root, (n) => (n.id === nodeId ? { ...n, text: normalized } : n));
+	return {
+		document: { ...doc, root: nextRoot },
+		label: `Edited “${describeNodeTitle(existing)}”`,
+	};
+}
+
+export function toggleNodeCollapsed(
+	doc: MindmapDocument,
+	nodeId: string,
+): { readonly document: MindmapDocument; readonly label: string } | null {
+	if (nodeId === doc.root.id) return null;
+	const existing = findNode(doc.root, nodeId);
+	if (!existing || existing.children.length === 0) return null;
+	const nextCollapsed = !existing.collapsed;
+
+	const nextRoot = mapTree(doc.root, (n) => {
+		if (n.id !== nodeId) return n;
+		const { collapsed: _prev, ...rest } = n;
+		return nextCollapsed ? { ...rest, collapsed: true } : rest;
+	});
+
+	return {
+		document: { ...doc, root: nextRoot },
+		label: `${nextCollapsed ? "Collapsed" : "Expanded"} “${describeNodeTitle(existing)}”`,
+	};
+}
+
+export function deleteNode(
+	doc: MindmapDocument,
+	nodeId: string,
+): { readonly document: MindmapDocument; readonly nextSelectedId: string; readonly label: string } | null {
+	if (nodeId === doc.root.id) return null;
+	const located = findParent(doc.root, nodeId);
+	if (!located) return null;
+
+	const target = located.parent.children[located.index]!;
+	const removedIds = collectNodeIds(target);
+
+	const siblings = located.parent.children;
+	const nextSelectedId = siblings[located.index + 1]?.id ?? siblings[located.index - 1]?.id ?? located.parent.id;
+
+	const nextRoot = mapTree(doc.root, (n) => {
+		if (n.id !== located.parent.id) return n;
+		return {
+			...n,
+			children: n.children.filter((c) => c.id !== nodeId),
+		};
+	});
+
+	const nextLinks = doc.links.filter((link) => !removedIds.has(link.from) && !removedIds.has(link.to));
+
+	return {
+		document: {
+			...doc,
+			root: nextRoot,
+			links: nextLinks,
+		},
+		nextSelectedId,
+		label: `Deleted “${describeNodeTitle(target)}”`,
+	};
+}
+
+export type ReparentResult =
+	| {
+			readonly ok: true;
+			readonly document: MindmapDocument;
+			readonly label: string;
+	  }
+	| {
+			readonly ok: false;
+			readonly reason: "root" | "same" | "not_found" | "cycle" | "unchanged";
+	  };
+
+function stripPositionAndSide(node: MindmapNode, keepSide?: MindmapSide): MindmapNode {
+	const { position: _pos, side: _side, ...rest } = node;
+	return keepSide ? { ...rest, side: keepSide } : rest;
+}
+
+/**
+ * Reparent `nodeId` under `newParentId` (optionally at `insertIndex`).
+ * Refuses moving root, self-parenting, and reparenting under any descendant (`reason: "cycle"`).
+ */
+export function reparentNode(
+	doc: MindmapDocument,
+	nodeId: string,
+	newParentId: string,
+	insertIndex?: number,
+): ReparentResult {
+	if (nodeId === doc.root.id) return { ok: false, reason: "root" };
+	if (nodeId === newParentId) return { ok: false, reason: "same" };
+
+	const moving = findNode(doc.root, nodeId);
+	const targetParent = findNode(doc.root, newParentId);
+	if (!moving || !targetParent) return { ok: false, reason: "not_found" };
+
+	if (isDescendantOrSelf(moving, newParentId)) {
+		return { ok: false, reason: "cycle" };
+	}
+
+	const currentLoc = findParent(doc.root, nodeId);
+	if (!currentLoc) return { ok: false, reason: "not_found" };
+	if (currentLoc.parent.id === newParentId && insertIndex === undefined) {
+		return { ok: false, reason: "unchanged" };
+	}
+
+	const rootWithoutMoving = mapTree(doc.root, (n) => {
+		if (n.id !== currentLoc.parent.id) return n;
+		return { ...n, children: n.children.filter((c) => c.id !== nodeId) };
+	});
+
+	const updatedParent = findNode(rootWithoutMoving, newParentId)!;
+	const assignedSide: MindmapSide | undefined =
+		newParentId === doc.root.id && doc.layout === "horizontal-tree"
+			? (moving.side ?? balancedRootChildSide(rootWithoutMoving))
+			: undefined;
+
+	const cleanedMoving = stripPositionAndSide(cloneMindmapNode(moving), assignedSide);
+
+	const nextRoot = mapTree(rootWithoutMoving, (n) => {
+		if (n.id !== newParentId) return n;
+		const nextChildren = [...n.children];
+		const clamped =
+			insertIndex === undefined ? nextChildren.length : Math.max(0, Math.min(nextChildren.length, insertIndex));
+		nextChildren.splice(clamped, 0, cleanedMoving);
+		const { collapsed: _collapsed, ...rest } = n;
+		return { ...rest, children: nextChildren };
+	});
+
+	return {
+		ok: true,
+		document: { ...doc, root: nextRoot },
+		label: `Moved “${describeNodeTitle(moving)}” under “${describeNodeTitle(updatedParent)}”`,
+	};
+}
+
+export function promoteNode(doc: MindmapDocument, nodeId: string): ReparentResult {
+	if (nodeId === doc.root.id) return { ok: false, reason: "root" };
+	const parentLoc = findParent(doc.root, nodeId);
+	if (!parentLoc || parentLoc.parent.id === doc.root.id) {
+		return { ok: false, reason: "unchanged" };
+	}
+	const grandLoc = findParent(doc.root, parentLoc.parent.id);
+	if (!grandLoc) return { ok: false, reason: "unchanged" };
+	return reparentNode(doc, nodeId, grandLoc.parent.id, grandLoc.index + 1);
+}
+
+export function reorderSibling(
+	doc: MindmapDocument,
+	nodeId: string,
+	delta: -1 | 1,
+): { readonly document: MindmapDocument; readonly label: string } | null {
+	if (nodeId === doc.root.id) return null;
+	const located = findParent(doc.root, nodeId);
+	if (!located) return null;
+	const nextIndex = located.index + delta;
+	if (nextIndex < 0 || nextIndex >= located.parent.children.length) return null;
+
+	const moving = located.parent.children[located.index]!;
+	const nextRoot = mapTree(doc.root, (n) => {
+		if (n.id !== located.parent.id) return n;
+		const copy = [...n.children];
+		const [item] = copy.splice(located.index, 1);
+		copy.splice(nextIndex, 0, item!);
+		return { ...n, children: copy };
+	});
+
+	return {
+		document: { ...doc, root: nextRoot },
+		label: `Reordered “${describeNodeTitle(moving)}”`,
+	};
+}
+
+export function validReparentTargets(doc: MindmapDocument, nodeId: string): readonly FlattenedNodeEntry[] {
+	if (nodeId === doc.root.id) return [];
+	const moving = findNode(doc.root, nodeId);
+	if (!moving) return [];
+	const currentParentId = findParent(doc.root, nodeId)?.parent.id;
+	return flattenAllNodes(doc.root).filter(
+		(entry) => entry.node.id !== currentParentId && !isDescendantOrSelf(moving, entry.node.id),
+	);
+}
+
+export function moveNodePosition(
+	doc: MindmapDocument,
+	nodeId: string,
+	position: MindmapPosition,
+): { readonly document: MindmapDocument; readonly label: string } | null {
+	const existing = findNode(doc.root, nodeId);
+	if (!existing) return null;
+
+	const parentLoc = findParent(doc.root, nodeId);
+	// In horizontal-tree, dragging a top-level branch across x=0 flips its left/right side cleanly.
+	if (doc.layout === "horizontal-tree" && parentLoc?.parent.id === doc.root.id) {
+		const currentSide: MindmapSide = existing.side ?? (parentLoc.index % 2 === 0 ? "right" : "left");
+		const nextSide: MindmapSide = position.x < 0 ? "left" : "right";
+		if (currentSide !== nextSide && !existing.position) {
+			const nextRoot = mapTree(doc.root, (n) => {
+				if (n.id !== nodeId) return n;
+				const { position: _pos, ...rest } = n;
+				return { ...rest, side: nextSide };
+			});
+			return {
+				document: { ...doc, root: nextRoot },
+				label: `Moved “${describeNodeTitle(existing)}” to ${nextSide} branch`,
+			};
+		}
+	}
+
+	const rounded: MindmapPosition = {
+		x: Math.round(position.x * 100) / 100,
+		y: Math.round(position.y * 100) / 100,
+	};
+	const nextRoot = mapTree(doc.root, (n) => (n.id === nodeId ? { ...n, position: rounded } : n));
+	return {
+		document: { ...doc, root: nextRoot },
+		label: `Moved “${describeNodeTitle(existing)}”`,
+	};
+}
+
+function clearPositionsRecursive(node: MindmapNode): { readonly node: MindmapNode; readonly changed: boolean } {
+	let changed = node.position !== undefined;
+	const nextChildren = node.children.map((child) => {
+		const res = clearPositionsRecursive(child);
+		if (res.changed) changed = true;
+		return res.node;
+	});
+	if (!changed) return { node, changed: false };
+	const { position: _pos, ...rest } = node;
+	return { node: { ...rest, children: nextChildren }, changed: true };
+}
+
+export function resetNodePositions(
+	doc: MindmapDocument,
+): { readonly document: MindmapDocument; readonly label: string } | null {
+	const cleared = clearPositionsRecursive(doc.root);
+	if (!cleared.changed) return null;
+	return {
+		document: { ...doc, root: cleared.node },
+		label: "Reset manual positions",
+	};
+}
+
+export function switchMindmapLayout(
+	doc: MindmapDocument,
+	layout: MindmapLayout,
+): { readonly document: MindmapDocument; readonly label: string } | null {
+	if (doc.layout === layout) return null;
+	const cleared = clearPositionsRecursive(doc.root);
+	return {
+		document: {
+			...doc,
+			layout,
+			root: cleared.node,
+		},
+		label: `Changed layout to ${layout}`,
+	};
+}
+
+export function cloneSubtreeWithFreshIds(source: MindmapNode, existingIds: Set<string>): MindmapNode {
+	let seq = existingIds.size + 1;
+	function nextId(): string {
+		while (existingIds.has(`node-${seq}`)) {
+			seq += 1;
+		}
+		const chosen = `node-${seq}`;
+		existingIds.add(chosen);
+		return chosen;
+	}
+	function cloneRec(n: MindmapNode): MindmapNode {
+		const id = nextId();
+		return {
+			id,
+			text: n.text,
+			children: n.children.map(cloneRec),
+			...(n.image ? { image: n.image } : {}),
+		};
+	}
+	return cloneRec(source);
+}
+
+export function pasteSubtree(
+	doc: MindmapDocument,
+	parentId: string,
+	clipboardSource: MindmapNode,
+): { readonly document: MindmapDocument; readonly pastedId: string; readonly label: string } | null {
+	const parent = findNode(doc.root, parentId);
+	if (!parent) return null;
+	const ids = collectNodeIds(doc.root);
+	const fresh = cloneSubtreeWithFreshIds(clipboardSource, ids);
+	const side: MindmapSide | undefined =
+		parentId === doc.root.id && doc.layout === "horizontal-tree" ? balancedRootChildSide(doc.root) : undefined;
+	const inserted: MindmapNode = side ? { ...fresh, side } : fresh;
+
+	const nextRoot = mapTree(doc.root, (n) => {
+		if (n.id !== parentId) return n;
+		const { collapsed: _collapsed, ...rest } = n;
+		return { ...rest, children: [...n.children, inserted] };
+	});
+
+	return {
+		document: { ...doc, root: nextRoot },
+		pastedId: inserted.id,
+		label: `Pasted “${describeNodeTitle(inserted)}”`,
+	};
+}
+
+export function addCrossLink(
+	doc: MindmapDocument,
+	fromId: string,
+	toId: string,
+	label?: string,
+): { readonly document: MindmapDocument; readonly label: string } | null {
+	if (fromId === toId) return null;
+	const fromNode = findNode(doc.root, fromId);
+	const toNode = findNode(doc.root, toId);
+	if (!fromNode || !toNode) return null;
+
+	const duplicate = doc.links.some(
+		(l) => (l.from === fromId && l.to === toId) || (l.from === toId && l.to === fromId),
+	);
+	if (duplicate) return null;
+
+	const trimmedLabel = label?.trim();
+	const newLink: MindmapLink = {
+		from: fromId,
+		to: toId,
+		...(trimmedLabel ? { label: trimmedLabel } : {}),
+	};
+
+	return {
+		document: {
+			...doc,
+			links: [...doc.links, newLink],
+		},
+		label: `Linked “${describeNodeTitle(fromNode)}” to “${describeNodeTitle(toNode)}”`,
+	};
+}
+
+export function updateCrossLinkLabel(
+	doc: MindmapDocument,
+	fromId: string,
+	toId: string,
+	label: string,
+): { readonly document: MindmapDocument; readonly label: string } | null {
+	const index = doc.links.findIndex((l) => l.from === fromId && l.to === toId);
+	if (index < 0) return null;
+	const trimmed = label.trim();
+	const existing = doc.links[index]!;
+	if ((existing.label ?? "") === trimmed) return null;
+
+	const nextLinks = [...doc.links];
+	nextLinks[index] = {
+		from: existing.from,
+		to: existing.to,
+		...(trimmed ? { label: trimmed } : {}),
+	};
+	return {
+		document: { ...doc, links: nextLinks },
+		label: "Updated cross-reference label",
+	};
+}
+
+export function removeCrossLink(
+	doc: MindmapDocument,
+	fromId: string,
+	toId: string,
+): { readonly document: MindmapDocument; readonly label: string } | null {
+	const nextLinks = doc.links.filter((l) => !(l.from === fromId && l.to === toId));
+	if (nextLinks.length === doc.links.length) return null;
+	return {
+		document: { ...doc, links: nextLinks },
+		label: "Removed cross-reference",
+	};
+}
+
+export function linksForNode(doc: MindmapDocument, nodeId: string): readonly MindmapLink[] {
+	return doc.links.filter((l) => l.from === nodeId || l.to === nodeId);
+}
