@@ -188,6 +188,7 @@ When implementing `plugins/<slug>/`:
 | #24 | `plan` | `rcarmo.plan` | `CORE` | `assets/icons/{light,dark}/plan.svg` | `"view_agenda"` |
 | #4 | `notify` | `rcarmo.notify` | `CORE` | `assets/icons/{light,dark}/notify.svg` | `"bolt"` |
 | #5 | `usage` | `rcarmo.usage` | `OBS` | `assets/icons/{light,dark}/usage.svg` | `"monitoring"` |
+| Shipped | `daisy` | `rcarmo.daisy` | `OBS` | `assets/icons/{light,dark}/daisy.svg` | `"folder_open"` |
 | #159 | `github` | `rcarmo.github` | `OBS` | `assets/icons/{light,dark}/github.svg` | `"published_with_changes"` |
 | #293 | `gitea` | `rcarmo.gitea` | `OBS` | `assets/icons/{light,dark}/gitea.svg` | `"cloud_sync"` |
 | Shipped | `subscriptions` | `rcarmo.subscriptions` | `OBS` | `assets/icons/{light,dark}/subscriptions.svg` | `"dock_to_right"` |

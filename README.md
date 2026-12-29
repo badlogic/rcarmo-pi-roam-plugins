@@ -30,6 +30,7 @@ The [catalogue](https://rcarmo.github.io/pi-roam-plugins/) lists current version
 
 | Icon | Plugin | ID | What you can do |
 |---|---|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/dark/daisy.svg" /><img src="assets/icons/light/daisy.svg" width="32" height="32" alt="" /></picture> | [Daisy](plugins/daisy/) | `rcarmo.daisy` | Scan storage use on This device and every connected machine, drawn as a sunburst. |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/dark/drawio.svg" /><img src="assets/icons/light/drawio.svg" width="32" height="32" alt="" /></picture> | [Draw.io](plugins/drawio/) | `rcarmo.drawio` | Edit Draw.io diagrams in Files and inspect their structure from Code Mode. |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/dark/crm.svg" /><img src="assets/icons/light/crm.svg" width="32" height="32" alt="" /></picture> | [CRM](plugins/crm/) | `rcarmo.crm` | Track contacts, organisations and pipelines in a workspace-scoped archive of original email. |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/dark/dream.svg" /><img src="assets/icons/light/dream.svg" width="32" height="32" alt="" /></picture> | [Dream](plugins/dream/) | `rcarmo.dream` | Search indexed notes and review passages with revision citations. |

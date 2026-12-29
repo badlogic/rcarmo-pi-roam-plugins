@@ -1,6 +1,6 @@
 # Agent pane controls and collaboration
 
-The catalogue has 18 session side panes and two closeable workspace Things. Each has an agent open path and a close request. CRM adds archive, contact and organisation Things with native open and Settings, but no plugin close request. Themes and Telemetry have settings but no session pane of their own. An agent can inspect both without opening personal preferences. Turnstile has no session pane or agent tools.
+The catalogue has 19 session side panes and two closeable workspace Things. Each has an agent open path and a close request. CRM adds archive, contact and organisation Things with native open and Settings, but no plugin close request. Themes and Telemetry have settings but no session pane of their own. An agent can inspect both without opening personal preferences. Turnstile has no session pane or agent tools.
 
 ## Open and close a view
 
@@ -10,12 +10,13 @@ Use `pi__things__workspace__open({ thing })` to open a Thing by ID. The two plug
 
 ## Choose what to share
 
-**Send to Agent** opens a preview in 16 side panes and Sample counter. A person reviews the snapshot, can add a note where offered, then chooses **Send** to queue a follow-up. In the main conversation, **Post to chat** shares the same message without starting a turn. Chat is not private from the agent: it can appear in the next digest. Plan and System Map keep their own structured actions.
+**Send to Agent** opens a preview in 17 side panes and Sample counter. A person reviews the snapshot, can add a note where offered, then chooses **Send** to queue a follow-up. In the main conversation, **Post to chat** shares the same message without starting a turn. Chat is not private from the agent: it can appear in the next digest. Plan and System Map keep their own structured actions.
 
 Opening a pane does not grant access to its data. Sending a snapshot makes the included text visible to conversation readers even if they cannot open the source. Check paths, excerpts and notes for sensitive details. Detached Files viewers do not infer a conversation from the active tab.
 
 | Plugin | Open | Close | Shared state or reviewed content and limits |
 | --- | --- | --- | --- |
+| [Daisy](plugins/daisy/) | `rcarmo__daisy__pane__open` | `rcarmo__daisy__pane__close` | Reviewed storage summary: machine name, scanned root, total, method and the five largest entries. No file contents. Scanning needs Use (person) or Work (agent) on the machine; Read shows the last completed scan. |
 | [Draw.io](plugins/drawio/) | `rcarmo__drawio__diagram__open` | `rcarmo__drawio__diagram__close` | File and current page reference, not XML or cells. Target by path. Local drafts, revision check on save. |
 | [CRM](plugins/crm/) | `pi__things__workspace__open` | No plugin close request | Workspace-scoped archive, contact and organisation Things. Archive Read admits raw mail and attachments. Linked record Settings show a read-only snapshot and clear it if archive Read is withdrawn. No Send action. Agent reconciliation, Graph apply and attachment writes check the matching reviewed preview. Server operators stage files privately; no server paths or direct database tool. |
 | [Dream](plugins/dream/) | `rcarmo__dream__pane__open` | `rcarmo__dream__pane__close` | An owner selects one search passage with a revision citation. No other hits or consolidation history. Storage, index rebuilds and consolidation are owner-only in preferences. |
@@ -46,6 +47,7 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 
 | Surface | Shared source and scope | What stays local |
 | --- | --- | --- |
+| Daisy | Last completed scan per machine, held on the server for read-only viewers; live scan progress. | Selected machine, folder, depth, ignore patterns and zoom. |
 | Usage | Page cache for the admitted reader, scope, UTC window and ledger revision. Warm for up to a minute; manual refresh bypasses completed reads. | Pinned chart details and each reviewed send preview. |
 | PowerToys | One browser controller for all System meter rails; one recent admitted host sample at the server. Timing pages share session, conversation, entry window and pulse. Open Active agents Popovers share matching context samples by session and conversation. | Timing scroll position, zoom and expanded turns. |
 | Proxmox and Portainer | Credential-checked server overview cache per Thing and, for Portainer, environment. Matching pending overview, RRD chart and container snapshot requests join in the browser. RRD and container snapshots do not retain completed browser results. | Host, resource and timeframe selection and expanded cards. |

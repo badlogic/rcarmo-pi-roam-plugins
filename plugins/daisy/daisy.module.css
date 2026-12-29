@@ -1,0 +1,109 @@
+/* Theme-native styles for `rcarmo.daisy` (`~side/rcarmo.daisy.pane`). */
+
+.pane {
+	block-size: 100%;
+	min-block-size: 0;
+	overflow-y: auto;
+	background: var(--semantic-color-background-canvas);
+	color: var(--semantic-color-text-primary);
+}
+
+.paneInner {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium, 12px);
+	max-inline-size: 52rem;
+	margin-inline: auto;
+	padding: var(--semantic-dimension-space-padding-medium, 12px);
+}
+
+.controls {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+}
+
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: end;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-inline-size: 0;
+}
+
+.grow {
+	flex: 1 1 12rem;
+}
+
+.meta {
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+.badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.badge {
+	border: 1px solid var(--semantic-color-border-subtle, currentColor);
+	border-radius: 999px;
+	padding: 1px 8px;
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.capacityBar {
+	block-size: 8px;
+	border-radius: 4px;
+	background: var(--semantic-color-background-hover, transparent);
+	overflow: hidden;
+}
+
+.capacityUsed {
+	block-size: 100%;
+	background: var(--semantic-color-accent-primary, currentColor);
+}
+
+.largest {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.largest li {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	font: var(--semantic-typography-ui-secondary);
+	font-variant-numeric: tabular-nums;
+}
+
+.largestPath {
+	overflow-wrap: anywhere;
+	min-inline-size: 0;
+}
+
+.largestSize {
+	white-space: nowrap;
+	color: var(--semantic-color-text-secondary);
+}
+
+.hoverDetail {
+	min-block-size: 1.2em;
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+	overflow-wrap: anywhere;
+}

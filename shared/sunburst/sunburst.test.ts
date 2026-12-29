@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+	arcPath,
+	layoutSunburst,
+	type SunburstNode,
+	sunburstColor,
+	sunburstDepth,
+	sunburstNodeAt,
+} from "./sunburst.ts";
+
+const tree: SunburstNode = {
+	name: "root",
+	size: 100,
+	children: [
+		{
+			name: "big",
+			size: 60,
+			children: [
+				{ name: "big-a", size: 45 },
+				{ name: "big-b", size: 15 },
+			],
+		},
+		{ name: "small", size: 25 },
+		{ name: "tiny", size: 0.01 },
+	],
+};
+
+describe("layoutSunburst", () => {
+	it("partitions angles by share, largest first", () => {
+		const segments = layoutSunburst(tree);
+		const ring1 = segments.filter((s) => s.depth === 1);
+		assert.deepEqual(
+			ring1.map((s) => s.node.name),
+			["big", "small"],
+		);
+		assert.equal(ring1[0]!.startAngle, 0);
+		assert.ok(Math.abs(ring1[0]!.endAngle - 216) < 1e-9);
+		assert.ok(Math.abs(ring1[1]!.endAngle - 306) < 1e-9);
+		// Leftover weight (15%) stays empty.
+		assert.ok(ring1[1]!.endAngle < 360);
+	});
+
+	it("nests children inside the parent angle and reports fractions", () => {
+		const segments = layoutSunburst(tree);
+		const bigA = segments.find((s) => s.node.name === "big-a")!;
+		assert.equal(bigA.depth, 2);
+		assert.equal(bigA.startAngle, 0);
+		assert.ok(Math.abs(bigA.endAngle - 162) < 1e-9);
+		assert.equal(bigA.fraction, 0.45);
+		assert.deepEqual(
+			bigA.path.map((n) => n.name),
+			["big", "big-a"],
+		);
+		assert.equal(sunburstDepth(segments), 2);
+	});
+
+	it("drops segments below the minimum angle and respects maxDepth", () => {
+		assert.ok(!layoutSunburst(tree).some((s) => s.node.name === "tiny"));
+		assert.ok(layoutSunburst(tree, { maxDepth: 1 }).every((s) => s.depth === 1));
+		assert.deepEqual(layoutSunburst({ name: "empty", size: 0 }), []);
+	});
+
+	it("clamps children that outweigh the parent", () => {
+		const segments = layoutSunburst({
+			name: "root",
+			size: 10,
+			children: [
+				{ name: "a", size: 50 },
+				{ name: "b", size: 50 },
+			],
+		});
+		for (const segment of segments) {
+			assert.ok(segment.endAngle <= 360);
+			assert.ok(segment.fraction <= 1);
+		}
+	});
+});
+
+describe("arcPath and colour", () => {
+	it("draws an annular segment and survives a full circle", () => {
+		assert.match(arcPath(100, 100, 40, 80, 0, 90), /^M 100 20 A 80 80 0 0 1 180 100/);
+		assert.match(arcPath(100, 100, 40, 80, 0, 360), /Z$/);
+	});
+
+	it("follows daisy's HSL ramp", () => {
+		assert.equal(sunburstColor(0, 1), "hsl(0 60% 50%)");
+		assert.equal(sunburstColor(180, 3), "hsl(180 40% 60%)");
+		assert.equal(sunburstColor(-90, 1), "hsl(270 60% 50%)");
+	});
+});
+
+describe("sunburstNodeAt", () => {
+	it("resolves a zoom path and falls back to the root", () => {
+		const big = tree.children![0]!;
+		assert.equal(sunburstNodeAt(tree, [big]).name, "big");
+		assert.equal(sunburstNodeAt(tree, [{ name: "missing", size: 1 }]).name, "root");
+	});
+});

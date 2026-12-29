@@ -205,6 +205,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("usage"),
 	},
 	{
+		slug: "daisy",
+		title: "Daisy",
+		pluginName: "rcarmo.daisy",
+		issueNumber: null,
+		tier: "tier2",
+		tierLabel: "OBS",
+		roamManifestIcon: "folder_open",
+		subtitle: "Storage Sunburst",
+		summary: "Scan storage use on This device and every connected machine, drawn as an interactive sunburst.",
+		...itemPaths("daisy"),
+	},
+	{
 		slug: "subscriptions",
 		title: "Subscriptions",
 		pluginName: "rcarmo.subscriptions",
@@ -796,6 +808,24 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 					[3, 3, "coral"],
 				],
 			},
+		],
+	},
+	daisy: {
+		wire: [
+			`<circle cx="32" cy="32" r="20"/>`,
+			`<circle cx="32" cy="32" r="13"/>`,
+			`<circle cx="32" cy="32" r="6"/>`,
+			`<path d="M32 12V26M52 32H39M22 49L25 44M15 22L20 25"/>`,
+		],
+		groups: [],
+		polygons: [
+			["32,12 42,15 49,22 52,32 49,42 44,39 46,32 44,25 39,20 32,18", "coral"],
+			["49,42 42,49 32,52 22,49 25,44 32,46 39,44 44,39", "yellow"],
+			["22,49 15,42 12,32 15,22 20,25 18,32 20,39 25,44", "green"],
+			["15,22 22,15 32,12 32,18 25,20 20,25", "blue"],
+			["32,19 38,21 43,26 45,32 39,32 38,28 36,26 32,25", "cyan"],
+			["45,32 43,38 38,43 32,45 26,43 28,38 32,39 36,38 38,36 39,32", "violet"],
+			["26,43 21,38 19,32 21,26 25,21 32,19 32,25 28,26 26,28 25,32 26,36 28,38", "coral"],
 		],
 	},
 	subscriptions: {

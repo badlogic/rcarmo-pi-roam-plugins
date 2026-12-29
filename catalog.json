@@ -42,6 +42,52 @@
       "contributors": []
     },
     {
+      "slug": "daisy",
+      "pluginName": "rcarmo.daisy",
+      "packageName": "@rcarmo/pi-roam-plugin-daisy",
+      "title": "Daisy",
+      "version": "0.1.0",
+      "description": "Storage sunburst for This device and every machine Pi Roam can connect to: scan a folder with du or a bounded walk and see what is using the space.",
+      "icon": "folder_open",
+      "iconSvg": "plugins/daisy/icon.svg",
+      "default": "off",
+      "path": "plugins/daisy",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.chrome",
+        "pi.coding",
+        "pi.commands",
+        "pi.environments",
+        "pi.harness",
+        "pi.preferences",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "tags": [
+        "disk",
+        "du",
+        "machines",
+        "storage",
+        "sunburst"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/daisy/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.daisy"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "drawio",
       "pluginName": "rcarmo.drawio",
       "packageName": "@rcarmo/pi-roam-plugin-drawio",
