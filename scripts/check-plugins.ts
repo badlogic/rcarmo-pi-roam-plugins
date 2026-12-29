@@ -90,6 +90,7 @@ if (Array.isArray(repoFindings) && repoFindings.length > 0) {
 }
 
 await runChecked([biomeBin, "check", "--error-on-warnings", join(repoRoot, "shared")], "biome shared sources");
+await runChecked([tscBin, "-p", join(repoRoot, "shared/kurowire.tsconfig.json")], "tsc shared components");
 
 for (const slug of slugs) {
 	const dir = join(repoRoot, "plugins", slug);

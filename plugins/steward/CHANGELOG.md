@@ -1,8 +1,13 @@
 # Changelog
 
-## [0.1.2] - 2026-12-29
+## [0.2.1] - 2026-12-29
 
 - Mark the plugin experimental and say so at the top of its README. No behaviour change.
+
+## [0.2.0] - 2026-12-29
+
+- Choose Auto’s routed models separately from the directly selectable models. A model can answer through Auto without appearing in the model picker. Its name still appears on the reply and in Usage.
+- Keep existing Auto routing until you edit **Routed models**. An explicitly empty list makes Auto unavailable, even when direct models remain.
 
 ## [0.1.1] - 2026-12-29
 

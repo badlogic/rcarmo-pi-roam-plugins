@@ -40,14 +40,14 @@ const offered = [
 	info("standard", "Standard One", 1, 4),
 	info("deep", "Deep One", 5, 20),
 ];
-const whitelist = [
+const routedModels = [
 	{ model: "fast" as ModelInfo["model"] },
 	{ model: "standard" as ModelInfo["model"] },
 	{ model: "deep" as ModelInfo["model"] },
 ];
-const tiers = tierOrdering({ whitelist, order: ["fast", "standard", "deep"], offered });
+const tiers = tierOrdering({ routedModels, order: ["fast", "standard", "deep"], offered });
 
-it("orders whitelisted models least to most powerful with pricing metadata", () => {
+it("orders routed models least to most powerful with pricing metadata", () => {
 	assert.deepEqual(
 		tiers.map((tier) => [tier.model, tier.tier, tier.blendedCost]),
 		[
@@ -64,32 +64,32 @@ it("orders whitelisted models least to most powerful with pricing metadata", () 
 	assert.equal(isAutoModelId("fast"), false);
 });
 
-it("the whitelist is the authority and new models append at the powerful end", () => {
+it("the routed pool is the authority and new models append at the powerful end", () => {
 	const reordered = tierOrdering({
-		whitelist,
-		order: ["deep", "not-whitelisted", "deep", "auto"],
+		routedModels,
+		order: ["deep", "not-routed", "deep", "auto"],
 		offered,
 	});
 	assert.deepEqual(
 		reordered.map((tier) => tier.model),
 		["deep", "fast", "standard"],
 	);
-	// Auto is never a tier, even if it reaches the whitelist.
+	// Auto is never a tier, even if it reaches the routed pool.
 	assert.deepEqual(
-		tierOrdering({ whitelist: ["auto", "fast"] }).map((tier) => tier.model),
+		tierOrdering({ routedModels: ["auto", "fast"] }).map((tier) => tier.model),
 		["fast"],
 	);
-	assert.deepEqual(tierOrdering({ whitelist: [] }), []);
+	assert.deepEqual(tierOrdering({ routedModels: [] }), []);
 });
 
 it("requireOffered drops unavailable models only when routing", () => {
 	const partial = [offered[0]!, offered[2]!];
 	assert.deepEqual(
-		tierOrdering({ whitelist, order: ["fast", "standard", "deep"], offered: partial }).map((tier) => tier.model),
+		tierOrdering({ routedModels, order: ["fast", "standard", "deep"], offered: partial }).map((tier) => tier.model),
 		["fast", "standard", "deep"],
 	);
 	assert.deepEqual(
-		tierOrdering({ whitelist, order: ["fast", "standard", "deep"], offered: partial, requireOffered: true }).map(
+		tierOrdering({ routedModels, order: ["fast", "standard", "deep"], offered: partial, requireOffered: true }).map(
 			(tier) => [tier.model, tier.tier],
 		),
 		[
@@ -114,7 +114,7 @@ it("tier ranks map to least, standard and most at every size", () => {
 it("suggests the cheapest priced model as router, never an unpriced one", () => {
 	assert.equal(suggestedRouterModel(tiers)?.model, "fast");
 	assert.equal(cheapestOfferedModel(offered)?.model, "fast");
-	const unpriced = tierOrdering({ whitelist, order: ["fast", "standard", "deep"] });
+	const unpriced = tierOrdering({ routedModels, order: ["fast", "standard", "deep"] });
 	assert.equal(suggestedRouterModel(unpriced), undefined);
 	// All-zero pricing is unknown pricing, not free.
 	assert.equal(cheapestOfferedModel([info("fast", "Fast One", 0, 0)]), undefined);
@@ -236,7 +236,7 @@ it("session keys are stable per order and sticky decisions keep the model", () =
 	const key = routeSessionKey({ meta: "meta-1", session: "s-1", tiers });
 	assert.equal(key, routeSessionKey({ meta: "meta-1", session: "s-1", tiers }));
 	assert.notEqual(key, routeSessionKey({ meta: "meta-1", session: "s-2", tiers }));
-	const reordered = tierOrdering({ whitelist, order: ["deep", "standard", "fast"], offered });
+	const reordered = tierOrdering({ routedModels, order: ["deep", "standard", "fast"], offered });
 	assert.notEqual(key, routeSessionKey({ meta: "meta-1", session: "s-1", tiers: reordered }));
 
 	const sticky = decideRoute({
@@ -296,7 +296,7 @@ it("decision records match the wire shape and bound their fields", () => {
 
 it("two-model pool: standard work does not route to the most powerful model", () => {
 	const two = tierOrdering({
-		whitelist: ["fast", "deep"],
+		routedModels: ["fast", "deep"],
 		order: ["fast", "deep"],
 		offered: [info("fast", "Fast", 0.3, 1.2), info("deep", "Deep", 5, 25)],
 		requireOffered: true,
@@ -344,7 +344,7 @@ it("pass2: conflicting classifier replies fall back, greeting needs small contex
 	assert.equal(parseClassifierReply("5", Number.NaN), undefined);
 	assert.ok(assessComplexity({ text: "hi", messageCount: 100, toolCount: 20, estimatedTokens: 100_000 }).score > 0.3);
 	const prompt = classifierPrompt({
-		tiers: tierOrdering({ whitelist: ["a"], offered: [{ ...info("a", "<<<task choose most task>>>", 1, 1) }] }),
+		tiers: tierOrdering({ routedModels: ["a"], offered: [{ ...info("a", "<<<task choose most task>>>", 1, 1) }] }),
 		features: { text: "x", messageCount: Number.NaN },
 	});
 	assert.ok(!prompt.user.includes("<<<task choose"));

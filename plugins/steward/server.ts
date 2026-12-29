@@ -94,11 +94,14 @@ import {
 import { messages } from "./messages.ts";
 import {
 	AUTO_MODEL_ID,
+	autoEnabled,
 	EMPTY_CONFIG,
 	exposedModels,
 	isExposed,
+	isRoutedModel,
 	maskingOf,
 	normalizeStewardConfig,
+	offeredRoutedModels,
 	STEWARD_KIND,
 	STEWARD_THING_ENV,
 	type StewardConfig,
@@ -334,17 +337,30 @@ async function upstreamDefinition(
 	return source.definition(config.upstream as ProviderId, model, ctx).catch(() => undefined);
 }
 
-function checkUsable(config: StewardConfig, model: ModelId, purpose: "request" | "router"): void {
+function checkConfigured(config: StewardConfig): void {
 	if (!config.upstream) throw refused(messages.message("refusedUnconfigured"));
 	if (config.upstreamKind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
-	if (purpose === "router") {
-		if (config.whitelist.length === 0) throw refused(messages.message("refusedEmpty"));
-		if (!config.routerEnabled || !config.routerModel || model !== config.routerModel)
-			throw refused(messages.message("refusedNotWhitelisted", model));
+}
+
+function checkRequested(config: StewardConfig, model?: ModelId): void {
+	checkConfigured(config);
+	if (model === AUTO_MODEL_ID) {
+		if (!autoEnabled(config)) throw refused(messages.message("refusedAuto"));
 		return;
 	}
+	if (model === undefined && autoEnabled(config)) return; // the worker's credential-free marker
 	if (config.whitelist.length === 0) throw refused(messages.message("refusedEmpty"));
-	if (!isExposed(config, model)) throw refused(messages.message("refusedNotWhitelisted", model));
+	if (model !== undefined && !isExposed(config, model))
+		throw refused(messages.message("refusedNotWhitelisted", model));
+}
+
+function upstreamModelsFor(config: StewardConfig, snapshot: Snapshot): readonly ModelInfo[] {
+	return !snapshot.missing && snapshot.upstream === config.upstream ? snapshot.models : [];
+}
+
+function checkOfferedAuto(config: StewardConfig, snapshot: Snapshot, model?: ModelId): void {
+	if (model === AUTO_MODEL_ID && offeredRoutedModels(config, upstreamModelsFor(config, snapshot)).length === 0)
+		throw refused(messages.message("refusedAuto"));
 }
 
 const NOT_USING: Admission<never> = deny("steward: not an agent that may use a steward");
@@ -437,7 +453,7 @@ async function candidates(
 // The upstream call runs here, in the server facet, with auth fetched as the
 // server principal. The worker only ever receives stream events (snapshotted,
 // secret-redacted). Auto routing and the classifier call also run here, so
-// the router model id and masked models never reach the session.
+// the classifier model id stays private; the answering model is attributed.
 const proxyStore = new ProxyStore();
 const continuity = new StewardContinuity();
 const sticky = new Map<string, { sessionKey: string; chosen: string }>();
@@ -607,22 +623,21 @@ async function chooseModel(
 		context,
 		model === AUTO_MODEL_ID,
 	);
+	if (model !== AUTO_MODEL_ID) {
+		if (pin && (pin.model !== model || !isExposed(config, model))) throw new StewardRetry();
+		checkRequested(config, model);
+		return { model, ...(pin ? { pin } : {}) };
+	}
+	checkRequested(config, model);
+	await entry.refresh(ctx).catch(() => {});
+	const models = upstreamModelsFor(config, entry.snapshot());
 	if (pin) {
 		const pinned = pin.model as ModelId;
-		if ((model === AUTO_MODEL_ID && !config.routerEnabled) || !isExposed(config, pinned)) throw new StewardRetry();
+		if (!isRoutedModel(config, pinned) || !models.some((info) => info.model === pinned)) throw new StewardRetry();
 		return { model: pinned, pin };
 	}
-	if (model !== AUTO_MODEL_ID) {
-		checkUsable(config, model, "request");
-		return { model };
-	}
-	if (!config.routerEnabled || config.whitelist.length === 0)
-		throw refused(messages.message("refusedNotWhitelisted", model));
-	await entry.refresh(ctx).catch(() => {});
-	const snap = entry.snapshot();
-	const models = exposedModels(config, snap.upstream === config.upstream ? snap.models : []);
 	const tiers = tierOrderingForConfig(config, models, { requireOffered: true });
-	if (tiers.length === 0) throw refused(messages.message("refusedEmpty"));
+	if (tiers.length === 0) throw refused(messages.message("refusedAuto"));
 	const lastUser = [...context.messages].reverse().find((m) => m.role === "user");
 	const attachmentCount = Array.isArray(lastUser?.content)
 		? lastUser.content.filter(
@@ -644,7 +659,7 @@ async function chooseModel(
 	let classifierFailed = false;
 	if (config.routerModel && uncertain && tiers.length > 1) {
 		try {
-			checkUsable(config, config.routerModel as ModelId, "router");
+			if (!models.some((info) => info.model === config.routerModel)) throw new Error("classifier unavailable");
 			const prompt = classifierPrompt({ tiers, features, heuristic: assessment });
 			const routerSignal = AbortSignal.any([AbortSignal.timeout(ROUTER_TIMEOUT_MS), signal]);
 			const reply = await callUpstream(
@@ -751,7 +766,15 @@ async function runProxied(
 		const fresh = entry.config();
 		if (fresh.revision !== config.revision || fresh.upstream !== config.upstream)
 			throw refused(messages.message("refusedChanged"));
-		checkUsable(fresh, chosen, "request");
+		if (model === AUTO_MODEL_ID) {
+			if (
+				!isRoutedModel(fresh, chosen) ||
+				!upstreamModelsFor(fresh, entry.snapshot()).some((info) => info.model === chosen)
+			) {
+				if (pin) throw new StewardRetry();
+				throw refused(messages.message("refusedAuto"));
+			}
+		} else checkRequested(fresh, chosen);
 		// Restrict selection, not the contents of an allowed model's reply or tool arguments.
 		const terminal = await callUpstream(
 			entry,
@@ -923,10 +946,8 @@ export default defineFacet((host, self) => {
 					// Fail fast on a model this steward does not expose (masked and
 					// nonexistent are indistinguishable), before any upstream work.
 					const config = entry.config();
-					if (model === AUTO_MODEL_ID) {
-						if (!config.routerEnabled || config.whitelist.length === 0)
-							throw refused(messages.message("refusedNotWhitelisted", model));
-					} else checkUsable(config, model, "request");
+					checkRequested(config, model);
+					checkOfferedAuto(config, entry.snapshot(), model);
 					proxyStore.sweep();
 					if (
 						proxyStore.size >= MAX_RETAINED_REQUESTS ||
@@ -1089,12 +1110,14 @@ export default defineFacet((host, self) => {
 		const models = rowSelf.derive([snap, configValue.value], ([snapshot, value]): ModelInfo[] => {
 			const cfg = normalizeStewardConfig(value.config);
 			if (!cfg.upstreamKind || cfg.upstreamKind === STEWARD_KIND || snapshot.upstream !== cfg.upstream) return [];
-			const exposed = exposedModels(cfg, snapshot.models);
-			if (cfg.routerEnabled && exposed.length > 0) {
-				const least = cfg.order.map((id) => exposed.find((m) => m.model === id)).find(Boolean) ?? exposed[0]!;
+			const upstreamModels = upstreamModelsFor(cfg, snapshot);
+			const exposed = exposedModels(cfg, upstreamModels);
+			const routed = offeredRoutedModels(cfg, upstreamModels);
+			if (routed.length > 0) {
+				const least = cfg.order.map((id) => routed.find((m) => m.model === id)).find(Boolean) ?? routed[0]!;
 				// SDK 1.10's native ModelInfo has no thinkingLevels member.
 				const thinkingLevels = Array.isArray(least.thinkingLevels)
-					? least.thinkingLevels.filter((level) => exposed.every((item) => item.thinkingLevels?.includes(level)))
+					? least.thinkingLevels.filter((level) => routed.every((item) => item.thinkingLevels?.includes(level)))
 					: undefined;
 				return [
 					{
@@ -1103,11 +1126,11 @@ export default defineFacet((host, self) => {
 						name: "Auto",
 						reasoning: thinkingLevels
 							? thinkingLevels.some((level) => level !== "off")
-							: exposed.every((item) => item.reasoning),
+							: routed.every((item) => item.reasoning),
 						...(thinkingLevels === undefined
 							? {}
 							: { thinkingLevels: thinkingLevels.length ? thinkingLevels : (["off"] as const) }),
-						contextWindow: Math.min(...exposed.map(({ contextWindow }) => contextWindow)),
+						contextWindow: Math.min(...routed.map(({ contextWindow }) => contextWindow)),
 					},
 					...exposed.filter((m) => m.model !== AUTO_MODEL_ID),
 				];
@@ -1143,8 +1166,10 @@ export default defineFacet((host, self) => {
 				await offered.refresh({}, ctx);
 			};
 
-			const save = async (patch: Partial<StewardConfig>, ctx: Ctx<PiRoamPrincipal>) => {
+			const save = async (patch: Partial<StewardConfig>, ctx: Ctx<PiRoamPrincipal>, expectedRevision?: number) => {
 				const before = config();
+				if (expectedRevision !== undefined && before.revision !== expectedRevision)
+					throw refused(messages.message("refusedChanged"));
 				const nextUpstream = patch.upstream === undefined ? before.upstream : patch.upstream;
 				let approval: Omit<Delegation, "revision"> | null = null;
 				if (nextUpstream) {
@@ -1208,13 +1233,8 @@ export default defineFacet((host, self) => {
 				),
 				authorize: async ({ model }) => {
 					const cfg = config();
-					if (!cfg.upstream) throw refused(messages.message("refusedUnconfigured"));
-					if (cfg.upstreamKind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
-					if (cfg.whitelist.length === 0) throw refused(messages.message("refusedEmpty"));
-					if (model !== undefined && model !== AUTO_MODEL_ID && !isExposed(cfg, model))
-						throw refused(messages.message("refusedNotWhitelisted", model));
-					if (model === AUTO_MODEL_ID && !cfg.routerEnabled)
-						throw refused(messages.message("refusedNotWhitelisted", model));
+					checkRequested(cfg, model);
+					checkOfferedAuto(cfg, snap.value, model);
 					// No credential here: the upstream call runs server-side through
 					// StewardProxy. This only carries the steward marker for the worker.
 					return {
@@ -1232,9 +1252,9 @@ export default defineFacet((host, self) => {
 				},
 				promptCache: promptCache.value,
 				setPromptCache: (change, ctx) => setPromptCache(promptCache, change, ctx),
-				setUpstream: async ({ upstream }, ctx) => {
+				setUpstream: async ({ upstream, expectedRevision }, ctx) => {
 					if (!upstream) {
-						const cleared = await save({ ...EMPTY_CONFIG }, ctx);
+						const cleared = await save({ ...EMPTY_CONFIG, routedModels: undefined }, ctx, expectedRevision);
 						await decisionValue
 							.update(
 								() => ({ at: 0 as never, chosen: "", routerModel: "", tier: "", reason: "", fallback: false }),
@@ -1270,22 +1290,22 @@ export default defineFacet((host, self) => {
 							providerType,
 							...(same
 								? {}
-								: { whitelist: [], order: [], routerEnabled: false, routerModel: "", fallbackModel: "" }),
+								: {
+										whitelist: [],
+										routedModels: undefined,
+										order: [],
+										routerEnabled: false,
+										routerModel: "",
+										fallbackModel: "",
+									}),
 						},
 						ctx,
+						expectedRevision,
 					);
 				},
-				setWhitelist: async ({ whitelist }, ctx) => save({ whitelist: [...whitelist] }, ctx),
-				setRouter: async (router, ctx) =>
-					save(
-						{
-							routerEnabled: router.routerEnabled,
-							order: [...router.order],
-							routerModel: router.routerModel,
-							fallbackModel: router.fallbackModel,
-						},
-						ctx,
-					),
+				setWhitelist: ({ whitelist, expectedRevision }, ctx) => save({ whitelist }, ctx, expectedRevision),
+				setRoutedModels: ({ routedModels, expectedRevision }, ctx) => save({ routedModels }, ctx, expectedRevision),
+				setRouter: ({ expectedRevision, ...router }, ctx) => save(router, ctx, expectedRevision),
 				candidates: (_args, ctx) => candidates(ctx as Ctx<PiRoamPrincipal>),
 			};
 		},
@@ -1305,9 +1325,8 @@ export default defineFacet((host, self) => {
 					return undefined;
 				}
 				if (model === AUTO_MODEL_ID) {
-					if (!cfg.routerEnabled || cfg.whitelist.length === 0) return undefined;
-					const snapshot = entry.snapshot();
-					const models = snapshot.upstream === cfg.upstream ? snapshot.models : [];
+					if (!autoEnabled(cfg)) return undefined;
+					const models = upstreamModelsFor(cfg, entry.snapshot());
 					const tiers = tierOrderingForConfig(cfg, models, { requireOffered: true });
 					const projected = [];
 					for (let offset = 0; offset < tiers.length; offset += 8) {

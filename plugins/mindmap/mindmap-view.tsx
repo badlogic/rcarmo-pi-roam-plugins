@@ -21,6 +21,7 @@ import {
 	MoveUpIcon,
 	NotAvailable,
 	OpenInNewIcon,
+	PageConnection,
 	Popover,
 	RedoIcon,
 	RefreshIcon,
@@ -31,6 +32,7 @@ import {
 	useHeld,
 	useMessages,
 	usePopup,
+	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import { type SessionTabs, useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { FilePane } from "@earendil-works/pi-roam/v1/web/files";
@@ -41,7 +43,6 @@ import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	type MouseEvent as ReactMouseEvent,
 	type PointerEvent as ReactPointerEvent,
-	type WheelEvent as ReactWheelEvent,
 	useCallback,
 	useEffect,
 	useId,
@@ -50,11 +51,16 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { attachGestures } from "../../shared/canvas-gestures/gestures.ts";
 import { CompactMarkdown } from "../../shared/compact-markdown/compact-markdown.tsx";
+import { useGuidedNavigation } from "../../shared/guided-navigation/guide-bar.tsx";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
+import { OverviewMap } from "../../shared/navigation-controls/overview-map.tsx";
+import { ZoomStrip } from "../../shared/navigation-controls/zoom-strip.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
+import { boundsOf, viewOf, zoomedTo } from "../../shared/viewport/geometry.ts";
 import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
 import {
 	type MindmapChangeRecord,
@@ -73,6 +79,7 @@ import {
 } from "./contract.ts";
 import { MindmapPane, mindmapPaneKey, mindmapPaneRoute } from "./contract.web.ts";
 import {
+	cameraOf,
 	computeFitTransform,
 	computeMindmapLayout,
 	ensureNodeVisibleTransform,
@@ -84,6 +91,7 @@ import {
 	makeEdgeKey,
 	navigateMindmapNode,
 	type PositionedMindmapNode,
+	transformOf,
 } from "./layout.ts";
 import { MindmapLiveControls, MindmapLiveOverlay, viewerKey } from "./live-controls.web.tsx";
 import styles from "./mindmap.module.css";
@@ -1111,6 +1119,7 @@ function MindmapValidCanvas({
 	const tRef = useRef(t);
 	tRef.current = t;
 	const shown = usePaneShown();
+	const connection = useRegistry(PageConnection);
 
 	const frozenTargetRef = useRef<FrozenTarget>({
 		workspace: target.workspace,
@@ -1245,6 +1254,21 @@ function MindmapValidCanvas({
 		computeFitTransform(layoutResult, 760, 480),
 	);
 	const hasFittedInitialRef = useRef(false);
+	const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+	useEffect(() => {
+		const el = viewportRef.current;
+		if (!el) return;
+		const measure = () => {
+			const r = el.getBoundingClientRect();
+			setViewportSize((prev) =>
+				prev.width === r.width && prev.height === r.height ? prev : { width: r.width, height: r.height },
+			);
+		};
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, []);
 
 	// Retain close protection for any unfinished new or existing link label draft even if the Popover closes.
 	const hasPendingLinkDraft =
@@ -2392,26 +2416,6 @@ function MindmapValidCanvas({
 		[commitInlineEdit, editingNodeId, reloading, transform.panX, transform.panY],
 	);
 
-	const handleViewportWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
-		event.preventDefault();
-		const rect = viewportRef.current?.getBoundingClientRect();
-		const ox = event.clientX - (rect?.left ?? 0);
-		const oy = event.clientY - (rect?.top ?? 0);
-		const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
-		setTransform((prev) => {
-			const nextZoom = Math.max(
-				MIN_ZOOM,
-				Math.min(MAX_ZOOM, Math.round(prev.zoom * factor * 1_000_000) / 1_000_000),
-			);
-			const ratio = nextZoom / prev.zoom;
-			return {
-				zoom: nextZoom,
-				panX: Math.round((ox - (ox - prev.panX) * ratio) * 10) / 10,
-				panY: Math.round((oy - (oy - prev.panY) * ratio) * 10) / 10,
-			};
-		});
-	}, []);
-
 	const handleNodePointerDown = useCallback(
 		(event: ReactPointerEvent<HTMLDivElement>, item: PositionedMindmapNode) => {
 			if (event.button !== 0 || reloading) return;
@@ -2624,9 +2628,154 @@ function MindmapValidCanvas({
 					}),
 				}
 			: undefined;
+	const guideScope = JSON.stringify([target.workspace, snapshot.machine, snapshot.path, displayRevision]);
+	const { navigation: guided, state: guidedState } = useGuidedNavigation<
+		string,
+		MindmapViewportTransform,
+		MindmapViewportTransform
+	>({
+		scope: () => guideScope,
+		revision: () => displayRevision,
+		resolve: (wireId) => {
+			const local = ids.toLocal.get(wireId),
+				node = local ? layoutResult.nodeById.get(local) : undefined;
+			if (!node || !viewMatchesFile || viewportSize.width <= 0 || viewportSize.height <= 0) return undefined;
+			return ensureNodeVisibleTransform(transform, node, viewportSize.width, viewportSize.height);
+		},
+		capture: () => transform,
+		reveal: (next) => {
+			setFollowing(null);
+			setTransform(next);
+		},
+		restore: (previous) => {
+			if (!viewMatchesFile) return false;
+			setFollowing(null);
+			setTransform(previous);
+			return true;
+		},
+		isEditing: () => isUnsaved,
+	});
+	const receivedGuide = useRef<{ id: string; scope: string } | undefined>(undefined);
+	const guideSequence = useRef(0);
+	useEffect(() => {
+		if (!viewMatchesFile || !room.read || connection !== "connected") {
+			guided.reset();
+			receivedGuide.current = undefined;
+			return;
+		}
+		guided.sync();
+		if (!currentGuide || !currentGuide.guideId || currentGuide.guideId === dismissedGuide) {
+			if (receivedGuide.current) guided.revoke(receivedGuide.current.id);
+			receivedGuide.current = undefined;
+			return;
+		}
+		const id = currentGuide.guideId;
+		if (receivedGuide.current?.id === id && receivedGuide.current.scope === guideScope) return;
+		if (receivedGuide.current) guided.revoke(receivedGuide.current.id);
+		const candidates = [
+			currentGuide.point,
+			currentGuide.selectedNodeId,
+			...(currentGuide.callouts?.map((callout) => callout.nodeId) ?? []),
+			...currentGuide.highlights,
+		];
+		const anchor = candidates.find(
+			(wire): wire is string =>
+				!!wire && !!ids.toLocal.get(wire) && layoutResult.nodeById.has(ids.toLocal.get(wire)!),
+		);
+		if (!anchor) {
+			receivedGuide.current = undefined;
+			return;
+		}
+		receivedGuide.current = { id, scope: guideScope };
+		const targetNode = layoutResult.nodeById.get(ids.toLocal.get(anchor)!);
+		void guided.receive({
+			label: targetNode ? describeNodeTitle(targetNode.node) : undefined,
+			id,
+			scope: guideScope,
+			revision: displayRevision,
+			seq: ++guideSequence.current,
+			at: Date.now(),
+			anchor,
+			by: {
+				key: viewerKey(currentGuide),
+				name: currentGuide.name,
+				kind: currentGuide.by.kind === "agent" ? "agent" : "person",
+			},
+		});
+	}, [
+		connection,
+		currentGuide,
+		displayRevision,
+		dismissedGuide,
+		guideScope,
+		guided,
+		ids.toLocal,
+		layoutResult.nodeById,
+		room.read,
+		viewMatchesFile,
+	]);
+	const mapMarks = useMemo(
+		() =>
+			layoutResult.nodes.map((node) => ({
+				id: node.id,
+				x: node.x - node.width / 2,
+				y: node.y - node.height / 2,
+				w: node.width,
+				h: node.height,
+				selected: node.id === selectedNodeId,
+			})),
+		[layoutResult.nodes, selectedNodeId],
+	);
+	const fitBranch = () => {
+		const branch = findNode(displayDoc.root, selectedNodeId);
+		if (!branch) return;
+		const branchIds = new Set(flattenAllNodes(branch).map((item) => item.node.id));
+		const box = boundsOf(mapMarks.filter((mark) => branchIds.has(mark.id)));
+		if (!box) return;
+		setFollowing(null);
+		guided.navigated();
+		const next = {
+			...layoutResult,
+			bounds: {
+				minX: box.x,
+				minY: box.y,
+				maxX: box.x + box.w,
+				maxY: box.y + box.h,
+				width: Math.max(1, box.w),
+				height: Math.max(1, box.h),
+			},
+		};
+		handleFit(next);
+	};
+	// The existing pointer handlers own all node and background drags; the shared adapter owns only wheel navigation.
+	useEffect(() => {
+		const el = viewportRef.current;
+		if (!el) return;
+		return attachGestures(el, {
+			pointerAccepts: () => false,
+			wheelAccepts: () => true,
+			allowCtrlWheel: true,
+			camera: {
+				panBy() {},
+				zoomBy(factor, at) {
+					setFollowing(null);
+					guided.navigated();
+					const step = factor > 1 ? 1.1 : 1 / 1.1;
+					setTransform((prev) => {
+						const zoom = Math.max(
+							MIN_ZOOM,
+							Math.min(MAX_ZOOM, Math.round(prev.zoom * step * 1_000_000) / 1_000_000),
+						);
+						return transformOf(zoomedTo(cameraOf(prev), zoom, at, MIN_ZOOM, MAX_ZOOM));
+					});
+				},
+			},
+		});
+	}, [guided]);
+
 	const followed = following ? people.find((viewer) => viewerKey(viewer) === following) : undefined;
 	useEffect(() => {
-		if (following && (!followed || isUnsaved)) {
+		if (following && (!followed || !viewMatchesFile || !room.read || connection !== "connected")) {
 			setFollowing(null);
 			return;
 		}
@@ -2643,7 +2792,7 @@ function MindmapValidCanvas({
 		setTransform((prev) =>
 			prev.zoom === next.zoom && prev.panX === next.panX && prev.panY === next.panY ? prev : next,
 		);
-	}, [following, followed, displayRevision, isUnsaved, viewMatchesFile]);
+	}, [connection, following, followed, displayRevision, room.read, viewMatchesFile]);
 
 	const activity = room.activity;
 	const remoteChange = roomSnapshot
@@ -2692,7 +2841,7 @@ function MindmapValidCanvas({
 			revision: baseRevisionRef.current,
 			cursor: null,
 			viewport:
-				viewMatchesFile && rect && rect.width > 0 && rect.height > 0
+				viewMatchesFile && !following && rect && rect.width > 0 && rect.height > 0
 					? {
 							x: limit(-panX / zoom),
 							y: limit(-panY / zoom),
@@ -2711,7 +2860,10 @@ function MindmapValidCanvas({
 	return (
 		<div
 			onKeyDownCapture={(e) => {
-				if (e.key === "Tab" || e.key.startsWith("Arrow")) setFollowing(null);
+				if (e.key === "Tab" || e.key.startsWith("Arrow")) {
+					setFollowing(null);
+					guided.navigated();
+				}
 			}}
 			aria-busy={reloading || undefined}
 			className={styles.editorRoot}
@@ -2746,43 +2898,28 @@ function MindmapValidCanvas({
 					</SegmentedControl.Item>
 				</SegmentedControl.Root>
 
-				<div className={styles.toolbarGroup}>
-					<IconButton
-						aria-label={t("zoomOut")}
-						data-mindmap-zoom-out=""
-						onClick={() => {
-							setFollowing(null);
-							handleZoomStep(1 / ZOOM_FACTOR);
+				<div className={styles.toolbarGroup} data-mindmap-zoom-controls="">
+					<ZoomStrip
+						value={formatZoomPercent(transform.zoom)}
+						labels={{
+							group: t("zoomControls"),
+							zoomIn: t("zoomIn"),
+							zoomOut: t("zoomOut"),
+							fit: t("zoomFit"),
+							fitSelection: t("fitBranch"),
 						}}
-						title={t("zoomOut")}
-					>
-						<span aria-hidden="true">−</span>
-					</IconButton>
-					<span className={styles.zoomReadout} data-mindmap-zoom="">
-						{formatZoomPercent(transform.zoom)}
-					</span>
-					<IconButton
-						aria-label={t("zoomIn")}
-						data-mindmap-zoom-in=""
-						onClick={() => {
+						onStep={(direction) => {
 							setFollowing(null);
-							handleZoomStep(ZOOM_FACTOR);
+							guided.navigated();
+							handleZoomStep(direction === 1 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR);
 						}}
-						title={t("zoomIn")}
-					>
-						<span aria-hidden="true">+</span>
-					</IconButton>
-					<Button
-						density="compact"
-						data-mindmap-zoom-fit=""
-						hierarchy="secondary"
-						onClick={() => {
+						onFit={() => {
 							setFollowing(null);
+							guided.navigated();
 							handleFit();
 						}}
-					>
-						{t("zoomFit")}
-					</Button>
+						onFitSelection={fitBranch}
+					/>
 					{writable ? (
 						<IconButton
 							aria-label={t("resetPositions")}
@@ -3129,7 +3266,10 @@ function MindmapValidCanvas({
 					<MindmapLiveControls
 						people={people}
 						following={following}
-						onFollow={setFollowing}
+						onFollow={(next) => {
+							guided.navigated();
+							setFollowing(next);
+						}}
 						activity={activity}
 						activeChange={active?.id ?? null}
 						canInspect={(entry) =>
@@ -3143,8 +3283,30 @@ function MindmapValidCanvas({
 							const node = findNode(doc.root, id);
 							return node ? describeNodeTitle(node) : id;
 						}}
-						onDismissGuide={() => setDismissedGuide(guideKey)}
+						onDismissGuide={() => {
+							setDismissedGuide(guideKey);
+							guided.dismiss();
+						}}
 					/>
+				) : null}
+				{(guidedState.offer || guidedState.back) && viewMatchesFile ? (
+					<Button
+						density="compact"
+						hierarchy="secondary"
+						onClick={() => {
+							if (guidedState.offer) void guided.show();
+							else guided.back();
+						}}
+					>
+						{guidedState.offer
+							? t("showGuide", guidedState.offer.guide.by.name, guidedState.offer.guide.label ?? "")
+							: t("backFromGuide")}
+					</Button>
+				) : null}
+				{guidedState.offer && guidedState.back && viewMatchesFile ? (
+					<Button density="compact" hierarchy="secondary" onClick={() => guided.back()}>
+						{t("backFromGuide")}
+					</Button>
 				) : null}
 				<div className={styles.toolbarSpacer} />
 
@@ -3357,7 +3519,10 @@ function MindmapValidCanvas({
 					className={styles.canvasViewport}
 					data-creating-link={dragOverlay?.kind === "crosslink" ? "true" : undefined}
 					data-mindmap-viewport=""
-					onPointerDownCapture={() => setFollowing(null)}
+					onPointerDownCapture={() => {
+						setFollowing(null);
+						guided.navigated();
+					}}
 					onPointerDown={handleViewportPointerDown}
 					onPointerMove={(event) => {
 						if (!viewMatchesFile || dragRef.current || event.pointerType !== "mouse") return;
@@ -3381,10 +3546,6 @@ function MindmapValidCanvas({
 						});
 					}}
 					onPointerLeave={() => room.pointAt(displayRevision, null)}
-					onWheel={(event) => {
-						setFollowing(null);
-						handleViewportWheel(event);
-					}}
 					ref={viewportRef}
 				>
 					<svg aria-hidden="true" className={styles.connectorSvg} data-mindmap-svg="">
@@ -3626,6 +3787,27 @@ function MindmapValidCanvas({
 							);
 						})}
 					</div>
+					{viewportSize.width >= 420 && viewportSize.height > 0 ? (
+						<div className={styles.overview}>
+							<OverviewMap
+								marks={mapMarks}
+								visible={viewOf(cameraOf(transform), viewportSize)}
+								label={t("overviewLabel")}
+								instructions={t("overviewInstructions")}
+								onCentre={(point) => {
+									setFollowing(null);
+									guided.navigated();
+									setTransform((prev) =>
+										transformOf({
+											x: point.x - viewportSize.width / (2 * prev.zoom),
+											y: point.y - viewportSize.height / (2 * prev.zoom),
+											zoom: prev.zoom,
+										}),
+									);
+								}}
+							/>
+						</div>
+					) : null}
 					{room.read ? (
 						<MindmapLiveOverlay
 							visible={viewMatchesFile}

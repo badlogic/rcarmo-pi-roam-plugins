@@ -16,8 +16,9 @@ import { MODELS, Showcase } from "./fixtures/showcaseprovider/contract.ts";
 //   --test plugins/steward/test/settings-shot.test.ts
 // The page is tall enough to show every section without scrolling; the shot stops below the last routing decision.
 // It is captured at 2x, which the site shows at half size and swaps for the dark file in a dark scheme.
-const VIEWPORT = { width: 960, height: 2400, phone: false };
+const VIEWPORT = { width: 960, height: 3000, phone: false };
 const WHITELISTED = ["atlas-mini", "atlas", "atlas-code", "atlas-pro"];
+const ROUTED = ["atlas-mini", "atlas", "atlas-research"];
 const PAINTED = "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))";
 
 test(
@@ -60,7 +61,7 @@ test(
 			assert.ok(id);
 			const ref = await ctx.get(StewardModels.contract, { workspace: pi, thing: id });
 			await ref.setUpstream!({ upstream }, ctx);
-			await ref.setWhitelist!(
+			const direct = await ref.setWhitelist!(
 				{
 					whitelist: WHITELISTED.map((model) => ({
 						model: model as never,
@@ -69,8 +70,24 @@ test(
 				},
 				ctx,
 			);
+			const pool = await ref.setRoutedModels!(
+				{
+					routedModels: ROUTED.map((model) => ({
+						model: model as never,
+						modelName: MODELS.find((m) => m.id === model)?.name,
+					})),
+					expectedRevision: direct.revision,
+				},
+				ctx,
+			);
 			await ref.setRouter!(
-				{ routerEnabled: true, order: WHITELISTED as never, routerModel: "atlas-nano", fallbackModel: "" },
+				{
+					routerEnabled: true,
+					order: ROUTED as never,
+					routerModel: "atlas-nano",
+					fallbackModel: "",
+					expectedRevision: pool.revision,
+				},
 				ctx,
 			);
 			return made.thing;
@@ -79,7 +96,7 @@ test(
 		await page.open(targetPath([pi], { kind: "thing", thing: steward, workspace: pi }, { kind: "settings" }));
 		// Both transfer lists and the model order are filled once the candidate providers have loaded.
 		await browser.wait(
-			`['Atlas Research', 'Atlas Code', 'Atlas Nano (atlas-nano)', 'Most powerful'].every((label) => document.body.innerText.includes(label))`,
+			`['Routed models', 'Atlas Research', 'Atlas Code', 'Atlas Nano (atlas-nano)', 'Most powerful'].every((label) => document.body.innerText.includes(label))`,
 		);
 		assert.equal(await browser.evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
 		// Everything down to the last routing decision is on screen, so the shot needs no scrolling.

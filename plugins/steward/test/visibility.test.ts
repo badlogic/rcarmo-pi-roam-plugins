@@ -5,8 +5,8 @@ import type { ModelInfo } from "@earendil-works/pi-roam/v1/providers";
 import { messages } from "../messages.ts";
 import { exposedModels, isExposed, maskingOf, normalizeStewardConfig } from "../model.ts";
 
-// Subagents must not see models outside the whitelist on any surface:
-// enumeration, plan/proxy payloads, definitions, masking, status, errors.
+// The direct catalogue and definitions do not expose routed-only models.
+// Auto replies separately attribute the actual backend.
 const info = (id: string): ModelInfo =>
 	({
 		model: id,
@@ -23,6 +23,7 @@ const config = normalizeStewardConfig({
 	upstreamKind: "pi.providers.anthropic",
 	providerType: "anthropic",
 	whitelist: [{ model: "allowed-1" }],
+	routedModels: [{ model: "masked-1" }],
 	order: ["allowed-1"],
 	routerEnabled: true,
 	routerModel: "router-secret-model",
@@ -32,7 +33,7 @@ const config = normalizeStewardConfig({
 const catalog = [info("allowed-1"), info("masked-1"), info("router-secret-model")];
 
 describe("subagent visibility", () => {
-	test("enumeration exposes only whitelisted models, never masked or router", () => {
+	test("direct enumeration excludes routed-only and classifier models", () => {
 		const exposed = exposedModels(config, catalog);
 		assert.deepEqual(
 			exposed.map((m) => m.model),
@@ -43,7 +44,7 @@ describe("subagent visibility", () => {
 		assert.equal(isExposed(config, "does-not-exist" as never), false);
 	});
 
-	test("masking sets are the only place masked ids exist, for server code", () => {
+	test("a routed-only model is still masked from direct selection", () => {
 		const masking = maskingOf(config, catalog);
 		assert.deepEqual(masking.exposed, ["allowed-1"]);
 		assert.ok(masking.masked.includes("masked-1" as never));
@@ -55,7 +56,7 @@ describe("subagent visibility", () => {
 		assert.deepEqual(masked, missing);
 	});
 
-	test("contract surface carries no auth, definitions, config or masked ids to workers", () => {
+	test("proxy surface carries no upstream auth, definitions or configuration to workers", () => {
 		const contract = readFileSync(new URL("../contract.ts", import.meta.url), "utf8");
 		assert.ok(!contract.includes("RequestAuth"), "no auth type in contract");
 		assert.ok(!contract.includes("definitions:"), "no definitions in contract");

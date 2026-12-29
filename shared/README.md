@@ -38,6 +38,10 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 
 [Browse component previews and entry points](https://rcarmo.github.io/pi-roam-plugins/components/) or [read the generated index as JSON](https://rcarmo.github.io/pi-roam-plugins/components/index.json). The catalogue build finds each component in this directory. The plugin owns permissions, navigation and actions. Import shared source without enabling another plugin.
 
+- [Viewport](viewport/README.md): convert world coordinates and fit or reveal content in an independent view.
+- [Canvas gestures](canvas-gestures/README.md): attach wheel and pointer navigation to a stage without owning edits.
+- [Navigation controls](navigation-controls/README.md): fit, step the zoom or recenter from a minimap.
+- [Guided navigation](guided-navigation/README.md): offer a target and let the reader follow, dismiss or return.
 - [Personal dashboard layout](resource-dashboard/README.md#save-a-persons-layout): section disclosure and pinned-first cards in Proxmox and Portainer.
 - [Dashboard byte readings](resource-dashboard/README.md#format-byte-readings): choose a unit for each RAM, storage or transfer reading in Proxmox and Portainer.
 - [Compact Markdown](compact-markdown/README.md): render short read-only Markdown in Dream, Notify and Gitea Tracker.
