@@ -450,6 +450,53 @@
       "contributors": []
     },
     {
+      "slug": "kanban",
+      "pluginName": "rcarmo.kanban",
+      "packageName": "@rcarmo/pi-roam-plugin-kanban",
+      "title": "Kanban",
+      "version": "0.1.0",
+      "description": "Open .kanban.md boards, edit cards, and move work between lanes while saving directly to Markdown.",
+      "icon": "view_column_2",
+      "iconSvg": "plugins/kanban/icon.svg",
+      "default": "off",
+      "path": "plugins/kanban",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.coding",
+        "pi.commands",
+        "pi.environments",
+        "pi.files",
+        "pi.harness",
+        "pi.layout",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "tags": [
+        "boards",
+        "editor",
+        "files",
+        "kanban",
+        "markdown",
+        "tasks"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/kanban/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.kanban"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "notify",
       "pluginName": "rcarmo.notify",
       "packageName": "@rcarmo/pi-roam-plugin-notify",

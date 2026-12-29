@@ -1,6 +1,6 @@
 # Agent pane controls and collaboration
 
-The catalogue has 19 session side panes and two closeable workspace Things. Each has an agent open path and a close request. CRM adds archive, contact and organisation Things with native open and Settings, but no plugin close request. Themes and Telemetry have settings but no session pane of their own. An agent can inspect both without opening personal preferences. Turnstile has no session pane or agent tools.
+The catalogue has 20 session side panes and two closeable workspace Things. Each has an agent open path and a close request. CRM adds archive, contact and organisation Things with native open and Settings, but no plugin close request. Themes and Telemetry have settings but no session pane of their own. An agent can inspect both without opening personal preferences. Turnstile has no session pane or agent tools.
 
 ## Open and close a view
 
@@ -10,7 +10,7 @@ Use `pi__things__workspace__open({ thing })` to open a Thing by ID. The two plug
 
 ## Choose what to share
 
-**Send to Agent** opens a preview in 17 side panes and Sample counter. A person reviews the snapshot, can add a note where offered, then chooses **Send** to queue a follow-up. In the main conversation, **Post to chat** shares the same message without starting a turn. Chat is not private from the agent: it can appear in the next digest. Plan and System Map keep their own structured actions.
+**Send to Agent** opens a preview in 18 side panes and Sample counter. A person reviews the snapshot, can add a note where offered, then chooses **Send** to queue a follow-up. In the main conversation, **Post to chat** shares the same message without starting a turn. Chat is not private from the agent: it can appear in the next digest. Plan and System Map keep their own structured actions.
 
 Opening a pane does not grant access to its data. Sending a snapshot makes the included text visible to conversation readers even if they cannot open the source. Check paths, excerpts and notes for sensitive details. Detached Files viewers do not infer a conversation from the active tab.
 
@@ -25,6 +25,7 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 | [GitHub Tracker](plugins/github/) | `rcarmo__github__pane__open` | `rcarmo__github__pane__close` | Row action shares only the confirmed URL of a visible issue or PR. Requires Pi ownership, Send access to the pane’s conversation, and a successful public visibility check less than an hour old on this server run. A stale, expired or hidden item loses its action and preview. |
 | [Goals](plugins/goals/) | `rcarmo__goals__pane__open` | `rcarmo__goals__pane__close` | Live session objective, status and turn count. Excludes drafts, rubric and checkpoints. Local edits check the goal revision. Activating or resuming starts a turn only when the conversation is idle. Raising, clearing or resetting limits and resuming terminal goals require pane send access. |
 | [Images](plugins/images/) | No pane | No pane | Agent-only `rcarmo__images__tools__help`, `rcarmo__images__tools__process` and `rcarmo__images__tools__magick`. Work is required for workspace file operations. No interactive surface or Send action. |
+| [Kanban](plugins/kanban/) | `rcarmo__kanban__board__open` | `rcarmo__kanban__board__close` | Saved path, revision, counts and optional selected card summary and ID; no draft. Re-checks access and revision before sending. Close targets the canonical `.kanban.md` path and `machine`; returns `{ requested: true }` and skips dirty or busy tabs. Long open routes return `pickerFallback: true`. Person-only `KanbanService`; separate session-bound `read`, `guide` and `change` tools. Agent edits require Work, session folder access, the enabled switch and session-local File editor. Both writers use the same revision guard. |
 | [Notify](plugins/notify/) | `rcarmo__notify__pane__open` | `rcarmo__notify__pane__close` | Selected delivery metadata under **This session**. No message, title, errors or settings. |
 | [Office](plugins/office/) | `rcarmo__office__doc__open` | `rcarmo__office__doc__close` | File and sheet or slide reference, with selected grid endpoints when available. No cell values. Target by path. |
 | [Plan](plugins/plan/) | `rcarmo__plan__pane__open` | `rcarmo__plan__pane__close` | Live checklist with a local draft and Markdown source highlighting. A successful Plan mutation can show the last six read-only steps in the transcript while its revision is current, with a count of earlier steps above them. The card requires Read. **Open Plan** respects the pane preference and focuses or opens the tab locally without saving or sending. Sending an edit checks the shared revision and saves and submits together. This action can steer a running turn. |
@@ -57,6 +58,7 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 | Subscriptions | Shared browser account snapshot for the sidebar, footer and session pane; polling and provider refresh use the same service cache. Unmetered history shares the same authorised conversation, model and revision. | Each pane's reviewed send target. Disclosure choices follow the shared page preference. |
 | Goals, Plan, Sample counter and System Map | Host live state for the exact session, conversation or Thing. No additional cache between the view and the live hold. | Drafts, navigation and selections where the plugin does not share them. |
 | Draw.io, Editor, Office and Viewer | Explicit workspace file reads with native access. Cache changes here do not cover documents, local drafts or previews. | The selected file, navigation, draft, cursor and preview state. |
+| Kanban | The `.kanban.md` file is authoritative. Viewers of a canonical board in one session can share item-relative presence, agent guidance and bounded in-memory Activity. Watch invalidations trigger authorised reads; unattributed disk changes remain anonymous. | Drafts, navigation, open form values and Send to Agent previews. A clean pane refreshes; a dirty pane keeps its draft. |
 | Webterm | Session-bound live terminal stream under native access. No cached scrollback between windows. | Window selection and focus. |
 
 ## Extend the catalogue
