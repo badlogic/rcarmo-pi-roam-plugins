@@ -155,6 +155,37 @@ export const FlintAttachmentFolderPreference = flintPlugin.preference<string>("a
 	default: "",
 });
 
+/** Vault-relative template folder; empty falls back to `.obsidian/templates.json`, then `Templates`. */
+export const FlintTemplateFolderPreference = flintPlugin.preference<string>("template-folder", {
+	version: 1,
+	schema: str({ max: 200 }),
+	default: "",
+});
+
+/** Obsidian's "Deleted files" setting: vault `.trash`, or permanent deletion. */
+export const FlintTrashPreference = flintPlugin.preference<"trash" | "permanent">("deleted-files", {
+	version: 1,
+	schema: oneOf("trash", "permanent"),
+	default: "trash",
+});
+
+/** Rewrite wikilinks/Markdown links across the vault when a note is renamed or moved. */
+export const FlintUpdateLinksPreference = flintPlugin.preference<boolean>("update-links", {
+	version: 1,
+	schema: bool(),
+	default: true,
+});
+
+/**
+ * Custom callout styles as JSON: `{"recipe": {"icon": "tip", "hue": 2}}`.
+ * Icons are Flint's built-in names; hue is a palette slot from 0 to 11.
+ */
+export const FlintCalloutsPreference = flintPlugin.preference<string>("custom-callouts", {
+	version: 1,
+	schema: str({ max: 4000 }),
+	default: "",
+});
+
 export const FlintNoteSnapshotSchema = obj({
 	machine: MachineId,
 	path: str({ min: 1 }),
@@ -218,6 +249,36 @@ export const FlintSearchHitSchema = obj({
 	snippet: str(),
 });
 export type FlintSearchHit = Static<typeof FlintSearchHitSchema>;
+
+export const FlintPropertyTypeSchema = oneOf(
+	"text",
+	"multitext",
+	"number",
+	"checkbox",
+	"date",
+	"datetime",
+	"tags",
+	"aliases",
+	"cssclasses",
+);
+export type FlintPropertyType = Static<typeof FlintPropertyTypeSchema>;
+
+export const FlintIndexEntrySchema = obj({
+	path: str(),
+	title: str(),
+	aliases: arr(str()),
+	tags: arr(str()),
+	headings: arr(str()),
+	cssclasses: arr(str()),
+});
+export type FlintIndexEntry = Static<typeof FlintIndexEntrySchema>;
+
+export const FlintRenameChangeSchema = obj({
+	path: str(),
+	replacements: int({ min: 0 }),
+	samples: arr(str()),
+});
+export type FlintRenameChange = Static<typeof FlintRenameChangeSchema>;
 
 const TargetInput = {
 	workspace: WorkspaceId,
@@ -303,6 +364,104 @@ export const FlintService = flintPlugin.remote("service", {
 				limit: opt(int({ min: 1, max: 200 })),
 			}),
 			obj({ machine: MachineId, hits: arr(FlintSearchHitSchema), truncated: bool() }),
+		),
+		/**
+		 * Vault index snapshot (#353): titles, aliases, tags, headings and the
+		 * property-type registry for the detected vault root. Incremental on
+		 * the server; `truncated` is honest when caps stopped the walk.
+		 */
+		vaultIndex: method(
+			obj({
+				workspace: WorkspaceId,
+				machine: opt(MachineId),
+				folder: opt(str({ max: 4096 })),
+			}),
+			obj({
+				machine: MachineId,
+				root: str(),
+				hasObsidian: bool(),
+				entries: arr(FlintIndexEntrySchema),
+				tags: arr(str()),
+				propertyTypes: arr(obj({ key: str(), type: FlintPropertyTypeSchema })),
+				inferredTypes: arr(obj({ key: str(), kind: str() })),
+				templateFolder: str(),
+				dailyFolder: str(),
+				dailyFormat: str(),
+				dailyTemplate: str(),
+				fileCount: int({ min: 0 }),
+				truncated: bool(),
+				builtAtMs: num(),
+			}),
+		),
+		/** Backlinks from the vault index (wikilinks, embeds, aliases, Markdown links). */
+		backlinks: method(
+			obj({
+				workspace: WorkspaceId,
+				machine: opt(MachineId),
+				folder: opt(str({ max: 4096 })),
+				path: str({ min: 1, max: 4096 }),
+				limit: opt(int({ min: 1, max: 500 })),
+			}),
+			obj({ machine: MachineId, hits: arr(FlintSearchHitSchema), truncated: bool() }),
+		),
+		/** Persist one property type into `.obsidian/types.json` (SHA-checked). */
+		setPropertyType: method(
+			obj({
+				workspace: WorkspaceId,
+				machine: opt(MachineId),
+				folder: opt(str({ max: 4096 })),
+				key: str({ min: 1, max: 200 }),
+				type: FlintPropertyTypeSchema,
+			}),
+			obj({ ok: bool(), root: str(), error: opt(str()) }),
+		),
+		/**
+		 * Rename/move a note or folder. With `planOnly`, returns the link
+		 * rewrite preview and changes nothing. Otherwise renames first, then
+		 * applies SHA-checked link rewrites, reporting every skip.
+		 */
+		renameEntry: method(
+			obj({
+				workspace: WorkspaceId,
+				machine: opt(MachineId),
+				folder: opt(str({ max: 4096 })),
+				from: str({ min: 1, max: 4096 }),
+				to: str({ min: 1, max: 4096 }),
+				updateLinks: bool(),
+				planOnly: bool(),
+			}),
+			obj({
+				machine: MachineId,
+				from: str(),
+				to: str(),
+				kind: oneOf("file", "directory"),
+				changes: arr(FlintRenameChangeSchema),
+				skipped: arr(obj({ path: str(), reason: str() })),
+				totalReplacements: int({ min: 0 }),
+				truncated: bool(),
+				applied: bool(),
+			}),
+		),
+		/** Delete a note/folder to the vault `.trash` or permanently. */
+		deleteEntry: method(
+			obj({
+				workspace: WorkspaceId,
+				machine: opt(MachineId),
+				folder: opt(str({ max: 4096 })),
+				path: str({ min: 1, max: 4096 }),
+				mode: oneOf("trash", "permanent"),
+				recursive: bool(),
+			}),
+			obj({ machine: MachineId, path: str(), trashedTo: opt(str()) }),
+		),
+		createFolder: method(
+			obj({
+				workspace: WorkspaceId,
+				machine: opt(MachineId),
+				folder: opt(str({ max: 4096 })),
+				path: str({ min: 1, max: 4096 }),
+			}),
+			obj({ machine: MachineId, path: str() }),
 		),
 	},
 });
