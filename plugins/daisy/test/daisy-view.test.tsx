@@ -631,12 +631,14 @@ it("commits the chosen preferences and blocks a second pick while saving", async
 		await user.click(await screen.findByRole("option", { name: "1 minute" }));
 		await waitFor(() => {
 			assert.equal(poll.getAttribute("aria-readonly"), "true");
+			assert.equal(poll.getAttribute("aria-expanded"), "false");
 			assert.equal(depth.getAttribute("aria-readonly"), "true");
 			assert.equal(frames.held().filter(({ kind }) => kind === "call").length, 1);
 		});
 		depth.focus();
 		await user.keyboard("{Enter}{ArrowDown}{Enter}");
-		assert.ok(!screen.queryByRole("listbox"));
+		// Check this trigger's state, not the outgoing poll popup's animation.
+		await waitFor(() => assert.equal(depth.getAttribute("aria-expanded"), "false"));
 		assert.equal(
 			page.log.calls.filter(({ contract, method }) => contract === MyPreferences.name && method === "set").length,
 			1,
@@ -645,6 +647,7 @@ it("commits the chosen preferences and blocks a second pick while saving", async
 		frames.release();
 	}
 	await screen.findByRole("combobox", { name: "Remote rescan interval 1 minute" });
+	await waitFor(() => assert.notEqual(depth.getAttribute("aria-readonly"), "true"));
 	await user.click(depth);
 	await user.click(await screen.findByRole("option", { name: "12" }));
 	await screen.findByRole("combobox", { name: "Default scan depth 12" });
