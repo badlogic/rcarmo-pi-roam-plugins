@@ -1,8 +1,8 @@
 # Flint
 
-[![Flint showing Live preview with typed properties, a wikilink, a callout, an editable table and the status bar.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/flint-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/flint-pane.png)
-
 Write Markdown vault notes in an Obsidian-style editor. Open a note from **Files**, or choose **+ → Flint** beside the conversation and search the vault by name or path.
+
+[![Flint showing Live preview with typed properties, a wikilink, a callout, an editable table and the status bar.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/flint-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/flint-pane.png)
 
 Flint edits the Markdown source directly. Live preview conceals syntax away from the cursor, Source shows every character, and Reading renders the note. Opening and saving an untouched note does not rewrite its frontmatter, comments, quoting, wikilinks, callouts, footnotes, math, HTML or line endings.
 
