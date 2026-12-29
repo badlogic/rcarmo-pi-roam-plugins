@@ -45,9 +45,11 @@ import {
 	reachMachine,
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
+import { completeFolderPath } from "../../shared/workspace-finder/file-search.ts";
 import {
 	DaisyAdmin,
 	DaisyDepthPreference,
+	DaisyFolderFinder,
 	DaisyLivePreference,
 	DaisyPanePreference,
 	DaisyPollPreference,
@@ -72,6 +74,7 @@ import {
 	diffSnapshots,
 	expandRoot,
 	formatBytes,
+	isUnder,
 	largestEntries,
 	listSegments,
 	REACH_TIMEOUT_MS,
@@ -1115,6 +1118,49 @@ export default defineFacet((host, self) => {
 				principal?.kind === "person" || principal?.kind === "server" || principal === undefined
 					? constant(allow({}))
 					: constant(deny("daisy: signed-in readers only")),
+		},
+	);
+
+	host.serve(
+		DaisyFolderFinder,
+		(_params, _principal, _admitted, finderSelf) => {
+			const things = finderSelf.get(Things, {});
+			const keep = finderSelf.registry(MachineConnections);
+			return {
+				findFiles: async ({ workspace, machine, query, limit }, ctx) => {
+					if (ctx.principal?.kind !== "person") throw forbidden("daisy: sign-in required");
+					if (!machine) throw invalid("args", "daisy: choose a machine for folder completion");
+					const caller = callerOfPrincipal(ctx.principal);
+					const checkAccess = async () =>
+						checkMachine(machine, caller, await machineAnswer(things, workspace, machine, caller, ctx));
+					await checkAccess();
+					ctx.abortSignal?.throwIfAborted();
+					const at = await reachMachine(
+						things,
+						keep.value,
+						workspace,
+						machine,
+						withAbortSignal(AbortSignal.timeout(REACH_TIMEOUT_MS), ctx),
+					);
+					if (!at) throw invalid("args", "daisy: the selected machine is unavailable");
+					const result = await completeFolderPath({
+						host: at,
+						reach: { kind: "use" },
+						workspace,
+						query,
+						...(limit === undefined ? {} : { limit }),
+						context: ctx,
+						allowDirectory: (path) => !at.hidden.some((hidden) => isUnder(path, hidden, at.platform)),
+					});
+					await checkAccess();
+					ctx.abortSignal?.throwIfAborted();
+					return { machine, ...result };
+				},
+			};
+		},
+		{
+			admit: (_params, principal) =>
+				constant(principal?.kind === "person" ? allow({}) : deny("daisy: signed-in readers only")),
 		},
 	);
 

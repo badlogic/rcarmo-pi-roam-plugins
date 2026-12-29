@@ -1,5 +1,6 @@
-// Pure model-allowlist normalization, ProviderRows filtering, dual-list partitioning,
+// Shared pure model-allowlist normalization, ProviderRows filtering, dual-list partitioning,
 // and provider-grouped fuzzy/prefix model ranking matching Pi Roam's standard `ModelPicker`.
+// Facet-free: consumers own storage, permissions, empty-list semantics and enforcement.
 
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ModelId, ModelInfo, ProviderId, ProviderRows } from "@earendil-works/pi-roam/v1/providers";

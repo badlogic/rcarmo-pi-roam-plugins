@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.0] - 2026-12-29
+
+- Mark the shared session checklist and conversation preview as the 1.0 release.
+
 ## [0.1.17] - 2026-12-28
 
 - Show the last six checklist steps in the conversation preview and count omitted earlier steps above them.
