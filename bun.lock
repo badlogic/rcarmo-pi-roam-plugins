@@ -236,7 +236,7 @@
     },
     "plugins/powertoys": {
       "name": "@rcarmo/pi-roam-plugin-powertoys",
-      "version": "0.7.32",
+      "version": "0.7.34",
       "dependencies": {
         "@earendil-works/pi-images": "0.1.1",
         "htmlparser2": "12.0.0",
@@ -273,6 +273,16 @@
     "plugins/scheduler": {
       "name": "@rcarmo/pi-roam-plugin-scheduler",
       "version": "0.2.12",
+      "devDependencies": {
+        "@earendil-works/pi-roam": "^1.11.0",
+      },
+      "peerDependencies": {
+        "@earendil-works/pi-roam": "^1.10.0",
+      },
+    },
+    "plugins/steward": {
+      "name": "@rcarmo/pi-roam-plugin-steward",
+      "version": "0.1.0",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -689,6 +699,8 @@
     "@rcarmo/pi-roam-plugin-sample": ["@rcarmo/pi-roam-plugin-sample@workspace:plugins/sample"],
 
     "@rcarmo/pi-roam-plugin-scheduler": ["@rcarmo/pi-roam-plugin-scheduler@workspace:plugins/scheduler"],
+
+    "@rcarmo/pi-roam-plugin-steward": ["@rcarmo/pi-roam-plugin-steward@workspace:plugins/steward"],
 
     "@rcarmo/pi-roam-plugin-subscriptions": ["@rcarmo/pi-roam-plugin-subscriptions@workspace:plugins/subscriptions"],
 
