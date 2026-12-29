@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Change, Folder, Settings, Snapshot, SyncService } from "./contract.ts";
+import { DirectoryPicker } from "./directory-picker.tsx";
 import { messages } from "./messages.ts";
 import styles from "./pane.module.css";
 export type Client = Held<typeof SyncService, readonly []>["plain"];
@@ -81,6 +82,8 @@ export function Editor({
 	save,
 	cancel,
 	busy,
+	failure,
+	unavailable,
 	stale,
 }: {
 	client: Client;
@@ -89,11 +92,12 @@ export function Editor({
 	save: (edit: Edit) => Promise<boolean>;
 	cancel: () => void;
 	busy: boolean;
+	failure: string | undefined;
+	unavailable: boolean;
 	stale: boolean;
 }) {
 	const { t } = useMessages(messages);
 	const [edit, set] = useState(initial);
-	const [listing, list] = useState<{ path: string; directories: string[] }>();
 	const [review, show] = useState<{ absolute: string; entries: number }>();
 	const [step, go] = useState<0 | 1 | 2>(0);
 	const stepHeading = useRef<HTMLHeadingElement>(null);
@@ -109,12 +113,6 @@ export function Editor({
 	const update = (patch: Partial<Folder>) => {
 		set((current) => (current.kind === "folder" ? { ...current, folder: { ...current.folder, ...patch } } : current));
 	};
-	const browse = (path: string) =>
-		void action.run(async (ctx) => {
-			const result = await client.browse({ path }, ctx);
-			list({ path, directories: result.directories });
-			update({ path });
-		});
 	const existing =
 		snapshot.folders.some((d) => d.folder.id === f?.id) && initial.kind === "folder" && initial.source !== "new";
 	return (
@@ -122,7 +120,7 @@ export function Editor({
 			className={styles.group}
 			onSubmit={(e) => {
 				e.preventDefault();
-				if (disabled || stale) return;
+				if (disabled || stale || unavailable) return;
 				if (edit.kind !== "folder") {
 					void save(edit);
 					return;
@@ -173,7 +171,7 @@ export function Editor({
 				{edit.kind === "settings" && <Network s={edit.settings} set={(settings) => set({ ...edit, settings })} />}
 				{edit.kind === "peer" && (
 					<>
-						<RowNote>{t("verify")}</RowNote>
+						<RowNote>{t(edit.source === "edit" ? "editDeviceHint" : "verify")}</RowNote>
 						{edit.source === "manual" ? (
 							<Field.Root>
 								<Field.Label>{t("id")}</Field.Label>
@@ -241,7 +239,7 @@ export function Editor({
 										{peer.name} · {peer.id}
 									</div>
 								))}
-							<RowNote>{t("shareNote")}</RowNote>
+							{edit.source === "new" && f.peers.length > 0 && <RowNote>{t("shareNote")}</RowNote>}
 						</>
 					) : (
 						step === 0 && (
@@ -274,44 +272,14 @@ export function Editor({
 												disabled={disabled}
 												value={f.path}
 												placeholder={t("placeholder")}
-												onValueChange={(path) => {
-													list(undefined);
-													update({ path });
-												}}
+												onValueChange={(path) => update({ path })}
 											/>
 										</Field.Root>
-										<div className={styles.bar}>
-											<Button type="button" disabled={disabled} onClick={() => browse("")}>
-												{t("browse")}
-											</Button>
-											{listing?.path && (
-												<Button
-													type="button"
-													disabled={disabled}
-													onClick={() => browse(listing.path.split("/").slice(0, -1).join("/"))}
-												>
-													{t("up")}
-												</Button>
-											)}
-										</div>
-										{listing && (
-											<div className={styles.directory}>
-												<Stack gap="small">
-													{listing.directories.length === 0 && <RowNote>{t("empty")}</RowNote>}
-													{listing.directories.map((name) => (
-														<Button
-															type="button"
-															hierarchy="tertiary"
-															disabled={disabled}
-															key={name}
-															onClick={() => browse([listing.path, name].filter(Boolean).join("/"))}
-														>
-															{name}/
-														</Button>
-													))}
-												</Stack>
-											</div>
-										)}
+										<DirectoryPicker
+											client={client}
+											disabled={disabled || stale}
+											pick={(path) => update({ path })}
+										/>
 									</>
 								)}
 								<strong>{t("peers")}</strong>
@@ -393,10 +361,10 @@ export function Editor({
 						)}
 					</>
 				)}
-				<ErrorLine text={action.error} />
+				<ErrorLine text={action.error ?? failure} />
 				{stale && <div role="alert">{t("stale")}</div>}
 				<div className={styles.bar}>
-					<Button type="submit" disabled={disabled || stale} pending={disabled}>
+					<Button type="submit" disabled={disabled || stale || unavailable} pending={disabled}>
 						{t(
 							edit.kind === "folder"
 								? step === 0

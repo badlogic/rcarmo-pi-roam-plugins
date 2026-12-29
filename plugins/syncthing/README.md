@@ -16,17 +16,17 @@ The sync root defaults to `~/PiSync` on the server. To use another location, set
 
 ## Pair devices
 
-1. Choose **Copy device ID** and enter the ID on the other device, or choose **Add device** and paste its ID here.
-2. In **Requests**, choose **Review request**. Verify the full ID with the person operating the other device before choosing **Pair device**. A device name alone is not proof of identity.
+1. Open **Device ID** and choose **Copy device ID**, then enter the ID on the other device, or choose **Add device** and paste its ID here. On first run, both actions are shown in the pane.
+2. In **Requests**, choose **Review device**. Verify the full ID with the person operating the other device before choosing **Pair device**. A device name alone is not proof of identity.
 3. Accept the pairing on both devices. Pairing alone shares no files. **Dismiss** clears a request without blocking future requests.
 
 If devices cannot discover each other, enter a **Direct address** when adding or editing a device, for example `tcp://studio.example.org:22000`. Use a reachable hostname or IP address and the remote sync port. **Sync listeners** in preferences shows local bindings. `0.0.0.0` means all IPv4 interfaces, not an address to give a peer.
 
 ## Share a folder
 
-Choose **Share a folder**. Browse directories or type a new path below the sync root. The path is on the Pi server, even if your session works on another machine. Select the devices and direction, then choose **Review changes**. Check the full destination, recipients and retention before saving. Syncthing creates missing directories. The pane refuses overlapping sync folders.
+Choose **Share a folder**. Open **Browse directories** and choose **Use this directory**, or type a new path below the sync root. The path is on the Pi server, even if your session works on another machine. Select the devices and direction, then use **Choose versioning** to set retention. Select **Review changes** and check the full destination, recipients and retention before saving. Syncthing creates missing directories. The pane refuses overlapping sync folders.
 
-For an incoming folder, choose **Review request** and pick a destination. The offer supplies the folder ID, never a local path. Prefer a new empty directory. Existing files can merge, and remote changes can replace or delete files. A second offer for the same ID opens the existing folder. Password-protected encrypted offers cannot be accepted here.
+For an incoming folder, choose **Review folder** and pick a destination. The offer supplies the folder ID, never a local path. Prefer a new empty directory. Existing files can merge, and remote changes can replace or delete files. A second offer for the same ID opens the existing folder. Password-protected encrypted offers cannot be accepted here.
 
 - **Send and receive** propagates edits and deletions both ways.
 - **Send only** publishes local changes and ignores incoming changes.
@@ -47,7 +47,7 @@ Use 0 days for no age limit. Syncthing cleans up periodically. Recover archived 
 
 ## Check synchronisation
 
-The pane refreshes every 15 seconds while the page is visible. Check each recipient beside the folder for acceptance and progress. Local status alone cannot confirm a transfer. If the daemon cannot start, check the executable, profile permissions, available ports and disk space. The plugin retries after 15 seconds. Manage binary upgrades yourself.
+The pane refreshes every 15 seconds while the page is visible. Check each recipient beside the folder for acceptance and progress. A folder can be up to date locally while waiting for a peer to accept or finish syncing. If a check fails, the pane shows its last successful results and blocks saves until refresh succeeds. If the daemon cannot start, check the executable, profile permissions, available ports and disk space. The plugin retries after 15 seconds. Manage binary upgrades yourself.
 
 Closing a pane leaves syncing active. Unloading the plugin stops its daemon and retains the profile and files. An agent can open the pane or request closure of clean tabs. It cannot inspect folders, change settings or accept requests through the plugin.
 

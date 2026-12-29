@@ -4,11 +4,13 @@ import {
 	ErrorLine,
 	Popover,
 	RefreshIcon,
+	RowList,
 	RowNote,
 	SettingsIcon,
 	useAction,
 	useHeld,
 	useMessages,
+	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
 import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
@@ -75,21 +77,27 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 	const { overlap, error, pending } = useAction();
 	const write = useAction();
 	const generation = useRef(0);
+	const reads = useRef(0);
 	const title = useRef<HTMLDivElement>(null);
 	const origin = useRef<HTMLElement | null>(null);
 	usePaneCloseProtection(SyncthingPane.part, closeKey, !!draft || write.pending);
 	const refresh = useCallback(async () => {
 		const seq = ++generation.current;
-		const result = await overlap((ctx) => client.status({}, ctx));
-		if (seq === generation.current && result.kind === "done") {
-			set(result.value);
-			checked(new Date().toLocaleTimeString());
+		reads.current++;
+		try {
+			const result = await overlap((ctx) => client.status({}, ctx));
+			if (seq === generation.current && result.kind === "done") {
+				set(result.value);
+				checked(new Date().toLocaleTimeString());
+			}
+		} finally {
+			reads.current--;
 		}
 	}, [client, overlap]);
 	useEffect(() => {
 		void refresh();
 		const timer = setInterval(() => {
-			if (!document.hidden) void refresh();
+			if (!document.hidden && reads.current === 0) void refresh();
 		}, 15000);
 		return () => {
 			generation.current++;
@@ -134,7 +142,8 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 		if (result.kind === "done") {
 			cancel();
 			notify(t("saved"));
-			if (change.kind === "control" && change.action === "remove") title.current?.focus();
+			if (change.kind === "dismiss" || (change.kind === "control" && change.action === "remove"))
+				title.current?.focus();
 		} else refuse(result.error);
 		await refresh();
 		return result.kind === "done";
@@ -218,6 +227,7 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 						.join(" · ")}
 				</RowNote>
 				<ErrorLine text={error} />
+				{error && <RowNote>{t("lastKnown")}</RowNote>}
 				{notice && <output>{notice}</output>}
 				{draft && (
 					<Editor
@@ -227,27 +237,42 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 						save={apply}
 						cancel={cancel}
 						busy={write.pending}
+						failure={problem}
+						unavailable={!!error}
 						stale={draft.snapshot.revision !== state.revision}
 					/>
 				)}
-				<ErrorLine text={problem} />
+				{!draft && <ErrorLine text={problem} />}
 				{preferences ? (
 					<Stack gap="medium" className={styles.group}>
-						<strong>{t("network")}</strong>
+						<h2 className={styles.heading}>{t("network")}</h2>
 						<RowNote>{t("shared")}</RowNote>
-						<div>
-							{t("listening")}
-							<div className={styles.code}>{state.listen.join(", ")}</div>
-						</div>
-						<div>
-							{t("root")}
-							<div className={styles.code}>{state.root}</div>
-						</div>
-						<div>
-							{t("upload")}: {s.upload} · {t("download")}: {s.download}
-						</div>
-						<RowNote>{t("limits")}</RowNote>
-						<Button disabled={disabled} onClick={() => start({ kind: "settings", settings: s })}>
+						<RowList>
+							<ValueRow
+								label={t("listening")}
+								value={
+									state.listen.length ? (
+										<code className={styles.code}>{state.listen.join(", ")}</code>
+									) : (
+										t("noListener")
+									)
+								}
+							/>
+							<ValueRow label={t("root")} value={<code className={styles.code}>{state.root}</code>} />
+							{!draft &&
+								(["upload", "download"] as const).map((key) => (
+									<ValueRow
+										key={key}
+										label={t(key)}
+										value={s[key] ? t("transferLimit", s[key]) : t("unlimited")}
+									/>
+								))}
+						</RowList>
+						<Button
+							hierarchy="secondary"
+							disabled={disabled}
+							onClick={() => start({ kind: "settings", settings: s })}
+						>
 							{t("editSettings")}
 						</Button>
 					</Stack>
@@ -364,10 +389,25 @@ function Dashboard({ client, preferences, closeKey }: Props & { client: Client }
 												return progress.percent >= 100 ? t("matched") : t("progress", progress.percent);
 											return t("unknown");
 										};
+										const name = peer?.peer.name || id.slice(0, 7);
 										return (
-											<div key={id}>
-												{peer?.peer.name || id.slice(0, 7)} · {peerStatus()}
-											</div>
+											<Stack key={id} gap="xSmall">
+												<span>
+													{name} · {peerStatus()}
+												</span>
+												{!paused &&
+													!peer?.paused &&
+													peer?.connected &&
+													progress?.state === "valid" &&
+													progress.percent < 100 && (
+														<progress
+															className={styles.progress}
+															aria-label={t("deviceProgress", name)}
+															max={100}
+															value={progress.percent}
+														/>
+													)}
+											</Stack>
 										);
 									})}
 									{controls("folder", f.id, f.label, paused, {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,8 +20,17 @@ it("refuses traversal, symlinks, hidden paths and parent directories", async () 
 			join(dir, "data"),
 		);
 		await manager.browse("");
-		await mkdir(join(dir, "root", "photos"));
+		await assert.rejects(access(join(dir, "root")), { code: "ENOENT" });
+		await mkdir(join(dir, "root", "photos"), { recursive: true });
 		await symlink(dir, join(dir, "root", "outside"));
+		const redirected = new Manager(
+			async () => {
+				throw new Error("No daemon needed");
+			},
+			join(dir, "root", "outside", "new"),
+			join(dir, "data"),
+		);
+		await assert.rejects(redirected.browse(""), /Choose/);
 		assert.deepEqual((await manager.browse("")).directories, ["photos"]);
 		for (const path of ["../foo", "./", "/tmp", "a/../b", "outside/docs", ".ssh", "a\\b"])
 			await assert.rejects(manager.browse(path), /Choose/);

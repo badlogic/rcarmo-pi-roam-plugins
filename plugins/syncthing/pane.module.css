@@ -62,7 +62,7 @@
 	font-weight: 600;
 }
 .identityPopup {
-	max-inline-size: min(28rem, var(--available-width));
+	max-inline-size: min(28rem, var(--available-width, 100vw));
 }
 
 .steps {
@@ -78,4 +78,10 @@
 .steps [aria-current="step"] {
 	color: var(--semantic-color-text-primary);
 	font-weight: 600;
+}
+
+.progress {
+	align-self: stretch;
+	inline-size: 100%;
+	max-inline-size: 20rem;
 }

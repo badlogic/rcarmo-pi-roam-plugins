@@ -102,3 +102,15 @@ Feature: Manage local synchronisation as a Pi owner
     When it gains files before I save
     Then the save is refused and my choices are kept
     And I must review the new entry count before confirming
+
+  Scenario: Navigate directories without selecting one
+    Given I have a folder draft
+    When I browse to a different directory and dismiss the picker
+    Then the destination in the draft does not change
+    And choosing Use this directory commits the selection to the draft only
+
+  Scenario: The daemon stops responding during an edit
+    Given I have an open preferences draft
+    When a daemon check fails
+    Then I see the last successful results and my draft
+    And saving stays unavailable until a check succeeds

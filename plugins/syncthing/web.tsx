@@ -23,12 +23,10 @@ function Watcher({ session }: { session: SessionId }) {
 		if (previous?.id === value.id && previous.at === at) return;
 		handled.set(tabs.area, { id: value.id, at });
 		const part = SyncthingPane.part;
-		const ids = unprotectedSidePaneIds(
-			tabs.area,
-			closableSidePaneIds(tabs.views, part),
-			part,
-			(piece) => syncthingPaneRoute.parse(piece)?.value ?? "",
-		);
+		const ids = unprotectedSidePaneIds(tabs.area, closableSidePaneIds(tabs.views, part), part, (piece) => {
+			const parsed = syncthingPaneRoute.parse(piece);
+			return parsed ? (parsed.value ?? "") : undefined;
+		});
 		if (ids.length) tabs.close(ids);
 	});
 	return null;

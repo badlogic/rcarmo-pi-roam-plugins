@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Change, Folder, Offer, Snapshot } from "./contract.ts";
 import type { Rest } from "./daemon.ts";
 
@@ -117,9 +117,21 @@ export class Manager {
 			path.split("/").some((s) => !s || s.startsWith(".") || s.trim() !== s || /[\p{Cc}\\]/u.test(s))
 		)
 			throw refused();
-		await mkdir(this.root, { recursive: true, mode: 0o700 });
-		if ((await realpath(this.root)) !== this.root) throw refused();
 		const absolute = join(this.root, path);
+		// Validate the deepest existing ancestor on a first run without creating
+		// the directory. Syncthing creates the configured folder after approval.
+		for (let ancestor = this.root; ; ancestor = dirname(ancestor)) {
+			const stat = await lstat(ancestor).catch((e) => {
+				if (e.code !== "ENOENT") throw refused();
+				return undefined;
+			});
+			if (stat) {
+				if (!stat.isDirectory() || (await realpath(ancestor)) !== ancestor) throw refused();
+				if (ancestor !== this.root) return { absolute, entries: 0, directories: [] };
+				break;
+			}
+			if (ancestor === dirname(ancestor)) throw refused();
+		}
 		let current = this.root;
 		for (const segment of path ? path.split("/") : []) {
 			current = join(current, segment);
@@ -334,7 +346,12 @@ export class Manager {
 					versioning: { ...base.versioning, ...versioning(f) },
 				};
 				if (existing) Object.assign(existing, next);
-				else config.folders.push(next);
+				else {
+					await mkdir(this.root, { recursive: true, mode: 0o700 });
+					if ((await realpath(this.root)) !== this.root)
+						throw new Error("The sync root changed. Review the destination again.");
+					config.folders.push(next);
+				}
 				break;
 			}
 			case "control": {
