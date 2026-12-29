@@ -217,6 +217,11 @@ describe("board-format parser & serializer", () => {
 				"stray separator before first lane after closed frontmatter",
 				"---\nkanban-plugin: board\n---\n\n---\n\n## Archive\n\n- [x] old\n",
 			],
+			["tab-indented continuation inside active card", "## Backlog\n\n- [ ] Code sample\n\t\tlet x = 1;\n"],
+			[
+				"tab-indented continuation inside archived card",
+				"## Backlog\n\n- [ ] Task\n\n---\n\n## ARCHIVE\n\n- [x] Old code\n\t\tlet x = 1;\n",
+			],
 		];
 
 		for (const [label, input] of unsupportedFixtures) {
@@ -273,6 +278,17 @@ describe("board-format parser & serializer", () => {
 		assert.equal(reopened.lanes.length, 1);
 		assert.equal(reopened.lanes[0]!.title, "Active");
 		assert.equal(reopened.archive.length, 2);
+
+		// 4. Custom "## ARCHIVE" heading casing and untouched archive spacing survive active-lane edits verbatim
+		const upperArchiveRaw =
+			"## Active\n\n- [ ] Toggle me\n\n---\n\n## ARCHIVE\n\n- [ ] Keep exact archive\n\n- [x] Second archived\n";
+		let upperBoard = parseKanbanMarkdown(upperArchiveRaw);
+		assert.equal(upperBoard.editable, true);
+		upperBoard = toggleCardChecked(upperBoard, upperBoard.lanes[0]!.id, upperBoard.lanes[0]!.cards[0]!.id);
+		assert.equal(
+			serializeKanbanMarkdown(upperBoard),
+			"## Active\n\n- [x] Toggle me\n\n---\n\n## ARCHIVE\n\n- [ ] Keep exact archive\n\n- [x] Second archived\n",
+		);
 	});
 });
 

@@ -77,7 +77,7 @@ Reviewed summary`"]
   Board --> Share
 ```
 
-- Viewers with **Read** access see a **Read-only** badge and can browse lanes, follow board links and view **Source**, while editing controls stay disabled. If **Use** access is revoked while a draft is open, saving switches the pane to **Read-only** without discarding your draft so you can still copy it from **Source**.
+- Viewers with **Read** access see a **Read-only** badge and can browse lanes, follow board links and view **Source**, while editing controls stay disabled. If **Use** access is revoked while a draft is open, saving switches the pane to **Read-only** without discarding your draft so you can still copy it from **Source**, confirm **Revert** to discard local edits, or choose **Reload disk** after access is restored.
 - Failed saves and failed disk reloads report the error and keep your unsaved draft (and any conflict notice) in place.
 - If the file changed on disk after you opened it, **Save** stops without replacing the newer file and shows a conflict alert; **Reload disk** asks for confirmation before discarding local edits. External processes have no kernel-level compare-and-swap between the server’s check and write.
 - **Send to Agent** previews the board path, lane and card counts, and any selected card’s first-line summary, re-checking your live access to that board when you submit.

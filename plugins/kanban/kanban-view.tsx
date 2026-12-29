@@ -38,6 +38,7 @@ import {
 	Menu,
 	MoreHorizIcon,
 	NotAvailable,
+	RefreshIcon,
 	RowNote,
 	UnarchiveIcon,
 	useHeld,
@@ -530,14 +531,17 @@ function KanbanCardItem({
 						data-kanban-card-edit={card.id}
 						onSubmit={(event: FormEvent) => {
 							event.preventDefault();
+							if (!canEdit) return;
 							onApplyEdit();
 						}}
 					>
-						<Field.Root>
+						<Field.Root disabled={!canEdit}>
 							<Field.Label>{t("cardTextLabel")}</Field.Label>
 							<TextArea
 								data-kanban-card-textarea={card.id}
+								disabled={!canEdit}
 								onKeyDown={(event) => {
+									if (!canEdit) return;
 									if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
 										event.preventDefault();
 										onApplyEdit();
@@ -547,17 +551,29 @@ function KanbanCardItem({
 										onCancelEdit();
 									}
 								}}
-								onValueChange={onChangeEditDraft}
+								onValueChange={(next) => {
+									if (!canEdit) return;
+									onChangeEditDraft(next);
+								}}
 								ref={textareaRef}
 								rows={Math.max(2, Math.min(6, editingDraft.split("\n").length))}
 								value={editingDraft}
 							/>
 						</Field.Root>
 						<div className={styles.inlineFormActions}>
-							<Button density="compact" disabled={!editingDraft.trim()} type="submit">
+							<Button density="compact" disabled={!canEdit || !editingDraft.trim()} type="submit">
 								{t("saveCardEdit")}
 							</Button>
-							<Button density="compact" hierarchy="secondary" onClick={onCancelEdit} type="button">
+							<Button
+								density="compact"
+								disabled={!canEdit}
+								hierarchy="secondary"
+								onClick={() => {
+									if (!canEdit) return;
+									onCancelEdit();
+								}}
+								type="button"
+							>
 								{t("cancelEdit")}
 							</Button>
 						</div>
@@ -831,30 +847,45 @@ function KanbanLaneColumn({
 						data-kanban-lane-rename={lane.id}
 						onSubmit={(event) => {
 							event.preventDefault();
+							if (!canEdit) return;
 							onApplyRename();
 						}}
 					>
-						<Field.Root>
+						<Field.Root disabled={!canEdit}>
 							<Field.Label>{t("laneTitleLabel")}</Field.Label>
 							<Input
 								aria-label={t("renameLaneAria", lane.title)}
+								disabled={!canEdit}
 								onKeyDown={(event) => {
+									if (!canEdit) return;
 									if (event.key === "Escape") {
 										event.preventDefault();
 										event.stopPropagation();
 										onCancelRename();
 									}
 								}}
-								onValueChange={onChangeRename}
+								onValueChange={(next) => {
+									if (!canEdit) return;
+									onChangeRename(next);
+								}}
 								ref={renameInputRef}
 								value={renamingDraft}
 							/>
 						</Field.Root>
 						<div className={styles.inlineFormActions}>
-							<Button density="compact" disabled={!renamingDraft.trim()} type="submit">
+							<Button density="compact" disabled={!canEdit || !renamingDraft.trim()} type="submit">
 								{t("saveCardEdit")}
 							</Button>
-							<Button density="compact" hierarchy="secondary" onClick={onCancelRename} type="button">
+							<Button
+								density="compact"
+								disabled={!canEdit}
+								hierarchy="secondary"
+								onClick={() => {
+									if (!canEdit) return;
+									onCancelRename();
+								}}
+								type="button"
+							>
 								{t("cancelEdit")}
 							</Button>
 						</div>
@@ -1001,14 +1032,17 @@ function KanbanLaneColumn({
 						data-kanban-add-card-form={lane.id}
 						onSubmit={(event) => {
 							event.preventDefault();
+							if (!canEdit) return;
 							onConfirmAddCard();
 						}}
 					>
-						<Field.Root>
+						<Field.Root disabled={!canEdit}>
 							<Field.Label>{t("cardTextLabel")}</Field.Label>
 							<TextArea
 								data-kanban-new-card-input={lane.id}
+								disabled={!canEdit}
 								onKeyDown={(event) => {
+									if (!canEdit) return;
 									if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
 										event.preventDefault();
 										onConfirmAddCard();
@@ -1018,7 +1052,10 @@ function KanbanLaneColumn({
 										onCancelAddCard();
 									}
 								}}
-								onValueChange={onChangeAddCard}
+								onValueChange={(next) => {
+									if (!canEdit) return;
+									onChangeAddCard(next);
+								}}
 								placeholder={t("cardTextPlaceholder")}
 								ref={addCardInputRef}
 								rows={2}
@@ -1026,10 +1063,19 @@ function KanbanLaneColumn({
 							/>
 						</Field.Root>
 						<div className={styles.inlineFormActions}>
-							<Button density="compact" disabled={!addingCardDraft.trim()} type="submit">
+							<Button density="compact" disabled={!canEdit || !addingCardDraft.trim()} type="submit">
 								{t("confirmAddCard")}
 							</Button>
-							<Button density="compact" hierarchy="secondary" onClick={onCancelAddCard} type="button">
+							<Button
+								density="compact"
+								disabled={!canEdit}
+								hierarchy="secondary"
+								onClick={() => {
+									if (!canEdit) return;
+									onCancelAddCard();
+								}}
+								type="button"
+							>
 								{t("cancelEdit")}
 							</Button>
 						</div>
@@ -1544,16 +1590,70 @@ export function KanbanBoardEditor({
 						/>
 					) : null}
 
-					{loaded.snapshot.writable && board.editable && (dirty || hasOpenForm) ? (
-						<Button
-							data-kanban-revert=""
-							density="compact"
-							disabled={saving || loading}
-							hierarchy="tertiary"
-							onClick={handleRevert}
-						>
-							{t("revertButton")}
-						</Button>
+					{!loaded.snapshot.writable && conflict === null ? (
+						dirty || hasOpenForm ? (
+							<ConfirmPopover
+								act={t("reloadConfirmAct")}
+								onConfirm={async () => handleReloadDisk()}
+								text={t("reloadConfirmText")}
+								title={t("reloadConfirmTitle")}
+								trigger={
+									<Button
+										data-kanban-reload-readonly=""
+										density="compact"
+										disabled={saving || loading}
+										hierarchy="secondary"
+										iconStart={<RefreshIcon />}
+										pending={loading}
+									>
+										{t("reloadDiskButton")}
+									</Button>
+								}
+							/>
+						) : (
+							<Button
+								data-kanban-reload-readonly=""
+								density="compact"
+								disabled={saving || loading}
+								hierarchy="secondary"
+								iconStart={<RefreshIcon />}
+								onClick={handleReloadDisk}
+								pending={loading}
+							>
+								{t("reloadDiskButton")}
+							</Button>
+						)
+					) : null}
+
+					{board.editable && (dirty || hasOpenForm) ? (
+						loaded.snapshot.writable ? (
+							<Button
+								data-kanban-revert=""
+								density="compact"
+								disabled={saving || loading}
+								hierarchy="tertiary"
+								onClick={handleRevert}
+							>
+								{t("revertButton")}
+							</Button>
+						) : (
+							<ConfirmPopover
+								act={t("revertConfirmAct")}
+								onConfirm={async () => handleRevert()}
+								text={t("revertConfirmText")}
+								title={t("reloadConfirmTitle")}
+								trigger={
+									<Button
+										data-kanban-revert=""
+										density="compact"
+										disabled={saving || loading}
+										hierarchy="tertiary"
+									>
+										{t("revertButton")}
+									</Button>
+								}
+							/>
+						)
 					) : null}
 
 					{loaded.snapshot.writable && board.editable ? (
@@ -1638,6 +1738,7 @@ export function KanbanBoardEditor({
 									laneDeletable={canDeleteLane(board, lane.id)}
 									laneIndex={laneIndex}
 									onApplyEditCard={(cardId) => {
+										if (!canEdit) return;
 										if (editingCard?.draft.trim()) {
 											applyBoardMutation(updateCardTitle(board, lane.id, cardId, editingCard.draft));
 										}
@@ -1645,6 +1746,7 @@ export function KanbanBoardEditor({
 										pendingFocusSelectorRef.current = `[data-kanban-card="${CSS.escape(cardId)}"]`;
 									}}
 									onApplyRename={() => {
+										if (!canEdit) return;
 										if (renamingLane?.draft.trim()) {
 											applyBoardMutation(renameLane(board, lane.id, renamingLane.draft));
 										}
@@ -1652,29 +1754,41 @@ export function KanbanBoardEditor({
 										pendingFocusSelectorRef.current = `[data-kanban-lane-menu="${CSS.escape(lane.id)}"]`;
 									}}
 									onArchiveCard={(cardId, cardIndex) => {
-										if (guardOpenForm()) return;
+										if (!canEdit || guardOpenForm()) return;
 										focusAdjacentAfterCardRemoval(lane, cardIndex);
 										setShowArchive(true);
 										applyBoardMutation(archiveCard(board, lane.id, cardId));
 									}}
 									onBoardLink={(linkTarget) => void handleFollowBoardLink(linkTarget)}
 									onCancelAddCard={() => {
+										if (!canEdit) return;
 										setAddingCard(null);
 										pendingFocusSelectorRef.current = `[data-kanban-add-card="${CSS.escape(lane.id)}"]`;
 									}}
 									onCancelEditCard={(cardId) => {
+										if (!canEdit) return;
 										setEditingCard(null);
 										pendingFocusSelectorRef.current = `[data-kanban-card="${CSS.escape(cardId)}"]`;
 									}}
 									onCancelRename={() => {
+										if (!canEdit) return;
 										setRenamingLane(null);
 										pendingFocusSelectorRef.current = `[data-kanban-lane-menu="${CSS.escape(lane.id)}"]`;
 									}}
-									onChangeAddCard={(next) => setAddingCard({ laneId: lane.id, draft: next })}
-									onChangeEditCard={(cardId, next) => setEditingCard({ laneId: lane.id, cardId, draft: next })}
-									onChangeRename={(next) => setRenamingLane({ laneId: lane.id, draft: next })}
+									onChangeAddCard={(next) => {
+										if (!canEdit) return;
+										setAddingCard({ laneId: lane.id, draft: next });
+									}}
+									onChangeEditCard={(cardId, next) => {
+										if (!canEdit) return;
+										setEditingCard({ laneId: lane.id, cardId, draft: next });
+									}}
+									onChangeRename={(next) => {
+										if (!canEdit) return;
+										setRenamingLane({ laneId: lane.id, draft: next });
+									}}
 									onConfirmAddCard={() => {
-										if (!addingCard?.draft.trim()) return;
+										if (!canEdit || !addingCard?.draft.trim()) return;
 										const res = addCard(board, lane.id, addingCard.draft);
 										applyBoardMutation(res.board);
 										setAddingCard(null);
@@ -1747,13 +1861,13 @@ export function KanbanBoardEditor({
 								/>
 							))}
 
-							{addingLane && canEdit ? (
+							{addingLane ? (
 								<form
 									className={`${styles.addLaneCard} ${styles.inlineForm}`}
 									data-kanban-add-lane-form=""
 									onSubmit={(event) => {
 										event.preventDefault();
-										if (!addingLane.draft.trim()) return;
+										if (!canEdit || !addingLane.draft.trim()) return;
 										const nextBoard = addLane(board, addingLane.draft);
 										const createdLane = nextBoard.lanes.at(-1);
 										applyBoardMutation(nextBoard);
@@ -1763,11 +1877,13 @@ export function KanbanBoardEditor({
 										}
 									}}
 								>
-									<Field.Root>
+									<Field.Root disabled={!canEdit}>
 										<Field.Label>{t("laneTitleLabel")}</Field.Label>
 										<Input
 											data-kanban-new-lane-input=""
+											disabled={!canEdit}
 											onKeyDown={(event) => {
+												if (!canEdit) return;
 												if (event.key === "Escape") {
 													event.preventDefault();
 													event.stopPropagation();
@@ -1775,20 +1891,25 @@ export function KanbanBoardEditor({
 													pendingFocusSelectorRef.current = "[data-kanban-add-lane]";
 												}
 											}}
-											onValueChange={(next) => setAddingLane({ draft: next })}
+											onValueChange={(next) => {
+												if (!canEdit) return;
+												setAddingLane({ draft: next });
+											}}
 											placeholder={t("laneTitlePlaceholder")}
 											ref={addLaneInputRef}
 											value={addingLane.draft}
 										/>
 									</Field.Root>
 									<div className={styles.inlineFormActions}>
-										<Button density="compact" disabled={!addingLane.draft.trim()} type="submit">
+										<Button density="compact" disabled={!canEdit || !addingLane.draft.trim()} type="submit">
 											{t("confirmAddLane")}
 										</Button>
 										<Button
 											density="compact"
+											disabled={!canEdit}
 											hierarchy="secondary"
 											onClick={() => {
+												if (!canEdit) return;
 												setAddingLane(null);
 												pendingFocusSelectorRef.current = "[data-kanban-add-lane]";
 											}}

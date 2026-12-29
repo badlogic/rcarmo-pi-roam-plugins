@@ -694,30 +694,57 @@ it("handles read-only access, revoked Use on save, unsupported Markdown, failed 
 	});
 	assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
 
-	// External change conflict -> failed reload keeps conflict & draft and renders error -> retry reload succeeds!
+	// External change conflict -> open an inline card edit form, then confirm Reload disk while slow reload is pending:
+	// the open form MUST become disabled so no post-confirmation edits can be typed/applied and lost when reload finishes!
 	saveBehavior = "conflict";
 	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-save]")!);
 	await waitFor(() => {
 		assert.equal(document.querySelector("[data-kanban-conflict]") !== null, true);
 	});
 
+	await page.user.click(
+		within(document.body).getByRole("button", {
+			name: "Actions for card Review [[../shared/ops-roadmap|Ops roadmap]]",
+		}),
+	);
+	await page.user.click(await within(document.body).findByRole("menuitem", { name: "Edit card" }));
+	const openFormTextarea = await waitFor(() => {
+		const el = document.querySelector<HTMLTextAreaElement>("[data-kanban-card-textarea]");
+		assert.ok(el);
+		return el;
+	});
+	await page.user.type(openFormTextarea, " — pre-reload note");
+	const preReloadValue = openFormTextarea.value;
+
 	const deferredReload = Promise.withResolvers<KanbanBoardSnapshot>();
 	reloadGate = deferredReload.promise;
 	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-reload-disk]")!);
 	await page.user.click(await within(document.body).findByRole("button", { name: "Discard and reload" }));
 
-	// While reload is in flight, edits are disabled and conflict stays mounted
+	// While reload is in flight, both board toolbar AND active inline form controls/handlers are disabled!
 	await waitFor(() => {
 		assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-editable"), "false");
 	});
+	const editForm = document.querySelector<HTMLElement>("[data-kanban-card-edit]")!;
+	assert.equal(openFormTextarea.disabled, true);
+	assert.equal(within(editForm).getByRole<HTMLButtonElement>("button", { name: "Apply" }).disabled, true);
+	assert.equal(within(editForm).getByRole<HTMLButtonElement>("button", { name: "Cancel" }).disabled, true);
+	// Even synthetic input/keydown/submit events during pending reload are rejected by the handler guards!
+	fireEvent.input(openFormTextarea, { target: { value: "post-confirmation edit" } });
+	fireEvent.keyDown(openFormTextarea, { key: "Enter" });
+	fireEvent.submit(editForm);
+	assert.equal(openFormTextarea.value, preReloadValue);
+	assert.equal(document.querySelector("[data-kanban-card-edit]") !== null, true);
 	assert.equal(document.querySelector("[data-kanban-conflict]") !== null, true);
 
-	// Reject reload -> error is visible, conflict stays mounted, and unsaved draft (1 card in Backlog) stays preserved!
+	// Reject reload -> error is visible, conflict stays mounted, and pre-reload open form re-enables intact!
 	deferredReload.reject(new Error("SSH connection dropped during reload."));
 	reloadGate = null;
 	await waitFor(() => {
 		assert.match(document.body.textContent ?? "", /SSH connection dropped during reload/);
 	});
+	assert.equal(openFormTextarea.disabled, false);
+	assert.equal(openFormTextarea.value, preReloadValue);
 	assert.equal(document.querySelector("[data-kanban-conflict]") !== null, true);
 	assert.equal(
 		document.querySelector('[data-kanban-lane-title="Backlog"]')?.querySelectorAll("[data-kanban-card-item]").length,
@@ -734,7 +761,9 @@ it("handles read-only access, revoked Use on save, unsupported Markdown, failed 
 	});
 	assert.equal(document.querySelector("[data-kanban-conflict]") === null, true);
 
-	// 4. Revoked Use permission on save transitions pane to Read-only while keeping the local draft!
+	// 4. Revoked Use permission on save transitions pane to Read-only while keeping the local draft,
+	// AND still provides confirmed Revert (releasing close protection) and Reload disk (refreshing restored Use)!
+	writable = true;
 	await page.user.click(within(document.body).getByRole("button", { name: "Add card to Updated Externally" }));
 	const addedBox = document.querySelector<HTMLTextAreaElement>("[data-kanban-new-card-input]")!;
 	await page.user.type(addedBox, "Keep my unsaved card");
@@ -743,6 +772,7 @@ it("handles read-only access, revoked Use on save, unsupported Markdown, failed 
 		assert.equal(document.querySelector('[data-kanban-status="dirty"]') !== null, true);
 	});
 
+	writable = false;
 	saveBehavior = "readonly";
 	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-save]")!);
 	await waitFor(() => {
@@ -751,6 +781,30 @@ it("handles read-only access, revoked Use on save, unsupported Markdown, failed 
 	assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-editable"), "false");
 	assert.match(document.body.textContent ?? "", /requires Use access/);
 	assert.match(document.body.textContent ?? "", /Keep my unsaved card/);
+
+	// Confirmed Revert in Read-only mode discards the local draft and releases close protection!
+	const revertBtn = document.querySelector<HTMLButtonElement>("[data-kanban-revert]")!;
+	await page.user.click(revertBtn);
+	await page.user.click(await within(document.body).findByRole("button", { name: "Discard and revert" }));
+	await waitFor(() => {
+		assert.equal(document.querySelector('[data-kanban-status="dirty"]') === null, true);
+	});
+	assert.doesNotMatch(document.body.textContent ?? "", /Keep my unsaved card/);
+
+	// Targeted close now succeeds because the reverted tab is clean!
+	emitClose!({ id: 3, target: dirtySpot });
+	await waitFor(() => {
+		assert.equal(area.closed.length, 3);
+	});
+	assert.deepEqual(area.closed[2], [sidePaneId(KanbanPane.part, dirtyPiece)]);
+
+	// Restoring Use access on the server and clicking Reload disk refreshes writable back to true!
+	writable = true;
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-kanban-reload-readonly]")!);
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-kanban-readonly]") === null, true);
+		assert.equal(document.querySelector("[data-kanban-board]")?.getAttribute("data-kanban-editable"), "true");
+	});
 });
 
 it("verifies canonical route formatting, folder-change immunity, form contention, focus return, last-lane archive guard, refused route clear and live Send guard", async () => {

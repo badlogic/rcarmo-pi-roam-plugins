@@ -3,27 +3,30 @@
 // Format invariants:
 // - Preserves leading UTF-8 BOM (`\uFEFF`), uniform CRLF vs LF line endings, trailing newline presence,
 //   verbatim preamble before the first `## ` lane (YAML frontmatter, `# Title`, starter `---` rule,
-//   intro notes), `## Archive` section after `---` (including empty Archive sections and each archived
-//   card's exact check marker), single-code-point BMP and non-BMP task markers, and trailing
-//   `%% kanban:settings ... %%` blocks.
+//   intro notes), untouched lane/card/archive raw lines (including `## ARCHIVE` casing and spacing),
+//   single-code-point BMP and non-BMP task markers, and trailing `%% kanban:settings ... %%` blocks.
 // - Escapes/unescapes leading `#` and `---` on card lines with an exact backslash bijection.
 // - Never silently drops or normalises unsupported/malformed content: marks `editable: false` with a
-//   diagnostic `unsupportedReason` on mixed LF/CRLF or bare CR line endings, unclosed frontmatter
-//   (even when followed by an Archive `---` separator), stray `---` rules before the first lane,
-//   orphan tasks before lanes, unclosed settings blocks, fenced code blocks, subheadings, non-task
-//   bullets or unindented prose inside lanes.
+//   diagnostic `unsupportedReason` on mixed LF/CRLF or bare CR line endings, tab-indented card
+//   continuations, unclosed frontmatter (even when followed by an Archive `---` separator), stray `---`
+//   rules before the first lane, orphan tasks before lanes, unclosed settings blocks, fenced code blocks,
+//   subheadings, non-task bullets or unindented prose inside lanes.
 
 export interface KanbanCard {
 	readonly id: string;
 	readonly title: string;
 	readonly checked: boolean;
 	readonly checkChar: string;
+	/** Verbatim source lines of an untouched parsed card (omitted once card text or check state changes). */
+	readonly rawLines?: readonly string[] | undefined;
 }
 
 export interface KanbanLane {
 	readonly id: string;
 	readonly title: string;
 	readonly cards: readonly KanbanCard[];
+	/** Verbatim source block of an untouched parsed lane (omitted once lane title or cards change). */
+	readonly rawBlock?: string | undefined;
 }
 
 export interface KanbanBoardDocument {
@@ -36,6 +39,9 @@ export interface KanbanBoardDocument {
 	readonly hasPreambleSeparator: boolean;
 	readonly lanes: readonly KanbanLane[];
 	readonly hasArchiveSection: boolean;
+	readonly archiveHeading: string;
+	/** Verbatim `---` + `## Archive...` lines when untouched by archive/restore mutations. */
+	readonly rawArchiveSection?: string | undefined;
 	readonly archive: readonly KanbanCard[];
 	/** Verbatim `%% kanban:settings ... %%` block (lines joined with `\n`), if present. */
 	readonly settingsFooter: string;
@@ -55,6 +61,14 @@ export function makeKanbanId(prefix: "lane" | "card"): string {
 
 function isSingleCodePoint(value: string): boolean {
 	return [...value].length === 1;
+}
+
+function trimTrailingBlankLines(lines: readonly string[]): string[] {
+	const copy = [...lines];
+	while (copy.length > 0 && copy[copy.length - 1]!.trim() === "") {
+		copy.pop();
+	}
+	return copy;
 }
 
 /**
@@ -116,6 +130,7 @@ function nonEditableDoc(
 		hasPreambleSeparator: false,
 		lanes: [],
 		hasArchiveSection: false,
+		archiveHeading: "Archive",
 		archive: [],
 		settingsFooter,
 		editable: false,
@@ -134,8 +149,14 @@ function parseLaneCardLines(
 	sectionLabel: string,
 ): ParsedCardSection {
 	const cards: KanbanCard[] = [];
-	let current: { id: string; lines: string[]; checked: boolean; checkChar: string } | null = null;
-	let pendingBlanks = 0;
+	let current: {
+		id: string;
+		lines: string[];
+		rawLines: string[];
+		checked: boolean;
+		checkChar: string;
+	} | null = null;
+	let pendingBlankRaw: string[] = [];
 
 	const flushCurrent = () => {
 		if (!current) return;
@@ -144,9 +165,10 @@ function parseLaneCardLines(
 			title: current.lines.join("\n"),
 			checked: current.checked,
 			checkChar: current.checkChar,
+			rawLines: current.rawLines,
 		});
 		current = null;
-		pendingBlanks = 0;
+		pendingBlankRaw = [];
 	};
 
 	for (let i = 0; i < lines.length; i += 1) {
@@ -155,7 +177,7 @@ function parseLaneCardLines(
 
 		if (line.trim() === "") {
 			if (current) {
-				pendingBlanks += 1;
+				pendingBlankRaw.push(line);
 			}
 			continue;
 		}
@@ -169,20 +191,30 @@ function parseLaneCardLines(
 			current = {
 				id: makeKanbanId("card"),
 				lines: [firstText],
+				rawLines: [line],
 				checked: checkChar !== " ",
 				checkChar,
 			};
 			continue;
 		}
 
-		// Continuation line indented by at least 2 spaces or a tab while inside a card
-		if (current && (line.startsWith("  ") || line.startsWith("\t"))) {
-			while (pendingBlanks > 0) {
+		// Reject tab-indented continuation lines rather than silently normalising tabs to 2 spaces.
+		if (current && line.startsWith("\t")) {
+			return {
+				cards,
+				error: `Line ${lineNo}: unsupported tab-indented card continuation inside ${sectionLabel} (expected 2-space continuation indentation).`,
+			};
+		}
+
+		// Continuation line indented by at least 2 spaces while inside a card
+		if (current && line.startsWith("  ")) {
+			for (const blank of pendingBlankRaw) {
 				current.lines.push("");
-				pendingBlanks -= 1;
+				current.rawLines.push(blank);
 			}
-			const stripped = line.startsWith("  ") ? line.slice(2) : line.slice(1);
-			current.lines.push(unescapeCardLine(stripped));
+			pendingBlankRaw = [];
+			current.lines.push(unescapeCardLine(line.slice(2)));
+			current.rawLines.push(line);
 			continue;
 		}
 
@@ -220,6 +252,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 			hasPreambleSeparator: false,
 			lanes: [],
 			hasArchiveSection: false,
+			archiveHeading: "Archive",
 			archive: [],
 			settingsFooter: "",
 			editable: true,
@@ -415,10 +448,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 			}
 		}
 
-		const rawPreambleLines = [...bodyLines];
-		while (rawPreambleLines.length > 0 && rawPreambleLines[rawPreambleLines.length - 1]!.trim() === "") {
-			rawPreambleLines.pop();
-		}
+		const rawPreambleLines = trimTrailingBlankLines(bodyLines);
 		const preamble = rawPreambleLines.join("\n");
 		return {
 			hasBom,
@@ -428,19 +458,17 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 			hasPreambleSeparator: preamble.length > 0,
 			lanes: [],
 			hasArchiveSection: false,
+			archiveHeading: "Archive",
 			archive: [],
 			settingsFooter,
 			editable: true,
 		};
 	}
 
-	const preambleRawSlice = bodyLines.slice(0, firstLaneIdx);
-	let trailingBlankInPreamble = 0;
-	while (preambleRawSlice.length > 0 && preambleRawSlice[preambleRawSlice.length - 1]!.trim() === "") {
-		preambleRawSlice.pop();
-		trailingBlankInPreamble += 1;
-	}
-	const preamble = preambleRawSlice.join("\n");
+	const preambleSlice = bodyLines.slice(0, firstLaneIdx);
+	const trimmedPreamble = trimTrailingBlankLines(preambleSlice);
+	const trailingBlankInPreamble = preambleSlice.length - trimmedPreamble.length;
+	const preamble = trimmedPreamble.join("\n");
 	const hasPreambleSeparator = preamble.length > 0 && trailingBlankInPreamble > 0;
 
 	// 4. Split `firstLaneIdx .. bodyLines.length` at column-0 `---` archive separator (if any).
@@ -479,16 +507,20 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		if (section.error && !unsupportedReason) {
 			unsupportedReason = section.error;
 		}
+		const rawLaneLines = trimTrailingBlankLines(bodyLines.slice(idx, nextLaneIdx));
 		lanes.push({
 			id: makeKanbanId("lane"),
 			title: laneTitle,
 			cards: section.cards,
+			rawBlock: rawLaneLines.join("\n"),
 		});
 		idx = nextLaneIdx;
 	}
 
 	// 6. Parse optional `---` -> `## Archive` section.
 	let hasArchiveSection = false;
+	let archiveHeading = "Archive";
+	let rawArchiveSection: string | undefined;
 	let archive: KanbanCard[] = [];
 	if (hrIdx !== -1 && !unsupportedReason) {
 		let cursor = hrIdx + 1;
@@ -501,11 +533,13 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 				unsupportedReason = `Line ${cursor + 1}: expected "## Archive" after "---" separator, found "${bodyLines[cursor]!.slice(0, 48)}".`;
 			} else {
 				hasArchiveSection = true;
+				archiveHeading = archiveHeader[1]!.trim();
 				const parsedArchive = parseLaneCardLines(bodyLines.slice(cursor + 1), cursor + 2, 'section "Archive"');
 				if (parsedArchive.error) {
 					unsupportedReason = parsedArchive.error;
 				} else {
 					archive = parsedArchive.cards;
+					rawArchiveSection = trimTrailingBlankLines(bodyLines.slice(hrIdx)).join("\n");
 				}
 			}
 		} else {
@@ -521,6 +555,8 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		hasPreambleSeparator,
 		lanes,
 		hasArchiveSection,
+		archiveHeading,
+		...(rawArchiveSection !== undefined ? { rawArchiveSection } : {}),
 		archive,
 		settingsFooter,
 		editable: unsupportedReason === undefined,
@@ -528,7 +564,10 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 	};
 }
 
-function serializeCardLines(card: KanbanCard): string[] {
+function serializeCardLines(card: KanbanCard): readonly string[] {
+	if (card.rawLines !== undefined) {
+		return card.rawLines;
+	}
 	const marker = card.checked
 		? card.checkChar !== " " && isSingleCodePoint(card.checkChar)
 			? card.checkChar
@@ -569,6 +608,10 @@ export function serializeKanbanMarkdown(board: KanbanBoardDocument): string {
 
 	const laneBlocks: string[] = [];
 	for (const lane of board.lanes) {
+		if (lane.rawBlock !== undefined) {
+			laneBlocks.push(lane.rawBlock);
+			continue;
+		}
 		const cleanTitle = lane.title.replace(/[\r\n]+/g, " ").trim();
 		if (!cleanTitle) {
 			throw new Error("Lane title must not be empty.");
@@ -582,11 +625,16 @@ export function serializeKanbanMarkdown(board: KanbanBoardDocument): string {
 	}
 
 	if (includeArchive) {
-		if (board.archive.length === 0) {
-			laneBlocks.push("---\n\n## Archive");
+		if (board.rawArchiveSection !== undefined) {
+			laneBlocks.push(board.rawArchiveSection);
 		} else {
-			const archiveLines = board.archive.flatMap((card) => serializeCardLines(card));
-			laneBlocks.push(`---\n\n## Archive\n\n${archiveLines.join("\n")}`);
+			const heading = board.archiveHeading.trim() || "Archive";
+			if (board.archive.length === 0) {
+				laneBlocks.push(`---\n\n## ${heading}`);
+			} else {
+				const archiveLines = board.archive.flatMap((card) => serializeCardLines(card));
+				laneBlocks.push(`---\n\n## ${heading}\n\n${archiveLines.join("\n")}`);
+			}
 		}
 	}
 
@@ -624,6 +672,16 @@ export function normalizeCardTitle(raw: string): string {
 	return raw.replaceAll("\r\n", "\n").replaceAll("\r", "\n").replace(/^\n+/, "").trimEnd();
 }
 
+function dirtyLane(lane: KanbanLane, patch: Partial<Pick<KanbanLane, "title" | "cards">>): KanbanLane {
+	const { rawBlock: _raw, ...rest } = lane;
+	return { ...rest, ...patch };
+}
+
+function dirtyCard(card: KanbanCard, patch: Partial<Pick<KanbanCard, "title" | "checked" | "checkChar">>): KanbanCard {
+	const { rawLines: _raw, ...rest } = card;
+	return { ...rest, ...patch };
+}
+
 export function addLane(board: KanbanBoardDocument, rawTitle: string): KanbanBoardDocument {
 	const title = normalizeLaneTitle(rawTitle);
 	if (!title || !board.editable) return board;
@@ -641,7 +699,7 @@ export function renameLane(board: KanbanBoardDocument, laneId: string, rawTitle:
 	const lanes = board.lanes.map((lane) => {
 		if (lane.id !== laneId || lane.title === title) return lane;
 		changed = true;
-		return { ...lane, title };
+		return dirtyLane(lane, { title });
 	});
 	return changed ? { ...board, lanes } : board;
 }
@@ -689,10 +747,9 @@ export function addCard(
 	const lanes = board.lanes.map((lane) => {
 		if (lane.id !== laneId) return lane;
 		added = true;
-		return {
-			...lane,
+		return dirtyLane(lane, {
 			cards: [...lane.cards, { id: cardId, title, checked: false, checkChar: " " }],
-		};
+		});
 	});
 	return added ? { board: { ...board, hasTrailingNewline: true, lanes }, cardId } : { board };
 }
@@ -708,12 +765,14 @@ export function updateCardTitle(
 	let changed = false;
 	const lanes = board.lanes.map((lane) => {
 		if (lane.id !== laneId) return lane;
+		let laneChanged = false;
 		const cards = lane.cards.map((card) => {
 			if (card.id !== cardId || card.title === title) return card;
 			changed = true;
-			return { ...card, title };
+			laneChanged = true;
+			return dirtyCard(card, { title });
 		});
-		return changed ? { ...lane, cards } : lane;
+		return laneChanged ? dirtyLane(lane, { cards }) : lane;
 	});
 	return changed ? { ...board, lanes } : board;
 }
@@ -723,21 +782,22 @@ export function toggleCardChecked(board: KanbanBoardDocument, laneId: string, ca
 	let changed = false;
 	const lanes = board.lanes.map((lane) => {
 		if (lane.id !== laneId) return lane;
+		let laneChanged = false;
 		const cards = lane.cards.map((card) => {
 			if (card.id !== cardId) return card;
 			changed = true;
+			laneChanged = true;
 			const nextChecked = !card.checked;
-			return {
-				...card,
+			return dirtyCard(card, {
 				checked: nextChecked,
 				checkChar: nextChecked
 					? card.checkChar !== " " && isSingleCodePoint(card.checkChar)
 						? card.checkChar
 						: "x"
 					: " ",
-			};
+			});
 		});
-		return changed ? { ...lane, cards } : lane;
+		return laneChanged ? dirtyLane(lane, { cards }) : lane;
 	});
 	return changed ? { ...board, lanes } : board;
 }
@@ -750,7 +810,7 @@ export function deleteCard(board: KanbanBoardDocument, laneId: string, cardId: s
 		const cards = lane.cards.filter((card) => card.id !== cardId);
 		if (cards.length === lane.cards.length) return lane;
 		changed = true;
-		return { ...lane, cards };
+		return dirtyLane(lane, { cards });
 	});
 	return changed ? { ...board, lanes } : board;
 }
@@ -760,20 +820,18 @@ export function archiveCard(board: KanbanBoardDocument, laneId: string, cardId: 
 	const lane = board.lanes.find((item) => item.id === laneId);
 	const target = lane?.cards.find((card) => card.id === cardId);
 	if (!lane || !target) return board;
+	const { rawArchiveSection: _raw, ...rest } = board;
+	const archivedCard = dirtyCard(target, {
+		checked: true,
+		checkChar: target.checkChar !== " " && isSingleCodePoint(target.checkChar) ? target.checkChar : "x",
+	});
 	return {
-		...board,
+		...rest,
 		hasArchiveSection: true,
 		lanes: board.lanes.map((item) =>
-			item.id === laneId ? { ...item, cards: item.cards.filter((card) => card.id !== cardId) } : item,
+			item.id === laneId ? dirtyLane(item, { cards: item.cards.filter((card) => card.id !== cardId) }) : item,
 		),
-		archive: [
-			...board.archive,
-			{
-				...target,
-				checked: true,
-				checkChar: target.checkChar !== " " && isSingleCodePoint(target.checkChar) ? target.checkChar : "x",
-			},
-		],
+		archive: [...board.archive, archivedCard],
 	};
 }
 
@@ -786,11 +844,12 @@ export function restoreArchivedCard(
 	const archived = board.archive.find((card) => card.id === cardId);
 	if (!archived) return board;
 	const nextArchive = board.archive.filter((card) => card.id !== cardId);
-	const restoredCard: KanbanCard = { ...archived, checked: false, checkChar: " " };
+	const restoredCard = dirtyCard(archived, { checked: false, checkChar: " " });
+	const { rawArchiveSection: _raw, ...rest } = board;
 
 	if (board.lanes.length === 0) {
 		return {
-			...board,
+			...rest,
 			lanes: [{ id: makeKanbanId("lane"), title: "Backlog", cards: [restoredCard] }],
 			archive: nextArchive,
 		};
@@ -799,9 +858,9 @@ export function restoreArchivedCard(
 	const destLane =
 		(targetLaneId ? board.lanes.find((lane) => lane.id === targetLaneId) : undefined) ?? board.lanes[0]!;
 	return {
-		...board,
+		...rest,
 		lanes: board.lanes.map((lane) =>
-			lane.id === destLane.id ? { ...lane, cards: [...lane.cards, restoredCard] } : lane,
+			lane.id === destLane.id ? dirtyLane(lane, { cards: [...lane.cards, restoredCard] }) : lane,
 		),
 		archive: nextArchive,
 	};
@@ -837,7 +896,7 @@ export function moveCard(
 		reordered.splice(targetIndex, 0, card);
 		return {
 			...board,
-			lanes: board.lanes.map((lane) => (lane.id === fromLane.id ? { ...lane, cards: reordered } : lane)),
+			lanes: board.lanes.map((lane) => (lane.id === fromLane.id ? dirtyLane(lane, { cards: reordered }) : lane)),
 		};
 	}
 
@@ -848,11 +907,11 @@ export function moveCard(
 	return {
 		...board,
 		lanes: board.lanes.map((lane) => {
-			if (lane.id === fromLane.id) {
-				return { ...lane, cards: lane.cards.filter((item) => item.id !== card.id) };
+			if (lane.id === move.fromLaneId) {
+				return dirtyLane(lane, { cards: lane.cards.filter((item) => item.id !== card.id) });
 			}
-			if (lane.id === toLane.id) {
-				return { ...lane, cards: destCards };
+			if (lane.id === move.toLaneId) {
+				return dirtyLane(lane, { cards: destCards });
 			}
 			return lane;
 		}),

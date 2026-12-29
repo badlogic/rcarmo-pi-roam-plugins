@@ -82,6 +82,8 @@ export const messages = kanbanPlugin.messages({
 		reloadConfirmTitle: "Discard local board edits?",
 		reloadConfirmText: "Reloading replaces your unsaved board changes with the newer file on disk.",
 		reloadConfirmAct: "Discard and reload",
+		revertConfirmText: "Reverting discards your unsaved local board edits and restores the last opened snapshot.",
+		revertConfirmAct: "Discard and revert",
 		sourceReadOnlyNote: "Original Markdown source (read-only). Use Open in Files to edit raw Markdown.",
 		shareFile: (path: string) => `Board: ${path}`,
 		shareSummary: (lanes: number, cards: number, completed: number) =>
