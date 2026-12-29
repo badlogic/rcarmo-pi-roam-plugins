@@ -1,19 +1,19 @@
 // Lossless, trivia-preserving Markdown board codec and immutable board operations for `rcarmo.kanban`.
 //
 // Format invariants:
-// - Preserves leading UTF-8 BOM (`\uFEFF`), uniform CRLF vs LF line endings, exact EOF termination
-//   (including unterminated files and trailing blank lines), verbatim preamble, exact inter-block
-//   separators (`preambleAfterSep`, `interLaneSeps`, `archiveBeforeSep`, `archiveBeforeHeadingSep`,
-//   `settingsBeforeSep`), exact lane/archive heading lines, exact after-heading separators, exact
-//   inter-card separators (loose vs tight lists), and verbatim card `rawLines` with surgical line-0
-//   marker updates on checkbox/archive/restore changes.
+// - Preserves leading UTF-8 BOM (`\uFEFF`), uniform CRLF vs LF line endings, exact BOF blank prefix
+//   (`bofPrefix`) and exact EOF termination (`eofSuffix`, including unterminated files and trailing blank
+//   lines), verbatim preamble, exact inter-block separators (`preambleAfterSep`, `interLaneSeps`,
+//   `archiveBeforeSep`, `archiveBeforeHeadingSep`, `settingsBeforeSep`), exact lane/archive heading lines,
+//   exact after-heading separators, exact inter-card separators (loose vs tight lists), and verbatim card
+//   `rawLines` with surgical line-0 marker updates on checkbox/archive/restore changes.
 // - Preserves 2-space-indented spaces-only continuation lines (`     ` -> `   `) inside multiline/fenced
 //   cards across parse, serialize, checkbox toggle, text edit, move, archive and restore.
 // - Escapes/unescapes leading `#` and `---` on card lines with an exact backslash bijection.
 // - Marks malformed/unsupported constructs `editable: false` with a diagnostic `unsupportedReason`
-//   (mixed LF/CRLF, bare CR, tab-indented card continuations including tab-only blank lines inside cards,
-//   unclosed frontmatter, stray `---` rules before lanes, orphan tasks before lanes, unclosed settings
-//   blocks, fenced code blocks, subheadings, non-task bullets or unindented prose inside lanes).
+//   (mixed LF/CRLF, bare CR, tab-indented card continuations including tab-indented blank lines consumed
+//   inside cards, unclosed frontmatter, stray `---` rules before lanes, orphan tasks before lanes,
+//   unclosed settings blocks, fenced code blocks, subheadings, non-task bullets or unindented prose).
 
 export interface KanbanCard {
 	readonly id: string;
@@ -39,11 +39,13 @@ export interface KanbanLane {
 export interface KanbanBoardDocument {
 	readonly hasBom: boolean;
 	readonly eol: "\n" | "\r\n";
-	/** Whether the document started completely empty (`""`), so adding the first content appends a standard newline. */
-	readonly wasEmptyInput: boolean;
-	/** Exact trailing blank lines + final `\n` (or `""` if unterminated) after the last non-blank line. */
+	/** Exact source string when the document contained only whitespace (or `""` when empty), returned verbatim if no content is added. */
+	readonly rawWhitespaceOnly?: string | undefined;
+	/** Exact leading blank lines before the first non-blank line in the document (`""` or ends with `"\n"`). */
+	readonly bofPrefix: string;
+	/** Exact trailing blank lines + final `\n` (or `""` if unterminated; always `""` or starts with `"\n"`). */
 	readonly eofSuffix: string;
-	/** Verbatim lines (joined with `\n`) before the first `## ` lane heading, without trailing blank lines. */
+	/** Verbatim lines (joined with `\n`) before the first `## ` lane heading, without leading/trailing blank lines. */
 	readonly preamble: string;
 	/** Exact separator between `preamble` and the first lane / archive (default `"\n\n"`). */
 	readonly preambleAfterSep: string;
@@ -94,6 +96,13 @@ function isTaskItemLine(line: string): boolean {
 /** Joins the exact blank lines situated between two non-blank lines `p` and `q` (`q > p`). */
 function joinBlankGap(blankLines: readonly string[]): string {
 	return ["", ...blankLines, ""].join("\n");
+}
+
+function findFirstNonBlankIndex(lines: readonly string[]): number {
+	for (let i = 0; i < lines.length; i += 1) {
+		if (lines[i]!.trim() !== "") return i;
+	}
+	return -1;
 }
 
 function findLastNonBlankIndex(lines: readonly string[], startInclusive: number, endExclusive: number): number {
@@ -157,7 +166,7 @@ function nonEditableDoc(
 	return {
 		hasBom,
 		eol,
-		wasEmptyInput: false,
+		bofPrefix: "",
 		eofSuffix,
 		preamble: "",
 		preambleAfterSep: "\n\n",
@@ -221,17 +230,8 @@ function parseLaneCardLines(
 		const line = lines[i]!;
 		const lineNo = startLineNumber + i;
 
-		// Check tab-indented lines BEFORE `line.trim() === ""` so tab-only lines inside cards (`\t\t`) are also caught!
-		if (current && line.startsWith("\t")) {
-			return {
-				cards,
-				afterHeadingSep: joinBlankGap(afterHeadingBlankLines),
-				cardSeparators,
-				trailingBlankLines: [],
-				error: `Line ${lineNo}: unsupported tab-indented card continuation inside ${sectionLabel} (expected 2-space continuation indentation).`,
-			};
-		}
-
+		// Buffer blank/whitespace-only lines first so inter-card and inter-lane separator trivia
+		// (such as `## Inbox\n\t\n## Done\n`) is preserved as separator trivia unless consumed by a card continuation!
 		if (line.trim() === "") {
 			if (!seenFirstCard) {
 				afterHeadingBlankLines.push(line);
@@ -262,16 +262,30 @@ function parseLaneCardLines(
 			continue;
 		}
 
+		// Non-blank tab-indented continuation lines cannot be re-serialised without altering tab width.
+		if (current && line.startsWith("\t")) {
+			return {
+				cards,
+				afterHeadingSep: joinBlankGap(afterHeadingBlankLines),
+				cardSeparators,
+				trailingBlankLines: [],
+				error: `Line ${lineNo}: unsupported tab-indented card continuation inside ${sectionLabel} (expected 2-space continuation indentation).`,
+			};
+		}
+
 		// Continuation line indented by at least 2 spaces while inside a card
 		if (current && line.startsWith("  ")) {
-			for (const blank of pendingBlankRaw) {
-				if (blank.includes("\t")) {
+			for (let bIdx = 0; bIdx < pendingBlankRaw.length; bIdx += 1) {
+				const blank = pendingBlankRaw[bIdx]!;
+				// Reject tab-indented blank lines inside a card (e.g. `\t\t`) when not prefixed with 2 spaces.
+				if (!blank.startsWith("  ") && blank.includes("\t")) {
+					const blankLineNo = lineNo - (pendingBlankRaw.length - bIdx);
 					return {
 						cards,
 						afterHeadingSep: joinBlankGap(afterHeadingBlankLines),
 						cardSeparators,
 						trailingBlankLines: [],
-						error: `Line ${lineNo}: unsupported tab whitespace inside ${sectionLabel} card continuation.`,
+						error: `Line ${blankLineNo}: unsupported tab-indented blank line inside ${sectionLabel} card continuation.`,
 					};
 				}
 				// Preserve 2-space-indented spaces-only lines (`     ` -> `   `) inside multiline/fenced cards!
@@ -327,7 +341,8 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		return {
 			hasBom,
 			eol,
-			wasEmptyInput: true,
+			rawWhitespaceOnly: "",
+			bofPrefix: "",
 			eofSuffix: "\n",
 			preamble: "",
 			preambleAfterSep: "\n\n",
@@ -348,15 +363,23 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 	}
 
 	const allLines = normalizedLf.split("\n");
+	const firstContentIdx = findFirstNonBlankIndex(allLines);
 	const lastContentIdx = findLastNonBlankIndex(allLines, 0, allLines.length);
 
-	// Whitespace-only non-empty input (e.g. `"\n\n"`): preserve exact whitespace in `eofSuffix`.
-	if (lastContentIdx === -1) {
+	// Whitespace-only non-empty input (e.g. `"   \n\n"` or `"   "`):
+	// Keep `rawWhitespaceOnly` for untouched serialisation, and ensure `bofPrefix` ends with `\n` and `eofSuffix`
+	// is `"\n"` or `""` so adding lanes/cards NEVER glues whitespace onto card text!
+	if (firstContentIdx === -1 || lastContentIdx === -1) {
+		const hasNewline = normalizedLf.endsWith("\n");
+		const prefixLines = hasNewline ? allLines.slice(0, -1) : allLines;
+		const bofPrefix = prefixLines.length > 0 ? `${prefixLines.join("\n")}\n` : "";
+		const eofSuffix = hasNewline ? "\n" : "";
 		return {
 			hasBom,
 			eol,
-			wasEmptyInput: false,
-			eofSuffix: normalizedLf,
+			rawWhitespaceOnly: normalizedLf,
+			bofPrefix,
+			eofSuffix,
 			preamble: "",
 			preambleAfterSep: "\n\n",
 			lanes: [],
@@ -375,9 +398,13 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		};
 	}
 
-	const rawLines = allLines.slice(0, lastContentIdx + 1);
-	const contentPrefix = rawLines.join("\n");
-	const eofSuffix = normalizedLf.slice(contentPrefix.length);
+	// `bofPrefix` holds exact leading blank lines before `firstContentIdx` (always `""` or ending in `"\n"`).
+	const bofPrefix = firstContentIdx > 0 ? [...allLines.slice(0, firstContentIdx), ""].join("\n") : "";
+	const rawLines = allLines.slice(firstContentIdx, lastContentIdx + 1);
+	const prefixThroughLastContent = allLines.slice(0, lastContentIdx + 1).join("\n");
+	// `eofSuffix` holds exact trailing blank lines + final `\n` after `lastContentIdx` (always `""` or starting with `"\n"`).
+	const eofSuffix = normalizedLf.slice(prefixThroughLastContent.length);
+	const lineOffset = firstContentIdx;
 
 	// 1. Extract optional trailing `%% kanban:settings ... %%` block (column-0 only so card text isn't matched).
 	let settingsStart = -1;
@@ -411,7 +438,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 				eol,
 				eofSuffix,
 				"",
-				`Line ${settingsStart + 1}: unclosed "%% kanban:settings" block.`,
+				`Line ${lineOffset + settingsStart + 1}: unclosed "%% kanban:settings" block.`,
 			);
 		}
 
@@ -422,7 +449,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 					eol,
 					eofSuffix,
 					"",
-					`Line ${i + 1}: unexpected content after "%% kanban:settings" block.`,
+					`Line ${lineOffset + i + 1}: unexpected content after "%% kanban:settings" block.`,
 				);
 			}
 		}
@@ -439,45 +466,74 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 
 	const bodyLines = rawLines.slice(0, contentEnd);
 
-	// 2. Check leading YAML frontmatter vs starter `---` horizontal rule.
-	// Never scan past a Markdown heading (`## ...`) or task item (`- [ ] ...`) to consume a later `---` archive separator!
+	// 2. Check leading YAML frontmatter (only valid at line 1 of the file, `firstContentIdx === 0`)
+	//    or starter `---` horizontal rule (`---\n\n## Backlog`).
 	let scanStart = 0;
 	if (bodyLines.length > 0 && bodyLines[0] === "---") {
-		let fmClose = -1;
-		let sawNonBlankBeforeLane = false;
-		for (let i = 1; i < bodyLines.length; i += 1) {
-			const line = bodyLines[i]!;
-			if (line === "---" || line === "...") {
-				if (i > 1 && !sawNonBlankBeforeLane) {
+		if (firstContentIdx > 0) {
+			// A `---` after leading blank lines is a horizontal rule, not line-1 YAML frontmatter:
+			// allow starter `---\n\n## Backlog`, reject `---\nprose...`.
+			let nextNonBlank = -1;
+			for (let i = 1; i < bodyLines.length; i += 1) {
+				if (bodyLines[i]!.trim() !== "") {
+					nextNonBlank = i;
+					break;
+				}
+			}
+			if (nextNonBlank === -1 || /^## \S/.test(bodyLines[nextNonBlank]!)) {
+				scanStart = 1;
+			} else {
+				return nonEditableDoc(
+					hasBom,
+					eol,
+					eofSuffix,
+					settingsFooter,
+					`Line ${lineOffset + 1}: unexpected "---" separator before the first lane heading.`,
+				);
+			}
+		} else {
+			let fmClose = -1;
+			let sawNonBlankBeforeLane = false;
+			for (let i = 1; i < bodyLines.length; i += 1) {
+				const line = bodyLines[i]!;
+				if (line === "---" || line === "...") {
+					if (i > 1 && !sawNonBlankBeforeLane) {
+						return nonEditableDoc(
+							hasBom,
+							eol,
+							eofSuffix,
+							settingsFooter,
+							`Line ${lineOffset + i + 1}: unexpected "---" separator before the first lane heading.`,
+						);
+					}
+					fmClose = i;
+					break;
+				}
+				if (/^#{2,}(?:\s|$)/.test(line) || isTaskItemLine(line)) {
+					if (!sawNonBlankBeforeLane && /^## /.test(line)) {
+						// Starter board pattern: `---\n\n## Backlog` (standalone horizontal rule followed by blank lines).
+						break;
+					}
 					return nonEditableDoc(
 						hasBom,
 						eol,
 						eofSuffix,
 						settingsFooter,
-						`Line ${i + 1}: unexpected "---" separator before the first lane heading.`,
+						"Line 1: unclosed YAML frontmatter block.",
 					);
 				}
-				fmClose = i;
-				break;
-			}
-			if (/^#{2,}(?:\s|$)/.test(line) || isTaskItemLine(line)) {
-				if (!sawNonBlankBeforeLane && /^## /.test(line)) {
-					// Starter board pattern: `---\n\n## Backlog` (standalone horizontal rule followed by blank lines).
-					break;
+				if (line.trim() !== "") {
+					sawNonBlankBeforeLane = true;
 				}
-				return nonEditableDoc(hasBom, eol, eofSuffix, settingsFooter, "Line 1: unclosed YAML frontmatter block.");
 			}
-			if (line.trim() !== "") {
-				sawNonBlankBeforeLane = true;
-			}
-		}
 
-		if (fmClose !== -1) {
-			scanStart = fmClose + 1;
-		} else if (sawNonBlankBeforeLane) {
-			return nonEditableDoc(hasBom, eol, eofSuffix, settingsFooter, "Line 1: unclosed YAML frontmatter block.");
-		} else {
-			scanStart = 1;
+			if (fmClose !== -1) {
+				scanStart = fmClose + 1;
+			} else if (sawNonBlankBeforeLane) {
+				return nonEditableDoc(hasBom, eol, eofSuffix, settingsFooter, "Line 1: unclosed YAML frontmatter block.");
+			} else {
+				scanStart = 1;
+			}
 		}
 	}
 
@@ -504,7 +560,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 				eol,
 				eofSuffix,
 				settingsFooter,
-				`Line ${i + 1}: unexpected "---" separator before the first lane heading.`,
+				`Line ${lineOffset + i + 1}: unexpected "---" separator before the first lane heading.`,
 			);
 		}
 
@@ -514,7 +570,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 				eol,
 				eofSuffix,
 				settingsFooter,
-				`Line ${i + 1}: lane heading "##" must have a title.`,
+				`Line ${lineOffset + i + 1}: lane heading "##" must have a title.`,
 			);
 		}
 
@@ -529,7 +585,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 				eol,
 				eofSuffix,
 				settingsFooter,
-				`Line ${i + 1}: task item appears before any "## " lane heading.`,
+				`Line ${lineOffset + i + 1}: task item appears before any "## " lane heading.`,
 			);
 		}
 	}
@@ -546,7 +602,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 					eol,
 					eofSuffix,
 					settingsFooter,
-					`Line ${i + 1}: expected second-level "## " headings for board lanes.`,
+					`Line ${lineOffset + i + 1}: expected second-level "## " headings for board lanes.`,
 				);
 			}
 		}
@@ -555,7 +611,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		return {
 			hasBom,
 			eol,
-			wasEmptyInput: false,
+			bofPrefix,
 			eofSuffix,
 			preamble,
 			preambleAfterSep: "\n\n",
@@ -579,12 +635,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 	let preambleAfterSep = "\n\n";
 	if (firstLaneIdx > 0) {
 		const lastPreambleIdx = findLastNonBlankIndex(bodyLines, 0, firstLaneIdx);
-		if (lastPreambleIdx === -1) {
-			// Leading blank lines before the first lane with no non-blank preamble text:
-			// keep them in `preamble` with `"\n"` separator so exact leading blank lines survive!
-			preamble = bodyLines.slice(0, firstLaneIdx).join("\n");
-			preambleAfterSep = "\n";
-		} else {
+		if (lastPreambleIdx !== -1) {
 			preamble = bodyLines.slice(0, lastPreambleIdx + 1).join("\n");
 			preambleAfterSep = joinBlankGap(bodyLines.slice(lastPreambleIdx + 1, firstLaneIdx));
 		}
@@ -612,7 +663,7 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		const headerLine = bodyLines[idx]!;
 		const headerMatch = /^## (\S.*)$/.exec(headerLine);
 		if (!headerMatch) {
-			unsupportedReason ??= `Line ${idx + 1}: expected a "## " lane heading.`;
+			unsupportedReason ??= `Line ${lineOffset + idx + 1}: expected a "## " lane heading.`;
 			break;
 		}
 		const laneTitle = headerMatch[1]!.trim();
@@ -621,10 +672,14 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 			nextLaneIdx += 1;
 		}
 		if (nextLaneIdx < laneLinesEnd && /^##\s*$/.test(bodyLines[nextLaneIdx]!)) {
-			unsupportedReason ??= `Line ${nextLaneIdx + 1}: lane heading "##" must have a title.`;
+			unsupportedReason ??= `Line ${lineOffset + nextLaneIdx + 1}: lane heading "##" must have a title.`;
 		}
 
-		const section = parseLaneCardLines(bodyLines.slice(idx + 1, nextLaneIdx), idx + 2, `lane "${laneTitle}"`);
+		const section = parseLaneCardLines(
+			bodyLines.slice(idx + 1, nextLaneIdx),
+			lineOffset + idx + 2,
+			`lane "${laneTitle}"`,
+		);
 		if (section.error && !unsupportedReason) {
 			unsupportedReason = section.error;
 		}
@@ -664,12 +719,16 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 		if (cursor < bodyLines.length) {
 			const archiveHeader = /^## (\S.*)$/.exec(bodyLines[cursor]!);
 			if (!archiveHeader || archiveHeader[1]!.trim().toLowerCase() !== "archive") {
-				unsupportedReason = `Line ${cursor + 1}: expected "## Archive" after "---" separator, found "${bodyLines[cursor]!.slice(0, 48)}".`;
+				unsupportedReason = `Line ${lineOffset + cursor + 1}: expected "## Archive" after "---" separator, found "${bodyLines[cursor]!.slice(0, 48)}".`;
 			} else {
 				hasArchiveSection = true;
 				archiveBeforeHeadingSep = joinBlankGap(bodyLines.slice(hrIdx + 1, cursor));
 				archiveHeadingLine = bodyLines[cursor]!;
-				const parsedArchive = parseLaneCardLines(bodyLines.slice(cursor + 1), cursor + 2, 'section "Archive"');
+				const parsedArchive = parseLaneCardLines(
+					bodyLines.slice(cursor + 1),
+					lineOffset + cursor + 2,
+					'section "Archive"',
+				);
 				if (parsedArchive.error) {
 					unsupportedReason = parsedArchive.error;
 				} else {
@@ -679,14 +738,14 @@ export function parseKanbanMarkdown(rawInput: string): KanbanBoardDocument {
 				}
 			}
 		} else {
-			unsupportedReason = `Line ${hrIdx + 1}: trailing "---" separator without an "## Archive" section.`;
+			unsupportedReason = `Line ${lineOffset + hrIdx + 1}: trailing "---" separator without an "## Archive" section.`;
 		}
 	}
 
 	return {
 		hasBom,
 		eol,
-		wasEmptyInput: false,
+		bofPrefix,
 		eofSuffix,
 		preamble,
 		preambleAfterSep,
@@ -768,11 +827,10 @@ export function serializeKanbanMarkdown(board: KanbanBoardDocument): string {
 		throw new Error("Cannot save a board with an Archive section and no active lanes.");
 	}
 
-	let combined = "";
+	let core = "";
 
-	const hasPreamble = board.preamble.length > 0;
-	if (hasPreamble) {
-		combined = board.preamble;
+	if (board.preamble.length > 0) {
+		core = board.preamble;
 	}
 
 	if (board.lanes.length > 0) {
@@ -783,7 +841,7 @@ export function serializeKanbanMarkdown(board: KanbanBoardDocument): string {
 			}
 			lanesStr += serializeLaneBlock(board.lanes[i]!);
 		}
-		combined = combined.length > 0 ? `${combined}${board.preambleAfterSep}${lanesStr}` : lanesStr;
+		core = core.length > 0 ? `${core}${board.preambleAfterSep}${lanesStr}` : lanesStr;
 	}
 
 	if (includeArchive) {
@@ -792,22 +850,21 @@ export function serializeKanbanMarkdown(board: KanbanBoardDocument): string {
 			board.archive.length === 0
 				? `${board.archiveSeparatorLine}${board.archiveBeforeHeadingSep}${archiveHeading}`
 				: `${board.archiveSeparatorLine}${board.archiveBeforeHeadingSep}${archiveHeading}${board.archiveAfterHeadingSep}${serializeCardListWithSeparators(board.archive, board.archiveCardSeparators)}`;
-		combined = `${combined}${board.archiveBeforeSep}${archiveSection}`;
+		core = `${core}${board.archiveBeforeSep}${archiveSection}`;
 	}
 
 	if (board.settingsFooter.length > 0) {
-		combined =
-			combined.length > 0 ? `${combined}${board.settingsBeforeSep}${board.settingsFooter}` : board.settingsFooter;
+		core = core.length > 0 ? `${core}${board.settingsBeforeSep}${board.settingsFooter}` : board.settingsFooter;
 	}
 
-	if (combined.length === 0) {
-		const emptyOut = board.wasEmptyInput ? "" : board.eofSuffix;
-		const emptyEol = board.eol === "\r\n" ? emptyOut.replaceAll("\n", "\r\n") : emptyOut;
-		return board.hasBom ? `\uFEFF${emptyEol}` : emptyEol;
+	if (core.length === 0) {
+		const wsOut = board.rawWhitespaceOnly ?? "";
+		const wsEol = board.eol === "\r\n" ? wsOut.replaceAll("\n", "\r\n") : wsOut;
+		return board.hasBom ? `\uFEFF${wsEol}` : wsEol;
 	}
 
-	combined += board.eofSuffix;
-	const withEol = board.eol === "\r\n" ? combined.replaceAll("\n", "\r\n") : combined;
+	const fullLf = `${board.bofPrefix}${core}${board.eofSuffix}`;
+	const withEol = board.eol === "\r\n" ? fullLf.replaceAll("\n", "\r\n") : fullLf;
 	return board.hasBom ? `\uFEFF${withEol}` : withEol;
 }
 
@@ -874,13 +931,12 @@ function insertGapAt(
 		return [...separators, separators.at(-1) ?? fallbackGap];
 	}
 	const gap = separators[insertIndex - 1] ?? fallbackGap;
-	return [...separators.slice(0, insertIndex - 1), gap, gap, ...separators.slice(insertIndex - 1)];
+	return [...separators.slice(0, insertIndex - 1), gap, gap, ...separators.slice(insertIndex)];
 }
 
 function preferredBoardCardGap(board: KanbanBoardDocument, lane?: KanbanLane): string {
 	const laneSep = lane?.cardSeparators?.at(-1);
 	if (laneSep) return laneSep;
-	// If this lane had <= 1 card, check whether all multi-card lanes on the board use a uniform loose gap.
 	const existing = board.lanes.flatMap((l) => l.cardSeparators ?? []);
 	if (existing.length > 0 && existing.every((sep) => sep === existing[0])) {
 		return existing[0]!;
@@ -1124,7 +1180,9 @@ export function restoreArchivedCard(
 }
 
 /**
- * Move or reorder a card within a lane or across lanes, preserving loose/tight inter-card separators.
+ * Move or reorder a card within a lane or across lanes.
+ * Same-lane reorder keeps positional `cardSeparators` (matching `moveLane`), while cross-lane moves
+ * split/merge only the affected slot gap and preserve `separators.length === cards.length - 1`.
  */
 export function moveCard(
 	board: KanbanBoardDocument,
@@ -1149,19 +1207,14 @@ export function moveCard(
 		const targetIndex = Math.max(0, Math.min(rawTarget, fromLane.cards.length - 1));
 		if (targetIndex === fromIndex) return board;
 
-		const oldSeps = fromLane.cardSeparators ?? [];
-		const fallbackGap =
-			oldSeps[Math.min(fromIndex, Math.max(0, oldSeps.length - 1))] ?? preferredBoardCardGap(board, fromLane);
-		const sepsAfterRemove = removeGapAt(oldSeps, fromLane.cards.length, fromIndex);
-		const nextSeps = insertGapAt(sepsAfterRemove, fromLane.cards.length - 1, targetIndex, fallbackGap);
-
 		const reordered = [...fromLane.cards];
 		reordered.splice(fromIndex, 1);
 		reordered.splice(targetIndex, 0, card);
+		const positionalSeps = (fromLane.cardSeparators ?? []).slice(0, Math.max(0, reordered.length - 1));
 		return {
 			...board,
 			lanes: board.lanes.map((lane) =>
-				lane.id === fromLane.id ? { ...lane, cards: reordered, cardSeparators: nextSeps } : lane,
+				lane.id === fromLane.id ? { ...lane, cards: reordered, cardSeparators: positionalSeps } : lane,
 			),
 		};
 	}

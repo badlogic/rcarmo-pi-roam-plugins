@@ -508,6 +508,193 @@ describe("board-format parser & serializer", () => {
 		const addedLaneUnsub = addLane(customDoc, "Third");
 		assert.equal(serializeKanbanMarkdown(addedLaneUnsub).endsWith("%%"), true);
 	});
+
+	it("preserves leading document blank lines, heterogeneous gap counts on mid-lane inserts, and positional gaps on same-lane reorders", () => {
+		// 1. Leading LF before first lane survives parse->serialize and double checkbox toggle identically
+		const leadingLfBoard = "\n## Inbox\n- [ ] A\n";
+		const parsedLeading = parseKanbanMarkdown(leadingLfBoard);
+		assert.equal(parsedLeading.editable, true);
+		assert.equal(serializeKanbanMarkdown(parsedLeading), leadingLfBoard);
+		const toggledOnce = toggleCardChecked(
+			parsedLeading,
+			parsedLeading.lanes[0]!.id,
+			parsedLeading.lanes[0]!.cards[0]!.id,
+		);
+		assert.equal(serializeKanbanMarkdown(toggledOnce), "\n## Inbox\n- [x] A\n");
+		const toggledTwice = toggleCardChecked(toggledOnce, toggledOnce.lanes[0]!.id, toggledOnce.lanes[0]!.cards[0]!.id);
+		assert.equal(serializeKanbanMarkdown(toggledTwice), leadingLfBoard);
+
+		// 2. Settings-only file with leading blank lines preserves them
+		const leadingSettings = "\n\n%% kanban:settings\n{}\n%%\n";
+		const parsedSettings = parseKanbanMarkdown(leadingSettings);
+		assert.equal(parsedSettings.editable, true);
+		assert.equal(serializeKanbanMarkdown(parsedSettings), leadingSettings);
+		assert.equal(
+			serializeKanbanMarkdown(addLane(parsedSettings, "Inbox")),
+			"\n\n## Inbox\n\n%% kanban:settings\n{}\n%%\n",
+		);
+
+		// 3. Cross-lane insert at index 1 into heterogeneous `X\n\nY\n\n\n\nZ` keeps `separators.length === cards.length - 1` and preserves `Y\n\n\n\nZ`
+		const heteroRaw = "## Source\n\n- [ ] W\n\n## Dest\n\n- [ ] X\n\n- [ ] Y\n\n\n\n- [ ] Z\n";
+		const hetero = parseKanbanMarkdown(heteroRaw);
+		const [srcLane, dstLane] = hetero.lanes;
+		assert.ok(srcLane && dstLane);
+
+		const crossInserted = moveCard(hetero, {
+			cardId: srcLane.cards[0]!.id,
+			fromLaneId: srcLane.id,
+			toLaneId: dstLane.id,
+			toIndex: 1,
+		});
+		const updatedDst = crossInserted.lanes[1]!;
+		assert.equal(updatedDst.cards.length, 4);
+		assert.equal(updatedDst.cardSeparators?.length, 3);
+		assert.equal(
+			serializeKanbanMarkdown(crossInserted),
+			"## Source\n\n## Dest\n\n- [ ] X\n\n- [ ] W\n\n- [ ] Y\n\n\n\n- [ ] Z\n",
+		);
+
+		// Subsequent addCard after mid-lane insert keeps exact separator invariant and preserves `Y\n\n\n\nZ`
+		const afterAdd = addCard(crossInserted, updatedDst.id, "Tail").board;
+		assert.equal(afterAdd.lanes[1]!.cards.length, 5);
+		assert.equal(afterAdd.lanes[1]!.cardSeparators?.length, 4);
+		assert.match(serializeKanbanMarkdown(afterAdd), /- \[ \] Y\n\n\n\n- \[ \] Z\n\n\n\n- \[ \] Tail\n$/);
+
+		// 4. Same-lane reorder keeps positional separators like `moveLane`
+		const sameReordered = moveCard(hetero, {
+			cardId: dstLane.cards[0]!.id,
+			fromLaneId: dstLane.id,
+			toLaneId: dstLane.id,
+			toIndex: 2,
+		});
+		assert.equal(sameReordered.lanes[1]!.cardSeparators?.length, 2);
+		assert.equal(
+			serializeKanbanMarkdown(sameReordered),
+			"## Source\n\n- [ ] W\n\n## Dest\n\n- [ ] Y\n\n- [ ] Z\n\n\n\n- [ ] X\n",
+		);
+
+		// 5. Whitespace-only input `"   \n\n"` -> addLane("Inbox") -> addCard("body") keeps `"   \n\n"` in document prefix and never glues spaces onto `"body"`
+		const wsOnly = "   \n\n";
+		const parsedWsOnly = parseKanbanMarkdown(wsOnly);
+		assert.equal(parsedWsOnly.editable, true);
+		assert.equal(serializeKanbanMarkdown(parsedWsOnly), wsOnly);
+		const wsWithLane = addLane(parsedWsOnly, "Inbox");
+		const wsWithCard = addCard(wsWithLane, wsWithLane.lanes[0]!.id, "body").board;
+		const wsSaved = serializeKanbanMarkdown(wsWithCard);
+		const wsReopened = parseKanbanMarkdown(wsSaved);
+		assert.equal(wsReopened.editable, true);
+		assert.equal(wsReopened.lanes[0]!.cards[0]!.title, "body");
+		assert.equal(serializeKanbanMarkdown(wsReopened), wsSaved);
+
+		// 6. Separator-only tab line between lanes (`## Inbox\n\t\n## Done\n`) stays editable & saveable after adding a card to Inbox!
+		const tabSepRaw = "## Inbox\n\t\n## Done\n";
+		const parsedTabSep = parseKanbanMarkdown(tabSepRaw);
+		assert.equal(parsedTabSep.editable, true);
+		assert.equal(serializeKanbanMarkdown(parsedTabSep), tabSepRaw);
+		const tabSepAdded = addCard(parsedTabSep, parsedTabSep.lanes[0]!.id, "New task").board;
+		const tabSepSaved = serializeKanbanMarkdown(tabSepAdded);
+		const tabSepReopened = parseKanbanMarkdown(tabSepSaved);
+		assert.equal(tabSepReopened.editable, true);
+		assert.equal(tabSepReopened.lanes[0]!.cards[0]!.title, "New task");
+		assert.equal(serializeKanbanMarkdown(tabSepReopened), tabSepSaved);
+	});
+
+	it("maintains separator invariants and round-trip fixed points across 400 seeded multi-step operation sequences", () => {
+		let seed = 0x5eed_155;
+		const nextRand = (max: number) => {
+			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+			return seed % max;
+		};
+
+		const seeds = [
+			"",
+			"   \n\n",
+			"\n## Inbox\n- [ ] A\n",
+			"\n\n%% kanban:settings\n{}\n%%\n",
+			"## Inbox\n\t\n## Done\n",
+			"## Source\n\n- [ ] W\n\n## Dest\n\n- [ ] X\n\n- [ ] Y\n\n\n\n- [ ] Z\n",
+			"---\nowner: team\n---\n\n\n## One\n\n- [ ] C1\n\n- [x] C2\n\n\n## Two\n\n- [🟢] C3\n\n\n---\n\n\n## ARCHIVE\n\n- [ ] Old\n\n\n%% kanban:settings\n{}\n%%",
+		];
+
+		const sampleTitles = [
+			"Plain task",
+			"Link [[../shared/ops|Ops]]",
+			"#hash-start\n---\n  indented",
+			"Snippet\n```txt\nstart\n   \nend\n```",
+		];
+
+		const assertInvariants = (doc: ReturnType<typeof parseKanbanMarkdown>) => {
+			assert.equal(doc.editable, true);
+			assert.equal(doc.interLaneSeps.length, Math.max(0, doc.lanes.length - 1));
+			for (const lane of doc.lanes) {
+				assert.equal((lane.cardSeparators ?? []).length, Math.max(0, lane.cards.length - 1));
+			}
+			assert.equal(doc.archiveCardSeparators.length, Math.max(0, doc.archive.length - 1));
+			const out = serializeKanbanMarkdown(doc);
+			const reparsed = parseKanbanMarkdown(out);
+			assert.equal(reparsed.editable, true, `Reparse failed on:\n${JSON.stringify(out)}`);
+			assert.equal(serializeKanbanMarkdown(reparsed), out);
+		};
+
+		for (let run = 0; run < 400; run += 1) {
+			let doc = parseKanbanMarkdown(seeds[run % seeds.length]!);
+			assertInvariants(doc);
+
+			const steps = 4 + nextRand(6);
+			for (let step = 0; step < steps; step += 1) {
+				const op = nextRand(10);
+				if (op === 0 || doc.lanes.length === 0) {
+					doc = addLane(doc, `Lane ${nextRand(20)}`);
+				} else if (op === 1) {
+					const lane = doc.lanes[nextRand(doc.lanes.length)]!;
+					doc = renameLane(doc, lane.id, `Renamed ${nextRand(20)}`);
+				} else if (op === 2 && doc.lanes.length > 1) {
+					const lane = doc.lanes[nextRand(doc.lanes.length)]!;
+					doc = moveLane(doc, lane.id, nextRand(doc.lanes.length));
+				} else if (op === 3) {
+					const lane = doc.lanes[nextRand(doc.lanes.length)]!;
+					doc = deleteLane(doc, lane.id);
+				} else if (op === 4) {
+					const lane = doc.lanes[nextRand(doc.lanes.length)]!;
+					doc = addCard(doc, lane.id, sampleTitles[nextRand(sampleTitles.length)]!).board;
+				} else if (op === 5) {
+					const lane = doc.lanes[nextRand(doc.lanes.length)]!;
+					if (lane.cards.length > 0) {
+						const card = lane.cards[nextRand(lane.cards.length)]!;
+						doc = toggleCardChecked(doc, lane.id, card.id);
+					}
+				} else if (op === 6) {
+					const lane = doc.lanes[nextRand(doc.lanes.length)]!;
+					if (lane.cards.length > 0) {
+						const card = lane.cards[nextRand(lane.cards.length)]!;
+						doc = updateCardTitle(doc, lane.id, card.id, sampleTitles[nextRand(sampleTitles.length)]!);
+					}
+				} else if (op === 7) {
+					const fromLane = doc.lanes[nextRand(doc.lanes.length)]!;
+					const toLane = doc.lanes[nextRand(doc.lanes.length)]!;
+					if (fromLane.cards.length > 0) {
+						const card = fromLane.cards[nextRand(fromLane.cards.length)]!;
+						doc = moveCard(doc, {
+							cardId: card.id,
+							fromLaneId: fromLane.id,
+							toLaneId: toLane.id,
+							toIndex: nextRand(toLane.cards.length + 1),
+						});
+					}
+				} else if (op === 8) {
+					const lane = doc.lanes[nextRand(doc.lanes.length)]!;
+					if (lane.cards.length > 0) {
+						const card = lane.cards[nextRand(lane.cards.length)]!;
+						doc = archiveCard(doc, lane.id, card.id);
+					}
+				} else if (op === 9 && doc.archive.length > 0) {
+					const card = doc.archive[nextRand(doc.archive.length)]!;
+					doc = restoreArchivedCard(doc, card.id);
+				}
+				assertInvariants(doc);
+			}
+		}
+	});
 });
 
 describe("board-links wiki & relative link resolution", () => {
