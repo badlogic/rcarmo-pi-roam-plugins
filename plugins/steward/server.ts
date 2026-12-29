@@ -120,7 +120,7 @@ import {
 	tierOrderingForConfig,
 } from "./router.ts";
 import { readStewardTranscript, type StewardTranscript, transcriptToolCount } from "./transcript.ts";
-import { retryWireError, stewardWireError } from "./wire.ts";
+import { retryWireError, type StewardWireEvent, stewardWireError } from "./wire.ts";
 
 // Delegation never appears in the public StewardConfig. It is committed with
 // that config in the same thing-value transaction; old configs migrate unapproved.
@@ -651,12 +651,14 @@ async function chooseModel(
 				ctx,
 				undefined,
 				async (stream) => {
+					let result: AssistantMessage | undefined;
 					for await (const event of stream) {
 						const e = event as { type?: string; message?: AssistantMessage };
-						if (e.type === "done" && e.message) return e.message;
-						if (e.type === "error") break;
+						if (e.type === "done" && e.message) result = e.message;
+						if (e.type === "error") throw new Error("router failed");
 					}
-					throw new Error("router failed");
+					if (!result) throw new Error("router failed");
+					return result;
 				},
 			);
 			void reportRouterUsage(meta, reply, ctx);
@@ -749,7 +751,7 @@ async function runProxied(
 				: [];
 		if (fresh.routerModel && !isExposed(fresh, fresh.routerModel as ModelId))
 			maskedIds.push(fresh.routerModel as ModelId);
-		await callUpstream(
+		const terminal = await callUpstream(
 			entry,
 			fresh,
 			chosen,
@@ -759,6 +761,7 @@ async function runProxied(
 			{ session, requestedModel: model, ...(pin ? { pin } : {}) },
 			async (stream, secrets, scope) => {
 				if (!scope) throw refused(messages.message("refusedMissing"));
+				let done: Extract<StewardWireEvent, { type: "done" }> | undefined;
 				const projection = new StewardStreamProjection({
 					secrets,
 					maskedIds,
@@ -772,16 +775,25 @@ async function runProxied(
 							proxyStore.fail(request, safe);
 							return;
 						}
+						if (safe.type === "done") {
+							done = safe;
+							continue;
+						}
 						if (!proxyStore.push(request, safe)) {
 							proxyStore.fail(request, stewardWireError(false));
 							return;
 						}
-						if (safe.type === "done") return;
 					}
 				}
-				throw new Error("upstream stream ended");
+				if (!done) throw new Error("upstream stream ended");
+				return done;
 			},
 		);
+		// Confirm success only after the native broker has settled and closed.
+		if (terminal) {
+			await verify();
+			if (!proxyStore.push(request, terminal)) proxyStore.fail(request, stewardWireError(false));
+		}
 	} catch (error) {
 		proxyStore.fail(
 			request,
@@ -1073,9 +1085,7 @@ export default defineFacet((host, self) => {
 				const least = cfg.order.map((id) => exposed.find((m) => m.model === id)).find(Boolean) ?? exposed[0]!;
 				// SDK 1.10's native ModelInfo has no thinkingLevels member.
 				const thinkingLevels = Array.isArray(least.thinkingLevels)
-					? least.thinkingLevels.filter((level) =>
-							exposed.every((item) => item.thinkingLevels?.includes(level)),
-						)
+					? least.thinkingLevels.filter((level) => exposed.every((item) => item.thinkingLevels?.includes(level)))
 					: undefined;
 				return [
 					{
@@ -1087,7 +1097,7 @@ export default defineFacet((host, self) => {
 							: exposed.every((item) => item.reasoning),
 						...(thinkingLevels === undefined
 							? {}
-							: { thinkingLevels: thinkingLevels.length ? thinkingLevels : ["off"] as const }),
+							: { thinkingLevels: thinkingLevels.length ? thinkingLevels : (["off"] as const) }),
 						contextWindow: Math.min(...exposed.map(({ contextWindow }) => contextWindow)),
 					},
 					...exposed.filter((m) => m.model !== AUTO_MODEL_ID),

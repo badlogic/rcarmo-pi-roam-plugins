@@ -121,19 +121,45 @@ export async function openLocalBrokerStream(
 	const server = createServer();
 	let socket: Socket | undefined;
 	let call: Promise<unknown> | undefined;
-	let closed = false;
+	let closing: Promise<void> | undefined;
+	const connections = new Set<Socket>();
+	server.on("connection", (connection) => {
+		connections.add(connection);
+		connection.once("close", () => connections.delete(connection));
+	});
 	const onAbort = () => {
 		void close().catch(() => {});
 	};
-	const close = async () => {
-		if (closed) return;
-		closed = true;
-		signal.removeEventListener("abort", onAbort);
-		controller.abort();
-		socket?.destroy();
-		server.close();
-		void call?.catch(() => {});
-		await rm(dir, { recursive: true, force: true });
+	const close = () => {
+		closing ??= (async () => {
+			signal.removeEventListener("abort", onAbort);
+			controller.abort();
+			for (const connection of connections) connection.destroy();
+			socket?.destroy();
+			const endServer = server.listening
+				? new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+				: Promise.resolve();
+			const endCall = call
+				? call.then(
+						() => {},
+						() => {},
+					)
+				: Promise.resolve();
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await Promise.race([
+					Promise.all([endServer, endCall]),
+					new Promise<never>((_, reject) => {
+						timer = setTimeout(() => reject(new Error("local broker close timed out")), 5000);
+						timer.unref?.();
+					}),
+				]);
+			} finally {
+				if (timer) clearTimeout(timer);
+				await rm(dir, { recursive: true, force: true });
+			}
+		})();
+		return closing;
 	};
 	if (signal.aborted) {
 		await close();

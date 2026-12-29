@@ -12,7 +12,7 @@ Open the upstream provider from the restricted folder and choose **Disable here*
 
 Steward uses the upstream provider’s installed Pi Roam request adapter. This applies to built-in providers, compatible endpoints and third-party chat providers. Steward cannot wrap another Steward. A private, temporary worker on the Pi runs each upstream request through the native provider code. The calling worker receives public model capabilities and filtered response blocks. Authentication, provider configuration, raw diagnostics and the upstream endpoint stay out of that response. Tools run in the calling session.
 
-The provider must live in a place that can contain a private session. The temporary worker connects through a local Unix socket before Steward sends the request. A remote runner cannot act as the broker. Requests have a 32 MiB transcript limit and bounded concurrency and event buffers. A server restart ends active requests. The broker does not persist the request transcript in its conversation.
+The provider must live in a place that can contain a private session. The temporary worker connects through a local Unix socket before Steward sends the request. A remote runner cannot act as the broker. Requests have a 32 MiB transcript limit and bounded concurrency and event buffers. A server restart ends active requests. The broker does not persist the request transcript in its conversation. A hard server crash can leave an empty private broker session behind.
 
 ## Auto routing
 

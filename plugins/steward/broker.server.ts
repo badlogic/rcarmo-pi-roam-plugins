@@ -90,7 +90,12 @@ export async function openNativeBroker(
 	let shown = false;
 	const close = () => {
 		closing ??= (async () => {
-			await local?.close();
+			let socketFailure: unknown;
+			try {
+				await local?.close();
+			} catch (error) {
+				socketFailure = error;
+			}
 			start?.release();
 			if (place) {
 				const cleanup = withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT);
@@ -112,6 +117,7 @@ export async function openNativeBroker(
 					if (hideFailure) throw new Error("native broker hide failed", { cause: hideFailure });
 				}, cleanup);
 			}
+			if (socketFailure) throw new Error("native broker socket cleanup failed", { cause: socketFailure });
 		})();
 		return closing;
 	};
@@ -183,13 +189,17 @@ export async function openNativeBroker(
 		);
 		const stream = local.events;
 		const events = (async function* () {
+			let terminal: AssistantMessageEvent | undefined;
 			try {
 				for await (const raw of stream) {
 					await hooks.verify();
-					if (!raw || typeof raw !== "object" || !("type" in raw) || typeof raw.type !== "string")
+					if (!raw || typeof raw !== "object" || !("type" in raw) || typeof raw.type !== "string" || terminal)
 						throw new Error("native broker invalid response");
-					yield raw as AssistantMessageEvent;
+					if (raw.type === "done" || raw.type === "error") terminal = raw as AssistantMessageEvent;
+					else yield raw as AssistantMessageEvent;
 				}
+				if (!terminal) throw new Error("native broker incomplete response");
+				yield terminal;
 			} finally {
 				await close();
 			}

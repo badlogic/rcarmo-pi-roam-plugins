@@ -84,7 +84,10 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 									throw new Error("secret limit");
 								if (fresh.length) enqueue({ secrets: fresh });
 							};
-							const auth = await runtime.models.getAuth(model).catch(() => undefined);
+							const auth = await runtime.models
+								.getAuth(model, { signal: ctx.abortSignal })
+								.catch(() => undefined);
+							ctx.abortSignal?.throwIfAborted();
 							noteSecrets(secretsOfAuth(auth));
 							for await (const event of runtime.models.streamSimple(model, request.context, {
 								...request.options,
@@ -308,13 +311,20 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 								}
 								await new Promise((resolve) => setTimeout(resolve, 10));
 							}
+							const open = source?.value;
+							if (!open || !stream.task) throw new Error("local stream unavailable");
+							const settled = await open.durable.waitForTask(stream.task, localCtx);
+							if (settled.state.outcome.status !== "completed") throw new Error("local stream failed");
 							frames.write({ done: true });
 						} finally {
 							pending.delete(id);
 							if (stream.expires) clearTimeout(stream.expires);
 							const open = source?.value;
-							if (stream.task && open)
-								await open.durable.abortTask(stream.task, BACKGROUND_CONTEXT).catch(() => {});
+							if (stream.task && open) {
+								const cleanup = withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT);
+								await open.durable.abortTask(stream.task, cleanup);
+								await open.durable.waitForTask(stream.task, cleanup);
+							}
 						}
 					} else {
 						const result = await perform(args, localCtx);
