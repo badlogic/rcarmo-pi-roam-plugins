@@ -330,6 +330,9 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 			if (state.following?.key === guide.by.key) {
 				const place = `${guide.scope}\n${guide.revision ?? ""}\n${keyOf(guide.anchor)}`;
 				if (lastApplied.get(guide.by.key) === place) {
+					// The newest position is already visible. Do not let an older resolve move away from it.
+					if (pending?.guide.by.key === guide.by.key) cancel();
+					if (state.offer?.guide.by.key === guide.by.key) set({ offer: undefined, status: undefined });
 					done.add(guide.id);
 					return { dropped: "duplicate" };
 				}

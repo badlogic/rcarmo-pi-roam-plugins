@@ -87,7 +87,7 @@ function MapPane({
 	const { t } = useMessages(messages);
 	const { read, edit } = held.can;
 	const connection = useRegistry(PageConnection);
-	const connected = connection === undefined || connection === "connected";
+	const connected = connection === "connected";
 	const { snapshot, here } = held.data;
 	const { spec, revision } = snapshot;
 	const [tab] = useState(() => uuidv7());
