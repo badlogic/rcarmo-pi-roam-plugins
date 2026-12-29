@@ -65,8 +65,8 @@ Source commit: `869974225e197ad592db5c8f6eea120a32da1650` (v0.16.1).
 
 The excerpts retain the MIT notice and their original function bodies. The adapter maps stable IDs to the original positional inputs. It scopes handled keys to the form, bounds draft text, and owns status, visibility and the Send boundary. No Kurowire runtime dependency or server draft code is included.
 
-## Adoption gate
+## Plan and Goals integration
 
-These two specimens are synthetic. Plan can already publish a person’s reviewed checklist through its existing revision-checked save or native submission. It has no proposal record containing alternative orders. Goals can already record or clear a blocker through its existing checkpoint and goal controls. Its blocked state has no structured choices from the agent. Neither current path delivers a private choice back to a later agent turn.
+The catalogue has two synthetic specimens. No plugin uses this form yet. Plan can already publish a person’s reviewed checklist through its existing revision-checked save or native submission. It has no proposal record containing alternative orders. Goals can already record or clear a blocker through its existing checkpoint and goal controls. Its blocked state has no structured choices from the agent. Neither current path delivers a private choice back to a later agent turn.
 
-Before adoption, agree on who creates the proposal, where a private answer goes and how the person reviews the resulting edit. Plan should still require its normal save or submission; Goals should still require its normal resume or checkpoint. Keep this branch unmerged until both workflows exist. Do not add a tool, durable delivery path or permission change without a design decision.
+Before adoption, agree on who creates the proposal, where a private answer goes and how the person reviews the resulting edit. Plan should still require its normal save or submission; Goals should still require its normal resume or checkpoint. Do not add a tool, durable delivery path or permission change without a design decision.
