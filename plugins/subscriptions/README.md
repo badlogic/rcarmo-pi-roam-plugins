@@ -20,6 +20,8 @@ Open the ring beside **Inbox** to see how much of the current allowance remains.
 
 [![Dark-mode sidebar with the footer gauge expanded beside Inbox. The popover shows 36% of Kiteforge AI’s current allowance left and $48.60 in Mint Lantern credit.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/subscriptions-footer.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/subscriptions-footer.png)
 
+The sidebar and footer show only providers Pi Roam offers in the current session, including inherited providers it can **Use**. On the New Session screen, they follow the workspace selected in **Where**. They stay hidden while the scope is unknown, such as in Inbox. The split pane stays on its own session.
+
 The sidebar puts the active account first. It follows the selected model in the conversation, focused subagent tab or New Session composer. Switching providers does not expand or collapse account cards. The sidebar and session pane remember your manual choices for each account until you reload the page. If the active provider has no account, use the collapsible session token card in the same slot. Its compact status stays visible when collapsed. Expand it to see the chart. Other accounts remain available below it.
 
 Choose **Show in sidebar** or **Hide in sidebar** in the footer, or change **Show subscriptions in the sidebar** in **Your preferences → Subscriptions**. The list sits above the optional PowerToys host meters (`order: 20`). The list and footer stay hidden when there is neither an account nor an active model reading.
@@ -32,11 +34,11 @@ Hover or tap anywhere in the plot to see the interval in local time and its exac
 
 The chart counts replies from the available history of the latest consecutive run for the selected provider account and model in this conversation. Replies are counted by completion time. A successful reply from another provider or model ends the stretch. Copied chat history and failed or aborted replies do not count. Changing the picker without sending a request does not change the recorded history.
 
-The chart updates after a reply is committed. If the pane cannot read back to the start of the run, it marks the total as **At least**. Older replies may be unavailable if their records identify only a provider family, rather than the account that served the request. The chart does not estimate allowances or costs. It is available to owners with Read access to the conversation and stays out of **Send to Agent** and agent tools.
+The chart updates after a reply is committed. If the pane cannot read back to the start of the run, it marks the total as **At least**. Older replies may be unavailable if their records identify only a provider family, rather than the account that served the request. The chart does not estimate allowances or costs. It is available to owners with Read access to the conversation for models the session can **Use**. It stays out of **Send to Agent** and agent tools.
 
 ## Supported accounts
 
-Pi Roam finds configured model providers (`ModelProvider` things) in Global and other workspaces. It uses their `ProviderMark` icons to identify accounts.
+Pi Roam lists configured model providers (`ModelProvider` things) that reach the current scope. It uses their `ProviderMark` icons to identify accounts.
 
 - GitHub Copilot and OpenCode Go report subscription limits. Anthropic and xAI require a subscription OAuth sign-in.
 - Mistral shows the monthly API allowance and the separate Vibe allowance when the billing endpoint reports them. These are allowances, not prepaid credits. The endpoint is in beta and may refuse your API key. Subscriptions skips accounts that require a model-specific key.
@@ -52,7 +54,7 @@ The server uses the same account-scoped OAuth sign-in for optional billing reads
 
 ## Refresh readings and check access
 
-The server queries providers and caches the results. Choose **Refresh subscriptions** to request an update. If a check fails temporarily, **Stale** marks the last successful reading. An explicit refusal to read usage clears the old numbers and shows **Unavailable**.
+The server checks scope before querying providers, and caches readings separately for each scope. In an existing session, only owners with session **Read** can see the meters or token chart. On the New Session screen, owners must be able to start a session in the selected workspace. Choose **Refresh subscriptions** to request an update. If a check fails temporarily, **Stale** marks the last successful reading. An explicit refusal to read usage clears the old numbers and shows **Unavailable**.
 
 API keys and OAuth tokens stay on the server. In Code Mode, `rcarmo__subscriptions__status` returns details only for providers the session has permission to **Use**. Agents can open or close the session pane with `rcarmo__subscriptions__pane__open` and `rcarmo__subscriptions__pane__close`.
 
@@ -68,7 +70,7 @@ flowchart LR
   APIs["`**Provider APIs**
 Usage and credits`"]
   Service["`**Pi Roam server**
-Poll and cache usage`"]
+Check scope and cache usage`"]
   APIs <--> Service
   subgraph Client["Browser"]
     Tracker["`**Active model**
@@ -81,7 +83,7 @@ Account meters`"]
 Usage details`"]
     Tracker --> Footer & Rail & Pane
   end
-  Service -->|"Owner only"| Tracker
+  Service -->|"Owner with scope access"| Tracker
 ```
 
 ## Installation

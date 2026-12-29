@@ -10,6 +10,7 @@ export const messages = subscriptionsPlugin.messages({
 		sendQuotaUsed: (number: number, length: string, used: string) =>
 			`Quota window ${number}${length ? ` (${length})` : ""}: ${used} used.`,
 		ownerOnly: "Subscriptions are available only to Pi owners.",
+		sessionReadRequired: "Subscriptions require Read access to this session.",
 		title: "Subscriptions",
 		sectionLead: "Owner-only provider subscription window, pacing, and prepaid credit meters.",
 		railShowLabel: "Show subscriptions in the sidebar",

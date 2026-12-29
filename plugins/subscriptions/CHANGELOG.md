@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.22] - 2026-12-29
+
+- Limit the sidebar and footer gauge to providers available in the active session or the New Session composer’s **Where** workspace.
+- Require owner and session Read access in the split pane and show only accounts that session may use. Scope changes and revocations discard old readings.
+
 ## [0.1.21] - 2026-12-29
 
 - Indent the generic model’s chart under the session token card label.
