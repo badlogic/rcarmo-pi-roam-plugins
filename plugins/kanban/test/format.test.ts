@@ -1033,6 +1033,15 @@ describe("board-links wiki & relative link resolution", () => {
 
 describe("board-ops revision-bound IDs, atomic batch change & AST diff", () => {
 	const REV_A = "a1b2c3d4".repeat(8);
+	it("matches exact lane titles and rejects unknown operations atomically", () => {
+		const raw = "## A\u2028B\n- [ ] Desired\n## A B\n- [ ] WRONG\n";
+		const doc = parseKanbanMarkdown(raw);
+		const remove = { op: "delete_lane", lane: { title: "A\u2028B" }, allowNonEmpty: true } as const;
+		assert.equal(applyKanbanOperations(doc, REV_A, [remove]).doc.lanes[0]?.cards[0]?.title, "WRONG");
+		assert.throws(() => applyKanbanOperations(doc, REV_A, [remove, { op: "unknown" } as never]), /unknown/i);
+		assert.throws(() => applyKanbanOperations(doc, REV_A, [remove, { op: "add_lane", title: "A\0B" }]), /invalid/i);
+		assert.equal(serializeKanbanMarkdown(doc), raw);
+	});
 	it("rejects shifted duplicate selectors even with expectedTitle, invalid markers, and out-of-range default restores", () => {
 		const doc = parseKanbanMarkdown(
 			"## Inbox\n\n- [ ] Same\n- [ ] Same\n\n---\n\n## Archive\n\n- [x] Same\n- [x] Same\n",

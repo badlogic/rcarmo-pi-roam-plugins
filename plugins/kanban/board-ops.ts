@@ -300,7 +300,7 @@ function resolveLaneStrict(
 		}
 		return { lane: doc.lanes[sel.index]!, laneIndex: sel.index };
 	}
-	const want = normalizeLaneTitle(sel.title);
+	const want = sel.title;
 	if (!want) {
 		throw new Error(`${opLabel}: lane title selector must not be empty.`);
 	}
@@ -462,7 +462,7 @@ export function applyKanbanOperations(
 	const base = doc;
 	function checkTitle(sel: LaneSelector) {
 		if (!("title" in sel)) return;
-		const title = normalizeLaneTitle(sel.title);
+		const title = sel.title;
 		const original = base.lanes.filter((l) => l.title === title);
 		if (
 			original.length &&
@@ -717,10 +717,10 @@ export function applyKanbanOperations(
 					op.atIndex !== undefined &&
 					(!Number.isInteger(op.atIndex) ||
 						op.atIndex < 0 ||
-						op.atIndex > (dest?.lane ?? doc.lanes[0])!.cards.length)
+						op.atIndex > ((dest?.lane ?? doc.lanes[0])?.cards.length ?? 0))
 				) {
 					throw new Error(
-						`${opLabel}: atIndex ${op.atIndex} is out of range (0..${(dest?.lane ?? doc.lanes[0])!.cards.length}).`,
+						`${opLabel}: atIndex ${op.atIndex} is out of range (0..${(dest?.lane ?? doc.lanes[0])?.cards.length ?? 0}).`,
 					);
 				}
 				doc = restoreArchivedCard(doc, card.id, dest?.lane.id, op.atIndex);
@@ -775,6 +775,8 @@ export function applyKanbanOperations(
 				archiveOrderMutated = true;
 				break;
 			}
+			default:
+				throw new Error(`${opLabel}: unknown operation.`);
 		}
 	}
 
