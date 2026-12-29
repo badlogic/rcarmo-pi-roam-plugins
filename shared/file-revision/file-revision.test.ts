@@ -232,6 +232,7 @@ describe("shared/file-revision", () => {
 			expect(initial).toBeDefined();
 
 			const guard = createFileRevisionGuard();
+			const started = Promise.withResolvers<void>();
 			const gate = Promise.withResolvers<void>();
 			const inFlight = guard.checkAndWrite({
 				env,
@@ -241,6 +242,7 @@ describe("shared/file-revision", () => {
 				ctx,
 				write: async () => {
 					expect(guard.isSaving(env.id, path)).toBe(true);
+					started.resolve();
 					await gate.promise;
 					const next = new TextEncoder().encode("v2\n");
 					await env.writeFile(path, next);
@@ -248,7 +250,7 @@ describe("shared/file-revision", () => {
 				},
 			});
 
-			await new Promise((resolve) => setTimeout(resolve, 15));
+			await started.promise;
 			const concurrent = await guard.checkAndWrite({
 				env,
 				path,
