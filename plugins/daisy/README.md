@@ -2,6 +2,8 @@
 
 Open **Daisy** in a session to see what is using storage on This device or any other machine Pi Roam can connect to — SSH hosts, Radius machines, Hydra machines, and any future machine kind. Pick a machine and a folder, scan, and read the result as an interactive sunburst: each ring is one directory level, and each segment's angle is its share of its parent.
 
+[![Daisy showing a fictional home-folder scan as a sunburst, with an Open in Files action.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/daisy-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/daisy-pane.png)
+
 ## Scan a machine
 
 Choose **+ → Daisy** in a session or run **Open Daisy pane** from `Cmd+K` / `Ctrl+K`. Select a machine, enter a folder (`~` for the machine account's home, or an absolute path), and choose **Scan**. Folder and scan option edits stay local until you apply them with **Scan**, Enter in a text field or a folder preset. Use **Advanced scan options** to show the advanced controls.

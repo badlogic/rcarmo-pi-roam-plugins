@@ -2,6 +2,7 @@
 // catalogue-test: preferences
 
 // roam-test: server shared/test/scheme.node.ts
+// roam-test: server plugins/daisy/test/screenshot.node.ts
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, type Static } from "@earendil-works/pi-roam/v1";
@@ -11,6 +12,7 @@ import type { Send } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
+import { SessionSideProvider } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { CloseReady } from "../../../shared/pane-close/test/close-request.tsx";
 import {
@@ -39,6 +41,7 @@ import {
 import { DaisyPane } from "../contract.web.ts";
 import { watchKey } from "../updates.ts";
 import daisyWeb, { DaisySidePane } from "../web.tsx";
+import { captureDaisyPane } from "./screenshot.node.ts";
 
 const pi = ids.workspace("pi");
 const session = ids.session("daisy-demo");
@@ -150,6 +153,7 @@ async function mountDaisy(
 	options: {
 		readonly live?: boolean;
 		readonly closeTest?: boolean;
+		readonly withFiles?: boolean;
 		readonly machineList?: "empty" | "unavailable" | "failed";
 		readonly scan?: (args: ScanArgs) => ScanResult | Promise<ScanResult>;
 		readonly beforePresent?: (args: PresentedView) => Promise<void>;
@@ -412,6 +416,8 @@ async function mountDaisy(
 				<CloseReady contract={DaisyPaneClose} session={session} />
 				<TestSessionTabsProvider value={closeArea.tabs}>{pane}</TestSessionTabsProvider>
 			</>
+		) : options.withFiles ? (
+			<SessionSideProvider value={{ area: "fixture-area", open: () => {} }}>{pane}</SessionSideProvider>
 		) : (
 			pane
 		),
@@ -439,8 +445,41 @@ async function mountDaisy(
 	};
 }
 
-it("scans the selected machine and draws the sunburst with largest entries", async (t) => {
-	const { screen, user, scans, errors } = await mountDaisy(t);
+it("scans the selected machine and shows the sunburst with a native Files action", async (t) => {
+	const { screen, user, scans, errors } = await mountDaisy(t, {
+		withFiles: true,
+		scan: (args) => {
+			const scan = resultFor(args.scanId, args.root, args.machine, args.depth);
+			return {
+				...scan,
+				scannedAt: new Date().toISOString(),
+				skipped: 0,
+				changedCount: 0,
+				totalDeltaBytes: 0,
+				nodes: [
+					...scan.nodes,
+					{
+						path: `${scan.root}/Videos/Clips`,
+						name: "Clips",
+						parent: 1,
+						size: 35 * 1024 ** 2,
+						kind: "dir",
+						depth: 2,
+						partial: false,
+					},
+					{
+						path: `${scan.root}/Projects/Assets`,
+						name: "Assets",
+						parent: 2,
+						size: 20 * 1024 ** 2,
+						kind: "dir",
+						depth: 2,
+						partial: false,
+					},
+				],
+			};
+		},
+	});
 	const scan = await screen.findByRole("button", { name: "Scan" });
 	await user.click(scan);
 	await screen.findByText(/100 MiB in \/home\/example/);
@@ -448,13 +487,15 @@ it("scans the selected machine and draws the sunburst with largest entries", asy
 	assert.ok(document.querySelector("[data-sunburst]") !== null);
 	assert.ok(document.querySelector('[data-sunburst-segment="Videos"]') !== null);
 	assert.ok(!screen.queryByText("Segments"));
+	await screen.findByRole("button", { name: "Open in Files: /home/example" });
+	await captureDaisyPane();
 	// Zoom into Videos using its chart segment.
 	fireEvent.click(document.querySelector('[data-sunburst-segment="Videos"]')!);
 	await waitFor(() =>
 		assert.ok(document.querySelector('[data-sunburst] [aria-current="true"]')?.textContent === "Videos"),
 	);
 	await screen.findByText(/people here/);
-	await screen.findByText(/\/home\/example\/Videos · 60 MiB/);
+	await screen.findByText(/\/home\/example\/Videos · 60\.0 MiB/);
 	assert.deepEqual(errors, []);
 });
 
