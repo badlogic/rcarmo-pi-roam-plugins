@@ -9,7 +9,6 @@ import {
 	EpochMs,
 	editor,
 	int,
-	map,
 	method,
 	obj,
 	oneOf,
@@ -19,14 +18,7 @@ import {
 	str,
 	unknown,
 } from "@earendil-works/pi-roam/v1";
-import {
-	ModelId,
-	ModelInfo,
-	ModelProvider,
-	ProviderId,
-	ProviderRows,
-	RequestAuth,
-} from "@earendil-works/pi-roam/v1/providers";
+import { ModelId, ModelProvider, ProviderId, ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { MAX_MODEL_ALLOWLIST_ITEMS, MAX_MODEL_LABEL_LENGTH } from "../../shared/model-allowlist/model-allowlist.ts";
 import { messages } from "./messages.ts";
 import { stewardPlugin } from "./plugin.ts";
@@ -127,30 +119,32 @@ export const StewardModels = stewardPlugin.thing("models", {
 });
 
 /**
- * Worker-to-server request authorization: the worker facet asks for one
- * request's upstream auth for a whitelisted (or router) model of a meta
- * provider. Admission is an agent that may Use a steward; the server
- * re-checks whitelist/router policy and delegates upstream authorize as the
- * server principal, so a hidden upstream stays hidden. Auth goes only to the
- * session worker in memory, never into state or logs.
+ * Worker-to-server request proxy: the worker facet sends one request (a
+ * whitelisted model id or `auto`, the transcript context and stream options)
+ * and polls for stream events. The server re-checks admission and the
+ * whitelist, routes Auto (classifier included), fetches the upstream auth as
+ * the server principal and performs the upstream call itself, so upstream
+ * credentials never leave the server facet — no method here returns auth
+ * material, definitions, config or masked model ids. Admission is an agent
+ * that may Use this steward; requests are bound to that agent's session.
  */
-export const StewardAuth = stewardPlugin.remote("auth", {
+export const StewardProxy = stewardPlugin.remote("proxy", {
 	version: 1,
 	params: { meta: str({ max: 200 }) },
 	hostAddress: () => Server(),
 	admission: obj({}),
 	methods: {
-		plan: method(obj({}), obj({ config: StewardConfig, models: arr(ModelInfo), definitions: map(unknown()) })),
-		authorize: method(
-			obj({
-				model: ModelId,
-				purpose: oneOf("request", "router"),
-				/** Plan-time config revision/upstream; mismatch refuses (no stale pairing). */
-				expectedRevision: opt(int({ min: 0 })),
-				expectedUpstream: opt(str({ max: 200 })),
-			}),
-			obj({ auth: RequestAuth, definition: opt(unknown()) }),
+		/** Starts a proxied request; answers only its id. */
+		start: method(
+			obj({ model: ModelId, context: unknown(), options: opt(unknown()) }),
+			obj({ requestId: str({ max: 64 }) }),
 		),
-		recordDecision: method(obj({ decision: RouteDecision }), obj({ recorded: bool() })),
+		/** Long-polls stream events from `cursor` (snapshotted, secret-redacted). */
+		events: method(
+			obj({ requestId: str({ max: 64 }), cursor: int({ min: 0 }) }),
+			obj({ events: arr(unknown()), nextCursor: int({ min: 0 }), done: bool() }),
+		),
+		/** Cancels a proxied request this session started. */
+		cancel: method(obj({ requestId: str({ max: 64 }) }), obj({ cancelled: bool() })),
 	},
 });

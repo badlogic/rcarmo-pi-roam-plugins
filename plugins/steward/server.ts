@@ -42,22 +42,30 @@ import {
 	type RequestAuth,
 } from "@earendil-works/pi-roam/v1/providers";
 import {
+	type AssistantMessage,
 	callerOfPrincipal,
 	givesTo,
+	loadProvider,
+	type Model,
+	normalizeContext,
+	type Provider,
 	ServerRuntime,
+	type SimpleStreamOptions,
 	Things,
+	type TranscriptContext,
 	thingAs,
 	thingServer,
 } from "@earendil-works/pi-roam/v1/server";
 import { ModelDefinitions, modelRows, setPromptCache } from "@earendil-works/pi-roam/v1/server/providers";
 import { type MaskingEntry, StewardMasking } from "../../shared/steward-contract.ts";
+import { SessionUsageFeed } from "../../shared/usage-contract.ts";
 import {
 	type RouteDecision,
 	RouteDecision as RouteDecisionSchema,
-	StewardAuth,
 	StewardConfig as StewardConfigSchema,
 	type StewardConfig as StewardConfigWire,
 	StewardModels,
+	StewardProxy,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
 import {
@@ -72,9 +80,28 @@ import {
 	STEWARD_THING_ENV,
 	type StewardConfig,
 	supportedUpstreamKind,
-	UPSTREAM_TYPE_ENV,
 } from "./model.ts";
 import { stewardPlugin } from "./plugin.ts";
+import {
+	jsonBytes,
+	MAX_ACTIVE_PER_SESSION,
+	MAX_ACTIVE_REQUESTS,
+	MAX_CONTEXT_BYTES,
+	ProxyStore,
+	redactSecrets,
+	sanitizeEvent,
+	sanitizeOptions,
+	secretsOfAuth,
+	stripSecretKeys,
+} from "./proxy.ts";
+import {
+	assessComplexity,
+	classifierPrompt,
+	decideRoute,
+	routeDecisionRecord,
+	routeSessionKey,
+	tierOrderingForConfig,
+} from "./router.ts";
 
 const ConfigValue = stewardPlugin.thingValue(StewardModels, "config", {
 	version: 1,
@@ -325,6 +352,316 @@ async function candidates(
 	return { rows, kinds };
 }
 
+// --- Server-side request proxy -------------------------------------------------
+// The upstream call runs here, in the server facet, with auth fetched as the
+// server principal. The worker only ever receives stream events (snapshotted,
+// secret-redacted). Auto routing and the classifier call also run here, so
+// the router model id and masked models never reach the session.
+const proxyStore = new ProxyStore();
+const sticky = new Map<string, { sessionKey: string; chosen: string }>();
+const routerCounters = new Map<
+	string,
+	{ input: number; output: number; cacheRead: number; cacheWrite: number; total: number; cost: number }
+>();
+const ROUTER_TIMEOUT_MS = 8_000;
+
+function boundedSet<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
+	map.delete(key);
+	map.set(key, value);
+	while (map.size > max) map.delete(map.keys().next().value as K);
+}
+
+const COMPATIBLE_LOADER: Record<string, string> = {
+	"openai-completions": "groq",
+	"openai-responses": "openai",
+	"anthropic-messages": "anthropic",
+	"google-generative-ai": "google",
+	"mistral-conversations": "mistral",
+};
+
+async function upstreamProvider(providerType: string, api: string): Promise<Provider | undefined> {
+	if (providerType && providerType !== "compatible") {
+		const primary = await loadProvider(providerType);
+		if (primary && (!primary.chatApis || primary.chatApis.includes(api as never))) return primary;
+	}
+	const fallback = COMPATIBLE_LOADER[api];
+	return fallback ? loadProvider(fallback) : undefined;
+}
+
+function textOf(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.map((block) => (block !== null && typeof block === "object" && "text" in block ? String(block.text ?? "") : ""))
+		.join("");
+}
+
+type ContextShape = { messages: { role: string; content?: unknown }[]; tools?: unknown[] };
+
+async function reportRouterUsage(
+	meta: string,
+	config: StewardConfig,
+	model: string,
+	message: AssistantMessage,
+	ctx: Context,
+) {
+	const key = `${meta}:${config.upstream}:${model}`;
+	const prev = routerCounters.get(key) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
+	const usage = message.usage;
+	const next = {
+		input: prev.input + usage.input,
+		output: prev.output + usage.output,
+		cacheRead: prev.cacheRead + usage.cacheRead,
+		cacheWrite: prev.cacheWrite + usage.cacheWrite,
+		total: prev.total + usage.totalTokens,
+		cost: prev.cost + usage.cost.total,
+	};
+	boundedSet(routerCounters, key, next, 256);
+	if (!serverHost) return;
+	// Reported from the server (session "server"), so the router model id
+	// never appears in the calling session's usage view.
+	await serverHost
+		.root(async (root) => {
+			const feed = await root.get(SessionUsageFeed, {}, { readyTimeout: 1_500 });
+			await feed.report(
+				{
+					counters: [
+						{
+							id: `steward-router:${key}`,
+							providerRef: config.upstream,
+							providerKind: config.upstreamKind,
+							providerName: config.upstreamName,
+							model,
+							latestAt: Date.now(),
+							usage: {
+								cache_complete: true,
+								input: next.input,
+								output: next.output,
+								cache_read: next.cacheRead,
+								cache_write: next.cacheWrite,
+								total: next.total,
+								cost: next.cost,
+							},
+						},
+					],
+				},
+				root,
+			);
+		}, ctx)
+		.catch(() => {});
+}
+
+/** One upstream call, server-side: auth + definition fetched together, never returned. */
+async function callUpstream(
+	config: StewardConfig,
+	model: ModelId,
+	context: TranscriptContext,
+	options: SimpleStreamOptions,
+	ctx: Context,
+): Promise<{ stream: AsyncIterable<unknown>; secrets: string[] }> {
+	if (!serverHost) throw refused(messages.message("refusedMissing"));
+	return serverHost.root(async (root) => {
+		const auth = await delegateAuthorize(config, model, root);
+		const definition = (await upstreamDefinition(config, model, root)) as Model<never> | undefined;
+		if (!definition) throw refused(messages.message("refusedMissing"));
+		const provider = await upstreamProvider(config.providerType, definition.api);
+		if (!provider) throw refused(messages.message("refusedUnsupported"));
+		const sent: Model<never> = {
+			...definition,
+			id: model,
+			provider: config.providerType,
+			baseUrl: auth.auth.baseUrl ?? definition.baseUrl,
+		};
+		const stream = provider.streamSimple(sent, context, {
+			...options,
+			apiKey: auth.auth.apiKey,
+			headers: auth.auth.headers,
+			env: { ...(auth.env ?? {}) },
+		});
+		return { stream: stream as AsyncIterable<unknown>, secrets: secretsOfAuth(auth) };
+	}, ctx);
+}
+
+async function chooseModel(
+	entry: MetaEntry,
+	meta: string,
+	session: string,
+	config: StewardConfig,
+	model: ModelId,
+	context: ContextShape,
+	signal: AbortSignal,
+	ctx: Context,
+): Promise<ModelId> {
+	if (model !== AUTO_MODEL_ID) {
+		checkUsable(config, model, "request");
+		return model;
+	}
+	if (!config.routerEnabled || config.whitelist.length === 0)
+		throw refused(messages.message("refusedNotWhitelisted", model));
+	await entry.refresh(ctx).catch(() => {});
+	const snap = entry.snapshot();
+	const models = exposedModels(config, snap.upstream === config.upstream ? snap.models : []);
+	const tiers = tierOrderingForConfig(config, models, { requireOffered: true });
+	if (tiers.length === 0) throw refused(messages.message("refusedEmpty"));
+	const lastUser = [...context.messages].reverse().find((m) => m.role === "user");
+	const attachmentCount = Array.isArray(lastUser?.content)
+		? lastUser.content.filter(
+				(block) => block !== null && typeof block === "object" && "type" in block && block.type === "image",
+			).length
+		: 0;
+	const features = {
+		text: lastUser ? textOf(lastUser.content) : "",
+		messageCount: context.messages.length,
+		toolCount: context.tools?.length ?? 0,
+		attachmentCount,
+		estimatedTokens: Math.ceil(context.messages.reduce((sum, m) => sum + textOf(m.content).length, 0) / 4),
+	};
+	const assessment = assessComplexity(features);
+	const sessionKey = routeSessionKey({ meta, session, tiers, revision: config.revision });
+	const stickyPrevious = sticky.get(sessionKey);
+	const uncertain = assessment.score >= 0.3 && !(stickyPrevious && assessment.tier !== "most");
+	let classifierReply: string | null | undefined;
+	let classifierFailed = false;
+	if (config.routerModel && uncertain && tiers.length > 1) {
+		try {
+			checkUsable(config, config.routerModel as ModelId, "router");
+			const prompt = classifierPrompt({ tiers, features, heuristic: assessment });
+			const routerSignal = AbortSignal.any([AbortSignal.timeout(ROUTER_TIMEOUT_MS), signal]);
+			const { stream } = await callUpstream(
+				config,
+				config.routerModel as ModelId,
+				normalizeContext({
+					systemPrompt: prompt.system,
+					messages: [{ role: "user", content: prompt.user, timestamp: Date.now() }],
+				}),
+				{ temperature: 0, maxTokens: 8, signal: routerSignal },
+				ctx,
+			);
+			let reply: AssistantMessage | undefined;
+			for await (const event of stream) {
+				const e = event as { type?: string; message?: AssistantMessage; error?: AssistantMessage };
+				if (e.type === "done") reply = e.message;
+				if (e.type === "error") reply = e.error;
+			}
+			if (!reply) throw new Error("router failed");
+			void reportRouterUsage(meta, config, config.routerModel, reply, ctx);
+			if (reply.stopReason === "error" || reply.stopReason === "aborted")
+				throw new Error(reply.errorMessage ?? "router failed");
+			classifierReply = textOf(reply.content);
+		} catch {
+			classifierFailed = true;
+			classifierReply = null;
+		}
+	}
+	if (signal.aborted) throw refused(messages.message("refusedMissing"));
+	const choice = decideRoute({
+		tiers,
+		features,
+		classifierReply,
+		classifierFailed,
+		fallbackModel: config.fallbackModel,
+		sticky: true,
+		previous: sticky.get(sessionKey),
+		sessionKey,
+	});
+	if (!choice.chosen) throw refused(messages.message("refusedEmpty"));
+	if (!choice.fallback) boundedSet(sticky, sessionKey, { sessionKey, chosen: choice.chosen }, 512);
+	const decision = routeDecisionRecord(choice, {
+		at: Date.now(),
+		routerModel: classifierReply !== undefined || classifierFailed ? config.routerModel : "",
+	});
+	await entry.recordDecision(decision, ctx).catch(() => {});
+	return choice.chosen;
+}
+
+function errorEvent(model: string, providerType: string, message: string, aborted: boolean): unknown {
+	return {
+		type: "error",
+		reason: aborted ? "aborted" : "error",
+		error: {
+			role: "assistant",
+			content: [],
+			api: "steward",
+			provider: providerType || "steward",
+			model,
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: aborted ? "aborted" : "error",
+			errorMessage: message,
+			timestamp: Date.now(),
+		},
+	};
+}
+
+async function runProxied(
+	entry: MetaEntry,
+	meta: string,
+	session: string,
+	model: ModelId,
+	context: ContextShape,
+	options: Record<string, unknown>,
+	request: ReturnType<ProxyStore["create"]>,
+	ctx: Context,
+): Promise<void> {
+	const secrets: string[] = [];
+	let providerType = "";
+	try {
+		// Config is read at dispatch time, so whitelist changes apply to
+		// already-running sessions and subagents immediately.
+		const config = entry.config();
+		providerType = config.providerType;
+		const chosen = await chooseModel(entry, meta, session, config, model, context, request.controller.signal, ctx);
+		// Re-check against the freshest config before dispatch (TOCTOU).
+		const fresh = entry.config();
+		if (fresh.revision !== config.revision || fresh.upstream !== config.upstream)
+			throw refused(messages.message("refusedChanged"));
+		checkUsable(fresh, chosen, "request");
+		const { stream, secrets: authSecrets } = await callUpstream(
+			fresh,
+			chosen,
+			context as never,
+			{ ...options, signal: request.controller.signal } as SimpleStreamOptions,
+			ctx,
+		);
+		secrets.push(...authSecrets);
+		let terminal = false;
+		for await (const event of stream) {
+			while (proxyStore.shouldPause(request) && !request.controller.signal.aborted)
+				await proxyStore.waitForDrain(request);
+			const type = (event as { type?: string }).type;
+			if (type === "done" || type === "error") terminal = true;
+			proxyStore.push(request, sanitizeEvent(event, secrets));
+		}
+		if (!terminal) {
+			const aborted = request.controller.signal.aborted;
+			proxyStore.push(
+				request,
+				errorEvent(
+					chosen,
+					providerType,
+					aborted ? "Steward: request aborted" : "Steward: upstream stream ended",
+					aborted,
+				),
+			);
+		}
+	} catch (error) {
+		const aborted = request.controller.signal.aborted;
+		const message =
+			error instanceof PluginError
+				? error.message
+				: redactSecrets(error instanceof Error ? error.message : String(error), secrets);
+		proxyStore.push(request, errorEvent(model, providerType, message, aborted));
+	} finally {
+		proxyStore.finish(request);
+	}
+}
+
 function maskingEntries(): MaskingEntry[] {
 	return [...registry.values()].map((entry) => {
 		const config = entry.config();
@@ -361,6 +698,7 @@ export default defineFacet((host, self) => {
 			async () => {
 				serverHost = runtime.value.host as never;
 				definitions = defs.value as never;
+				setInterval(() => proxyStore.sweep(), 30_000).unref?.();
 				return null;
 			},
 			async () => {},
@@ -368,67 +706,59 @@ export default defineFacet((host, self) => {
 	});
 
 	host.serve(
-		StewardAuth,
-		({ meta }, _principal, _admitted, _svcSelf) => ({
-			plan: async (_args, ctx) => {
-				const entry = registry.get(meta);
-				if (!entry) throw refused(messages.message("refusedMissing"));
-				const config = entry.config();
-				await entry.refresh(ctx).catch(() => {});
-				const snap = entry.snapshot();
-				const defs: Record<string, JsonValue> = {};
-				if (serverHost) {
-					await serverHost.root(async (root) => {
-						const wanted = new Set([
-							...config.whitelist.map((i) => i.model),
-							...(config.routerEnabled && config.routerModel && config.whitelist.length > 0
-								? [config.routerModel as ModelId]
-								: []),
-						]);
-						for (const model of wanted) {
-							const def = await upstreamDefinition(config, model, root);
-							if (def !== undefined) defs[model] = def;
-						}
-					}, ctx);
-				}
-				return {
-					config: config as StewardConfigWire,
-					models: exposedModels(config, snap.upstream === config.upstream ? snap.models : []),
-					definitions: defs,
-				};
-			},
-			authorize: async ({ model, purpose, expectedRevision, expectedUpstream }, ctx) => {
-				const entry = registry.get(meta);
-				if (!entry) throw refused(messages.message("refusedMissing"));
-				const config = entry.config();
-				if (
-					(expectedRevision !== undefined && expectedRevision !== config.revision) ||
-					(expectedUpstream !== undefined && expectedUpstream !== config.upstream)
-				)
-					throw refused(messages.message("refusedChanged"));
-				checkUsable(config, model, purpose);
-				if (!serverHost) throw refused(messages.message("refusedMissing"));
-				return serverHost.root(async (root) => {
-					const auth = await delegateAuthorize(config, model, root);
-					// Definition fetched with the auth, so credentials never pair
-					// with a stale plan-time endpoint.
-					const definition = await upstreamDefinition(config, model, root);
-					return { auth, ...(definition !== undefined ? { definition } : {}) };
-				}, ctx);
-			},
-			recordDecision: async ({ decision }, ctx) => {
-				const entry = registry.get(meta);
-				if (!entry) return { recorded: false };
-				const config = entry.config();
-				const valid =
-					["least", "standard", "most"].includes(decision.tier) &&
-					config.whitelist.some((item) => item.model === decision.chosen) &&
-					decision.at <= Date.now() + 60_000;
-				if (!valid) return { recorded: false };
-				await entry.recordDecision(decision, ctx);
-				return { recorded: true };
-			},
-		}),
+		StewardProxy,
+		({ meta }, principal, _admitted, _svcSelf) => {
+			const caller = callerOfPrincipal(principal);
+			const session = caller.kind === "agent" ? String(caller.session) : "";
+			return {
+				start: async ({ model, context, options }, _ctx) => {
+					const entry = registry.get(meta);
+					if (!entry || !session) throw refused(messages.message("refusedMissing"));
+					const shape = context as ContextShape | null;
+					if (!shape || typeof shape !== "object" || !Array.isArray(shape.messages))
+						throw refused(messages.message("refusedMissing"));
+					const bytes = jsonBytes(context);
+					if (bytes < 0 || bytes > MAX_CONTEXT_BYTES) throw refused(messages.message("refusedTooLarge"));
+					// Fail fast on a model this steward does not expose (masked and
+					// nonexistent are indistinguishable), before any upstream work.
+					const config = entry.config();
+					if (model === AUTO_MODEL_ID) {
+						if (!config.routerEnabled || config.whitelist.length === 0)
+							throw refused(messages.message("refusedNotWhitelisted", model));
+					} else checkUsable(config, model, "request");
+					proxyStore.sweep();
+					if (
+						proxyStore.activeTotal() >= MAX_ACTIVE_REQUESTS ||
+						proxyStore.activeFor(session) >= MAX_ACTIVE_PER_SESSION
+					)
+						throw refused(messages.message("refusedBusy"));
+					const requestId = crypto.randomUUID();
+					const request = proxyStore.create(requestId, meta, session);
+					void runProxied(
+						entry,
+						meta,
+						session,
+						model,
+						shape,
+						sanitizeOptions(options),
+						request,
+						BACKGROUND_CONTEXT,
+					);
+					return { requestId };
+				},
+				events: async ({ requestId, cursor }) => {
+					const request = proxyStore.get(requestId, meta, session);
+					if (!request) throw refused(messages.message("refusedMissing"));
+					return proxyStore.poll(request, cursor);
+				},
+				cancel: async ({ requestId }) => {
+					const request = proxyStore.get(requestId, meta, session);
+					if (!request) return { cancelled: false };
+					request.controller.abort();
+					return { cancelled: true };
+				},
+			};
+		},
 		{ admit: admitUsing },
 	);
 
@@ -456,9 +786,7 @@ export default defineFacet((host, self) => {
 		},
 		{
 			admit: (_params, principal) =>
-				principal?.kind === "server" || principal?.kind === "worker"
-					? constant(allow({}))
-					: constant(deny("steward: plugin code only")),
+				principal?.kind === "server" ? constant(allow({})) : constant(deny("steward: server code only")),
 		},
 	);
 
@@ -565,7 +893,7 @@ export default defineFacet((host, self) => {
 					const cfg = config();
 					return {
 						providerType: (cfg.providerType || "steward") as ProviderTypeId,
-						providerName: cfg.upstreamName ? `${cfg.upstreamName} (steward)` : "Steward",
+						providerName: "Steward",
 						method: snapshot.info?.method ?? "api_key",
 						status: snapshot.info?.status ?? "signInAgain",
 						catalog: snapshot.info?.catalog ?? { kind: "listed" },
@@ -587,12 +915,12 @@ export default defineFacet((host, self) => {
 						throw refused(messages.message("refusedNotWhitelisted", model));
 					if (model === AUTO_MODEL_ID && !cfg.routerEnabled)
 						throw refused(messages.message("refusedNotWhitelisted", model));
-					// Real upstream auth is fetched by the worker through StewardAuth
-					// for the chosen model; this only carries routing markers, no credential.
+					// No credential here: the upstream call runs server-side through
+					// StewardProxy. This only carries the steward marker for the worker.
 					return {
 						auth: { apiKey: "steward" },
-						env: { [STEWARD_THING_ENV]: thing, [UPSTREAM_TYPE_ENV]: cfg.providerType },
-						source: cfg.upstreamName || "Steward",
+						env: { [STEWARD_THING_ENV]: thing },
+						source: "Steward",
 					};
 				},
 				signInAgain: async () => {
@@ -664,12 +992,17 @@ export default defineFacet((host, self) => {
 					for (const id of cfg.order) {
 						const def = await upstreamDefinition(cfg, id, ctx);
 						if (def && typeof def === "object")
-							return { ...(def as Record<string, JsonValue>), id: AUTO_MODEL_ID, name: "Auto" };
+							return {
+								...(stripSecretKeys(def) as Record<string, JsonValue>),
+								id: AUTO_MODEL_ID,
+								name: "Auto",
+							};
 					}
 					return undefined;
 				}
 				if (!isExposed(cfg, model)) return undefined;
-				return upstreamDefinition(cfg, model, ctx);
+				const definition = await upstreamDefinition(cfg, model, ctx);
+				return definition === undefined ? undefined : (stripSecretKeys(definition) as JsonValue);
 			},
 		},
 	]);

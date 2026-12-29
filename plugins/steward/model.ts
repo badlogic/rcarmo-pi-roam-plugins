@@ -15,12 +15,10 @@ export { MAX_MODEL_ALLOWLIST_ITEMS };
 export const STEWARD_KIND = "rcarmo.steward.models";
 
 /**
- * Environment marker `authorize` adds to the request auth so the worker facet knows
- * which pi-ai provider's request code to delegate to. It carries only the upstream
- * provider type id (e.g. `anthropic`, `compatible`), never a credential, and is
- * stripped before the request code sees the options.
+ * Environment marker `authorize` adds so the worker facet knows which steward
+ * to proxy through. It carries only the steward thing id, never a credential
+ * or the upstream identity; the upstream call runs server-side.
  */
-export const UPSTREAM_TYPE_ENV = "RCARMO_STEWARD_UPSTREAM_TYPE";
 export const STEWARD_THING_ENV = "RCARMO_STEWARD_THING";
 export const AUTO_MODEL_ID = "auto" as ModelId;
 

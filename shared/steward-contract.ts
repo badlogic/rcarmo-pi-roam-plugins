@@ -50,8 +50,12 @@ export type MaskingEntry = Static<typeof MaskingEntry>;
 
 /**
  * Every steward's masking on this Pi. Served by the Steward plugin on the
- * server. Admission: server or worker code of another plugin only (not
- * people or agents, since entries name masked models in every place).
+ * server. Admission: server-facet code of another plugin only — never
+ * worker/session code, people or agents, since entries name masked models
+ * in every place and subagents must not see outside-whitelist models.
+ * Consumers must read this from their server facet. Principals carry no
+ * plugin identity, so any plugin's server code can enumerate; that is the
+ * platform trust boundary.
  * `list` answers the same entries as data, optionally only those whose
  * place is exactly `workspace`; `entries` state refreshes on a poll and is
  * the change-notification surface.

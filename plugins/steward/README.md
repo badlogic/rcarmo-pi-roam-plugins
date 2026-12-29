@@ -10,7 +10,9 @@ Make a Steward in the place (folder) whose scope you want to limit, choose an al
 
 Enforcement is at provider level, not picker filtering: non-whitelisted models are not listed, have no definition, and are rejected if requested directly. An empty whitelist exposes nothing (fail closed), unlike PowerToys' personal allowlist where empty means all shown, because a folder policy that silently exposes everything would defeat the point.
 
-Credentials stay with the upstream provider. The steward never copies or logs them; each request's auth is delegated from the upstream at request time and goes only to the session worker in memory.
+Credentials never leave the server. The session worker forwards each request (model, context, options) to the steward's server facet, which re-checks the whitelist, fetches the upstream auth as the server principal, performs the upstream call itself and streams events back. No auth material, model definition, configuration or masked model id crosses to the session, so session or subagent code cannot extract the upstream key or learn what is masked. Auto routing and its classifier call also run server-side; the router model is never named to the session and its usage is reported from the server, not the session.
+
+Tradeoffs of server-side proxying: a server restart ends in-flight requests (they surface as an error and can be retried); request contexts are capped at 32 MiB and a bounded number of requests run at once; provider payload/response observer hooks do not run for proxied requests. Streaming is preserved through long-poll event batches with backpressure.
 
 Only pi-ai built-in provider kinds, the compatible endpoint, and Radius models can be wrapped, because their request code can be delegated to. Other plugins' provider kinds keep their request code behind their own registration and are refused rather than faked. A steward cannot wrap itself or another steward.
 
@@ -22,7 +24,7 @@ If routing fails for any reason (classifier error, timeout, invalid answer, rout
 
 ## Masking hook
 
-Other plugins can read what each steward masks through the shared `rcarmo.steward.masking` contract: steward, place, upstream, exposed, masked and unavailable model ids, config revision and state, live as configuration changes. Subscriptions can use it to show usage via a steward masking an upstream.
+Other plugins can read what each steward masks through the shared `rcarmo.steward.masking` contract: steward, place, upstream, exposed, masked and unavailable model ids, config revision and state, live as configuration changes. Admission is server-facet code only — never worker/session code, people or agents — so consumers must read it from their server facet and subagents cannot enumerate masked models. Subscriptions can use it to show usage via a steward masking an upstream.
 
 ```mermaid
 ---
@@ -38,7 +40,7 @@ flowchart LR
 
 ## Limits
 
-Hiding uses the host's Disable here, so it applies from the place where you hide the upstream and below; it does not remove the upstream from places above or beside it, and people who can configure that place can show it again. Typed image and classifier models can be whitelisted and listed but are not usable through chat dispatch. This plugin is untested in a live Pi Roam instance.
+Hiding uses the host's Disable here, so it applies from the place where you hide the upstream and below; it does not remove the upstream from places above or beside it, and people who can configure that place can show it again. If you do not hide the upstream, sessions that can use it directly can still see and use all of its models — the steward only limits what goes through the steward. Whitelist changes take effect on the next request, including for already-running sessions and subagents. Typed image and classifier models can be whitelisted and listed but are not usable through chat dispatch. This plugin is untested in a live Pi Roam instance.
 
 ## Installation
 

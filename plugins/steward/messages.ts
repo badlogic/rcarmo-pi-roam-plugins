@@ -71,6 +71,8 @@ export const messages = stewardPlugin.messages({
 		lastDecision: "Last routing decision",
 		noDecision: "No Auto request yet.",
 		refusedLoop: "Steward: a steward cannot wrap itself or another steward.",
+		refusedTooLarge: "Steward: the request is too large to proxy.",
+		refusedBusy: "Steward: too many requests in flight; retry shortly.",
 		refusedChanged: "Steward: configuration changed during the request; retry.",
 		upstreamSwitchNote:
 			"Choosing a different upstream (or None) clears the whitelist, order, router and fallback for this steward.",
