@@ -120,6 +120,9 @@ export const messages = kanbanPlugin.messages({
 		jumpToChangeAria: (summary: string) => `Locate ${summary}`,
 		shareFile: (path: string) => `Board: ${path}`,
 		shareItemId: (id: string) => `Item ID: ${id}`,
+		boardUnavailable: "Board file is unavailable. Editing is paused; any local draft is still here.",
+		remoteChange: (by: string, change: string) => `${by}: ${change}`,
+		remoteRefreshed: "Board refreshed from disk.",
 		boardAccessLost: "Board access was lost. Any local draft is still here.",
 		shareRevision: (revision: string) => `Revision: ${revision}`,
 		shareSummary: (lanes: number, cards: number, completed: number) =>

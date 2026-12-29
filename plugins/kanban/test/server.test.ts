@@ -55,23 +55,24 @@ async function stageKanban() {
 }
 
 async function pausedRealpath<T>(
-	path: string,
+	target: string,
 	at: number,
 	run: () => Promise<T>,
 	revoke: () => Promise<unknown>,
 	expected: RegExp,
+	method: "realpath" | "lstat" = "realpath",
 ) {
-	const real = fs.realpath;
+	const real = fs[method];
 	const hit = Promise.withResolvers<void>(),
 		resume = Promise.withResolvers<void>();
 	let count = 0;
-	fs.realpath = (async (...args: Parameters<typeof real>) => {
-		if (args[0] === path && ++count === at) {
+	fs[method] = (async (path: Parameters<typeof fs.realpath>[0]) => {
+		if (path === target && ++count === at) {
 			hit.resolve();
 			await resume.promise;
 		}
-		return real(...args);
-	}) as typeof real;
+		return (real as typeof fs.realpath)(path);
+	}) as typeof fs.realpath & typeof fs.lstat;
 	syncBuiltinESMExports();
 	try {
 		const pending = run().then(
@@ -87,7 +88,7 @@ async function pausedRealpath<T>(
 		assert.match(String(answer.error), expected);
 	} finally {
 		resume.resolve();
-		fs.realpath = real;
+		fs[method] = real as typeof fs.realpath & typeof fs.lstat;
 		syncBuiltinESMExports();
 	}
 }
@@ -604,7 +605,7 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 			const beforeFile = await readFile(boardPath, "utf8");
 			const initial = await readFeed("personTab", "0".repeat(64));
 			await readFeed("personTab", initial.revision);
-			const editSwitch = async (tool: "change" | "guide" | "read", on: boolean) =>
+			const editSwitch = async (tool: "change" | "guide" | "read" | "open", on: boolean) =>
 				admin.root(async (call) => {
 					const ref = withTicks(await call.get(KanbanToolsKind.contract, { workspace, thing }), "edit");
 					assert.ok(ref);
@@ -750,6 +751,92 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 				assert.equal(await readFile(boardPath, "utf8"), beforeFile);
 			}, ctx);
 			await editViewer();
+			await reader.root(async (c) => {
+				const service = await c.get(KanbanService, {});
+				await pausedRealpath(
+					teamDir,
+					1,
+					() => service.findFiles({ workspace, machine, folder: teamDir, query: "current" }, c),
+					revokeViewer,
+					/access|machine/i,
+				);
+			}, ctx);
+			await editViewer();
+			await reader.root(async (c) => {
+				const service = await c.get(KanbanService, {});
+				await pausedRealpath(
+					boardPath,
+					1,
+					() => service.resolveTarget({ workspace, machine, target: boardPath }, c),
+					revokeViewer,
+					/access|machine/i,
+				);
+			}, ctx);
+			await editViewer();
+			await harness.host.root(async (c) => {
+				const service = await c.get(KanbanAgentService, { session });
+				await pausedRealpath(
+					boardPath,
+					1,
+					() => service.openTarget(spot, c),
+					() => editSwitch("open", false),
+					/switched off/i,
+					"lstat",
+				);
+				await editSwitch("open", true);
+				const alias = join(teamDir, "opening-alias.kanban.md");
+				await symlink(boardPath, alias);
+				await pausedRealpath(
+					boardPath,
+					1,
+					() => service.openTarget({ ...spot, path: alias }, c),
+					async () => {
+						await unlink(alias);
+						await symlink(linkedPath, alias);
+					},
+					/target changed/i,
+					"lstat",
+				);
+
+				const reorderedPath = join(teamDir, "reordered.kanban.md");
+				const duplicatesPath = join(teamDir, "duplicates.kanban.md");
+				await writeFile(reorderedPath, "## Lane\n\n- [ ] One\n- [ ] Two\n");
+				await writeFile(duplicatesPath, "## Lane\n\n- [ ] One\n- [ ] One\n");
+				const ordered = await service.readBoard({ ...spot, path: reorderedPath }, c);
+				const card = { id: ordered.lanes[0]!.cards[0]!.id };
+				const reordered = await service.changeBoard(
+					{
+						...spot,
+						path: reorderedPath,
+						expectedRevision: ordered.revision,
+						operations: [
+							{ op: "archive_card", card },
+							{ op: "restore_card", card, atIndex: 1 },
+						],
+					},
+					c,
+				);
+				assert.ok(reordered.ok);
+				assert.match(await readFile(reorderedPath, "utf8"), /Two\n- \[ \] One/);
+				assert.ok(reordered.items.some((item) => item.kind === "card_moved" && item.titleExcerpt === "One"));
+				const same = await service.readBoard({ ...spot, path: duplicatesPath }, c);
+				const noop = await service.changeBoard(
+					{
+						...spot,
+						path: duplicatesPath,
+						expectedRevision: same.revision,
+						operations: [
+							{ op: "move_card", card: { id: same.lanes[0]!.cards[0]!.id }, toLane: { index: 0 }, toIndex: 1 },
+						],
+					},
+					c,
+				);
+				assert.ok(noop.ok);
+				assert.equal(noop.revision, same.revision);
+				assert.equal(noop.totalChanges, 0);
+				assert.deepEqual(noop.items, []);
+			}, ctx);
+
 			const competing = await reader.root(async (c) => {
 				const service = await c.get(KanbanService, {}),
 					base = await service.openBoard(scope, c);

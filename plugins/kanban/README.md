@@ -84,9 +84,11 @@ Reviewed summary`"]
 
 ## Work together
 
-People who have the same board open in a session see each other’s pointers and which saved item a form is editing. Choose a viewer’s name to follow their focus or pointer. Agent guidance can highlight items and add short callouts without changing the file.
+People who have the same board open in a session see each other’s pointers and which saved item a form is editing. Choose a viewer’s name to follow their focus or pointer. Scrolling, clicking or navigating with the keyboard on the board stops following. Agent guidance can highlight items and add short callouts without changing the file. **Dismiss guidance** hides the current guidance in your tab; a new guide can still appear.
 
-A clean pane reloads changed files in place. If you have an open form or a local draft, Kanban keeps it and shows the conflict instead. **Activity** lists recent saves and disk updates with affected lanes and cards where they can be identified. Choose **Locate** next to a change in the current revision to see it on the board. Activity is bounded and stays in the active session; it is not an audit log. File changes made outside that session’s Kanban controls have no attributed author.
+A clean pane reloads changed files in place. If you have an open form or a local draft, Kanban keeps it and shows the conflict instead. If the exact saved revision comes back, the conflict clears without discarding the draft. If the file disappears or can no longer be checked, editing pauses until Kanban can verify the file again. **Activity** lists recent saves and disk updates with affected lanes and cards where they can be identified. Choose **Locate** next to a change in the current revision to see it on the board. Activity is bounded and stays in the active session; it is not an audit log. File changes made outside that session’s Kanban controls have no attributed author.
+
+Kanban shows where a saved agent change landed. It does not show the steps of an in-progress batch. Callouts locate their item when selected; they do not have pinned connectors. **Revert** resets the local draft, not individual saved edits.
 
 Agents can open, close, read and guide boards in the session’s folders with Work on the machine and the relevant tool switch on. To let them save, open **Settings → Agent tools → Kanban** in the session, make a local override, leave **Change board** on and use **Share** to grant **File editor** to the session’s agents. An ordinary **Editor** role or Work alone does not grant writes. See `rcarmo.kanban:agent-guide` in Docs for the revision-checked batch API.
 

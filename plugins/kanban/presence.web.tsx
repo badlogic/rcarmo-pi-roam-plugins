@@ -1,7 +1,7 @@
 import { Button } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT, callerKeyOf, uuidv7, type WorkspaceId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { Popover, useHeld, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PresenceCursor } from "../../shared/presence-cursor/presence-cursor.tsx";
 import {
 	assignRevisionIds,
@@ -57,7 +57,8 @@ export function locate(root: HTMLElement | null, id: string | null | undefined, 
 	const item = id && items?.byId.get(id);
 	return item ? root?.querySelector<HTMLElement>(`[${attrs[item.kind]}="${CSS.escape(item.local)}"]`) : undefined;
 }
-const peerKey = (view: KanbanViewer) => `${callerKeyOf(view.by)}/${view.tab}`;
+const peerKey = (view: KanbanViewer) =>
+	view.by.kind === "agent" ? callerKeyOf(view.by) : `${callerKeyOf(view.by)}/${view.tab}`;
 type Look = Pick<KanbanLook, "cursor" | "focusTargetId" | "editingTargetId">;
 const NOTHING = [] as const;
 export const NO_PEERS: readonly KanbanViewer[] = [];
@@ -77,6 +78,8 @@ const samePresence = (a: KanbanSyncResult | undefined, b: KanbanSyncResult) => {
 		return (
 			w &&
 			peerKey(v) === peerKey(w) &&
+			v.tab === w.tab &&
+			v.guideId === w.guideId &&
 			v.name === w.name &&
 			v.focusTargetId === w.focusTargetId &&
 			v.editingTargetId === w.editingTargetId &&
@@ -112,22 +115,28 @@ export function useBoardPresence(
 	capture.current = { revision, look, onSync };
 	const tabRef = useRef<string>(undefined);
 	const [state, setState] = useState<KanbanSyncResult>();
+	const established = useRef(false);
 	useEffect(() => {
 		if (!client || !shown) {
 			setState(undefined);
+			if (shown && established.current) void capture.current.onSync(undefined, BACKGROUND_CONTEXT);
 			return;
 		}
 		const tab = uuidv7();
 		tabRef.current = tab;
 		const controller = new AbortController();
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
 		async function tick() {
+			const context = withAbortSignal(
+				AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]),
+				BACKGROUND_CONTEXT,
+			);
 			const { revision, look } = capture.current;
 			try {
 				if (revision && client) {
 					const next = await client.sync({ tab, revision, ...look() }, context);
 					if (controller.signal.aborted) return;
+					established.current = true;
 					// Do not rerender every board card for a heartbeat or this tab's own cursor.
 					const shared = { ...next, here: next.here.filter((v) => v.tab !== tab) };
 					setState((old) => (samePresence(old, shared) ? old : shared));
@@ -271,6 +280,7 @@ export function PeerOverlay({
 	revision,
 	onLocate,
 	pulse,
+	manualNavigation,
 }: {
 	root: RefObject<HTMLDivElement | null>;
 	items: Items | undefined;
@@ -279,11 +289,21 @@ export function PeerOverlay({
 	revision: string;
 	onLocate: (id: string) => void;
 	pulse?: number | undefined;
+	manualNavigation: number;
 }) {
 	const { t } = useMessages(messages);
-	const peers = views.filter((v) => v.tab !== tab && v.revision === revision);
 	const [following, setFollowing] = useState<string>();
 	const [dismissed, setDismissed] = useState<string>();
+	const peers = useMemo(() => {
+		const active = new Map<string, KanbanViewer>();
+		for (const view of views) {
+			if (view.tab === tab || view.revision !== revision || (view.guideId && view.guideId === dismissed)) continue;
+			const key = peerKey(view);
+			// One Follow target per agent across guidance and commit. Prefer explicit guidance.
+			if (active.get(key)?.tab !== "guide") active.set(key, view);
+		}
+		return [...active.values()];
+	}, [views, tab, revision, dismissed]);
 	const last = useRef("");
 	const overlay = useRef<HTMLDivElement>(null);
 	const [positions, setPositions] = useState<
@@ -299,8 +319,7 @@ export function PeerOverlay({
 			tick = requestAnimationFrame(() => {
 				const rect = frame!.getBoundingClientRect();
 				const next: typeof positions = [];
-				for (const peer of views) {
-					if (peer.tab === tab || peer.revision !== revision) continue;
+				for (const peer of peers) {
 					const point = peer.cursor,
 						el = locate(scope, point?.targetId, items);
 					if (point && el) {
@@ -325,10 +344,39 @@ export function PeerOverlay({
 			observer.disconnect();
 			cancelAnimationFrame(tick);
 		};
-	}, [root, items, views, tab, revision]);
+	}, [root, items, peers]);
+	useEffect(() => {
+		const scope = root.current;
+		if (!scope) return;
+		function stop(event: Event) {
+			if (!(event.target instanceof Element) || !event.target.closest("[data-kanban-viewport]")) return;
+			if (
+				event instanceof KeyboardEvent &&
+				!/^(?:Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown|Escape)$/.test(event.key)
+			)
+				return;
+			last.current = "";
+			setFollowing(undefined);
+		}
+		scope.addEventListener("wheel", stop, { capture: true, passive: true });
+		scope.addEventListener("pointerdown", stop, true);
+		scope.addEventListener("keydown", stop, true);
+		return () => {
+			scope.removeEventListener("wheel", stop, true);
+			scope.removeEventListener("pointerdown", stop, true);
+			scope.removeEventListener("keydown", stop, true);
+		};
+	}, [root]);
+	const navigation = useRef(manualNavigation);
 	const peer = peers.find((v) => peerKey(v) === following);
 	const followId = peer?.focusTargetId ?? peer?.cursor?.targetId;
 	useEffect(() => {
+		if (navigation.current !== manualNavigation) {
+			navigation.current = manualNavigation;
+			last.current = "";
+			setFollowing(undefined);
+			return;
+		}
 		if (!peer) {
 			last.current = "";
 			return;
@@ -337,10 +385,8 @@ export function PeerOverlay({
 			last.current = followId;
 			onLocate(followId);
 		}
-	}, [peer, followId, onLocate]);
-	const guide = peers.findLast((view) => view.by.kind === "agent" && view.tab === "guide");
-	const guidanceId = guide && JSON.stringify(guide);
-	const activeGuide = guidanceId && guidanceId !== dismissed ? guide : undefined;
+	}, [peer, followId, onLocate, manualNavigation]);
+	const activeGuide = peers.findLast((view) => view.by.kind === "agent" && view.tab === "guide");
 	useLayoutEffect(() => {
 		const marked = (activeGuide?.highlights ?? []).flatMap((id) => {
 			const el = locate(root.current, id, items);
@@ -381,35 +427,57 @@ export function PeerOverlay({
 			) : null}
 			{activeGuide ? (
 				<section className={styles.callouts} aria-label={t("guideLabel")}>
+					<Button
+						density="compact"
+						hierarchy="tertiary"
+						aria-label={t("dismissGuidance")}
+						onClick={() => {
+							setDismissed(activeGuide.guideId);
+							if (following === peerKey(activeGuide)) setFollowing(undefined);
+							root.current?.querySelector<HTMLElement>('[data-kanban-mode="board"]')?.focus();
+						}}
+					>
+						{t("dismissGuidance")}
+					</Button>
 					{activeGuide.callouts?.map(({ targetId, text }, i) => (
 						<Button
 							key={`${i}:${targetId}`}
 							density="compact"
 							hierarchy="tertiary"
-							onClick={() => onLocate(targetId)}
+							onClick={() => {
+								setFollowing(undefined);
+								onLocate(targetId);
+							}}
 						>
 							{text}
 						</Button>
 					))}
-					<Button density="compact" hierarchy="tertiary" onClick={() => setDismissed(guidanceId)}>
-						{t("dismissGuidance")}
-					</Button>
 				</section>
 			) : null}
 			<div ref={overlay} className={styles.cursorOverlay} aria-hidden="true">
-				{positions.map(({ peer, x, y, bounds }) => (
-					<PresenceCursor
-						key={peerKey(peer)}
-						identity={peerKey(peer)}
-						name={peer.name || t("agentLabel")}
-						x={x}
-						y={y}
-						bounds={bounds}
-						glide
-						shape={peer.by.kind === "agent" ? "arrow" : "dot"}
-						{...(pulse !== undefined ? { pulseKey: pulse } : {})}
-					/>
-				))}
+				{positions
+					.filter(({ peer }) =>
+						peers.some(
+							(v) =>
+								peerKey(v) === peerKey(peer) &&
+								v.revision === peer.revision &&
+								v.tab === peer.tab &&
+								v.guideId === peer.guideId,
+						),
+					)
+					.map(({ peer, x, y, bounds }) => (
+						<PresenceCursor
+							key={peerKey(peer)}
+							identity={peerKey(peer)}
+							name={peer.name || t("agentLabel")}
+							x={x}
+							y={y}
+							bounds={bounds}
+							glide
+							shape={peer.by.kind === "agent" ? "arrow" : "dot"}
+							{...(pulse !== undefined && peer.tab === "commit" ? { pulseKey: pulse } : {})}
+						/>
+					))}
 			</div>
 		</>
 	);

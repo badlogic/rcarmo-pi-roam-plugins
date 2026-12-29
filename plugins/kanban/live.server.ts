@@ -5,6 +5,7 @@ import {
 	invalid,
 	type PiRoamPrincipal,
 	parentPath,
+	uuidv7,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
@@ -253,6 +254,7 @@ export class Room {
 		const view = {
 			...who,
 			tab: "guide",
+			guideId: uuidv7(),
 			revision: guide.revision,
 			cursor: point ? { kind: point.kind, targetId: point.targetId, rx: point.rx, ry: point.ry } : null,
 			focusTargetId: guide.focusTargetId ?? null,

@@ -63,7 +63,13 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>, guard: FileRevision
 				openTarget: async (spot, ctx) => {
 					rooms.budget(who.by, 24);
 					const { host, path } = await access(spot, "open", ctx);
-					const info = await host.env.fileInfo(path, ctx);
+					// Read metadata only after the first grant, then recheck the original
+					// requested path (which may be an alias) and its live switch.
+					const info = await host.env.fileInfo(path, ctx).finally(async () => {
+						const latest = await access(spot, "open", ctx);
+						if (latest.host.env.id !== host.env.id || latest.path !== path)
+							throw invalid("args", "Board target changed during lookup. Try again.");
+					});
 					if (!info.ok || info.value.kind !== "file") throw invalid("args", "Expected existing board.");
 					return { machine: spot.machine, path };
 				},
@@ -132,7 +138,11 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>, guard: FileRevision
 							if (!written?.ok) throw invalid("args", written?.error.message ?? "Write failed.");
 							const room = rooms.at({ workspace: session, machine: spot.machine, path });
 							room.observe({ revision: current.revision, content: before });
-							room.observe({ revision, content: result.markdown }, who, result.diff);
+							const diff =
+								revision === current.revision
+									? { summary: "No board changes", totalChanges: 0, items: [] }
+									: result.diff;
+							room.observe({ revision, content: result.markdown }, who, diff);
 							const info = await host.env.fileInfo(path, ctx);
 							return {
 								ok: true as const,
@@ -143,9 +153,8 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>, guard: FileRevision
 								size: encoded.byteLength,
 								mtimeMs: info.ok ? info.value.mtimeMs : Date.now(),
 								appliedCount: result.appliedCount,
-								...result.diff,
-								summary: revision === current.revision ? "No board changes" : result.diff.summary,
-								items: [...result.diff.items],
+								...diff,
+								items: [...diff.items],
 							};
 						},
 					});

@@ -1175,7 +1175,9 @@ export function KanbanBoardEditor({
 	const rootRef = useRef<HTMLDivElement>(null);
 	const mouse = useRef<{ x: number; y: number } | null>(null);
 	const pendingReveal = useRef<string>(undefined);
-	const [feedError, setFeedError] = useState(false);
+	const [feedError, setFeedError] = useState<"access" | "unavailable">();
+	const [remoteStatus, setRemoteStatus] = useState<{ key: string; text: string }>();
+	const [manualNavigation, setManualNavigation] = useState(0);
 
 	const [reloadSeq, setReloadSeq] = useState(0);
 	const [loading, setLoading] = useState(true);
@@ -1259,6 +1261,8 @@ export function KanbanBoardEditor({
 					const initialBoard = parseKanbanMarkdown(snap.content);
 					setLoaded({ epoch, workspace, snapshot: snap, initialBoard });
 					setBoard(initialBoard);
+					setFeedError(undefined);
+					setRemoteStatus(undefined);
 					setConflict(null);
 					setEditingCard(null);
 					setAddingCard(null);
@@ -1314,7 +1318,7 @@ export function KanbanBoardEditor({
 
 	const dirty = Boolean(loaded && board && board.editable && serializedDraft !== loaded.snapshot.content);
 	const hasOpenForm = Boolean(editingCard || addingCard || addingLane || renamingLane);
-	const canEdit = Boolean(loaded?.snapshot.writable && board?.editable && !saving && !loading);
+	const canEdit = Boolean(loaded?.snapshot.writable && board?.editable && !saving && !loading && !feedError);
 	const canMutate = canEdit && !hasOpenForm;
 
 	const initial = loaded?.initialBoard,
@@ -1339,32 +1343,35 @@ export function KanbanBoardEditor({
 			const current = loadedRef.current;
 			if (!current) return;
 			if (!next) {
-				if (isForbiddenError(error)) {
-					setFeedError(true);
-					setLoaded((old) =>
-						old?.snapshot.writable ? { ...old, snapshot: { ...old.snapshot, writable: false } } : old,
-					);
-				}
+				setRemoteStatus(undefined);
+				setFeedError(isForbiddenError(error) ? "access" : "unavailable");
 				return;
 			}
-			setFeedError(false);
-			if (next.writable !== current.snapshot.writable)
+			// Do not reconcile against a snapshot that's being replaced by our own save/reload.
+			if (status.current.loading || status.current.saving) return;
+			const baseRevision = current.snapshot.revision;
+			const confirmAccess = (writable: boolean) => {
+				setFeedError(undefined);
 				setLoaded((old) =>
-					old && old.snapshot.revision === current.snapshot.revision
-						? { ...old, snapshot: { ...old.snapshot, writable: next.writable } }
+					old && old.snapshot.revision === baseRevision && old.snapshot.writable !== writable
+						? { ...old, snapshot: { ...old.snapshot, writable } }
 						: old,
 				);
-			if (next.revision === current.snapshot.revision || status.current.loading || status.current.saving) return;
+			};
+			// The feed may reuse a recent snapshot. A save can have found newer bytes
+			// than that heartbeat, so verify a suspected return to the base on disk.
+			const baseReported = next.revision === baseRevision;
+			if (baseReported && !conflict) {
+				confirmAccess(next.writable);
+				return;
+			}
 			const guarded = () =>
 				status.current.dirty || status.current.hasOpenForm || status.current.saving || status.current.loading;
-			const notice = () =>
-				setConflict((old) =>
-					old?.remoteRevision === next.revision
-						? old
-						: { remoteRevision: next.revision, remoteMtimeMs: next.activity[0]?.at ?? 0 },
-				);
-			if (guarded()) {
-				notice();
+			const notice = (remoteRevision: string, remoteMtimeMs: number) =>
+				setConflict((old) => (old?.remoteRevision === remoteRevision ? old : { remoteRevision, remoteMtimeMs }));
+			if (!baseReported && guarded()) {
+				confirmAccess(next.writable);
+				notice(next.revision, next.activity[0]?.at ?? 0);
 				return;
 			}
 			const snap = await client.openBoard(
@@ -1379,15 +1386,39 @@ export function KanbanBoardEditor({
 			if (
 				context.abortSignal?.aborted ||
 				loadedRef.current?.snapshot.revision !== current.snapshot.revision ||
-				snap.path !== current.snapshot.path ||
-				snap.machine !== current.snapshot.machine
+				loadedRef.current?.epoch !== current.epoch
 			)
 				return;
-			if (guarded()) {
-				notice();
+			if (snap.path !== current.snapshot.path || snap.machine !== current.snapshot.machine) {
+				setFeedError("unavailable");
 				return;
 			}
-			if (snap.revision === current.snapshot.revision) return;
+			if (guarded()) {
+				if (!status.current.saving && !status.current.loading) {
+					confirmAccess(snap.writable);
+					if (snap.revision === baseRevision) setConflict(null);
+					else notice(snap.revision, snap.mtimeMs);
+				}
+				return;
+			}
+			setFeedError(undefined);
+			if (snap.revision === current.snapshot.revision) {
+				setLoaded((old) => (old ? { ...old, snapshot: snap } : old));
+				setConflict(null);
+				return;
+			}
+			const change = next.activity[0];
+			setRemoteStatus({
+				key: `${snap.revision}:${change?.seq ?? ""}`,
+				text:
+					change?.revision === snap.revision
+						? tRef.current(
+								"remoteChange",
+								change.actorName ?? tRef.current("externalSourceLabel"),
+								change.summary,
+							)
+						: tRef.current("remoteRefreshed"),
+			});
 			const initialBoard = reconcileLocalIds(current.initialBoard, parseKanbanMarkdown(snap.content));
 			dragStateRef.current = null;
 			setLoaded({ ...current, snapshot: snap, initialBoard });
@@ -1469,83 +1500,91 @@ export function KanbanBoardEditor({
 		setActionError(undefined);
 	}, []);
 
-	const saveBoardNow = useCallback(
-		async (overrideExpectedRevision?: string) => {
-			if (!loaded || !board || !loaded.snapshot.writable || !board.editable || saving || loading) return;
-			if (
-				loaded.workspace !== workspace ||
-				loaded.snapshot.machine !== target.machine ||
-				loaded.snapshot.path !== target.path
-			) {
-				setActionError("Board target changed; reload before saving.");
+	const saveBoardNow = useCallback(async () => {
+		if (
+			!loaded ||
+			!board ||
+			!loaded.snapshot.writable ||
+			!board.editable ||
+			saving ||
+			loading ||
+			feedError ||
+			conflict
+		)
+			return;
+		if (
+			loaded.workspace !== workspace ||
+			loaded.snapshot.machine !== target.machine ||
+			loaded.snapshot.path !== target.path
+		) {
+			setActionError("Board target changed; reload before saving.");
+			return;
+		}
+
+		let nextMarkdown: string;
+		try {
+			nextMarkdown = serializeKanbanMarkdown(board);
+		} catch (err) {
+			setActionError(errorMessage(err));
+			return;
+		}
+
+		setSaving(true);
+		setActionError(undefined);
+		try {
+			const res = await client.saveBoard(
+				{
+					workspace: loaded.workspace,
+					machine: loaded.snapshot.machine,
+					path: loaded.snapshot.path,
+					content: nextMarkdown,
+					expectedRevision: loaded.snapshot.revision,
+				},
+				BACKGROUND_CONTEXT,
+			);
+			if (res.ok) {
+				const nextSnapshot: KanbanBoardSnapshot = {
+					...loaded.snapshot,
+					content: nextMarkdown,
+					size: res.size,
+					mtimeMs: res.mtimeMs,
+					revision: res.revision,
+				};
+				setLoaded({
+					epoch: loaded.epoch,
+					workspace: loaded.workspace,
+					snapshot: nextSnapshot,
+					initialBoard: board,
+				});
+				setConflict(null);
+				setJustSaved(true);
 				return;
 			}
-
-			let nextMarkdown: string;
-			try {
-				nextMarkdown = serializeKanbanMarkdown(board);
-			} catch (err) {
-				setActionError(errorMessage(err));
+			if (res.reason === "conflict") {
+				setConflict({
+					remoteRevision: res.remoteRevision,
+					remoteMtimeMs: res.remoteMtimeMs,
+					...(res.remoteContent !== undefined ? { remoteContent: res.remoteContent } : {}),
+				});
 				return;
 			}
-
-			setSaving(true);
-			setActionError(undefined);
-			try {
-				const res = await client.saveBoard(
-					{
-						workspace: loaded.workspace,
-						machine: loaded.snapshot.machine,
-						path: loaded.snapshot.path,
-						content: nextMarkdown,
-						expectedRevision: overrideExpectedRevision ?? loaded.snapshot.revision,
-					},
-					BACKGROUND_CONTEXT,
-				);
-				if (res.ok) {
-					const nextSnapshot: KanbanBoardSnapshot = {
-						...loaded.snapshot,
-						content: nextMarkdown,
-						size: res.size,
-						mtimeMs: res.mtimeMs,
-						revision: res.revision,
-					};
-					setLoaded({
-						epoch: loaded.epoch,
-						workspace: loaded.workspace,
-						snapshot: nextSnapshot,
-						initialBoard: board,
-					});
-					setConflict(null);
-					setJustSaved(true);
-					return;
-				}
-				if (res.reason === "conflict") {
-					setConflict({
-						remoteRevision: res.remoteRevision,
-						remoteMtimeMs: res.remoteMtimeMs,
-						...(res.remoteContent !== undefined ? { remoteContent: res.remoteContent } : {}),
-					});
-					return;
-				}
-				if (res.reason === "readonly") {
-					// Transition view to read-only while keeping the unsaved draft intact and inspectable in Source.
-					setLoaded((prev) => (prev ? { ...prev, snapshot: { ...prev.snapshot, writable: false } } : prev));
-					setActionError(res.error);
-					return;
-				}
+			if (res.reason === "missing") setFeedError("unavailable");
+			if (res.reason === "readonly") {
+				// Transition view to read-only while keeping the unsaved draft intact and inspectable in Source.
+				setLoaded((prev) => (prev ? { ...prev, snapshot: { ...prev.snapshot, writable: false } } : prev));
 				setActionError(res.error);
-			} catch (err) {
-				if (isForbiddenError(err)) {
-					setLoaded((prev) => (prev ? { ...prev, snapshot: { ...prev.snapshot, writable: false } } : prev));
-				}
-				setActionError(errorMessage(err));
-			} finally {
-				setSaving(false);
+				return;
 			}
-		},
-		[board, client, loaded, loading, saving, target.machine, target.path, workspace],
-	);
+			setActionError(res.error);
+		} catch (err) {
+			if (isForbiddenError(err)) {
+				setLoaded((prev) => (prev ? { ...prev, snapshot: { ...prev.snapshot, writable: false } } : prev));
+			}
+			setActionError(errorMessage(err));
+		} finally {
+			setSaving(false);
+		}
+	}, [board, client, conflict, feedError, loaded, loading, saving, target.machine, target.path, workspace]);
 
 	const handleRevert = useCallback(() => {
 		if (!loaded || loading || saving) return;
@@ -1664,16 +1703,10 @@ export function KanbanBoardEditor({
 				mouse.current = null;
 			}}
 			onKeyDownCapture={(event) => {
-				if (
-					(event.ctrlKey || event.metaKey) &&
-					!event.altKey &&
-					event.key.toLowerCase() === "s" &&
-					loaded.snapshot.writable &&
-					board.editable
-				) {
+				if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "s") {
 					event.preventDefault();
 					event.stopPropagation();
-					if (dirty && !hasOpenForm && !conflict && !loading) {
+					if (canMutate && dirty && !conflict) {
 						void saveBoardNow();
 					}
 				}
@@ -1703,10 +1736,13 @@ export function KanbanBoardEditor({
 						state={live}
 						items={items ?? undefined}
 						revision={loaded.snapshot.revision}
-						onLocate={reveal}
+						onLocate={(id) => {
+							setManualNavigation((n) => n + 1);
+							reveal(id);
+						}}
 					/>
 				) : null}
-				{!loaded.snapshot.writable ? (
+				{!loaded.snapshot.writable || feedError ? (
 					<Chip.Root data-kanban-readonly="">
 						<Chip.Label>{t("readOnlyBadge")}</Chip.Label>
 					</Chip.Root>
@@ -1795,7 +1831,7 @@ export function KanbanBoardEditor({
 								if (dirty) lines.push(t("shareDraft"));
 								return lines.join("\n");
 							}}
-							disabled={!shown || feedError}
+							disabled={!shown || Boolean(feedError)}
 							guard={{
 								denied: t("shareStaleRevision"),
 								authorize: async (guardCtx) => {
@@ -1826,7 +1862,7 @@ export function KanbanBoardEditor({
 						/>
 					) : null}
 
-					{!loaded.snapshot.writable && conflict === null ? (
+					{(!loaded.snapshot.writable || feedError) && conflict === null ? (
 						dirty || hasOpenForm ? (
 							<ConfirmPopover
 								act={t("reloadConfirmAct")}
@@ -1896,7 +1932,7 @@ export function KanbanBoardEditor({
 						<Button
 							data-kanban-save=""
 							density="compact"
-							disabled={!dirty || hasOpenForm || conflict !== null || loading}
+							disabled={!canMutate || !dirty || conflict !== null}
 							hierarchy={dirty ? "primary" : "secondary"}
 							onClick={() => void saveBoardNow()}
 							pending={saving}
@@ -1908,7 +1944,12 @@ export function KanbanBoardEditor({
 			</header>
 
 			<LoadingStatus label={loading ? t("loading") : undefined} />
-			<ErrorLine text={feedError ? t("boardAccessLost") : actionError} />
+			<ErrorLine
+				text={feedError === "access" ? t("boardAccessLost") : feedError ? t("boardUnavailable") : actionError}
+			/>
+			<output className={styles.srStatus} aria-atomic="true" data-kanban-remote-status="">
+				{remoteStatus ? <span key={remoteStatus.key}>{remoteStatus.text}</span> : null}
+			</output>
 			{shown && viewMode === "board" && live ? (
 				<PeerOverlay
 					root={rootRef}
@@ -1918,6 +1959,7 @@ export function KanbanBoardEditor({
 					revision={loaded.snapshot.revision}
 					onLocate={reveal}
 					pulse={live.activity[0]?.seq}
+					manualNavigation={manualNavigation}
 				/>
 			) : null}
 

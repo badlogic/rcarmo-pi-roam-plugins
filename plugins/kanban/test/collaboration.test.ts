@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -145,27 +145,51 @@ it(
 				);
 			const initial = await read();
 			const one = initial.lanes[0]!.cards[0]!.id;
-			await server.host.root(
-				async (c) =>
-					(await c.get(KanbanAgentService, { session })).guideBoard(
-						{
-							machine,
-							path,
-							guide: {
-								revision: initial.revision,
-								point: { kind: "card", targetId: one, rx: 0.5, ry: 0.5 },
-								highlights: [one],
-								callouts: [{ targetId: one, text: "Review this card" }],
-							},
-						},
-						c,
-					),
-				ctx,
-				{ principal: { kind: "worker", session } },
-			);
+			const baseText = await readFile(path, "utf8");
+			const guide = {
+				revision: initial.revision,
+				point: { kind: "card" as const, targetId: one, rx: 0.5, ry: 0.5 },
+				highlights: [one],
+				callouts: [{ targetId: one, text: "Review this card" }],
+			};
+			const sendGuide = (next: typeof guide | { revision: string; clear: true }) =>
+				server.host.root(
+					async (c) =>
+						(await c.get(KanbanAgentService, { session })).guideBoard({ machine, path, guide: next }, c),
+					ctx,
+					{ principal: { kind: "worker", session } },
+				);
+			await sendGuide(guide);
 			await browser.wait(
-				`document.querySelector('[data-kanban-guided]') && document.body.innerText.includes('Review this card')`,
+				`document.querySelector('[data-kanban-guided]') && document.querySelector('[data-shape="arrow"]')`,
 			);
+			await browser.click('[aria-label="Follow Agent"]');
+			await browser.click('[aria-label="Dismiss guidance"]');
+			await browser.wait(`document.activeElement?.getAttribute('data-kanban-mode')==='board'`);
+			await browser.wait(
+				`!document.querySelector('[data-kanban-guided]') && !document.querySelector('[data-shape="arrow"]') && !document.querySelector('[aria-label="Stop following Agent"]')`,
+			);
+			await sendGuide({ revision: initial.revision, clear: true });
+			await second.wait(`!document.querySelector('[aria-label="Agent guidance"]')`);
+			// Reissue identical content. It must not be hidden by the old dismissal.
+			await sendGuide(guide);
+			await browser.wait(
+				`document.querySelector('[data-kanban-guided]') && document.querySelector('[data-shape="arrow"]')`,
+			);
+			await sendGuide({
+				...guide,
+				callouts: Array.from({ length: 16 }, (_, i) => ({
+					targetId: one,
+					text: `Long callout ${i} ${"X".repeat(210)}`,
+				})),
+			});
+			await second.wait(`document.body.innerText.includes('Long callout 15')`);
+			const bounds = await second.evaluate<{ width: number; height: number; viewport: number }>(
+				`(()=>{const g=document.querySelector('[aria-label="Agent guidance"]'),v=document.querySelector('[data-kanban-viewport]');return {width:g.scrollWidth-g.clientWidth,height:g.clientHeight,viewport:v.clientHeight}})()`,
+			);
+			assert.ok(bounds.width <= 1 && bounds.height <= 100 && bounds.viewport >= 150, JSON.stringify(bounds));
+			await sendGuide(guide);
+			await browser.wait(`document.body.innerText.includes('Review this card')`);
 			await browser.click('[aria-label="Follow Agent"]');
 			await second.wait(
 				`document.querySelector('[data-kanban-guided]') && document.body.innerText.includes('Review this card')`,
@@ -188,7 +212,14 @@ it(
 				ctx,
 				{ principal: { kind: "worker", session } },
 			);
-			await browser.wait(`document.body.innerText.includes('One updated by agent')`);
+			await browser.wait(`document.querySelector('button[aria-label="Stop following Agent"][aria-pressed="true"]')`);
+			await browser.wait(
+				`document.querySelector('[data-kanban-remote-status]')?.textContent.includes('One updated by agent')`,
+			);
+			await browser.evaluate(
+				`document.querySelector('[data-kanban-viewport]').dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:10}))`,
+			);
+			await browser.wait(`document.querySelector('button[aria-label="Follow Agent"][aria-pressed="false"]')`);
 			await second.wait(`document.querySelector('[data-kanban-conflict]')`);
 			assert.equal(
 				await second.evaluate(
@@ -208,6 +239,33 @@ it(
 			await second.colorScheme("light");
 			await second.size(DESKTOP);
 			assert.equal(await second.evaluate(`document.querySelector('[data-kanban-conflict]')!==null`), true);
+			await writeFile(path, baseText);
+			await second.wait(
+				`document.querySelector('[data-kanban-conflict]')===null && !document.querySelector('[data-kanban-save]').disabled`,
+			);
+			assert.equal(
+				await second.evaluate(
+					`document.querySelector('[aria-label="Card One"]').closest('[data-kanban-card-item]').getAttribute('data-kanban-checked')`,
+				),
+				"true",
+			);
+			await unlink(path);
+			await second.wait(
+				`document.querySelector('[data-kanban-board]').dataset.kanbanEditable==='false' && document.body.innerText.includes('Board file is unavailable')`,
+			);
+			const replacement = join(server.home, "replacement.kanban.md");
+			await writeFile(replacement, "## Outside this tab\n- [ ] Never inherit\n");
+			await symlink(replacement, path);
+			await browser.wait(
+				`document.querySelector('[data-kanban-board]').dataset.kanbanEditable==='false' && document.body.innerText.includes('Board file is unavailable')`,
+			);
+			assert.equal(await second.evaluate(`document.body.innerText.includes('Never inherit')`), false);
+			await unlink(path);
+			await writeFile(path, baseText);
+			await second.wait(
+				`document.querySelector('[data-kanban-board]').dataset.kanbanEditable==='true' && !document.querySelector('[data-kanban-save]').disabled`,
+			);
+
 			await store.setRole(
 				{
 					workspace,

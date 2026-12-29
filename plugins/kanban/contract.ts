@@ -199,6 +199,7 @@ export const KanbanViewerSchema = obj({
 	...lookFields,
 	by: Caller,
 	name: str({ max: 200 }),
+	guideId: opt(TabIdSchema),
 });
 export type KanbanViewer = Static<typeof KanbanViewerSchema>;
 

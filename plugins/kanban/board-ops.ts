@@ -705,6 +705,7 @@ export function applyKanbanOperations(
 					rx: 0.85,
 					ry: 0.4,
 				});
+				moved.add(card.id);
 				doc = archiveCard(doc, lane.id, card.id);
 				cardOrderMutatedLanes.add(lane.id);
 				archiveOrderMutated = true;
@@ -726,6 +727,7 @@ export function applyKanbanOperations(
 						`${opLabel}: atIndex ${op.atIndex} is out of range (0..${(dest?.lane ?? doc.lanes[0])?.cards.length ?? 0}).`,
 					);
 				}
+				moved.add(card.id);
 				doc = restoreArchivedCard(doc, card.id, dest?.lane.id, op.atIndex);
 				const landedLaneIdx = dest ? dest.laneIndex : 0;
 				const landedLane = doc.lanes[landedLaneIdx];

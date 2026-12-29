@@ -490,3 +490,36 @@
 	color: var(--semantic-color-text-secondary);
 	white-space: pre-wrap;
 }
+
+.peers,
+.callouts {
+	min-inline-size: 0;
+	min-block-size: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+}
+.peers {
+	max-block-size: min(15%, 3.5rem);
+}
+.callouts {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	max-block-size: min(22%, 6rem);
+}
+.peers button,
+.callouts button {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	block-size: auto;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	text-align: start;
+}
+.srStatus {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
