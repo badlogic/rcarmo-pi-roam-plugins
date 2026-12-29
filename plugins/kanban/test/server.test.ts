@@ -3,8 +3,17 @@ import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { BACKGROUND_CONTEXT as ctx, type FolderPath, idOf, PI_WORKSPACE, ThingsList } from "@earendil-works/pi-roam/v1";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+	BACKGROUND_CONTEXT as ctx,
+	type FolderPath,
+	idOf,
+	PI_WORKSPACE,
+	ThingsList,
+	withTicks,
+} from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
 import {
 	builtInPlugin,
 	ids,
@@ -14,10 +23,11 @@ import {
 	TEST_PLACES,
 	testHarness,
 	testServer,
+	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
-import { KanbanService } from "../contract.ts";
+import { FileEditorRole, KanbanAgentService, KanbanBoardFeed, KanbanService, KanbanToolsKind } from "../contract.ts";
 
 const STARTER = `---
 
@@ -43,13 +53,14 @@ async function stageKanban() {
 	}
 }
 
-it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, revision conflict handling and pane-only worker tools", async (test) => {
+it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, revision conflict handling and scoped worker tools", async (test) => {
 	const { root, close } = await stageKanban();
 	test.after(close);
 
 	const server = await testServer({ plugins: [root, TEST_MODEL_PROVIDER, TEST_PLACES] }, ctx);
 	try {
-		const admin = await server.client(await owner(server, ctx), ctx);
+		const adminPerson = await owner(server, ctx);
+		const admin = await server.client(adminPerson, ctx);
 		const machine = await admin.root(async (call) => {
 			const ref = await call.get(ThingsList, { workspace: PI_WORKSPACE, kind: Machine.name, from: "" });
 			const list = await ref.list.watch(call);
@@ -455,14 +466,19 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 			await writeFile(deepBoard, "## Deep\n\n- [ ] Long path board\n", "utf8");
 			const otherMachine = ids.thing("remote-peer", Machine);
 
-			// Worker exposes pane-only open/close tools (no write/inspect tools, ShownPart 200-char fallback, machine-scoped close)
+			// Worker tools ( ShownPart 200-char fallback, machine-scoped close)
 			harness.respond([
 				() =>
 					fauxAssistantMessage(
 						fauxToolCall(CODEMODE_TOOL_NAME, {
 							code: `
 								const ns = await api("rcarmo__kanban");
-								const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kanban.md" });
+								const snapshot = await tools.rcarmo__kanban__board__read({path:"team/current.kanban.md"});
+if(snapshot.lanes[0].title!=="Backlog") throw Error("Missing lanes");
+let blocked=false;
+try { await tools.rcarmo__kanban__board__change({path:snapshot.path,expectedRevision:snapshot.revision,operations:[{op:"add_lane",title:"NO"}]}); } catch (e) { blocked=String(e).includes("File editor"); }
+if(!blocked) throw Error("Viewer + Work must not change files");
+const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kanban.md" });
 								const longOpened = await tools.rcarmo__kanban__board__open({ path: ${JSON.stringify(deepBoard)} });
 								const closed = await tools.rcarmo__kanban__board__close({ path: "team/current.kanban.md" });
 								const remoteClosed = await tools.rcarmo__kanban__board__close({
@@ -507,6 +523,115 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 			assert.match(result.text, /"plainRejected":true/);
 			assert.match(result.text, /"disguisedRejected":true/);
 			assert.doesNotMatch(result.text, /rcarmo__kanban__board__write|rcarmo__kanban__write/);
+			const { session } = harness;
+			const spot = { machine, path: boardPath };
+			const by = { kind: "person", person: adminPerson.person } as const;
+			const { thing } = await server.host.root(
+				async (call) =>
+					makeThing(
+						await call.get(Things, {}),
+						KanbanToolsKind,
+						{ workspace, name: "Board tools", input: { disabled: [] }, by },
+						call,
+					),
+				ctx,
+			);
+			const store = await thingsStore(server.host, ctx);
+			const grant = (enabled: boolean) =>
+				store.setRole(
+					{
+						workspace,
+						thing,
+						party: { kind: "agent", session },
+						by,
+						source: { kind: "manual" },
+						role: "editor",
+						extras: enabled ? [FileEditorRole.name] : [],
+					},
+					ctx,
+				);
+			await grant(false);
+			await admin.root(async (call) => {
+				await assert.rejects(call.get(KanbanAgentService, { session }));
+			}, ctx);
+			const scope = { workspace, ...spot };
+			const readFeed = async (tab: string, revision: string, asReader = true) =>
+				(asReader ? reader : admin).root(
+					async (call) =>
+						(await call.get(KanbanBoardFeed, scope)).sync(
+							{ tab, revision, cursor: null, focusTargetId: null },
+							call,
+						),
+					ctx,
+				);
+			const beforeFile = await readFile(boardPath, "utf8");
+			const initial = await readFeed("personTab", "0".repeat(64));
+			await readFeed("personTab", initial.revision);
+			const editSwitch = async (tool: "change" | "guide" | "read", on: boolean) =>
+				admin.root(async (call) => {
+					const ref = withTicks(await call.get(KanbanToolsKind.contract, { workspace, thing }), "edit");
+					assert.ok(ref);
+					await ref.switchTool({ tool, on }, call);
+				}, ctx);
+			await harness.host.root(async (call) => {
+				const service = await call.get(KanbanAgentService, { session });
+				const board = await service.readBoard(spot, call);
+				assert.ok(board.views.some((v) => v.tab === "personTab"));
+				const guide = { revision: board.revision, focusTargetId: board.lanes[0]!.id };
+				await assert.rejects(
+					service.guideBoard({ ...spot, guide: { ...guide, focusTargetId: "foreign" } }, call),
+					/Unknown board item/,
+				);
+				await assert.rejects(
+					service.guideBoard({ ...spot, guide: { ...guide, revision: "0".repeat(64) } }, call),
+					/Stale guide/,
+				);
+				await editSwitch("guide", false);
+				await assert.rejects(service.guideBoard({ ...spot, guide }, call), /switched off/);
+				await editSwitch("guide", true);
+				await service.guideBoard({ ...spot, guide }, call);
+				const personView = await readFeed("adminTab", board.revision, false);
+				assert.ok(personView.here.some((v) => v.tab === "personTab" && v.by.kind === "person"));
+				assert.ok(personView.here.some((v) => v.tab === "guide" && v.by.kind === "agent"));
+				await editSwitch("read", false);
+				await assert.rejects(service.readBoard(spot, call), /switched off/);
+				await editSwitch("read", true);
+				for (const path of [outsideBoard, escapeLink, missingOutsideBoard])
+					await assert.rejects(service.readBoard({ ...spot, path }, call), /outside this place's folders/);
+				const request = {
+					...spot,
+					expectedRevision: board.revision,
+					operations: [{ op: "add_lane" as const, title: "QA" }],
+				};
+				await assert.rejects(service.changeBoard(request, call), /File editor/);
+				await grant(true);
+				await editSwitch("change", false);
+				await assert.rejects(service.changeBoard(request, call), /switched off/);
+				await editSwitch("change", true);
+				const stale = await service.changeBoard(
+					{ ...request, expectedRevision: board.revision.slice(0, 8) + "0".repeat(56) },
+					call,
+				);
+				assert.equal(stale.ok, false);
+				if (!stale.ok) assert.equal(stale.reason, "conflict");
+				const result = await service.changeBoard(request, call);
+				assert.equal(result.ok, true);
+				assert.match(await readFile(boardPath, "utf8"), /## QA/);
+				const next = await readFeed("personTab", board.revision);
+				assert.equal(next.activity[0]?.source, "agent");
+				assert.ok(!next.here.length);
+				await writeFile(boardPath, beforeFile);
+				let external = next;
+				for (let tries = 0; tries < 15 && external.revision !== board.revision; tries++) {
+					await delay(100);
+					external = await readFeed("personTab", board.revision);
+				}
+				assert.equal(external.revision, board.revision);
+				assert.equal(external.activity[0]?.source, "external");
+				assert.equal(external.activity[0]?.actorKey, undefined);
+				await grant(false);
+				await assert.rejects(service.changeBoard(request, call), /File editor/);
+			}, ctx);
 			assert.deepEqual(server.errors, []);
 		} finally {
 			await harness.close(ctx);

@@ -1,8 +1,6 @@
-// Worker facet for `rcarmo.kanban`: exposes pane-only `rcarmo__kanban__board__open` (`Shows.showPart`)
-// and `rcarmo__kanban__board__close` (`{ requested: true }`). Agents cannot read drafts or write boards here;
-// each viewer's browser checks its own live machine and path access via `KanbanService`.
-
+// Session tools. Board I/O and capability checks live on the server.
 import {
+	arr,
 	bool,
 	checkValue,
 	contribute,
@@ -18,9 +16,23 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { conversationKey, ShownPart } from "@earendil-works/pi-roam/v1/harness";
-import { chord, defineExtension, type ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import { answered, defineTool, HarnessPlugins, SessionHarness, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
-import { encodeKanbanShowSpot, isKanbanBoardPath, KANBAN_PANE_ID, type KanbanSpot } from "./contract.ts";
+import { chord, type ExecutionEnv, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import { answered, defineTool, SessionHarness, Shows, switchedTools } from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+	AgentChangeBoardResultSchema,
+	AgentGuideBoardResultSchema,
+	AgentReadBoardResultSchema,
+	encodeKanbanShowSpot,
+	isKanbanBoardPath,
+	KANBAN_PANE_ID,
+	KanbanAgentService,
+	KanbanGuideInputSchema,
+	KanbanOperationSchema,
+	type KanbanSpot,
+	KanbanToolsKind,
+	MAX_KANBAN_BATCH_OPS,
+	RevisionSchema,
+} from "./contract.ts";
 import { KanbanPaneCloseRequests, serveKanbanPaneClose } from "./pane-close.worker.ts";
 import { kanbanPlugin } from "./plugin.ts";
 
@@ -29,16 +41,17 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 	contribute(host, kanbanPlugin.id("tools"), (self) => {
 		const harness = self.registry(SessionHarness);
+		const session = self.registry(WorkerRuntime).value.session;
 
 		const resolveBoardTarget = async (options: {
 			readonly path: string;
 			readonly explicitMachine: MachineId | undefined;
 			readonly conversationId: Parameters<typeof conversationKey>[0];
-			readonly env: ExecutionEnv | undefined;
+
 			readonly requireExisting: boolean;
 			readonly context: Parameters<ExecutionEnv["canonicalPath"]>[1];
 		}): Promise<KanbanSpot> => {
-			const { path, explicitMachine, conversationId, env, requireExisting, context } = options;
+			const { path, explicitMachine, conversationId, requireExisting, context } = options;
 			const open = harness.value;
 			const convLoc = open ? await open.location(conversationKey(conversationId), context) : undefined;
 			const resolvedMachine = explicitMachine ?? convLoc?.machine;
@@ -63,25 +76,15 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				throw invalid("args", 'rcarmo.kanban: `path` must end with ".kanban.md".');
 			}
 
-			// Never canonicalise against `api.env` when targeting a different machine!
-			if (sameMachine && env) {
-				const canonical = await env.canonicalPath(full, context);
-				if (canonical.ok) {
-					if (!isKanbanBoardPath(canonical.value)) {
-						throw invalid("args", "Board path changes format through a symbolic link.");
-					}
-					if (requireExisting) {
-						const info = await env.fileInfo(canonical.value, context);
-						if (!info.ok || info.value.kind !== "file") {
-							throw invalid("args", "Expected an existing .kanban.md regular file.");
-						}
-					}
-					full = canonical.value;
-				} else if (requireExisting) {
-					throw invalid("args", `Could not resolve board "${full}": ${canonical.error.message}`);
-				}
-			}
-
+			if (requireExisting)
+				return chord(
+					async (ctx) =>
+						(await ctx.get(KanbanAgentService, { session })).openTarget(
+							{ machine: resolvedMachine, path: full },
+							ctx,
+						),
+					context,
+				);
 			return { machine: resolvedMachine, path: full };
 		};
 
@@ -105,7 +108,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					path,
 					explicitMachine,
 					conversationId: api.conversationId,
-					env: api.env,
+
 					requireExisting: true,
 					context,
 				});
@@ -158,7 +161,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 								path,
 								explicitMachine,
 								conversationId: api.conversationId,
-								env: api.env,
+
 								requireExisting: false,
 								context,
 							});
@@ -175,15 +178,87 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			},
 		});
 
-		self.contribute(HarnessPlugins, [
-			defineExtension({
-				name: kanbanPlugin.id("extension"),
-				namespace: {
-					name: "rcarmo__kanban",
-					description: "Open or request closing .kanban.md boards in the Kanban session side-pane.",
-				},
-				tools: [openTool, closeTool],
+		const spotFields = { path: str({ min: 1, max: 4096 }), machine: opt(MachineId) };
+		const read = defineTool({
+			name: "rcarmo__kanban__board__read",
+			description:
+				"Read a session-folder .kanban.md board, its canonical path, revision, lanes, cards, links and active viewers. IDs apply only to that revision.",
+			parameters: obj(spotFields),
+			structuredOutputSchema: AgentReadBoardResultSchema,
+			replay: "safe",
+			execute: async ({ path, machine }, api, context) => {
+				const spot = await resolveBoardTarget({
+					path,
+					explicitMachine: machine,
+					conversationId: api.conversationId,
+					context,
+					requireExisting: false,
+				});
+				return answered(
+					await chord(
+						async (ctx) => (await ctx.get(KanbanAgentService, { session })).readBoard(spot, ctx),
+						context,
+					),
+				);
+			},
+		});
+		const change = defineTool({
+			name: "rcarmo__kanban__board__change",
+			description:
+				"Save one atomic batch to the exact canonical path and full expectedRevision from read. Requires a local File editor grant. Prefer {id}; clientId on additions permits {id:'new:<clientId>'} later in this batch. Positions are zero based. Re-read on conflict; do not retry stale operations.",
+			parameters: obj({
+				...spotFields,
+				expectedRevision: RevisionSchema,
+				operations: arr(KanbanOperationSchema, { min: 1, max: MAX_KANBAN_BATCH_OPS }),
 			}),
-		]);
+			structuredOutputSchema: AgentChangeBoardResultSchema,
+			replay: "unsafe",
+			execute: async ({ path, machine, operations, expectedRevision }, api, context) => {
+				const spot = await resolveBoardTarget({
+					path,
+					explicitMachine: machine,
+					conversationId: api.conversationId,
+					context,
+					requireExisting: false,
+				});
+				return answered(
+					await chord(
+						async (ctx) =>
+							(await ctx.get(KanbanAgentService, { session })).changeBoard(
+								{ ...spot, operations, expectedRevision },
+								ctx,
+							),
+						context,
+					),
+				);
+			},
+		});
+		const guide = defineTool({
+			name: "rcarmo__kanban__board__guide",
+			description:
+				"Point at a saved item (kind, targetId and relative rx, ry), highlight IDs or share callouts for five minutes. Pass the canonical path and guide.revision from read. No file edits.",
+			parameters: obj({ ...spotFields, guide: KanbanGuideInputSchema }),
+			structuredOutputSchema: AgentGuideBoardResultSchema,
+			replay: "unsafe",
+			execute: async ({ path, machine, guide }, api, context) => {
+				const spot = await resolveBoardTarget({
+					path,
+					explicitMachine: machine,
+					conversationId: api.conversationId,
+					context,
+					requireExisting: false,
+				});
+				return answered(
+					await chord(
+						async (ctx) => (await ctx.get(KanbanAgentService, { session })).guideBoard({ ...spot, guide }, ctx),
+						context,
+					),
+				);
+			},
+		});
+		switchedTools(self, KanbanToolsKind, [openTool, closeTool, read, change, guide], {
+			name: "rcarmo__kanban",
+			description: "Open, inspect, guide or edit session-folder .kanban.md boards.",
+		});
 	});
 });

@@ -1253,6 +1253,23 @@ describe("board-ops revision-bound IDs, atomic batch change & AST diff", () => {
 	it("reports exact reordered and edited card, marker and duplicate lane changes", () => {
 		const doc = parseKanbanMarkdown("## Inbox\n- [/] First\n- [ ] Second\n- [ ] Third\n");
 		const card = { id: readKanbanOutline(doc, REV_A).lanes[0]!.cards[0]!.id };
+		const second = { id: readKanbanOutline(doc, REV_A).lanes[0]!.cards[1]!.id };
+		const reordered = applyKanbanOperations(doc, REV_A, [
+			{ op: "move_card", card: second, toLane: { index: 0 }, toIndex: 0 },
+			{ op: "add_card", lane: { index: 0 }, atIndex: 0, title: "Inserted" },
+		]);
+		assert.ok(reordered.diff.items.some((i) => i.kind === "card_moved" && i.titleExcerpt === "Second"));
+		const target = readKanbanOutline(parseKanbanMarkdown("## Inbox\n- [ ] One\n## Inbox\n"), REV_A);
+		const duplicate = parseKanbanMarkdown("## Inbox\n- [ ] One\n## Inbox\n");
+		const crossed = applyKanbanOperations(duplicate, REV_A, [
+			{ op: "move_card", card: { id: target.lanes[0]!.cards[0]!.id }, toLane: { id: target.lanes[1]!.id } },
+			{ op: "set_checked", card: { id: target.lanes[0]!.cards[0]!.id }, checked: true },
+		]);
+		assert.deepEqual(
+			crossed.diff.items.map((i) => i.kind),
+			["card_moved", "card_completed"],
+		);
+		assert.equal(crossed.diff.items[0]?.sameLane, false);
 		const moved = applyKanbanOperations(doc, REV_A, [
 			{ op: "move_card", card, toLane: { index: 0 }, toIndex: 2 },
 			{ op: "edit_card", card, title: "Revised" },

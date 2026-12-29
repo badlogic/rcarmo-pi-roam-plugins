@@ -3,8 +3,9 @@
 // Does NOT register a generic `.md` FileViewer so plain Markdown keeps its native Files viewer.
 
 import { contribute, defineFacet, lastName, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
-import { type Command, command, useCommand, useEvents, useHeld } from "@earendil-works/pi-roam/v1/web";
+import { CheckRow, type Command, command, useCommand, useEvents, useHeld } from "@earendil-works/pi-roam/v1/web";
 import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
+import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
 import {
 	type SessionPart,
 	SessionParts,
@@ -13,7 +14,14 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { unprotectedSidePaneIds } from "../../shared/pane-close/protection.ts";
-import { type KanbanCloseTarget, KanbanPaneClose, type KanbanSpot, messages } from "./contract.ts";
+import {
+	KANBAN_SWITCHES,
+	type KanbanCloseTarget,
+	KanbanPaneClose,
+	type KanbanSpot,
+	KanbanToolsKind,
+	messages,
+} from "./contract.ts";
 import { KanbanPane, kanbanPaneKey, kanbanPaneRoute } from "./contract.web.ts";
 import { KanbanIcon } from "./icon.tsx";
 import { KanbanSidePane } from "./kanban-view.tsx";
@@ -85,4 +93,19 @@ export default defineFacet((host, self) => {
 		partSelf.contribute(SessionParts, [KANBAN_PART]);
 	});
 	command(self, OpenKanbanPaneCommand);
+	switchesPage(self, KanbanToolsKind, {
+		makeRow: CheckRow,
+		title: messages.message("toolsKindTitle"),
+		icon: KanbanIcon,
+		note: messages.message("toolsKindNote"),
+		hiddenLine: messages.message("toolsHiddenLine"),
+		switches: KANBAN_SWITCHES,
+		labels: {
+			read: { label: messages.message("switchRead"), line: messages.message("switchReadLine") },
+			change: { label: messages.message("switchChange"), line: messages.message("switchChangeLine") },
+			open: { label: messages.message("switchOpen"), line: messages.message("switchOpenLine") },
+			close: { label: messages.message("switchClose"), line: messages.message("switchCloseLine") },
+			guide: { label: messages.message("switchGuide"), line: messages.message("switchGuideLine") },
+		},
+	});
 });

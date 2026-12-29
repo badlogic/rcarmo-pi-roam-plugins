@@ -822,6 +822,7 @@ export interface BoardChangeItem {
 	readonly kind: BoardChangeKind;
 	readonly laneTitle?: string | undefined;
 	readonly fromLaneTitle?: string | undefined;
+	readonly sameLane?: boolean | undefined;
 	readonly laneIndex?: number | undefined;
 	readonly cardIndex?: number | undefined;
 	readonly titleExcerpt?: string | undefined;
@@ -900,6 +901,28 @@ export function diffKanbanBoards(
 			newKeys.add(a.key);
 		}
 	}
+	// A retained item's relative order can change even when its absolute index does not.
+	const reordered = (indices: readonly number[]) => {
+		const changed = new Set<number>();
+		let max = -1;
+		for (const i of indices) {
+			if (i < max) changed.add(i);
+			max = Math.max(max, i);
+		}
+		let min = Infinity;
+		for (let k = indices.length - 1; k >= 0; k--) {
+			const i = indices[k]!;
+			if (i > min) changed.add(i);
+			min = Math.min(min, i);
+		}
+		return changed;
+	};
+	const reorderedLanes = reordered(
+		right.flatMap((r) => {
+			const old = byKey.get(r.key);
+			return old ? [old.index] : [];
+		}),
+	);
 	let lastLane = -1;
 	for (const row of right) {
 		const old = byKey.get(row.key);
@@ -911,7 +934,7 @@ export function diffKanbanBoards(
 		}
 		if (old.lane.title !== row.lane.title)
 			add({ kind: "lane_renamed", fromLaneTitle: truncateExcerpt(old.lane.title), laneTitle, laneIndex });
-		if (moved ? moved.has(row.key) && old.index !== row.index : old.index < lastLane)
+		if (moved ? moved.has(row.key) && reorderedLanes.has(old.index) : old.index < lastLane)
 			add({ kind: "lane_reordered", ...(moved ? { laneTitle, laneIndex } : {}) });
 		lastLane = old.index;
 	}
@@ -974,7 +997,17 @@ export function diffKanbanBoards(
 		pair((e) => e.card.title, true);
 		pair((e) => `${keys.get(e.laneKey)}:${e.cardIndex}`);
 	}
-	const lastIndex = new Map<string, number>();
+	const groups = new Map<string, number[]>();
+	for (const e of next) {
+		const old = matched.get(e);
+		if (old && e.laneKey === old.laneKey) {
+			const list = groups.get(e.laneKey);
+			if (list) list.push(old.cardIndex);
+			else groups.set(e.laneKey, [old.cardIndex]);
+		}
+	}
+	const inversions = new Map(Array.from(groups, ([k, v]) => [k, reordered(v)]));
+	const reported = new Set<string>();
 	for (const e of next) {
 		const old = matched.get(e);
 		const target = {
@@ -991,17 +1024,24 @@ export function diffKanbanBoards(
 			add({
 				kind: e.laneIndex === -1 ? "card_archived" : old.laneIndex === -1 ? "card_restored" : "card_moved",
 				fromLaneTitle: old.laneTitle,
+				sameLane: false,
 				...target,
 			});
-		else {
-			if (moved?.has(e.card.id) && old.cardIndex !== e.cardIndex)
-				add({ kind: "card_moved", fromLaneTitle: e.laneTitle, ...target });
-			if (!moved && (lastIndex.get(e.laneKey) ?? -1) > old.cardIndex)
-				add({ kind: "card_moved", fromLaneTitle: e.laneTitle, laneTitle: e.laneTitle, laneIndex: e.laneIndex });
-			lastIndex.set(e.laneKey, old.cardIndex);
-			if (old.card.checked !== e.card.checked)
-				add({ kind: e.card.checked ? "card_completed" : "card_reopened", ...target });
+		else if (inversions.get(e.laneKey)?.has(old.cardIndex)) {
+			if (moved?.has(e.card.id)) add({ kind: "card_moved", fromLaneTitle: e.laneTitle, sameLane: true, ...target });
+			if (!moved && !reported.has(e.laneKey)) {
+				reported.add(e.laneKey);
+				add({
+					kind: "card_moved",
+					fromLaneTitle: e.laneTitle,
+					laneTitle: e.laneTitle,
+					laneIndex: e.laneIndex,
+					sameLane: true,
+				});
+			}
 		}
+		if (old.card.checked !== e.card.checked && (old.laneIndex === -1) === (e.laneIndex === -1))
+			add({ kind: e.card.checked ? "card_completed" : "card_reopened", ...target });
 		if (
 			old.card.title !== e.card.title ||
 			(old.card.checked === e.card.checked && old.card.checkChar !== e.card.checkChar)
@@ -1053,7 +1093,7 @@ function summarizeDiffItems(items: readonly BoardChangeItem[]): string {
 				return `Reopened "${one.titleExcerpt}"`;
 			case "card_moved":
 				if (!one.titleExcerpt) return `Cards reordered in ${one.laneTitle}`;
-				return one.fromLaneTitle === one.laneTitle
+				return one.sameLane
 					? `Reordered "${one.titleExcerpt}" in ${one.laneTitle}`
 					: `Moved "${one.titleExcerpt}" to ${one.laneTitle}`;
 			case "card_archived":
