@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT as context, sessionOf, type ThingId, until } from "@earendil-works/pi-roam/v1";
-import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { owner, person, testServer, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
-import { DaisyAdmin, DaisySession } from "../contract.ts";
+import { DaisyAdmin, DaisyFolderFinder, DaisySession } from "../contract.ts";
 import { daisyPlugin } from "../plugin.ts";
 import { watchKey } from "../updates.ts";
 
@@ -262,5 +262,36 @@ test("withdrawn machine Use stops the local watcher even if the viewer never sen
 			assert.equal(redacted.here[0]?.root, "");
 			assert.equal(redacted.snapshot, null);
 		}, context);
+	}, context);
+});
+
+test("lists only matching folders through the person’s live machine access, without scanning", async (t) => {
+	const { server, as, here, machine, folder } = await fixtures(t);
+	const nested = join(folder, "Project files");
+	await mkdir(nested);
+	await writeFile(join(folder, "Project notes.txt"), "not a folder");
+	await symlink(nested, join(folder, "Project alias"), "dir");
+	const client = await server.client(as, context);
+	await client.root(async (ctx) => {
+		const finder = await ctx.get(DaisyFolderFinder, {});
+		const request = { workspace: here, machine: machine as MachineId, query: `${folder}/Proj`, limit: 6 };
+		const matches = await finder.findFiles(request, ctx);
+		assert.equal(matches.machine, machine);
+		assert.deepEqual(
+			matches.items.map(({ path, kind }) => [path, kind]),
+			[[nested, "directory"]],
+		);
+		assert.deepEqual((await finder.findFiles({ ...request, query: `${nested}/` }, ctx)).items, []);
+		const admin = await ctx.get(DaisyAdmin, {});
+		assert.equal(await admin.lastResult({ workspace: here, machine }, ctx), null);
+		await assert.rejects(() => finder.findFiles({ workspace: here, query: request.query }, ctx), /choose a machine/i);
+	}, context);
+	const viewer = await person(server, { name: "Daisy folder reader", in: [here], role: "viewer" }, context);
+	const readOnly = await server.client(viewer, context);
+	await readOnly.root(async (ctx) => {
+		const finder = await ctx.get(DaisyFolderFinder, {});
+		await assert.rejects(() =>
+			finder.findFiles({ workspace: here, machine: machine as MachineId, query: `${folder}/Proj` }, ctx),
+		);
 	}, context);
 });

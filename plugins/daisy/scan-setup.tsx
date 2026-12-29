@@ -12,11 +12,14 @@ import {
 	RowList,
 	RowNote,
 	SettingsIcon,
+	useHeld,
 	useMessages,
 	type usePopup,
 } from "@earendil-works/pi-roam/v1/web";
 import { FolderPicker } from "@earendil-works/pi-roam/v1/web/files";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
+import { DaisyFolderFinder } from "./contract.ts";
 import styles from "./daisy.module.css";
 import { messages } from "./messages.ts";
 import { MAX_DEPTH, scanRootInput } from "./model.ts";
@@ -71,6 +74,8 @@ export function DaisyScanSetup({
 }) {
 	const { t } = useMessages(messages);
 	const setupLabel = t(dirty ? "scanSetupDraft" : "scanSetup");
+	const finder = useHeld(DaisyFolderFinder, canUse && machine ? {} : undefined, []);
+	const findFiles = finder.kind === "ready" ? finder.held.plain.findFiles : undefined;
 	const [browseMachine, setBrowseMachine] = useState<MachineId>();
 	const restoreBrowse = useRef(false);
 	const focusPicker = useRef(false);
@@ -145,39 +150,25 @@ export function DaisyScanSetup({
 								<h2 className={styles.heading}>{t("scanSetup")}</h2>
 								{canUse ? (
 									<Stack gap="small">
-										<Field.Root>
-											<Field.Label>{t("rootLabel")}</Field.Label>
-											<div className={styles.folderField}>
-												<Input
-													data-daisy-root=""
-													placeholder={t("rootPlaceholder")}
-													value={fields.root}
-													readOnly={applying}
-													onChange={(event) => onEdit({ root: event.target.value })}
-													onKeyDown={onFieldKeyDown}
-												/>
-												{machine ? (
-													<Button
-														density="compact"
-														hierarchy="secondary"
-														iconStart={<FolderOpenIcon />}
-														disabled={applying}
-														onClick={() => {
-															focusPicker.current = true;
-															setBrowseMachine(machine);
-														}}
-														ref={(button) => {
-															if (button && restoreBrowse.current) {
-																restoreBrowse.current = false;
-																button.focus({ preventScroll: true });
-															}
-														}}
-													>
-														{t("browseFolders")}
-													</Button>
-												) : null}
-											</div>
-										</Field.Root>
+										<WorkspacePathFinder
+											workspace={session}
+											machine={machine}
+											folder={undefined}
+											value={fields.root}
+											inputLabel={t("rootLabel")}
+											placeholder={t("rootPlaceholder")}
+											openLabel={t("scanFolder")}
+											folderLabel={t("folderMatch")}
+											noMatchesLabel={t("noFolderMatches")}
+											findFiles={findFiles}
+											pickDirectory
+											suggestOnFocus={false}
+											readOnly={applying}
+											submitPending={scanning}
+											onChange={(root) => onEdit({ root })}
+											onEscape={onFieldKeyDown}
+											onOpenFile={(path) => onApply(true, path)}
+										/>
 										<div className={styles.setupActions}>
 											<fieldset
 												className={`${styles.scanGroup} ${styles.actions}`}
@@ -200,15 +191,26 @@ export function DaisyScanSetup({
 													{t("rootPreset")}
 												</Button>
 											</fieldset>
-											<Button
-												density="compact"
-												hierarchy="primary"
-												disabled={applying}
-												pending={scanning}
-												onClick={() => onApply(true)}
-											>
-												{t("scanFolder")}
-											</Button>
+											{machine ? (
+												<Button
+													density="compact"
+													hierarchy="tertiary"
+													iconStart={<FolderOpenIcon />}
+													disabled={applying}
+													onClick={() => {
+														focusPicker.current = true;
+														setBrowseMachine(machine);
+													}}
+													ref={(button) => {
+														if (button && restoreBrowse.current) {
+															restoreBrowse.current = false;
+															button.focus({ preventScroll: true });
+														}
+													}}
+												>
+													{t("browseFolders")}
+												</Button>
+											) : null}
 										</div>
 										<ProgressiveDisclosure.Root>
 											<ProgressiveDisclosure.Trigger

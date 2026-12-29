@@ -205,15 +205,3 @@
 		padding-inline-start: var(--semantic-dimension-space-padding-medium, 12px);
 	}
 }
-
-.folderField {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--semantic-dimension-space-gap-x-small, 4px);
-}
-
-.folderField input {
-	flex: 1 1 11rem;
-	min-inline-size: 0;
-}
