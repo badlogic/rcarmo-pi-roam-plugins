@@ -993,6 +993,7 @@ for (const activated of [false, true]) {
 		const trigger = await page.screen.findByRole<HTMLButtonElement>("button", {
 			name: `Open in Ghostty: ${folder}`,
 		});
+		assert.equal(trigger.textContent?.trim(), "");
 		await waitFor(() => assert.equal(trigger.disabled, false));
 		await page.user.click(trigger);
 		await page.screen.findByText(/Selected machine cannot be reached/);

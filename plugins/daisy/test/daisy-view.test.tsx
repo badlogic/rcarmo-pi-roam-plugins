@@ -522,7 +522,16 @@ it("scans the selected machine and shows the sunburst with a native Files action
 	assert.ok(document.querySelector("[data-sunburst]") !== null);
 	assert.ok(document.querySelector('[data-sunburst-segment="Videos"]') !== null);
 	assert.ok(!screen.queryByText("Segments"));
-	await screen.findByRole("button", { name: "Open in Files: /home/example" });
+	const files = await screen.findByRole("button", { name: "Open in Files: /home/example" });
+	const bar = document.querySelector("[data-daisy-toolbar]")!;
+	assert.ok(bar.contains(files) && bar.contains(scan));
+	assert.equal(files.textContent?.trim(), "");
+	const chat = await screen.findByRole("button", { name: askTitle });
+	assert.equal(chat.textContent?.trim(), "");
+	const current = document.querySelector("[data-daisy-current-path]")!;
+	assert.ok(current.contains(chat));
+	assert.equal(current.querySelector("bdi")?.textContent, "/home/example");
+	assert.ok(chat.compareDocumentPosition(current.querySelector("bdi")!) & Node.DOCUMENT_POSITION_FOLLOWING);
 	await captureDaisyPane();
 	// Zoom into Videos using its chart segment.
 	fireEvent.click(document.querySelector('[data-sunburst-segment="Videos"]')!, { detail: 1 });
@@ -530,7 +539,9 @@ it("scans the selected machine and shows the sunburst with a native Files action
 		assert.ok(document.querySelector('[data-sunburst] [aria-current="true"]')?.textContent === "Videos"),
 	);
 	assert.ok(!screen.queryByText(/people here|shared view by/i));
-	await screen.findByText(/\/home\/example\/Videos · 60\.0 MiB/);
+	await screen.findByText(/60\.0 MiB · 60% of measured total/);
+	assert.equal(current.querySelector("bdi")?.textContent, "/home/example/Videos");
+	assert.ok(bar.contains(await screen.findByRole("button", { name: "Open in Files: /home/example/Videos" })));
 	assert.deepEqual(errors, []);
 });
 
@@ -1181,6 +1192,7 @@ it("posts the current segment reference to chat and gives a grouped segment its 
 			scanId: scans[0]?.scanId,
 			segmentId,
 		};
+		assert.equal(document.querySelector("[data-daisy-current-path] bdi")?.textContent, reference.path);
 		const text = document.querySelector("[data-pane-send-preview]")?.textContent;
 		assert.ok(text?.includes(JSON.stringify(reference)));
 		await user.click(await screen.findByRole("button", { name: "Post to chat" }));

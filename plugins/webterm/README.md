@@ -8,7 +8,7 @@ Open **Ghostty** from a session’s **+** menu to run a shell below the conversa
 
 To open the pane from the command palette, choose **Open Ghostty pane**. In the pane, choose **New…** or run **New Ghostty terminal…** from the palette. Pick the conversation’s working folder or the home folder of a machine you can **Use** in this session. The choice applies to the new shell only; it leaves the conversation’s location and existing windows unchanged. An unavailable machine cannot be picked.
 
-In Daisy, **Open in Ghostty** starts a Ghostty shell at the inspected folder on its machine. Daisy offers the action only while Webterm is enabled; the same session and machine admission checks apply. No command is typed.
+In Daisy, the terminal icon beside **Rescan** (**Open in Ghostty**) starts a Ghostty shell at the inspected folder on its machine. Daisy offers the action only while Webterm is enabled; the same session and machine admission checks apply. No command is typed.
 
 
 Ghostty and Pi Roam’s built-in **Terminals** pane keep separate lists of shells. A session can have up to 12 active Ghostty windows, including windows still opening or whose shell has not been confirmed to exit. Select a window from the list. In narrow panes, use the dropdown to switch windows. If a link names a window that is no longer available, the pane waits for you to select another one. It sends no input or files to another shell. Turn on **Use horizontal terminal tabs** in **Your preferences → PowerToys** to put the list above the terminal.

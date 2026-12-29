@@ -20,6 +20,7 @@ import {
 	type Command,
 	command,
 	ErrorLine,
+	FolderOpenIcon,
 	type Held,
 	NotAvailable,
 	PickRow,
@@ -344,7 +345,7 @@ type DaisySessionClient = Held<typeof DaisySession, typeof SHARED_READ>["plain"]
 type ScanSource = {
 	readonly client: DaisyClient;
 	readonly session: SessionId;
-	readonly machine: string;
+	readonly machine: MachineId;
 	readonly key: string;
 };
 type ShowShare = (text: string, segmentId?: string) => ReactNode;
@@ -363,6 +364,49 @@ function scanOptions(input: TargetInput, defaultDepth: number) {
 			.slice(0, 50),
 		oneFileSystem: input.oneFileSystem,
 	};
+}
+
+// Resolve the same scan ancestry for toolbar actions, the visible path and the Send guard.
+export function inspectedTarget(result: ScanResult, zoomPath: readonly string[]) {
+	const { nodes, root } = result;
+	let parent = 0;
+	for (const id of zoomPath) {
+		const next = nodes.findIndex(
+			(node) => node.path === id && node.parent === parent && node.depth === nodes[parent]!.depth + 1,
+		);
+		if (next < 0) break;
+		parent = next;
+	}
+	const node = nodes[parent];
+	const folder = (node?.kind === "dir" ? node.path : node && nodes[node.parent]?.path) ?? root;
+	const segmentId = node?.path ?? root;
+	const grouped = node?.kind === "other";
+	return { folder, segmentId, grouped, path: grouped ? folder : segmentId };
+}
+
+export function DaisyFolderActions({
+	session,
+	machine,
+	folder,
+}: {
+	session: SessionId;
+	machine: MachineId;
+	folder: string;
+}) {
+	const { t } = useMessages(messages);
+	const side = useSessionSide();
+	if (!side) return null;
+	return (
+		<>
+			<DashboardAction
+				label={t("openFolderInFiles", folder)}
+				onClick={() => side.open(FilesPane, { spot: { machine, path: folder } })}
+			>
+				<FolderOpenIcon />
+			</DashboardAction>
+			<FolderTerminalAction session={session} machine={machine} folder={folder} />
+		</>
+	);
 }
 
 export function DaisyPaneView({
@@ -808,19 +852,8 @@ export function DaisyPaneView({
 
 	const send = usePaneSend(sendTarget);
 	const resolvedRoot = result?.root;
-	const nodes = result?.nodes;
-	const inspectedId = useMemo(() => {
-		if (!nodes?.length) return resolvedRoot;
-		let parent = 0;
-		for (const id of zoomPath) {
-			const next = nodes.findIndex(
-				(node) => node.path === id && node.parent === parent && node.depth === nodes[parent]!.depth + 1,
-			);
-			if (next < 0) break;
-			parent = next;
-		}
-		return nodes[parent]!.path;
-	}, [nodes, resolvedRoot, zoomPath]);
+	const target = useMemo(() => result && inspectedTarget(result, zoomPath), [result, zoomPath]);
+	const inspectedId = target?.segmentId;
 	// A newer snapshot from the same source can redraw the chart. The popup owns the
 	// reviewed text, note and retry ID; its captured guard still checks the exact opened ID.
 	const shareBinding = useMemo(
@@ -869,7 +902,7 @@ export function DaisyPaneView({
 					t: segmentId === undefined ? t : (key) => (key === "paneSendTitle" ? t("sharePathLabel") : t(key)),
 					context: () => (stillCurrent() ? text : null),
 					captureOnPointerDown: false,
-					compact: segmentId === undefined,
+					compact: true,
 					guard: { authorize, denied: t("shareUnavailable") },
 				})}
 			</Fragment>
@@ -964,6 +997,9 @@ export function DaisyPaneView({
 					}}
 				/>
 				<div className={styles.barTools}>
+					{source && target ? (
+						<DaisyFolderActions session={session} machine={source.machine} folder={target.folder} />
+					) : null}
 					<DashboardAction
 						label={scanLabel}
 						aria-busy={Boolean(scanning) || undefined}
@@ -995,7 +1031,7 @@ export function DaisyPaneView({
 			</header>
 
 			<div className={styles.paneInner}>
-				{source && result ? (
+				{source && result && target ? (
 					<DaisyResultView
 						result={result}
 						stale={Boolean(error || sharedScanError)}
@@ -1008,7 +1044,7 @@ export function DaisyPaneView({
 						onSelectSegment={selectSegment}
 						status={status}
 						freshness={freshnessLabel}
-						session={session}
+						target={target}
 					/>
 				) : (
 					<div className={styles.details}>
@@ -1035,7 +1071,7 @@ export function DaisyResultView({
 	onSelectSegment,
 	status,
 	freshness,
-	session,
+	target = inspectedTarget(result, zoomPath),
 }: {
 	readonly result: ScanResult;
 	readonly stale?: boolean;
@@ -1048,10 +1084,9 @@ export function DaisyResultView({
 	readonly onSelectSegment?: (path: string | null, zoomPath: readonly string[]) => void;
 	readonly status?: ReactNode;
 	readonly freshness?: string;
-	readonly session?: SessionId;
+	readonly target?: ReturnType<typeof inspectedTarget>;
 }) {
 	const { t } = useMessages(messages);
-	const side = useSessionSide();
 	const chart = useMemo(() => {
 		const tree = flatToTree(result.nodes);
 		return tree ? toSunburst(tree) : undefined;
@@ -1090,11 +1125,6 @@ export function DaisyResultView({
 		result.capacityBytes && result.freeBytes !== null
 			? Math.max(0, Math.min(100, (1 - result.freeBytes / result.capacityBytes) * 100))
 			: null;
-	// Native Files owns browsing and access checks. A file or synthetic remainder
-	// opens its real parent folder, using scan ancestry instead of splitting paths.
-	const node = result.nodes.find(({ path }) => path === chartRoot.id);
-	const folder = (node?.kind === "dir" ? node.path : node && result.nodes[node.parent]?.path) ?? result.root;
-
 	const hasWarning = (warning: string) => result.warnings.includes(warning);
 	const warnPartial = partial && !hasWarning(SCAN_WARNINGS.duPartial);
 	const warnLimited =
@@ -1133,42 +1163,31 @@ export function DaisyResultView({
 			/>
 			<aside className={styles.details} aria-label={t("scanDetails")}>
 				<section className={styles.detailGroup} aria-label={t("currentFolder")}>
-					{selected ? (
-						<p className={styles.selection}>
-							{t("selectedSegment", selected.path, selected.sizeLabel, `${selected.shareRootPercent}%`)}
-						</p>
-					) : null}
-					<div className={styles.actions}>
-						{side ? (
-							<Button
-								aria-label={t("openFolderInFiles", folder)}
-								density="compact"
-								hierarchy="tertiary"
-								onClick={() =>
-									side.open(FilesPane, { spot: { machine: result.machine as MachineId, path: folder } })
-								}
-							>
-								{t("openInFiles")}
-							</Button>
-						) : null}
-						{side && session ? (
-							<FolderTerminalAction session={session} machine={result.machine as MachineId} folder={folder} />
-						) : null}
+					<div className={styles.pathRow} data-daisy-current-path="">
 						{showShare?.(
 							t(
 								"sharePath",
 								result.machineName,
 								JSON.stringify({
 									machine: result.machine,
-									path: node?.kind === "other" ? folder : (node?.path ?? result.root),
+									path: target.path,
 									scanId: result.scanId,
-									segmentId: node?.path ?? result.root,
+									segmentId: target.segmentId,
 								}),
-								node?.kind === "other",
+								target.grouped,
 							),
-							node?.path ?? result.root,
+							target.segmentId,
 						)}
+						<bdi className={styles.selection} data-selectable="">
+							{target.path}
+						</bdi>
 					</div>
+					{selected && selected.path === target.segmentId ? (
+						<p className={styles.meta}>
+							{target.grouped ? t("groupedSize", selected.sizeLabel) : selected.sizeLabel} ·{" "}
+							{t("measuredShare", `${selected.shareRootPercent}%`)}
+						</p>
+					) : null}
 					<p className={styles.hoverDetail} aria-live="polite" title={hover?.id ?? hover?.name}>
 						{hover && hover.id !== selectedPath
 							? t("hoverDetail", hover.id ?? hover.name, formatBytes(hover.size))
