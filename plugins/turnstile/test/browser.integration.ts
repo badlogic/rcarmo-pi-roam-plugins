@@ -14,6 +14,7 @@ import { SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import { generateSync } from "otplib";
 import { chromium, type Page } from "playwright";
 import { PATH, PREFERENCES_PATH } from "../contract.ts";
+import { AVAILABILITY_PATH } from "../signed-out.ts";
 import { httpsPi } from "./https-pi.fixture.ts";
 
 const exec = promisify(execFile);
@@ -88,7 +89,7 @@ async function signWithPasskey(page: Page, origin: string) {
 
 // Full flow through Pi Roam and a disposable HTTPS terminator. Browser TLS trust is not under test here.
 test(
-	"packed Turnstile: dormant install, native setup, registered HTTPS, code, passkey and revocation",
+	"packed Turnstile: Signed out link, native setup, registered HTTPS, code, passkey and revocation",
 	{ timeout: 180_000 },
 	async (t) => {
 		const root = await mkdtemp(join(tmpdir(), "turnstile-browser-"));
@@ -154,11 +155,19 @@ test(
 			await run("plugin", "install", source, "--yes");
 			await waitForStatus(() => status(ownerPath), 200, running);
 			assert.equal(await status(PATH), 404, "A new install must leave Turnstile off");
+			assert.equal(await status(AVAILABILITY_PATH), 404);
 			await run("plugin", "on", plugin, "--only");
 			await waitForStatus(() => status(PATH), 200, running);
 			const get = (path: string) => fetch(loopback + path);
 			assert.equal((await get(PATH)).status, 404, "Clear-text loopback must not serve Turnstile");
 			assert.equal(await front.status(front.unlisted, PATH), 403);
+			assert.equal((await get(AVAILABILITY_PATH)).status, 404);
+			assert.equal(await front.status(front.unlisted, AVAILABILITY_PATH), 403);
+			const availability = await front.exchange(front.firstRp, AVAILABILITY_PATH);
+			assert.equal(availability.status, 204);
+			assert.equal(availability.headers["cache-control"], "no-store");
+			assert.equal(availability.headers["set-cookie"], undefined);
+			assert.equal(availability.text, "");
 			const unusedPath = await front.exchange(front.firstRp, "/local-login");
 			assert.equal(unusedPath.headers.location, undefined, "The public plugin must not redirect to an owner link");
 
@@ -184,6 +193,31 @@ test(
 				assert(browser);
 				return browser.newPage({ viewport: { width, height: 820 }, colorScheme, ignoreHTTPSErrors: true });
 			};
+			const signInLink = (page: Page) => page.getByRole("link", { name: "Sign in with Turnstile", exact: true });
+			const signedOut = (page: Page) => page.getByRole("heading", { name: "Signed out", exact: true });
+			const out = await page(390, "light");
+			for (const width of [390, 1440]) {
+				await out.setViewportSize({ width, height: 820 });
+				await out.emulateMedia({ colorScheme: "light" });
+				await out.goto(first);
+				await signedOut(out).waitFor();
+				await signInLink(out).waitFor();
+				assert.equal(await signInLink(out).count(), 1);
+				assert.equal(await signInLink(out).getAttribute("href"), PATH);
+				assert(await out.getByText(/the command pi-roam login makes a new sign-in link/).isVisible());
+				await out.keyboard.press("Tab");
+				assert(await signInLink(out).evaluate((link) => link === document.activeElement));
+				assert(await signInLink(out).evaluate((link) => getComputedStyle(link).outlineStyle !== "none"));
+				await out.emulateMedia({ colorScheme: "dark" });
+				assert(await signInLink(out).evaluate((link) => link === document.activeElement));
+				assert(await out.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+				await out.keyboard.press("Enter");
+				await out.getByRole("button", { name: "Use a code instead", exact: true }).waitFor();
+			}
+			await out.goto(loopback);
+			await signedOut(out).waitFor();
+			assert.equal(await signInLink(out).count(), 0);
+			await out.close();
 			async function signInAsOwner(owner: Page, address: string) {
 				const result = await run("login", "--link");
 				const link = result.stdout.match(/https?:\/\/[^\s]+\/(?:_pi-roam|_p4)\/sign-in\/owner\/#[^\s]+/)?.[0];
@@ -242,7 +276,8 @@ test(
 			assert.match(label, /^[a-z0-9][a-z0-9._+@-]{0,63}$/);
 
 			async function signWithCode(address: string, context: Page, label: string, secret: string) {
-				await context.goto(address + PATH);
+				await context.goto(address);
+				await signInLink(context).click();
 				await click(context, "Use a code instead");
 				const selector = context.getByLabel("Account", { exact: true });
 				assert.equal(await selector.inputValue(), "");
@@ -277,6 +312,7 @@ test(
 			await visible(owner, "Replace authenticator");
 			await signWithPasskey(firstBrowser, first);
 			await settings(firstBrowser, first);
+			assert.equal(await signInLink(firstBrowser).count(), 0);
 			await visible(firstBrowser, "Replace authenticator");
 
 			await sleep(Math.max(0, (Math.floor(codeEpoch / 30) + 1) * 30_000 - Date.now() + 100));
@@ -311,12 +347,24 @@ test(
 			await click(owner, "Remove passkey");
 			await click(owner, "Remove passkey");
 			assert.notEqual(await bearerStatus(), 200);
+			await signedOut(firstBrowser).waitFor();
+			await signInLink(firstBrowser).waitFor();
 			await click(owner, "Pause and end local sign-ins");
 			await click(owner, "Pause and sign out");
 			await visible(owner, "Turnstile is paused for everyone. Native Pi Roam sign-in still works.");
+			const paused = await page(390, "dark");
+			const notAvailable = paused.waitForResponse((response) => response.url() === first + AVAILABILITY_PATH);
+			await paused.goto(first);
+			assert.equal((await notAvailable).status(), 404);
+			await signedOut(paused).waitFor();
+			assert.equal(await signInLink(paused).count(), 0);
+			// Re-enter independently as native owner while Turnstile is unavailable.
+			await signInAsOwner(owner, first);
 			await click(owner, "Resume local sign-in");
 			await click(owner, "Resume");
 			await visible(owner, "Pause and end local sign-ins");
+			await paused.reload();
+			await signInLink(paused).waitFor();
 		} finally {
 			await browser?.close();
 			await front?.close();

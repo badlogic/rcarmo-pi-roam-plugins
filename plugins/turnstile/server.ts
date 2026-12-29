@@ -26,6 +26,7 @@ import { messages } from "./messages.ts";
 import { turnstilePlugin } from "./plugin.ts";
 import { turnstilePage } from "./public-page.ts";
 import { type Actor, LocalAuth, provider } from "./service.ts";
+import { AVAILABILITY_HEADER, signedOutLink } from "./signed-out.ts";
 import { Data, VaultAnchor } from "./state.ts";
 
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
@@ -59,7 +60,7 @@ function bodyRecord(body: unknown): Record<string, unknown> | undefined {
 		: undefined;
 }
 
-function routes(c: Config, auth: LocalAuth): Record<string, HttpRoute> {
+function routes(c: Config, auth: LocalAuth, paused: () => boolean): Record<string, HttpRoute> {
 	const traffic = new Budget();
 	const post =
 		(
@@ -102,6 +103,10 @@ function routes(c: Config, auth: LocalAuth): Record<string, HttpRoute> {
 			return answer === undefined ? refusal() : json(answer);
 		};
 	return {
+		"GET /available": async (request) => {
+			if (!admittedSite(request, c) || paused()) return { kind: "error", status: 404, headers };
+			return { kind: "json", value: null, status: 204, headers: { ...headers, [AVAILABILITY_HEADER]: "1" } };
+		},
 		"GET /": async (request) => {
 			const site = admittedSite(request, c);
 			if (!site) return { kind: "error", status: 404, headers };
@@ -139,6 +144,9 @@ function routes(c: Config, auth: LocalAuth): Record<string, HttpRoute> {
 }
 
 export default defineFacet((host, facet) => {
+	contribute(host, turnstilePlugin.id("signed-out"), (self) => {
+		self.contribute(PageHeadScripts, { when: "signedOut", source: signedOutLink });
+	});
 	// A successful Turnstile passkey sign-in lands at /. Reopen Preferences once in the same tab.
 	// The marker is only a time limit; it carries no identity, credential or URL.
 	facet.contribute(PageHeadScripts, {
@@ -238,7 +246,7 @@ export default defineFacet((host, facet) => {
 		self.contribute(SignInProviders, {
 			name: provider,
 			title: messages.message("title"),
-			routes: routes(config, auth),
+			routes: routes(config, auth, () => data.value.paused),
 		});
 		self.contribute(PersonsRemoved, (persons, ctx) => auth.deletePeople(persons, ctx));
 		self.onLive((ctx) => auth.reconcileSignIns(ctx));
