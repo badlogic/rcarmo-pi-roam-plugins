@@ -82,9 +82,13 @@ function colourContrast(first: string, second: string): number {
 	return Math.max(a, b) / Math.min(a, b);
 }
 
-function assertAxis(slider: HTMLInputElement) {
+function assertAxis(slider: HTMLInputElement, minTicks = 2) {
 	const track = rect(slider);
-	assert.ok(ticks().length >= 2);
+	const label = slider.closest("details")?.querySelector("summary .subscription-name");
+	assert.ok(label);
+	const inlineStart = getComputedStyle(label).direction === "rtl" ? "right" : "left";
+	assert.ok(Math.abs(rect(label)[inlineStart] - track[inlineStart]) < 0.75, "plot starts under the disclosure label");
+	assert.ok(ticks().length >= minTicks);
 	let previousRight = track.left;
 	for (const tick of ticks()) {
 		const text = rect(tick);
@@ -303,9 +307,10 @@ it(
 	},
 );
 
-it("keeps the generic disclosure readable and keyboard-operable in a narrow rail", async () => {
+it("keeps the generic disclosure readable and keyboard-operable in an RTL rail", async () => {
 	const page = await appearancePage(PHONE, "dark");
 	const { screen, user } = page;
+	document.documentElement.dir = "rtl";
 	const model = "VeryLongModelIdentifierWithoutBreaks";
 	const render = (usage: Parameters<typeof ModelUsageChart>[0]["usage"]) => {
 		page.render(
@@ -320,6 +325,8 @@ it("keeps the generic disclosure readable and keyboard-operable in a narrow rail
 	render({ kind: "loading", model });
 	const summary = (await screen.findByText("Checking session token usage…")).closest("summary")!;
 	const graph = summary.closest("details")!;
+	const chevron = summary.querySelector(".subscription-chevron")!;
+	const rotation = () => new DOMMatrixReadOnly(getComputedStyle(chevron).transform);
 	const assertStatus = (expected: string) => {
 		assert.equal(graph.open, false);
 		assert.equal(summary.querySelector("[data-subscriptions-model-status]")?.textContent, expected);
@@ -332,6 +339,7 @@ it("keeps the generic disclosure readable and keyboard-operable in a narrow rail
 		}
 	};
 	assertStatus("Checking session token usage…");
+	assert.ok(rotation().a < -0.99, "the closed chevron points inline-end in RTL");
 	summary.focus();
 	render({ kind: "unavailable", model });
 	await waitFor(() => assertStatus("Session token usage unavailable."));
@@ -345,6 +353,7 @@ it("keeps the generic disclosure readable and keyboard-operable in a narrow rail
 		[PHONE, "light"],
 		[DESKTOP, "light"],
 		[DESKTOP, "dark"],
+		[PHONE, "dark"],
 	] as const) {
 		await page.behavior.setViewport(viewport, scheme);
 		assertStatus("At least 1.2M tokens recorded");
@@ -353,6 +362,13 @@ it("keeps the generic disclosure readable and keyboard-operable in a narrow rail
 	await user.keyboard("{Enter}");
 	await waitFor(() => assert.equal(graph.open, true));
 	const slider = await screen.findByRole<HTMLInputElement>("slider");
+	await waitFor(() => {
+		assert.ok(rotation().b > 0.99, "the open chevron points down");
+		assertAxis(slider, 1);
+	});
+	assert.equal(getComputedStyle(slider).direction, "ltr", "the time axis keeps the same chronology in RTL");
+	await page.behavior.setViewport(DESKTOP, "light");
+	await waitFor(() => assertAxis(slider));
 	await user.tab();
 	assert.equal(document.activeElement === slider, true, "Tab enters the expanded chart");
 	await user.keyboard("{Shift>}{Tab}{/Shift}");

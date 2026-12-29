@@ -32,7 +32,7 @@ Hover or tap anywhere in the plot to see the interval in local time and its exac
 
 The chart counts replies from the available history of the latest consecutive run for the selected provider account and model in this conversation. Replies are counted by completion time. A successful reply from another provider or model ends the stretch. Copied chat history and failed or aborted replies do not count. Changing the picker without sending a request does not change the recorded history.
 
-The chart updates after a reply is committed. If the pane reaches its history limit, the total is a lower bound. Older replies may be unavailable if their records identify only a provider family, rather than the account that served the request. The chart does not estimate allowances or costs. It is available to owners with Read access to the conversation and stays out of **Send to Agent** and agent tools.
+The chart updates after a reply is committed. If the pane cannot read back to the start of the run, it marks the total as **At least**. Older replies may be unavailable if their records identify only a provider family, rather than the account that served the request. The chart does not estimate allowances or costs. It is available to owners with Read access to the conversation and stays out of **Send to Agent** and agent tools.
 
 ## Supported accounts
 
