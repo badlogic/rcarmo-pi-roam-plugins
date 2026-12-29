@@ -1,0 +1,135 @@
+/* Theme-native styles for `rcarmo.daisy` (`~side/rcarmo.daisy.pane`). */
+
+.pane {
+	block-size: 100%;
+	min-block-size: 0;
+	overflow-y: auto;
+	background: var(--semantic-color-background-canvas);
+	color: var(--semantic-color-text-primary);
+}
+
+.paneInner {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium, 12px);
+	max-inline-size: 52rem;
+	margin-inline: auto;
+	padding: var(--semantic-dimension-space-padding-medium, 12px);
+}
+
+.controls {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+}
+
+:where(.controls) .grow {
+	min-inline-size: 0;
+}
+
+:where(.controls) .meta {
+	margin: 0;
+}
+
+.scanGroup {
+	min-inline-size: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.targetRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+}
+
+.follow {
+	flex: 1 1 15rem;
+	min-inline-size: 0;
+}
+
+.advancedTrigger[data-panel-open] svg {
+	transform: rotate(90deg);
+}
+
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: end;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+}
+
+.grow {
+	flex: 1 1 12rem;
+}
+
+.result {
+	min-inline-size: 0;
+}
+
+.meta {
+	margin: 0;
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+.badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.badge {
+	border: 1px solid var(--semantic-color-border-secondary);
+	border-radius: 999px;
+	padding: 1px 8px;
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.capacityBar {
+	block-size: 8px;
+	border-radius: 4px;
+	background: var(--semantic-color-background-fill-secondary);
+	overflow: hidden;
+}
+
+.capacityUsed {
+	block-size: 100%;
+	background: var(
+		--semantic-color-background-fill-data-viz-100,
+		var(--semantic-color-background-fill-primary-information)
+	);
+}
+
+.segmentActions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.hoverDetail {
+	margin: 0;
+	min-block-size: 1.2em;
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 30rem) {
+	.paneInner {
+		padding: var(--semantic-dimension-space-padding-small, 8px);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.capacityUsed {
+		transition: none;
+	}
+}
