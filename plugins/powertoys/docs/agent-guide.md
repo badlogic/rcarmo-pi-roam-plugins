@@ -30,6 +30,10 @@ Only people edit the selection in PowerToys preferences. The filter leaves model
 
 Only the person can turn on **Show active agents in the sidebar footer** in **Your preferences → PowerToys**. The footer links to working chats the person can read through Pi’s session list. The person can select the machine icon beside a chat to see its reported working location, if readable. The compact meter beside the name shows the last confirmed context for the current model. The worker publishes only the token count, capacity, model identity, timestamp and commit revision. A model change, reset or compaction clears the measurement. The browser does not read transcripts or start session workers for these details. The indicator has no agent tool.
 
+## Question reminder
+
+Only the person can turn on **Remind me of questions waiting in this chat** in **Your preferences → PowerToys**. It is off by default. The note under the composer is for people: PowerToys reads the signed-in person's own Pi request Inbox, keeps Question requests that name the composer's exact session and conversation, and links to the committed transcript entry through the host. An agent cannot read, answer or change it, and the reminder has no agent tool. Agents ask people with Pi's Question tool and the person answers in the conversation. The note shows no draft and no answer text. If more than five pages of 100 rows are needed, the note gives a lower bound. It shows nothing after a disconnect, a new Inbox revision until re-read, or loss of transcript Read.
+
 ## Composer dictation
 
 Only a person can turn on **Enable voice dictation** in **Your preferences → PowerToys** and press **Dictate** in their composer. It is off by default. There is no agent tool or Pi-hosted recognition service. The browser may send audio to its speech service; only final text enters the draft, and the person still has to send it. When the person stops listening, the browser can still return final words. Pressing again while **Finishing dictation** is shown, editing or sending the draft, or hiding the composer discards pending words. The recognition adapter is internal to the web facet.

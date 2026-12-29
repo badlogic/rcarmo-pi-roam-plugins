@@ -48,6 +48,7 @@ import { ModelChoices, ModelCommands, ModelPicker } from "@earendil-works/pi-roa
 import { markOf } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	ComposerFooterView,
+	composerPart,
 	type SessionPart,
 	SessionParts,
 	type SideCommandsProps,
@@ -68,6 +69,7 @@ import {
 	PaneControlsPreference,
 	PowertoysSettingsKind,
 	PowertoysTerminalUpload,
+	QuestionReminderPreference,
 	SystemMetersPreference,
 	TerminalDropPastePreference,
 	TimingPanePreference,
@@ -82,6 +84,12 @@ import { PowertoysModelCommands } from "./model-commands.tsx";
 import { ModelAllowlistSection, PowertoysModelChoices, PowertoysModelPicker } from "./model-picker.tsx";
 import { mountPaneControlsController } from "./pane-controls.ts";
 import { powertoysPlugin } from "./plugin.ts";
+import {
+	createReminderStore,
+	QuestionReminderController,
+	questionReminderPart,
+	type ReminderStore,
+} from "./question-reminder.tsx";
 import { PowertoysComposerFooter } from "./remote-location.tsx";
 import { mountComposerResizeController } from "./resize.ts";
 import { isIPadWebKit, mountScribbleWorkaround } from "./scribble.ts";
@@ -181,7 +189,11 @@ export default defineFacet((host, self) => {
 		contribSelf.contribute(SessionParts, partsCell);
 	});
 
-	const PowertoysPageHold = () => <PowertoysHold onTimingMenuChange={(inMenu) => setTimingMenuVisibility?.(inMenu)} />;
+	// One store per page: the one reminder controller publishes, and every composer's `below` part reads.
+	const reminders = createReminderStore();
+	const PowertoysPageHold = () => (
+		<PowertoysHold onTimingMenuChange={(inMenu) => setTimingMenuVisibility?.(inMenu)} reminders={reminders} />
+	);
 
 	self.contribute(Translations, [...messages.translations, ...voiceMessages.translations]);
 	self.contribute(Components, [
@@ -192,6 +204,7 @@ export default defineFacet((host, self) => {
 		componentOf(ComposerFooterView, PowertoysComposerFooter, { replaces: true }),
 	]);
 	pageHold(self, PowertoysPageHold);
+	composerPart(self, questionReminderPart(reminders));
 	contributeDictation(host, self);
 	for (const each of [
 		OpenPowertoysCommand,
@@ -219,7 +232,13 @@ export default defineFacet((host, self) => {
 	});
 });
 
-export function PowertoysHold({ onTimingMenuChange }: { readonly onTimingMenuChange?: (inMenu: boolean) => void }) {
+export function PowertoysHold({
+	onTimingMenuChange,
+	reminders,
+}: {
+	readonly onTimingMenuChange?: (inMenu: boolean) => void;
+	readonly reminders?: ReminderStore;
+}) {
 	const me = useMe();
 	const signedIn = me?.kind === "person";
 	const isOwner = me?.kind === "person" && me.owner;
@@ -362,6 +381,7 @@ export function PowertoysHold({ onTimingMenuChange }: { readonly onTimingMenuCha
 			{me?.kind === "person" ? <ScribbleController key={me.person} /> : null}
 			{signedIn ? <LinkPreviews owner={isOwner} /> : null}
 			{signedIn ? <ActiveAgentsController /> : null}
+			{me?.kind === "person" && reminders ? <QuestionReminderController key={me.person} store={reminders} /> : null}
 			{isOwner && systemMetersEnabled ? <SystemMetersDockController /> : null}
 		</>
 	);
@@ -559,6 +579,8 @@ function PowertoysPreferenceSection() {
 	const [systemMetersEnabled, setSystemMetersEnabled] = usePreference(SystemMetersPreference);
 	const [activeAgentsEnabled, setActiveAgentsEnabled] = usePreference(ActiveAgentsPreference);
 	const activeAgentsAction = useAction();
+	const [questionReminderEnabled, setQuestionReminderEnabled] = usePreference(QuestionReminderPreference);
+	const questionReminderAction = useAction();
 	const [resizeEnabled, setResizeEnabled] = usePreference(ComposerResizePreference);
 	const [dictationEnabled, setDictationEnabled] = usePreference(VoiceDictationPreference);
 	const [scribbleEnabled, setScribbleEnabled] = usePreference(IPadScribblePreference);
@@ -588,6 +610,7 @@ function PowertoysPreferenceSection() {
 		timingPaneAction.error ??
 		systemMetersAction.error ??
 		activeAgentsAction.error ??
+		questionReminderAction.error ??
 		resizeAction.error ??
 		dictationAction.error ??
 		scribbleAction.error ??
@@ -628,6 +651,14 @@ function PowertoysPreferenceSection() {
 					disabled={activeAgentsAction.pending}
 					label={t("activeAgentsLabel")}
 					onChange={(next) => void activeAgentsAction.run((ctx) => setActiveAgentsEnabled(next, ctx))}
+				/>
+				<CheckRow
+					checked={questionReminderEnabled}
+					data={{ "data-powertoys-question-reminder-checkbox": "" }}
+					description={t("questionReminderDescription")}
+					disabled={questionReminderAction.pending}
+					label={t("questionReminderLabel")}
+					onChange={(next) => void questionReminderAction.run((ctx) => setQuestionReminderEnabled(next, ctx))}
 				/>
 				{me?.kind === "person" && me.owner ? (
 					<CheckRow

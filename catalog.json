@@ -454,7 +454,7 @@
       "pluginName": "rcarmo.kanban",
       "packageName": "@rcarmo/pi-roam-plugin-kanban",
       "title": "Kanban",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Open .kanban.md boards, edit cards, and move work between lanes while saving directly to Markdown.",
       "icon": "view_column_2",
       "iconSvg": "plugins/kanban/icon.svg",
@@ -501,7 +501,7 @@
       "pluginName": "rcarmo.mindmap",
       "packageName": "@rcarmo/pi-roam-plugin-mindmap",
       "title": "Mindmap",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "Open .mindmap.yaml and .mindmap.yml files in a visual mind map editor with cross-references, four layouts, keyboard and drag editing, and SVG/PNG export.",
       "icon": "call_split",
       "iconSvg": "plugins/mindmap/icon.svg",
@@ -597,7 +597,7 @@
       "pluginName": "rcarmo.office",
       "packageName": "@rcarmo/pi-roam-plugin-office",
       "title": "Office",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "description": "Client-side DOCX, XLSX, ODS, PPTX, and sortable CSV/TSV file viewers alongside structured Office read and generation tools.",
       "icon": "description",
       "iconSvg": "plugins/office/icon.svg",
@@ -632,7 +632,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.office"
       },
-      "updatedAt": "2026-12-27",
+      "updatedAt": "2026-12-29",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
@@ -738,7 +738,7 @@
       "pluginName": "rcarmo.powertoys",
       "packageName": "@rcarmo/pi-roam-plugin-powertoys",
       "title": "PowerToys",
-      "version": "0.7.34",
+      "version": "0.8.0",
       "description": "Choose which remote links and local images to preview in the timeline. Filter the model picker, monitor system resources, inspect session timing, dictate into drafts and customise panes, terminals, the compose box and browser titles.",
       "icon": "build",
       "iconSvg": "plugins/powertoys/icon.svg",
@@ -769,6 +769,7 @@
         "links",
         "models",
         "powertoys",
+        "questions",
         "timing",
         "title",
         "trace",
@@ -1066,7 +1067,7 @@
       "pluginName": "rcarmo.systemmap",
       "packageName": "@rcarmo/pi-roam-plugin-systemmap",
       "title": "System Map",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "description": "Trace connections on shared system maps with live cursors, highlights and agent tools.",
       "icon": "lan",
       "iconSvg": "plugins/systemmap/icon.svg",
@@ -1097,7 +1098,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.systemmap"
       },
-      "updatedAt": "2026-12-26",
+      "updatedAt": "2026-12-29",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"

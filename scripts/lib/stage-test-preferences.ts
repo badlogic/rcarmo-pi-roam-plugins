@@ -52,6 +52,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 		"TimingPanePreference",
 		"SystemMetersPreference",
 		"ActiveAgentsPreference",
+		"QuestionReminderPreference",
 		"ComposerResizePreference",
 		"VoiceDictationPreference",
 		"IPadScribblePreference",

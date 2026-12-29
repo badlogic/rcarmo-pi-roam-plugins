@@ -20,6 +20,7 @@ const form = (decision: typeof CHECKLIST, mode: "full" | "compact", extra = {}) 
 			status: { kind: "open" },
 			...extra,
 		}),
+		{ identifierPrefix: `decision-${mode}-` },
 	);
 
 export default {

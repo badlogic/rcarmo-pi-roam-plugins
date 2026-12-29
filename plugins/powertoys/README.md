@@ -61,6 +61,12 @@ Each agent has one row. Select the machine icon beside the chat name to read its
 
 The indicator updates as work starts or stops and disappears when no readable chats are working. It requires access to the Pi-wide session list. A sign-in with access only to an individual session can still open that session, but won’t see the indicator.
 
+## Be reminded of waiting questions
+
+Turn on **Remind me of questions waiting in this chat** in **Your preferences → PowerToys**. The setting is off by default and is personal. When an agent in the chat you are in asks you a Pi Question, a note under the message box says so and links to the question in the conversation. Answer it there, with the form Pi already shows. The note does not copy or send your draft.
+
+With the setting on, PowerToys reads one page of your actionable Pi Inbox requests at a time, up to five pages of 100, and again whenever Pi reports that the Inbox changed. It keeps only Questions that name this chat and have a readable conversation entry. Requests from other plugins, approvals and chats you can't read are ignored. If more than the cap is waiting, the note says “at least” and gives the count it found. The note disappears when you sign out, disconnect or lose access to the conversation. It sends nothing, polls nothing and adds no agent tool.
+
 ## Find slow steps in a session
 
 Choose **Timing** from the session’s **+** menu or run **Open timing pane** from `Cmd+K` or `Ctrl+K`. Each turn has its own chart. Read it from left to right to separate the wait for the first token from the time the model spent streaming its answer.

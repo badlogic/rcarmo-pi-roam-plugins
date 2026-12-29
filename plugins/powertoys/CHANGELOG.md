@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.8.0] - 2026-12-29
+
+- Add an optional **Remind me of questions waiting in this chat** setting in **Your preferences → PowerToys**. It is off by default. When on, one page-wide read of your Pi Inbox follows its revision and shows a note under the message box when an agent in that exact chat has a Question waiting for you. The note links to the question in the conversation and does not show a form or copy a draft. A page that hits the read cap says “at least” instead of giving a count. It shows nothing when the Inbox, the connection or your access to the conversation is lost.
+
 ## [0.7.34] - 2026-12-29
 
 - Fix falsely high macOS RAM readings in the System meter by counting reclaimable pages. The `vm_stat` probe runs asynchronously and falls back to the OS counters if it fails.

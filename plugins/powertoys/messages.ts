@@ -41,6 +41,16 @@ export const messages = powertoysPlugin.messages({
 			"Show the number of agents working in chats you can read. Select the count to open a chat.",
 		activeAgentsTitle: "Active agents",
 		activeAgentsCount: (count: number) => (count === 1 ? "1 active agent" : `${count} active agents`),
+		questionReminderLabel: "Remind me of questions waiting in this chat",
+		questionReminderDescription:
+			"Show a note under the message box when an agent in the chat you are in asks you a Question. It points to the question in the conversation: answer it there. Uses Pi's request Inbox and needs permission to read the conversation.",
+		questionReminderRegion: "Questions waiting",
+		questionReminderOne: "A question is waiting for your answer in this chat.",
+		questionReminderCount: (count: number) => `${count} questions are waiting for your answer in this chat.`,
+		questionReminderAtLeast: (count: number) =>
+			`At least ${count} questions are waiting for your answer in this chat.`,
+		questionReminderShow: "Show the question",
+		questionReminderShowNewest: "Show the newest question",
 		activeAgentInSession: (agent: string, session: string) => `${agent} in ${session}`,
 		activeAgentLocation: (folder: string, machine: string) => `${folder} on ${machine}`,
 		activeAgentLocationFor: (agent: string) => `Working location for ${agent}`,
