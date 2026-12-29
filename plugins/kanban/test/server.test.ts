@@ -54,25 +54,25 @@ async function stageKanban() {
 	}
 }
 
-async function pausedRealpath<T>(
+async function pausedFileCall<T>(
 	target: string,
 	at: number,
 	run: () => Promise<T>,
 	revoke: () => Promise<unknown>,
 	expected: RegExp,
-	method: "realpath" | "lstat" = "realpath",
+	method: "realpath" | "lstat" | "open" = "realpath",
 ) {
 	const real = fs[method];
 	const hit = Promise.withResolvers<void>(),
 		resume = Promise.withResolvers<void>();
 	let count = 0;
-	fs[method] = (async (path: Parameters<typeof fs.realpath>[0]) => {
+	fs[method] = (async (path: Parameters<typeof fs.realpath>[0], ...args: unknown[]) => {
 		if (path === target && ++count === at) {
 			hit.resolve();
 			await resume.promise;
 		}
-		return (real as typeof fs.realpath)(path);
-	}) as typeof fs.realpath & typeof fs.lstat;
+		return Reflect.apply(real, fs, [path, ...args]);
+	}) as typeof fs.realpath & typeof fs.lstat & typeof fs.open;
 	syncBuiltinESMExports();
 	try {
 		const pending = run().then(
@@ -88,7 +88,7 @@ async function pausedRealpath<T>(
 		assert.match(String(answer.error), expected);
 	} finally {
 		resume.resolve();
-		fs[method] = real as typeof fs.realpath & typeof fs.lstat;
+		fs[method] = real as typeof fs.realpath & typeof fs.lstat & typeof fs.open;
 		syncBuiltinESMExports();
 	}
 }
@@ -172,6 +172,32 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 					search.items.some((i) => i.path.endsWith("README.md")),
 					false,
 				);
+
+				// Path steps are independent of a conversation working folder which has disappeared.
+				const gone = join(workRoot, "removed-working-folder");
+				await mkdir(gone);
+				await rm(gone, { recursive: true });
+				for (const query of [join(teamDir, "curr"), "~/boards/team/curr"]) {
+					const found = await service.findFiles({ workspace, machine, folder: gone, query }, call);
+					assert.ok(found.items.some((item) => item.path === boardPath));
+				}
+				const dirAlias = join(workRoot, "lookup-alias");
+				for (const query of [join(dirAlias, "curr"), "~/boards/lookup-alias/curr"]) {
+					await symlink(teamDir, dirAlias, "dir");
+					await pausedFileCall(
+						boardPath,
+						1,
+						() => service.findFiles({ workspace, machine, folder: gone, query }, call),
+						async () => {
+							await unlink(dirAlias);
+							await symlink(sharedDir, dirAlias, "dir");
+						},
+						/search folder changed/i,
+					);
+					const fresh = await service.findFiles({ workspace, machine, folder: gone, query }, call);
+					assert.ok(!fresh.items.some((item) => item.path === boardPath));
+					await unlink(dirAlias);
+				}
 
 				// Plain Markdown and symlink-to-plain-Markdown are refused
 				await assert.rejects(service.openBoard({ workspace, machine, path: plainMdPath }, call), /\.kanban\.md/);
@@ -611,6 +637,9 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 					assert.ok(ref);
 					await ref.switchTool({ tool, on }, call);
 				}, ctx);
+			// The Code Mode fixture used the same worker. Start the SDK probes in
+			// a new rate window regardless of machine speed or wall-clock alignment.
+			await delay(1050);
 			await harness.host.root(async (call) => {
 				const service = await call.get(KanbanAgentService, { session });
 				const board = await service.readBoard(spot, call);
@@ -687,7 +716,7 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 					[work, /requires Work|switched off/],
 					[grant, /File editor/],
 				] as const) {
-					await pausedRealpath(
+					await pausedFileCall(
 						boardPath,
 						2,
 						() => service.changeBoard(request, call),
@@ -710,7 +739,7 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 					},
 					ctx,
 				);
-			await pausedRealpath(
+			await pausedFileCall(
 				boardPath,
 				1,
 				() => readFeed("revoked", "0".repeat(64)),
@@ -733,7 +762,7 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 			await reader.root(async (c) => {
 				const service = await c.get(KanbanService, {}),
 					base = await service.openBoard(scope, c);
-				await pausedRealpath(
+				await pausedFileCall(
 					boardPath,
 					2,
 					() =>
@@ -753,7 +782,7 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 			await editViewer();
 			await reader.root(async (c) => {
 				const service = await c.get(KanbanService, {});
-				await pausedRealpath(
+				await pausedFileCall(
 					teamDir,
 					1,
 					() => service.findFiles({ workspace, machine, folder: teamDir, query: "current" }, c),
@@ -764,7 +793,7 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 			await editViewer();
 			await reader.root(async (c) => {
 				const service = await c.get(KanbanService, {});
-				await pausedRealpath(
+				await pausedFileCall(
 					boardPath,
 					1,
 					() => service.resolveTarget({ workspace, machine, target: boardPath }, c),
@@ -773,9 +802,11 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 				);
 			}, ctx);
 			await editViewer();
+			// Separate aborting I/O and net-diff probes from the earlier permission burst.
+			await delay(1050);
 			await harness.host.root(async (c) => {
 				const service = await c.get(KanbanAgentService, { session });
-				await pausedRealpath(
+				await pausedFileCall(
 					boardPath,
 					1,
 					() => service.openTarget(spot, c),
@@ -786,7 +817,7 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 				await editSwitch("open", true);
 				const alias = join(teamDir, "opening-alias.kanban.md");
 				await symlink(boardPath, alias);
-				await pausedRealpath(
+				await pausedFileCall(
 					boardPath,
 					1,
 					() => service.openTarget({ ...spot, path: alias }, c),
@@ -797,6 +828,24 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 					/target changed/i,
 					"lstat",
 				);
+
+				await unlink(alias);
+				await symlink(boardPath, alias);
+				const before = await service.readBoard({ ...spot, path: alias }, c);
+				assert.equal(before.path, boardPath);
+				await pausedFileCall(
+					boardPath,
+					1,
+					() => service.readBoard({ ...spot, path: alias }, c),
+					async () => {
+						await unlink(alias);
+						await symlink(linkedPath, alias);
+					},
+					/target changed/i,
+					"open",
+				);
+				const after = await service.readBoard({ ...spot, path: alias }, c);
+				assert.equal(after.path, linkedPath);
 
 				const reorderedPath = join(teamDir, "reordered.kanban.md");
 				const duplicatesPath = join(teamDir, "duplicates.kanban.md");

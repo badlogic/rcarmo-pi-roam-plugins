@@ -281,6 +281,8 @@ export function PeerOverlay({
 	onLocate,
 	pulse,
 	manualNavigation,
+	dismissedGuide,
+	onDismissGuide,
 }: {
 	root: RefObject<HTMLDivElement | null>;
 	items: Items | undefined;
@@ -290,20 +292,22 @@ export function PeerOverlay({
 	onLocate: (id: string) => void;
 	pulse?: number | undefined;
 	manualNavigation: number;
+	dismissedGuide: string | undefined;
+	onDismissGuide: (id: string) => void;
 }) {
 	const { t } = useMessages(messages);
 	const [following, setFollowing] = useState<string>();
-	const [dismissed, setDismissed] = useState<string>();
 	const peers = useMemo(() => {
 		const active = new Map<string, KanbanViewer>();
 		for (const view of views) {
-			if (view.tab === tab || view.revision !== revision || (view.guideId && view.guideId === dismissed)) continue;
+			if (view.tab === tab || view.revision !== revision || (view.guideId && view.guideId === dismissedGuide))
+				continue;
 			const key = peerKey(view);
 			// One Follow target per agent across guidance and commit. Prefer explicit guidance.
 			if (active.get(key)?.tab !== "guide") active.set(key, view);
 		}
 		return [...active.values()];
-	}, [views, tab, revision, dismissed]);
+	}, [views, tab, revision, dismissedGuide]);
 	const last = useRef("");
 	const overlay = useRef<HTMLDivElement>(null);
 	const [positions, setPositions] = useState<
@@ -349,10 +353,13 @@ export function PeerOverlay({
 		const scope = root.current;
 		if (!scope) return;
 		function stop(event: Event) {
-			if (!(event.target instanceof Element) || !event.target.closest("[data-kanban-viewport]")) return;
+			// Tab is navigation from anywhere in the editor, including the Follow button.
+			const tabbing = event instanceof KeyboardEvent && event.key === "Tab";
+			if (!tabbing && (!(event.target instanceof Element) || !event.target.closest("[data-kanban-viewport]")))
+				return;
 			if (
 				event instanceof KeyboardEvent &&
-				!/^(?:Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown|Escape)$/.test(event.key)
+				!/^(?:Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown|Escape|Tab)$/.test(event.key)
 			)
 				return;
 			last.current = "";
@@ -432,7 +439,7 @@ export function PeerOverlay({
 						hierarchy="tertiary"
 						aria-label={t("dismissGuidance")}
 						onClick={() => {
-							setDismissed(activeGuide.guideId);
+							if (activeGuide.guideId) onDismissGuide(activeGuide.guideId);
 							if (following === peerKey(activeGuide)) setFollowing(undefined);
 							root.current?.querySelector<HTMLElement>('[data-kanban-mode="board"]')?.focus();
 						}}

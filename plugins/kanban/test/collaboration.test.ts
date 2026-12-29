@@ -169,6 +169,19 @@ it(
 			await browser.wait(
 				`!document.querySelector('[data-kanban-guided]') && !document.querySelector('[data-shape="arrow"]') && !document.querySelector('[aria-label="Stop following Agent"]')`,
 			);
+			await browser.click('[data-kanban-mode="source"]');
+			await browser.wait(`document.querySelector('[data-kanban-source-view]')`);
+			await browser.click('[data-kanban-mode="board"]');
+			await browser.wait(
+				`document.querySelector('[data-kanban-viewport]') && document.querySelector('[aria-label="Follow Second viewer"]')`,
+			);
+			assert.equal(
+				await browser.evaluate(
+					`document.querySelector('[aria-label="Agent guidance"], [data-kanban-guided], [data-shape="arrow"]')!==null`,
+				),
+				false,
+			);
+
 			await sendGuide({ revision: initial.revision, clear: true });
 			await second.wait(`!document.querySelector('[aria-label="Agent guidance"]')`);
 			// Reissue identical content. It must not be hidden by the old dismissal.
@@ -216,6 +229,13 @@ it(
 			await browser.wait(
 				`document.querySelector('[data-kanban-remote-status]')?.textContent.includes('One updated by agent')`,
 			);
+			// Tab from the Follow control itself (outside the board viewport).
+			await browser.evaluate(`document.querySelector('[aria-label="Stop following Agent"]').focus()`);
+			for (const type of ["keyDown", "keyUp"])
+				await browser.call("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+			await browser.wait(`document.querySelector('button[aria-label="Follow Agent"][aria-pressed="false"]')`);
+			await browser.click('[aria-label="Follow Agent"]');
+
 			await browser.evaluate(
 				`document.querySelector('[data-kanban-viewport]').dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:10}))`,
 			);
@@ -249,10 +269,48 @@ it(
 				),
 				"true",
 			);
+			const privateText = " — private form draft";
+			const openPrivateDraft = async () => {
+				await second.evaluate(`document.querySelector('button[aria-label="Card One"]').focus()`);
+				for (const type of ["keyDown", "keyUp"])
+					await second.call("Input.dispatchKeyEvent", { type, key: "e", code: "KeyE", windowsVirtualKeyCode: 69 });
+				await second.wait(`document.querySelector('[data-kanban-card-textarea]')`);
+				await second.type("[data-kanban-card-textarea]", privateText);
+			};
+			const cancelRevert = async () => {
+				await second.click("[data-kanban-revert]");
+				await second.wait(`document.body.innerText.includes('Discard and revert')`);
+				assert.match(
+					await second.evaluate<string>(`document.querySelector('[data-kanban-card-textarea]')?.value??''`),
+					/private form draft/,
+				);
+				for (const type of ["keyDown", "keyUp"])
+					await second.call("Input.dispatchKeyEvent", {
+						type,
+						key: "Escape",
+						code: "Escape",
+						windowsVirtualKeyCode: 27,
+					});
+				await second.wait(`!document.body.innerText.includes('Discard and revert')`);
+				assert.match(
+					await second.evaluate<string>(`document.querySelector('[data-kanban-card-textarea]')?.value??''`),
+					/private form draft/,
+				);
+				assert.equal(
+					await second.evaluate(
+						`document.querySelector('[aria-label="Card One"]').closest('[data-kanban-card-item]').getAttribute('data-kanban-checked')`,
+					),
+					"true",
+				);
+				assert.equal(await browser.evaluate(`document.body.innerText.includes('private form draft')`), false);
+			};
+			await openPrivateDraft();
+
 			await unlink(path);
 			await second.wait(
 				`document.querySelector('[data-kanban-board]').dataset.kanbanEditable==='false' && document.body.innerText.includes('Board file is unavailable')`,
 			);
+			await cancelRevert();
 			const replacement = join(server.home, "replacement.kanban.md");
 			await writeFile(replacement, "## Outside this tab\n- [ ] Never inherit\n");
 			await symlink(replacement, path);
@@ -263,9 +321,10 @@ it(
 			await unlink(path);
 			await writeFile(path, baseText);
 			await second.wait(
-				`document.querySelector('[data-kanban-board]').dataset.kanbanEditable==='true' && !document.querySelector('[data-kanban-save]').disabled`,
+				`document.querySelector('[data-kanban-board]').dataset.kanbanEditable==='true' && document.querySelector('[data-kanban-card-textarea]').value.includes('private form draft')`,
 			);
 
+			await second.colorScheme("dark");
 			await store.setRole(
 				{
 					workspace,
@@ -278,6 +337,7 @@ it(
 				ctx,
 			);
 			await second.wait(`document.body.innerText.includes('Board access was lost')`);
+			await cancelRevert();
 			assert.equal(
 				await second.evaluate(
 					`document.querySelector('[data-kanban-card-item]').getAttribute('data-kanban-checked')`,

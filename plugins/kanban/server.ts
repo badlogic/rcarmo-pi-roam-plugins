@@ -301,19 +301,31 @@ export default defineFacet((host) => {
 					const trimmed = query.trim();
 					const isStep = trimmed.startsWith("/") || trimmed === "~" || trimmed.startsWith("~/");
 					let inputRoot = "";
+					let stepExists = true;
 					return discover(
 						workspace,
 						machine,
 						callCtx,
 						async ({ reach, machineHost }) => {
-							const rootFolder = await resolveWorkspaceRootFolder(
-								workspace,
-								machine,
-								folder,
-								machineHost,
-								callCtx,
-							);
-							inputRoot = rootFolder;
+							let query = trimmed;
+							let rootFolder: string;
+							if (isStep) {
+								const expanded =
+									trimmed === "~"
+										? `${machineHost.home.replace(/\/+$/, "")}/`
+										: expandPathAgainstRoot(trimmed, machineHost.home, machineHost.home);
+								const slash = expanded.lastIndexOf("/");
+								inputRoot = slash <= 0 ? "/" : expanded.slice(0, slash);
+								const checked = await reachableOrMissingPath(machineHost, reach, workspace, inputRoot, callCtx);
+								rootFolder = checked.path;
+								stepExists = checked.exists;
+								if (!stepExists) return { machine, items: [], rootFolder, truncated: false };
+								// Search the exact directory we authorised, not an alias that can move during I/O.
+								query = `${rootFolder.replace(/\/+$/, "")}/${expanded.slice(slash + 1)}`;
+							} else {
+								rootFolder = await resolveWorkspaceRootFolder(workspace, machine, folder, machineHost, callCtx);
+								inputRoot = rootFolder;
+							}
 
 							const wantLimit = Math.max(1, Math.min(50, limit ?? TYPEAHEAD_LIMIT_DEFAULT));
 
@@ -327,7 +339,7 @@ export default defineFacet((host) => {
 									limit: 50,
 									context: callCtx,
 								});
-							const primary = await search(trimmed || ".kanban.md");
+							const primary = await search(query || ".kanban.md");
 							const items = primary.items.filter(
 								(item) => item.kind === "directory" || isKanbanBoardPath(item.path),
 							);
@@ -359,12 +371,16 @@ export default defineFacet((host) => {
 							return { ...primary, machine, items: items.slice(0, wantLimit) };
 						},
 						async (found, { reach, machineHost }) => {
-							const rootFolder = await reachablePath(machineHost, reach, workspace, inputRoot, callCtx);
-							if (!isStep && rootFolder !== found.rootFolder)
-								throw invalid("args", "Board search folder changed. Try again.");
+							const verifyRoot = async () => {
+								const now = await reachableOrMissingPath(machineHost, reach, workspace, inputRoot, callCtx);
+								if (now.exists !== stepExists || now.path !== found.rootFolder)
+									throw invalid("args", "Board search folder changed. Try again.");
+								return now.path;
+							};
+							const rootFolder = await verifyRoot();
 							const items = await Promise.all(
 								found.items.map(async (item) => {
-									if (!isStep && pathBelow(rootFolder, item.path) === undefined) return undefined;
+									if (pathBelow(rootFolder, item.path) === undefined) return undefined;
 									try {
 										return (await reachablePath(machineHost, reach, workspace, item.path, callCtx)) ===
 											item.path
@@ -376,6 +392,8 @@ export default defineFacet((host) => {
 									}
 								}),
 							);
+							// The requested directory can retarget while an item is being checked.
+							await verifyRoot();
 							return { ...found, rootFolder, items: items.filter((item) => item !== undefined) };
 						},
 					);

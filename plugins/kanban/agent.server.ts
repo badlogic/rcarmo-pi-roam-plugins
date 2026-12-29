@@ -51,7 +51,7 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>, guard: FileRevision
 				const gen = room.generation;
 				const snapshot = await readRevisionText(host.env, path, KANBAN_MAX_BYTES, ctx);
 				if (!snapshot) throw invalid("args", "Board missing.");
-				const latest = await access({ ...spot, path }, tool, ctx);
+				const latest = await access(spot, tool, ctx);
 				if (latest.path !== path || latest.host.env.id !== host.env.id)
 					throw invalid("args", "Board target changed; read again.");
 				if ((gen !== room.generation && snapshot.revision !== room.revision) || guard.isSaving(host.env.id, path))

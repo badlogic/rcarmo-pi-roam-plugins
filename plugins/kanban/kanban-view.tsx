@@ -1175,6 +1175,7 @@ export function KanbanBoardEditor({
 	const rootRef = useRef<HTMLDivElement>(null);
 	const mouse = useRef<{ x: number; y: number } | null>(null);
 	const pendingReveal = useRef<string>(undefined);
+	const [dismissedGuide, setDismissedGuide] = useState<string>();
 	const [feedError, setFeedError] = useState<"access" | "unavailable">();
 	const [remoteStatus, setRemoteStatus] = useState<{ key: string; text: string }>();
 	const [manualNavigation, setManualNavigation] = useState(0);
@@ -1898,7 +1899,7 @@ export function KanbanBoardEditor({
 					) : null}
 
 					{board.editable && (dirty || hasOpenForm) ? (
-						loaded.snapshot.writable ? (
+						loaded.snapshot.writable && !feedError ? (
 							<Button
 								data-kanban-revert=""
 								density="compact"
@@ -1960,6 +1961,8 @@ export function KanbanBoardEditor({
 					onLocate={reveal}
 					pulse={live.activity[0]?.seq}
 					manualNavigation={manualNavigation}
+					dismissedGuide={dismissedGuide}
+					onDismissGuide={setDismissedGuide}
 				/>
 			) : null}
 
