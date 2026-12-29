@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.1] - 2026-12-29
+
+- Migrate saved settings on reload without dropping an existing upstream approval.
+
 ## [0.2.0] - 2026-12-29
 
 - Choose Auto’s routed models separately from the directly selectable models. A model can answer through Auto without appearing in the model picker. Its name still appears on the reply and in Usage.
