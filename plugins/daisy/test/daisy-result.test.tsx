@@ -59,7 +59,7 @@ async function openResult(t: TestContext, result: ScanResult) {
 		const [selection, select] = useState<{ path: string | null; zoom: readonly string[] }>({ path: null, zoom: [] });
 		return (
 			<SessionSideProvider value={side}>
-				<div data-result-test-pane="" style={{ width: "720px" }}>
+				<div data-result-test-pane="" style={{ width: "720px", container: "daisy / inline-size" }}>
 					<DaisyResultView
 						result={result}
 						selectedPath={selection.path}
@@ -109,7 +109,7 @@ it("opens native Files at the current folder or a leaf’s real parent, without 
 	const currentZoom = () => document.querySelector('[data-sunburst] button[aria-current="true"]')?.textContent;
 	await user.click(await open(root));
 	assert.ok(!screen.queryByRole("searchbox"));
-	assert.ok(!screen.queryByRole("list"));
+	assert.ok(!screen.queryByText("Segments"));
 	assert.ok(!document.querySelector("[data-sunburst-up]"));
 	fireEvent.click(segment(longName));
 	await user.click(await open(longPath));

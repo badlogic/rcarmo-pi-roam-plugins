@@ -1,5 +1,5 @@
 {
-	"description": "Manual file backups to encrypted Restic repositories. Browse and compare snapshots, check integrity, and review pruning or selected-path restores. Credentials stay sealed in pi.secrets.",
+	"description": "Manual and scheduled file backups to encrypted Restic repositories. Browse and compare snapshots, check integrity, and review pruning or selected-path restores. Credentials stay sealed in pi.secrets.",
 	"devDependencies": {
 		"@earendil-works/pi-roam": "^1.11.0"
 	},
@@ -31,5 +31,5 @@
 		]
 	},
 	"type": "module",
-	"version": "0.2.0"
+	"version": "0.3.0"
 }

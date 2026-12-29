@@ -91,8 +91,6 @@ for (const width of [390, 1280]) {
 		const outside = await page.screen.findByRole("button", { name: "Outside chart" });
 		outside.focus();
 		await page.user.tab();
-		assert.equal(activeCrumb(), root);
-		await page.user.tab();
 		assert.equal(activeSegment(), "Videos");
 		await page.user.keyboard("{ArrowRight}");
 		assert.equal(activeSegment(), "Projects");
@@ -101,6 +99,11 @@ for (const width of [390, 1280]) {
 		);
 		assert.ok(rootLeaf);
 		const role = rootLeaf.getAttribute("fill");
+		assert.equal(
+			role?.match(/--semantic-color-background-fill-data-viz-[1-6]00/)?.[0],
+			document.activeElement?.getAttribute("fill")?.match(/--semantic-color-background-fill-data-viz-[1-6]00/)?.[0],
+			"a descendant keeps its top-level branch hue",
+		);
 		const geometry = rootLeaf.getAttribute("d");
 		const fill = getComputedStyle(rootLeaf).fill;
 		const token = role?.match(/--semantic-color-background-fill-data-viz-[1-6]00/)?.[0];
@@ -121,7 +124,7 @@ for (const width of [390, 1280]) {
 		assert.equal(
 			document.activeElement?.getAttribute("fill"),
 			role,
-			"drilling in keeps the segment's path role and shade",
+			"drilling in keeps the branch role and absolute-depth shade",
 		);
 		await page.user.keyboard(" ");
 		await waitFor(() => assert.equal(activeCrumb(), leafName));
@@ -176,7 +179,7 @@ it("does not recover focus for controlled updates from outside", async (t) => {
 	page.render(<Fixture accept={false} onZoom={onZoom} />);
 	const crumb = await page.screen.findByRole("button", { name: root });
 	crumb.focus();
-	await page.user.tab();
+	await page.user.keyboard("{Shift>}{Tab}{/Shift}");
 	assert.equal(activeSegment(), "Videos");
 	await page.user.keyboard("{ArrowRight}{Enter}");
 	await waitFor(() => assert.deepEqual(zooms, [[folder]]));
@@ -221,7 +224,7 @@ it("returns focus through an uncontrolled keyboard zoom, but not a pointer zoom"
 	);
 	const crumb = await page.screen.findByRole("button", { name: "Root" });
 	crumb.focus();
-	await page.user.tab();
+	await page.user.keyboard("{Shift>}{Tab}{/Shift}");
 	assert.equal(activeSegment(), "Leaf");
 	await page.user.keyboard("{Enter}");
 	await waitFor(() => assert.equal(activeCrumb(), "Leaf"));
@@ -299,7 +302,6 @@ it("uses Elanor surface, selection, presence and live focus colours for segment 
 	assert.notEqual(getComputedStyle(path(leafName)).strokeDasharray, "none");
 
 	before.focus();
-	await page.user.tab(); // Root breadcrumb.
 	await page.user.tab(); // First segment, also selected by a peer.
 	assert.equal(activeSegment(), "Videos");
 	assert.equal(stroke("Videos"), tokens["--semantic-color-focus-ring"]);

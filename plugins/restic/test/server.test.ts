@@ -251,3 +251,18 @@ it("adds empty backup options to the foundation record without replacing its vau
 	};
 	assert.deepEqual(migrateRepositoryRecord(previous, 2), { ...previous, excludes: [], tags: [] });
 });
+
+it("retains v3 backup options, credential binding and history without guessing a trigger", () => {
+	const history = [{ kind: "backup", startedAt: 400, finishedAt: 500, ok: true, exitCode: 0, summary: "completed" }];
+	const previous = {
+		...INPUT,
+		configRevision: 7,
+		excludes: ["*.tmp"],
+		tags: ["upgrade"],
+		secretToken: "sealed-fixture-token",
+		snapshots: [],
+		snapshotsAt: null,
+		history,
+	};
+	assert.deepEqual(migrateRepositoryRecord(previous, 3), previous);
+});

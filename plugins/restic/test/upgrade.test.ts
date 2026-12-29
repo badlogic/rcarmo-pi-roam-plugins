@@ -3,54 +3,73 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/p
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type Reference, until, Workspace } from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { owner, person, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
-import { type RepositoryId, RepositoryKind, RepositoryKindV1, ResticDraft } from "../contract.ts";
+import {
+	type RepositoryId,
+	RepositoryKind,
+	RepositoryKindV1,
+	RepositoryKindV2,
+	type RepositorySummaryV2,
+	ResticDraft,
+} from "../contract.ts";
 
 // Fingerprint computed by importing the untouched contract.ts at merge f21917c (Restic 0.1.0).
 const RELEASED_FINGERPRINT = "2307606f30301114";
+// Fingerprint computed by importing the untouched contract.ts at c6c63a1 (Restic 0.2.0).
+const SNAPSHOT_TOOLS_FINGERPRINT = "8cf660e74af86f42";
 const password = "synthetic-restic-upgrade-317b9f";
 const retention = { keepLast: 1, keepDaily: 0, keepWeekly: 0, keepMonthly: 0 };
 
 /** Optional: use `git archive f21917c package.json plugins/restic shared` extracted in a disposable directory,
  * and pass that directory as RESTIC_RELEASED_CATALOGUE with Restic on PATH to exercise the exact release server. */
 async function stageFoundation(root: string, released?: string) {
-	if (released) {
-		const manifest = JSON.parse(await readFile(join(released, "plugins", "restic", "plugin.json"), "utf8"));
-		assert.equal(manifest.name, "rcarmo.restic");
-		assert.equal(manifest.version, "0.1.0");
-		await mkdir(join(root, "plugins"), { recursive: true });
-		await Promise.all([
-			cp(join(released, "package.json"), join(root, "package.json")),
-			cp(join(released, "plugins", "restic"), join(root, "plugins", "restic"), { recursive: true }),
-			cp(join(released, "shared"), join(root, "shared"), { recursive: true }),
-		]);
-		return;
-	}
+	if (released) return copyRelease(root, released, "0.1.0");
 	const plugin = await stagePlugin(root, "restic");
 	for (const name of ["plugin.json", "package.json"]) {
 		const path = join(plugin, name);
 		const manifest = JSON.parse(await readFile(path, "utf8"));
-		assert.equal(manifest.version, "0.2.0");
+		assert.equal(manifest.version, "0.3.0");
 		await writeFile(path, JSON.stringify({ ...manifest, version: "0.1.0" }));
 	}
 	await writeFile(join(plugin, "server.ts"), 'export { default } from "./test/fixtures/foundation-server.ts";\n');
 }
 
-test("keeps the released wire fingerprint as version 1 and evolves the same kind to version 2", () => {
+async function copyRelease(root: string, released: string, version: string) {
+	const manifest = JSON.parse(await readFile(join(released, "plugins", "restic", "plugin.json"), "utf8"));
+	assert.equal(manifest.name, "rcarmo.restic");
+	assert.equal(manifest.version, version);
+	await mkdir(join(root, "plugins"), { recursive: true });
+	await Promise.all([
+		cp(join(released, "package.json"), join(root, "package.json")),
+		cp(join(released, "plugins", "restic"), join(root, "plugins", "restic"), { recursive: true }),
+		cp(join(released, "shared"), join(root, "shared"), { recursive: true }),
+	]);
+}
+
+async function applyServer(server: TestServer) {
+	const applied = await server.apply(context);
+	const loaded = applied.steps.find((step) => step.name === "server")?.hosts.find((host) => host.kind === "reloaded");
+	assert.ok(loaded?.kind === "reloaded");
+	assert.deepEqual(loaded.report.failed, []);
+}
+
+test("keeps both earlier wire fingerprints and evolves the same repository to version 3", () => {
 	assert.equal(RepositoryKindV1.contract.version, 1);
 	assert.equal(RepositoryKindV1.contract.fingerprint, RELEASED_FINGERPRINT);
+	assert.equal(RepositoryKindV2.contract.version, 2);
+	assert.equal(RepositoryKindV2.contract.fingerprint, SNAPSHOT_TOOLS_FINGERPRINT);
 	assert.equal(RepositoryKind.contract.name, RepositoryKindV1.contract.name);
-	assert.equal(RepositoryKind.contract.version, 2);
-	assert.notEqual(RepositoryKind.contract.fingerprint, RELEASED_FINGERPRINT);
+	assert.equal(RepositoryKind.contract.name, RepositoryKindV2.contract.name);
+	assert.equal(RepositoryKind.contract.version, 3);
 });
 
 test(
-	"live SDK apply upgrades a stored v1 repository while keeping v1 and v2 holds usable",
-	{ timeout: 90_000 },
+	"live SDK apply upgrades repository records while keeping the v1 and v2 wires usable",
+	{ timeout: 120_000 },
 	async (t) => {
 		const root = await mkdtemp(join(await realpath(tmpdir()), "restic-upgrade-"));
 		let server: TestServer | undefined;
@@ -63,6 +82,8 @@ test(
 		});
 		const staged = join(root, "catalogue");
 		const released = process.env.RESTIC_RELEASED_CATALOGUE;
+		// Optional exact #392 checkout, staged between v1 and v3. No production repository is used.
+		const snapshotTools = process.env.RESTIC_SNAPSHOT_CATALOGUE;
 		await stageFoundation(staged, released);
 		server = await testServer({ plugins: [staged] }, context);
 		const as = await owner(server, context);
@@ -118,25 +139,46 @@ test(
 		assert.equal("excludes" in before, false);
 		assert.equal("tags" in before, false);
 
+		let v2: Reference<typeof RepositoryKindV2.contract> | undefined;
+		let v2Record: RepositorySummaryV2 = { ...before, excludes: [], tags: [] };
+		if (snapshotTools) {
+			await copyRelease(staged, snapshotTools, "0.2.0");
+			await applyServer(server);
+			v2 = await client.get(RepositoryKindV2.contract, params, context);
+			const v2Ready = await until(
+				v2.summary!,
+				(value) => value.credentialConfigured,
+				within("v2 migrated from v1", context),
+			);
+			assert.deepEqual(v2Ready, v2Record);
+			v2Record = await v2.setRepository!(
+				{ expectedRevision: v2Ready.configRevision, excludes: ["*.cache"], tags: ["v2-fixture"] },
+				context,
+			);
+		}
+
 		await stagePlugin(staged, "restic");
-		const applied = await server.apply(context);
-		const loaded = applied.steps
-			.find((step) => step.name === "server")
-			?.hosts.find((host) => host.kind === "reloaded");
-		assert.ok(loaded?.kind === "reloaded");
-		assert.deepEqual(loaded.report.failed, []);
+		await applyServer(server);
+		v2 ??= await client.get(RepositoryKindV2.contract, params, context);
+
 		const current = await client.get(RepositoryKind.contract, params, context);
 		const migrated = await until(
 			current.summary!,
 			(value) => value.credentialConfigured,
 			within("upgraded record", context),
 		);
-		assert.deepEqual(migrated, { ...before, excludes: [], tags: [] });
+		assert.deepEqual(migrated, v2Record);
+		assert.deepEqual(
+			await until(v2.summary!, (value) => value.credentialConfigured, within("v2 hold after v3 apply", context)),
+			v2Record,
+		);
+		assert.equal(v2.browseSnapshot !== undefined, true);
+		assert.equal("schedule" in v2, false);
 		assert.ok(current.browseSnapshot && current.previewRestore && current.diffSnapshots);
 		assert.equal(
 			(await until(old.summary!, (value) => value.credentialConfigured, within("v1 hold after apply", context)))
 				.configRevision,
-			before.configRevision,
+			v2Record.configRevision,
 		);
 
 		if (released) {
@@ -185,11 +227,30 @@ test(
 			await assert.rejects(old.check!({}, context), /canonical path without symlinks or aliases/);
 		}
 
-		const options = { excludes: ["*.tmp"], tags: ["upgrade"] };
-		const configured = await current.setRepository!(
-			{ expectedRevision: migrated.configRevision, ...options },
-			context,
+		const tagged = await until(
+			current.summary!,
+			(value) => value.history[0]?.trigger === "manual",
+			within("v3 trigger in history", context),
 		);
+		const currentRow = tagged.history[0]!;
+		const { trigger: _trigger, ...legacyRow } = currentRow;
+		const [projectedV1, projectedV2] = await Promise.all([
+			until(
+				old.summary!,
+				(value) => value.history[0]?.startedAt === currentRow.startedAt,
+				within("v1 history projected", context),
+			),
+			until(
+				v2.summary!,
+				(value) => value.history[0]?.startedAt === currentRow.startedAt,
+				within("v2 history projected", context),
+			),
+		]);
+		assert.deepEqual(projectedV1.history[0], legacyRow);
+		assert.deepEqual(projectedV2.history[0], legacyRow);
+
+		const options = { excludes: ["*.tmp"], tags: ["upgrade"] };
+		const configured = await v2.setRepository!({ expectedRevision: migrated.configRevision, ...options }, context);
 		const edited = await old.setRepository!(
 			{ expectedRevision: configured.configRevision, retention: { ...retention, keepLast: 3 } },
 			context,
@@ -203,7 +264,12 @@ test(
 			(row) => row.configRevision === edited.configRevision,
 			within("v1 partial edit", context),
 		);
-		assert.deepEqual(latest, { ...edited, ...options });
+		assert.equal("trigger" in configured.history[0]!, false);
+		assert.equal("trigger" in edited.history[0]!, false);
+		assert.deepEqual(
+			{ ...latest, history: latest.history.map(({ trigger: _trigger, ...row }) => row) },
+			{ ...edited, ...options },
+		);
 		await assert.rejects(
 			old.setRepository!({ expectedRevision: configured.configRevision, retention }, context),
 			/settings changed/,

@@ -40,7 +40,9 @@
 	cursor: pointer;
 	min-inline-size: 0;
 	max-inline-size: 100%;
-	overflow-wrap: anywhere;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow: hidden;
 	text-align: start;
 }
 
@@ -61,6 +63,7 @@
 	inline-size: 100%;
 	max-inline-size: 30rem;
 	block-size: auto;
+	aspect-ratio: 1;
 	margin-inline: auto;
 	display: block;
 }
