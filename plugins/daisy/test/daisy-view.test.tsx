@@ -235,7 +235,7 @@ it("scans the selected machine and draws the sunburst with largest entries", asy
 	await screen.findByText(/people here/);
 	const search = screen.getByLabelText("Search segments");
 	fireEvent.change(search, { target: { value: "Videos" } });
-	await waitFor(() => assert.equal(document.querySelector('[data-daisy-segment="/home/example/Projects"]'), null));
+	await waitFor(() => assert.ok(document.querySelector('[data-daisy-segment="/home/example/Projects"]') === null));
 	assert.ok(document.querySelector('[data-daisy-segment="/home/example/Videos"]') !== null);
 	assert.deepEqual(errors, []);
 });
