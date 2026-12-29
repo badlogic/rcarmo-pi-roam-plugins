@@ -1,3 +1,9 @@
+## [0.2.0] - 2026-12-29
+
+- Browse snapshot folders and compare two snapshots with bounded, redacted results and a partial-result notice.
+- Review exact selected paths before restoring to a new private folder. The short-lived review is single-use and bound to the person, repository settings and snapshot.
+- Set exclude patterns and tags per repository. Existing repositories keep their settings and credentials and start with empty lists.
+
 ## [0.1.0] - 2026-12-28
 
 - Add the Restic repository Thing (`rcarmo.restic.repository`): repository URI, target machine, backup paths, and retention policy, with the password and cloud credentials staged by a person and sealed in pi.secrets.

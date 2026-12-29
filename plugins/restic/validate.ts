@@ -231,3 +231,97 @@ export function redactSecrets(text: string, secrets: readonly string[]): string 
 	}
 	return out;
 }
+
+export const MAX_BACKUP_OPTIONS = 32;
+export const MAX_RESTORE_SELECTION = 32;
+export const MAX_SNAPSHOT_ROWS = 200;
+
+/** Do not display invisible directional controls or apparent replacement filenames. */
+function cleanText(value: string) {
+	return value.isWellFormed() && !hasControl(value) && !/[\p{Cf}\u0080-\u009f\u2028\u2029\ufffd]/u.test(value);
+}
+
+/** No trimming, normalisation or escape syntax: the LS path must keep its exact spelling. */
+export function validateSnapshotPath(path: string, root = false): string {
+	if (root && path === "/") return path;
+	if (
+		typeof path !== "string" ||
+		!cleanText(path) ||
+		path.length > 4096 ||
+		!path.startsWith("/") ||
+		path !== path.trimEnd() ||
+		path
+			.slice(1)
+			.split("/")
+			.some((part) => !part || part === "." || part === "..")
+	)
+		throw new Error("restic: snapshot paths must be unambiguous absolute paths");
+	return path;
+}
+
+export function validateRestoreSelection(paths: readonly string[]): string[] {
+	if (!Array.isArray(paths) || !paths.length || paths.length > MAX_RESTORE_SELECTION)
+		throw new Error("restic: select between 1 and 32 snapshot paths");
+	const unique = [
+		...new Set(
+			paths.map((path) => {
+				const literal = validateSnapshotPath(path);
+				// Restic's include option parses Go glob patterns, including backslash escapes.
+				if (/[[\]*?\\]/.test(literal))
+					throw new Error("restic: cannot restore a selection with glob characters or backslashes");
+				return literal;
+			}),
+		),
+	].sort();
+	if (unique.some((path) => unique.some((parent) => path.startsWith(`${parent}/`))))
+		throw new Error("restic: select a folder or items inside it, not both");
+	return unique;
+}
+
+export function canSelectSnapshotPath(path: string): boolean {
+	try {
+		validateRestoreSelection([path]);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+// Supported subset of Restic pattern grammar: *, **, ?, and simple literal classes or ranges.
+// Restic itself accepts more forms, including escapes. Refuse them rather than allow CLI warnings.
+const EXCLUDE_CLASS = /\[\^?(?:[A-Za-z0-9_]-[A-Za-z0-9_]|[A-Za-z0-9_.])+\]/g;
+
+export function validateBackupOptions(
+	excludes: readonly string[] = [],
+	tags: readonly string[] = [],
+): { excludes: string[]; tags: string[] } {
+	const list = (items: readonly string[], label: string, valid: (item: string) => boolean) => {
+		if (!Array.isArray(items) || items.length > MAX_BACKUP_OPTIONS)
+			throw new Error(`restic: at most ${MAX_BACKUP_OPTIONS} ${label} per repository`);
+		for (const item of items) {
+			if (
+				typeof item !== "string" ||
+				!item ||
+				item.length > 256 ||
+				item !== item.trim() ||
+				!cleanText(item) ||
+				!valid(item)
+			)
+				throw new Error(`restic: invalid ${label}; use one supported value per line`);
+		}
+		return [...new Set(items)];
+	};
+	return {
+		excludes: list(excludes, "exclude patterns", (item) => {
+			if (item.startsWith("!") || item.includes("\\") || item.includes("//") || item === "/") return false;
+			if (item.split("/").some((part) => part === "." || part === "..")) return false;
+			for (const [group] of item.matchAll(EXCLUDE_CLASS)) {
+				for (const range of group.matchAll(/[A-Za-z0-9_]-[A-Za-z0-9_]/g)) {
+					if (range[0].charCodeAt(0) > range[0].charCodeAt(2)) return false;
+				}
+			}
+			return !/[[\]]/.test(item.replace(EXCLUDE_CLASS, ""));
+		}),
+		tags: list(tags, "backup tags", (item) => !item.includes(",")),
+	};
+}
