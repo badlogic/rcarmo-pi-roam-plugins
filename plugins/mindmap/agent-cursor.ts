@@ -2,7 +2,6 @@ import {
 	BACKGROUND_CONTEXT,
 	type Ctx,
 	forbidden,
-	invalid,
 	type PiRoamPrincipal,
 	uuidv7,
 	type WorkspaceId,
@@ -20,6 +19,7 @@ import {
 	applyMindmapOperations,
 	type MindmapChangeResult,
 	type MindmapDocument,
+	MindmapGuidance,
 	type MindmapGuide,
 	type MindmapOperation,
 	MindmapRoom,
@@ -37,9 +37,6 @@ export interface AnchoredNodeMeta {
 }
 
 const cursorMemory = createCursorMemory(30_000);
-// Synchronously order concurrent tool calls in this worker, even during initial room acquisition.
-// The server independently orders requests across connections before checking live access.
-const localGuidance = new Map<string, symbol>();
 let globalPulseSeq = 1;
 
 function nextPulse(): number {
@@ -243,6 +240,29 @@ export async function walkMindmapEdit(options: {
 	}
 }
 
+/** Order the call at the server before any asynchronous target lookup in the worker. */
+export async function withMindmapGuideRequest<T>(
+	workspace: WorkspaceId,
+	ctx: Ctx<PiRoamPrincipal>,
+	run: (request: string) => Promise<T>,
+): Promise<T> {
+	if (ctx.principal?.kind !== "worker" || ctx.principal.session !== workspace)
+		throw forbidden("Mind map guidance requires its own session worker.");
+	const relay = await ctx.get(MindmapGuidance, { workspace });
+	let request: string | undefined;
+	try {
+		request = await relay.reserve({}, ctx);
+		ctx.abortSignal?.throwIfAborted();
+		return await run(request);
+	} finally {
+		if (request)
+			await relay
+				.discard({ request }, withAbortSignal(AbortSignal.timeout(2_000), BACKGROUND_CONTEXT))
+				.catch(() => null);
+		relay.release();
+	}
+}
+
 /**
  * Publish or clear live ephemeral agent guidance (`point`, `highlight`, `annotate`, `clear`)
  * with natural cursor gliding when watched and guaranteed cleanup on abort/error.
@@ -253,40 +273,30 @@ export async function walkMindmapGuide(options: {
 	readonly path: string;
 	readonly doc: MindmapDocument | null;
 	readonly guide: MindmapGuide;
+	readonly request?: string;
 	readonly ctx: Ctx<PiRoamPrincipal>;
 }): Promise<void> {
-	const { workspace, machine, path, doc, guide, ctx } = options;
-	if (ctx.principal?.kind !== "worker" || ctx.principal.session !== workspace)
-		throw forbidden("Mind map guidance requires its own session worker.");
-	const scope = `${workspace}\0${machine}\0${path}`;
-	const roomKey = `${scope}\0${guide.revision}`;
-	const request = Symbol();
-	localGuidance.set(scope, request);
-	function checkCurrent() {
-		ctx.abortSignal?.throwIfAborted();
-		if (localGuidance.get(scope) !== request) throw invalid("args", "Mind map guidance was replaced or cleared.");
-	}
-
-	let release: (() => void) | undefined;
+	const { workspace, machine, path, doc, guide, ctx, request } = options;
+	if (!request) return withMindmapGuideRequest(workspace, ctx, (request) => walkMindmapGuide({ ...options, request }));
+	const roomKey = `${workspace}\0${machine}\0${path}\0${guide.revision}`;
+	const roomRef = await ctx.get(MindmapRoom, { workspace, machine, path });
 	try {
-		const roomRef = await ctx.get(MindmapRoom, { workspace, machine, path });
-		release = () => roomRef.release();
-		checkCurrent();
+		ctx.abortSignal?.throwIfAborted();
 		const editable = withTicks(roomRef, "worker");
 		if (!editable) {
 			throw new Error("Mindmap guidance requires access to the map in this session.");
 		}
 
 		if (guide.clear || !doc) {
-			await editable.guide(guide, ctx);
+			await editable.guide({ ...guide, request }, ctx);
 			cursorMemory.clear(roomKey);
 
 			return;
 		}
 
-		const tab = await editable.stageGuide({ revision: guide.revision }, ctx);
+		const tab = await editable.stageGuide({ revision: guide.revision, request }, ctx);
 		try {
-			checkCurrent();
+			ctx.abortSignal?.throwIfAborted();
 			const layout = computeMindmapLayout(doc);
 			const orderedIds: string[] = [];
 			const seen = new Set<string>();
@@ -306,7 +316,7 @@ export async function walkMindmapGuide(options: {
 			if (guide.selectedNodeId) pushNodeId(guide.selectedNodeId);
 
 			const hereList = (await editable.inspect({}, ctx).catch(() => null))?.here ?? [];
-			checkCurrent();
+			ctx.abortSignal?.throwIfAborted();
 			const hasHumanWatcher = hereList.some((v) => v.by.kind === "person");
 			const targets = orderedIds
 				.map((id) => layout.nodeById.get(id))
@@ -342,7 +352,7 @@ export async function walkMindmapGuide(options: {
 				move: (pt) =>
 					editable.point({ tab, revision: guide.revision, at: { x: pt.x, y: pt.y } }, ctx).catch(() => null),
 				onTarget: (target) => {
-					checkCurrent();
+					ctx.abortSignal?.throwIfAborted();
 					if (!target.data) return null;
 					return editable.point(
 						{
@@ -362,7 +372,7 @@ export async function walkMindmapGuide(options: {
 				},
 			});
 			if (end) cursorMemory.set(roomKey, end);
-			checkCurrent();
+			ctx.abortSignal?.throwIfAborted();
 			await editable.guide({ ...guide, stage: tab }, ctx);
 		} finally {
 			const cleanCtx = withAbortSignal(AbortSignal.timeout(2_000), BACKGROUND_CONTEXT);
@@ -370,7 +380,6 @@ export async function walkMindmapGuide(options: {
 			await editable.point({ tab, revision: guide.revision, at: null }, cleanCtx).catch(() => null);
 		}
 	} finally {
-		if (localGuidance.get(scope) === request) localGuidance.delete(scope);
-		release?.();
+		roomRef.release();
 	}
 }

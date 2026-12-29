@@ -11,6 +11,7 @@ import {
 	deny,
 	event,
 	type FacetHost,
+	forbidden,
 	int,
 	invalid,
 	isFullPath,
@@ -54,6 +55,7 @@ import {
 	MindmapChangeRecordSchema,
 	type MindmapDiff,
 	type MindmapDocument,
+	MindmapGuidance,
 	type MindmapGuide,
 	MindmapGuideSchema,
 	type MindmapLook,
@@ -691,6 +693,60 @@ export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator:
 	// request can advance its room/actor watermark, so a denied request cannot displace a guide.
 	let nextGuideSeq = 0;
 	const guideOrder = (): GuideOrder => ({ seq: ++nextGuideSeq, until: performance.now() + STAGE_TTL_MS });
+	const tickets = new Map<string, { workspace: WorkspaceId; order: GuideOrder }>();
+	function requireTicketCaller(workspace: WorkspaceId, ctx: Ctx<PiRoamPrincipal>) {
+		if (ctx.principal?.kind !== "worker" || ctx.principal.session !== workspace)
+			throw forbidden("Mind map guidance requires its own session worker.");
+	}
+	function takeGuideOrder(workspace: WorkspaceId, request: string | undefined, ctx: Ctx<PiRoamPrincipal>): GuideOrder {
+		if (!request) return guideOrder();
+		requireTicketCaller(workspace, ctx);
+		const ticket = tickets.get(request);
+		if (ticket?.workspace !== workspace || ticket.order.until <= performance.now())
+			throw invalid("args", "Mind map guidance request is unavailable or expired.");
+		tickets.delete(request);
+		return ticket.order;
+	}
+	host.serve(
+		MindmapGuidance,
+		({ workspace }, _principal, _grant, self) => {
+			const things = self.get(Things, {});
+			return {
+				reserve: async (_args, ctx) => {
+					requireTicketCaller(workspace, ctx);
+					const order = guideOrder();
+					await assertWorkerToolPolicy(things, workspace, "guide", false, ctx);
+					ctx.abortSignal?.throwIfAborted();
+					const now = performance.now();
+					let sessionCount = 0;
+					for (const [request, entry] of tickets) {
+						if (entry.order.until <= now) tickets.delete(request);
+						else if (entry.workspace === workspace) sessionCount++;
+					}
+					if (order.until <= now) throw invalid("args", "Mind map guidance request expired.");
+					if (sessionCount >= 32 || tickets.size >= 1024)
+						throw invalid("args", "Too many pending Mindmap guidance requests.");
+					const request = uuidv7();
+					tickets.set(request, { workspace, order });
+					return request;
+				},
+				discard: async ({ request }, ctx) => {
+					requireTicketCaller(workspace, ctx);
+					if (tickets.get(request)?.workspace === workspace) tickets.delete(request);
+					return null;
+				},
+			};
+		},
+		{
+			admit: ({ workspace }, principal) =>
+				constant(
+					principal.kind === "worker" && principal.session === workspace
+						? allow({})
+						: deny("Mind map guidance requires its own session worker."),
+				),
+		},
+	);
+
 	host.serve(
 		LiveRoom,
 		({ workspace, machine, path }, self) => {
@@ -1004,13 +1060,15 @@ export function serveMindmapRooms(host: FacetHost<PiRoamPrincipal>, coordinator:
 					await checkGuidance(ctx, point.tab);
 					return live.point({ who: by, name, ...point }, ctx);
 				},
-				stageGuide: async ({ revision }, ctx) => {
-					const order = guideOrder();
+				stageGuide: async ({ revision, request }, ctx) => {
+					const order = takeGuideOrder(workspace, request, ctx);
 					await checkWorker(ctx, "guide");
 					return live.stageGuide({ by, name, revision, order }, ctx);
 				},
-				guide: async (guide, ctx) => {
-					const order = guide.stage ? undefined : guideOrder();
+				guide: async ({ request, ...guide }, ctx) => {
+					if (request && guide.stage)
+						throw invalid("args", "Mind map guidance cannot combine a request and a stage.");
+					const order = guide.stage ? undefined : takeGuideOrder(workspace, request, ctx);
 					await checkGuidance(ctx, guide.stage);
 					return live.guide({ by, name, guide, ...(order ? { order } : {}) }, ctx);
 				},

@@ -43,7 +43,12 @@ import {
 	switchesTools,
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { planOperationCursorTargets, walkMindmapEdit, walkMindmapGuide } from "./agent-cursor.ts";
+import {
+	planOperationCursorTargets,
+	walkMindmapEdit,
+	walkMindmapGuide,
+	withMindmapGuideRequest,
+} from "./agent-cursor.ts";
 import {
 	encodeMindmapShowSpot,
 	isMindmapPath,
@@ -55,6 +60,7 @@ import {
 	MindmapChangeRecordSchema,
 	MindmapChangeResultSchema,
 	MindmapDiagnosticSchema,
+	type MindmapGuide,
 	MindmapOperationSchema,
 	MindmapRoom,
 	MindmapSerializedRootSchema,
@@ -127,6 +133,8 @@ function guardMindmapTool(options: {
 		},
 		execute: async (args, api, context) => {
 			if (held.ref.state.value.kind === "loading") {
+				// Do not queue a guidance call behind a settings refresh before it can reserve its order.
+				if (switchName === "guide") throw forbidden(`${tool.name}: Mindmap tool settings are loading; try again.`);
 				await settleHeld(held, context);
 			}
 			function check() {
@@ -695,6 +703,65 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>, facetSelf) => {
 			},
 		});
 
+		async function guideMap(
+			rawPath: string,
+			explicitMachine: MachineId | undefined,
+			guide: MindmapGuide,
+			api: Parameters<CodeModeTool["execute"]>[1],
+			context: Context,
+		) {
+			const session = workerRuntime.value.session;
+			await chord(
+				(ctx) =>
+					withMindmapGuideRequest(session, ctx, async (request) => {
+						// No location, canonicalisation or file I/O before the reservation. Different aliases
+						// compete only after their independently authorised lookups identify the same room.
+						const { machine, folder, candidatePath } = await resolveTargetMachineAndPath(
+							rawPath,
+							explicitMachine,
+							api.conversationId,
+							api.env,
+							ctx,
+						);
+						const svc = await ctx.get(MindmapService, {});
+						try {
+							const input = { workspace: session, machine, ...(folder ? { folder } : {}), path: candidatePath };
+							if (guide.clear) {
+								const resolved = await svc.resolveTarget(input, ctx);
+								if (resolved.kind !== "mindmap") return;
+								await walkMindmapGuide({
+									workspace: session,
+									machine: resolved.machine,
+									path: resolved.resolvedPath,
+									doc: null,
+									guide,
+									request,
+									ctx,
+								});
+								return;
+							}
+							const snap = await svc.readFile(input, ctx);
+							if (snap.revision !== guide.revision)
+								throw invalid("args", "Mind map revision changed; call read before guiding.");
+							const parsed = parseMindmapYaml(snap.content);
+							if (!parsed.ok) throw invalid("args", "Mind map has YAML diagnostics and cannot be guided.");
+							await walkMindmapGuide({
+								workspace: session,
+								machine: snap.machine,
+								path: snap.path,
+								doc: parsed.document,
+								guide,
+								request,
+								ctx,
+							});
+						} finally {
+							svc.release();
+						}
+					}),
+				context,
+			);
+		}
+
 		const pointTool = defineTool({
 			name: "rcarmo__mindmap__map__point",
 			description:
@@ -709,42 +776,13 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>, facetSelf) => {
 			structuredOutputSchema: obj({ guided: lit(true) }),
 			replay: "unsafe",
 			execute: async ({ path, machine: explicitMachine, revision, nodeId, focus }, api, context) => {
-				const session = workerRuntime.value.session;
-				const { machine, folder, candidatePath } = await resolveTargetMachineAndPath(
+				await guideMap(
 					path,
 					explicitMachine,
-					api.conversationId,
-					api.env,
+					{ revision, point: nodeId, ...(focus ? { selectedNodeId: nodeId } : {}) },
+					api,
 					context,
 				);
-				await chord(async (ctx) => {
-					const svc = await ctx.get(MindmapService, {});
-					try {
-						const snap = await svc.readFile(
-							{ workspace: session, machine, ...(folder ? { folder } : {}), path: candidatePath },
-							ctx,
-						);
-						if (snap.revision !== revision) {
-							throw invalid("args", "Mind map revision changed; call read before guiding.");
-						}
-						const parsed = parseMindmapYaml(snap.content);
-						if (!parsed.ok) throw invalid("args", "Mind map has YAML diagnostics and cannot be guided.");
-						await walkMindmapGuide({
-							workspace: session,
-							machine: snap.machine,
-							path: snap.path,
-							doc: parsed.document,
-							guide: {
-								revision,
-								point: nodeId,
-								...(focus ? { selectedNodeId: nodeId } : {}),
-							},
-							ctx,
-						});
-					} finally {
-						svc.release();
-					}
-				}, context);
 				return answered({ guided: true as const });
 			},
 		});
@@ -768,43 +806,18 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>, facetSelf) => {
 				api,
 				context,
 			) => {
-				const session = workerRuntime.value.session;
-				const { machine, folder, candidatePath } = await resolveTargetMachineAndPath(
+				await guideMap(
 					path,
 					explicitMachine,
-					api.conversationId,
-					api.env,
+					{
+						revision,
+						highlights: nodeIds,
+						...(links ? { highlightedLinks: links } : {}),
+						...(selectedNodeId !== undefined ? { selectedNodeId } : {}),
+					},
+					api,
 					context,
 				);
-				await chord(async (ctx) => {
-					const svc = await ctx.get(MindmapService, {});
-					try {
-						const snap = await svc.readFile(
-							{ workspace: session, machine, ...(folder ? { folder } : {}), path: candidatePath },
-							ctx,
-						);
-						if (snap.revision !== revision) {
-							throw invalid("args", "Mind map revision changed; call read before guiding.");
-						}
-						const parsed = parseMindmapYaml(snap.content);
-						if (!parsed.ok) throw invalid("args", "Mind map has YAML diagnostics and cannot be guided.");
-						await walkMindmapGuide({
-							workspace: session,
-							machine: snap.machine,
-							path: snap.path,
-							doc: parsed.document,
-							guide: {
-								revision,
-								highlights: nodeIds,
-								...(links ? { highlightedLinks: links } : {}),
-								...(selectedNodeId !== undefined ? { selectedNodeId } : {}),
-							},
-							ctx,
-						});
-					} finally {
-						svc.release();
-					}
-				}, context);
 				return answered({ guided: true as const });
 			},
 		});
@@ -824,43 +837,18 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>, facetSelf) => {
 			structuredOutputSchema: obj({ guided: lit(true) }),
 			replay: "unsafe",
 			execute: async ({ path, machine: explicitMachine, revision, callouts, point, highlights }, api, context) => {
-				const session = workerRuntime.value.session;
-				const { machine, folder, candidatePath } = await resolveTargetMachineAndPath(
+				await guideMap(
 					path,
 					explicitMachine,
-					api.conversationId,
-					api.env,
+					{
+						revision,
+						callouts,
+						...(point !== undefined ? { point } : {}),
+						...(highlights !== undefined ? { highlights } : {}),
+					},
+					api,
 					context,
 				);
-				await chord(async (ctx) => {
-					const svc = await ctx.get(MindmapService, {});
-					try {
-						const snap = await svc.readFile(
-							{ workspace: session, machine, ...(folder ? { folder } : {}), path: candidatePath },
-							ctx,
-						);
-						if (snap.revision !== revision) {
-							throw invalid("args", "Mind map revision changed; call read before annotating.");
-						}
-						const parsed = parseMindmapYaml(snap.content);
-						if (!parsed.ok) throw invalid("args", "Mind map has YAML diagnostics and cannot be annotated.");
-						await walkMindmapGuide({
-							workspace: session,
-							machine: snap.machine,
-							path: snap.path,
-							doc: parsed.document,
-							guide: {
-								revision,
-								callouts,
-								...(point !== undefined ? { point } : {}),
-								...(highlights !== undefined ? { highlights } : {}),
-							},
-							ctx,
-						});
-					} finally {
-						svc.release();
-					}
-				}, context);
 				return answered({ guided: true as const });
 			},
 		});
@@ -875,37 +863,7 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>, facetSelf) => {
 			structuredOutputSchema: obj({ cleared: lit(true) }),
 			replay: "unsafe",
 			execute: async ({ path, machine: explicitMachine }, api, context) => {
-				const session = workerRuntime.value.session;
-				const { machine, folder, candidatePath } = await resolveTargetMachineAndPath(
-					path,
-					explicitMachine,
-					api.conversationId,
-					api.env,
-					context,
-				);
-				await chord(async (ctx) => {
-					const svc = await ctx.get(MindmapService, {});
-					try {
-						const resolved = await svc.resolveTarget(
-							{ workspace: session, machine, ...(folder ? { folder } : {}), path: candidatePath },
-							ctx,
-						);
-						if (resolved.kind !== "mindmap") return;
-						await walkMindmapGuide({
-							workspace: session,
-							machine: resolved.machine,
-							path: resolved.resolvedPath,
-							doc: null,
-							guide: {
-								revision: "0".repeat(64),
-								clear: true,
-							},
-							ctx,
-						});
-					} finally {
-						svc.release();
-					}
-				}, context);
+				await guideMap(path, explicitMachine, { revision: "0".repeat(64), clear: true }, api, context);
 				return answered({ cleared: true as const });
 			},
 		});

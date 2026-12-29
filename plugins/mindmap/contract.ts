@@ -314,6 +314,7 @@ export const MindmapGuideSchema = obj({
 	callouts: opt(arr(MindmapCalloutSchema, { max: 8 })),
 	clear: opt(bool()),
 	stage: opt(MindmapTabIdSchema),
+	request: opt(MindmapTabIdSchema),
 });
 export type MindmapGuide = Static<typeof MindmapGuideSchema>;
 
@@ -402,7 +403,7 @@ export const MindmapRoom = mindmapPlugin.remote("room", {
 		leave: method(obj({ tab: MindmapTabIdSchema }), nul()),
 		point: method(MindmapPointInputSchema, nul()),
 		inspect: method(obj({}), obj({ here: arr(MindmapViewerSchema), activity: arr(MindmapChangeRecordSchema) })),
-		stageGuide: method(obj({ revision: revisionSchema }), MindmapTabIdSchema),
+		stageGuide: method(obj({ revision: revisionSchema, request: opt(MindmapTabIdSchema) }), MindmapTabIdSchema),
 		guide: method(MindmapGuideSchema, nul()),
 	},
 	ticks: {
@@ -416,6 +417,19 @@ export const MindmapRoom = mindmapPlugin.remote("room", {
 		worker: {
 			gives: ["inspect", "look", "leave", "point", "guide", "stageGuide"],
 		},
+	},
+});
+
+/** Internal ticket relay. A reservation carries ordering only; it cannot read or edit a map. */
+export const MindmapGuidance = mindmapPlugin.remote("guidance", {
+	version: 1,
+	params: { workspace: WorkspaceId },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: {},
+	methods: {
+		reserve: method(obj({}), MindmapTabIdSchema),
+		discard: method(obj({ request: MindmapTabIdSchema }), nul()),
 	},
 });
 
