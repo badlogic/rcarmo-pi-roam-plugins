@@ -101,7 +101,19 @@ export function arcPath(
 	startAngle: number,
 	endAngle: number,
 ): string {
-	const end = endAngle - startAngle >= 359.999 ? startAngle + 359.999 : endAngle;
+	if (endAngle - startAngle >= 359.999) {
+		// SVG ignores an arc whose endpoints coincide. Use two semicircles per edge.
+		const edge = (radius: number, sweep: 0 | 1) => {
+			const start = polar(cx, cy, radius, startAngle).map(fmt).join(" ");
+			const opposite = polar(cx, cy, radius, startAngle + 180)
+				.map(fmt)
+				.join(" ");
+			const arc = `A ${fmt(radius)} ${fmt(radius)} 0 0 ${sweep}`;
+			return `${start} ${arc} ${opposite} ${arc} ${start}`;
+		};
+		return `M ${edge(outerRadius, 1)} L ${edge(innerRadius, 0)} Z`;
+	}
+	const end = endAngle;
 	const [x1, y1] = polar(cx, cy, outerRadius, startAngle);
 	const [x2, y2] = polar(cx, cy, outerRadius, end);
 	const [x3, y3] = polar(cx, cy, innerRadius, end);

@@ -81,7 +81,10 @@ describe("layoutSunburst", () => {
 describe("arcPath and colour", () => {
 	it("draws an annular segment and survives a full circle", () => {
 		assert.match(arcPath(100, 100, 40, 80, 0, 90), /^M 100 20 A 80 80 0 0 1 180 100/);
-		assert.match(arcPath(100, 100, 40, 80, 0, 360), /Z$/);
+		assert.equal(
+			arcPath(10, 10, 4, 8, 0, 360),
+			"M 10 2 A 8 8 0 0 1 10 18 A 8 8 0 0 1 10 2 L 10 6 A 4 4 0 0 0 10 14 A 4 4 0 0 0 10 6 Z",
+		);
 	});
 
 	it("follows daisy's HSL ramp", () => {

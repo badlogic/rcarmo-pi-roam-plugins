@@ -12,12 +12,20 @@ import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
 import { fireEvent, waitFor } from "@testing-library/dom";
+import { CloseReady } from "../../../shared/pane-close/test/close-request.tsx";
+import {
+	sidePaneId,
+	TabNameReporters,
+	TestSessionTabsProvider,
+	tabArea,
+} from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
-import { fixturePage, standInValue } from "../../../shared/test/component.ts";
+import { fixturePage, type StandIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	DaisyAdmin,
 	DaisyDepthPreference,
 	DaisyLivePreference,
+	DaisyPaneClose,
 	DaisyPanePreference,
 	DaisyPollPreference,
 	DaisySession,
@@ -28,6 +36,7 @@ import {
 	type SegmentDetailQueryArgs,
 	segmentDetail,
 } from "../contract.ts";
+import { DaisyPane } from "../contract.web.ts";
 import { watchKey } from "../updates.ts";
 import daisyWeb, { DaisySidePane } from "../web.tsx";
 
@@ -140,6 +149,7 @@ async function mountDaisy(
 	t: TestContext,
 	options: {
 		readonly live?: boolean;
+		readonly closeTest?: boolean;
 		readonly machineList?: "empty" | "unavailable" | "failed";
 		readonly scan?: (args: ScanArgs) => ScanResult | Promise<ScanResult>;
 		readonly beforePresent?: (args: PresentedView) => Promise<void>;
@@ -149,6 +159,10 @@ async function mountDaisy(
 	} = {},
 ) {
 	const machines = standInValue({ rows: options.machineList === "empty" ? [] : rows, moreAfter: false });
+	const closeTab = sidePaneId(DaisyPane.part);
+	const closeArea = tabArea(closeTab, []);
+	const cleanArea = tabArea(closeTab, []);
+	let closeRequest: (() => void) | undefined;
 	const scans: ScanArgs[] = [];
 	const reads: string[] = [];
 	const presented: PresentedView[] = [];
@@ -243,6 +257,24 @@ async function mountDaisy(
 				[DaisyLivePreference, options.live ?? false],
 			],
 			serve: [
+				...(options.closeTest
+					? [
+							{
+								session,
+								serve: (host: Parameters<StandIn["serve"]>[0]) => {
+									host.serve(
+										DaisyPaneClose,
+										(_params, _principal, _admitted, self) => {
+											const event = self.events<Record<string, never>>();
+											closeRequest = () => event.emit({});
+											return { requested: () => event };
+										},
+										{ admit: () => constant(allow({ granted: ["read"] })) },
+									);
+								},
+							},
+						]
+					: []),
 				sendStandIn(session, async (args, conversation) => {
 					assert.equal(conversation, ROOT_CONVERSATION);
 					sent.push(args);
@@ -371,9 +403,28 @@ async function mountDaisy(
 	);
 	t.after(() => page.close(context));
 	if (options.machineList === "failed") page.calls.refuseHolds(Machines, "Machine list failed");
-	page.render(<DaisySidePane session={session} conversation={ROOT_CONVERSATION} />);
+	const pane = <DaisySidePane session={session} conversation={ROOT_CONVERSATION} />;
+	page.render(
+		options.closeTest ? (
+			<>
+				<TabNameReporters part={DaisyPane.part} pieces={[[]]} session={session} tabs={closeArea.tabs} />
+				<TabNameReporters part={DaisyPane.part} pieces={[[]]} session={session} tabs={cleanArea.tabs} />
+				<CloseReady contract={DaisyPaneClose} session={session} />
+				<TestSessionTabsProvider value={closeArea.tabs}>{pane}</TestSessionTabsProvider>
+			</>
+		) : (
+			pane
+		),
+	);
 	return {
 		...page,
+		closeTab,
+		closed: closeArea.closed,
+		cleanClosed: cleanArea.closed,
+		requestClose: () => {
+			assert.ok(closeRequest);
+			closeRequest();
+		},
 		scans,
 		reads,
 		guards,
@@ -478,8 +529,11 @@ it("distinguishes scanning and failure from idle, keeping the previous result on
 	assert.ok(!screen.queryByText(idle));
 
 	fireEvent.change(screen.getByLabelText("Folder to scan"), { target: { value: "/fixture/new" } });
-	await screen.findByText(idle);
-	await user.click(screen.getByRole("button", { name: "Scan" }));
+	await screen.findByText(/Scan or press Enter to apply these changes/);
+	assert.ok(screen.queryByText(/100 MiB in/));
+	await user.click(screen.getByRole("button", { name: "Rescan" }));
+	await waitFor(() => assert.equal(scans.length, 3));
+	assert.equal(scans[2]?.root, "/fixture/new");
 	await screen.findByRole("alert");
 	assert.ok(!screen.queryByText(idle));
 	assert.ok(!screen.queryByText(/100 MiB in/));
@@ -823,4 +877,42 @@ it("keeps a reviewed snapshot and retry ID through live refresh, but refuses an 
 	await screen.findByText(/This scan is no longer available to share/);
 	assert.equal(guards[2]?.scanId, "fixture-newest");
 	assert.equal(sent.length, 2);
+});
+
+it("keeps keyboard zoom focused while the shared view is being acknowledged", async (t) => {
+	const reply = Promise.withResolvers<void>();
+	t.after(() => reply.resolve());
+	const { screen, user } = await mountDaisy(t, {
+		beforePresent: (args) => (args.zoomPath.length > 0 ? reply.promise : Promise.resolve()),
+	});
+	await user.click(await screen.findByRole("button", { name: "Scan" }));
+	await screen.findByText(/100 MiB in \/home\/example/);
+	const path = document.querySelector<SVGPathElement>('[data-sunburst-segment="Videos"]');
+	assert.ok(path);
+	path.focus();
+	await user.keyboard("{Enter}");
+	await screen.findByText("Updating the shared view…");
+	await waitFor(() => assert.equal(document.activeElement?.textContent, "Videos"));
+	reply.resolve();
+	await waitFor(() => assert.ok(!screen.queryByText("Updating the shared view…")));
+	await user.keyboard("{Escape}");
+	await waitFor(() => assert.equal(document.activeElement?.getAttribute("data-sunburst-segment"), "Videos"));
+});
+
+it("does not close a Daisy pane with unapplied options on an agent request", async (t) => {
+	const { screen, user, closeTab, cleanClosed, closed, requestClose } = await mountDaisy(t, { closeTest: true });
+	await waitFor(() => assert.ok(document.querySelector("[data-close-ready]")));
+	const folder = await screen.findByLabelText<HTMLInputElement>("Folder to scan");
+	fireEvent.change(folder, { target: { value: "/fixture/private-draft" } });
+	await screen.findByText(/Scan or press Enter to apply these changes/);
+	requestClose();
+	// The clean area receives the same event, so it can confirm delivery without a fixed delay.
+	await waitFor(() => assert.deepEqual(cleanClosed, [[closeTab]]));
+	assert.deepEqual(closed, []);
+	assert.equal(folder.value, "/fixture/private-draft");
+	folder.focus();
+	await user.keyboard("{Escape}");
+	await waitFor(() => assert.equal(folder.value, "~"));
+	requestClose();
+	await waitFor(() => assert.deepEqual(closed, [[closeTab]]));
 });
