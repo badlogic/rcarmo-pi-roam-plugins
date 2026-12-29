@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.33] - 2026-12-29
+
+- Fix the System meter RAM reading on macOS: it used `os.freemem()`, which counts only truly free pages, so reclaimable inactive cache made RAM report ~99% permanently. Darwin readings now use `vm_stat` (free + inactive + speculative available, mirroring Linux `MemAvailable`) and report the inactive cache in `bufferCacheBytes`.
+
 ## [0.7.32] - 2026-12-28
 
 - Keep the plain-draft Scribble caret in sync between recognised words without waiting for a selection-change notification.

@@ -14,6 +14,7 @@ import {
 	type BlockTopologyFs,
 	CpuMetricsHistory,
 	decodeLinuxDevNumber,
+	parseDarwinVmStatRam,
 	parseDrmFdinfo,
 	parseLinuxBlockStat,
 	parseLinuxCgroupIoStat,
@@ -143,6 +144,52 @@ it("parses Linux /proc/meminfo RAM, dirty/writeback cache, swap, PSI windows, an
 		availableBytes: 45_000_000 * 4096,
 		totalBytes: 100_000_000 * 4096,
 	});
+});
+
+it("parses Darwin vm_stat RAM as total minus free+inactive+speculative, not total minus free alone", () => {
+	// Snapshot from a 16 GiB Apple-silicon Mac whose meter showed 99% RAM while
+	// `memory_pressure` reported 62% free: os.freemem() counts only the ~10.8k
+	// free pages, but the ~312.9k inactive pages are reclaimable cache.
+	const vmStat = [
+		"Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+		"Pages free:                                10830.",
+		"Pages active:                             315122.",
+		"Pages inactive:                           312894.",
+		"Pages speculative:                           204.",
+		"Pages throttled:                             0.",
+		"Pages wired down:                         175723.",
+		"Pages purgeable:                           41577.",
+	].join("\n");
+	const totalBytes = 1048576 * 16384;
+
+	const ram = parseDarwinVmStatRam(vmStat, totalBytes);
+	assert.ok(ram !== null);
+	assert.equal(ram.totalBytes, totalBytes);
+	assert.equal(ram.usedBytes, (1048576 - (10830 + 312894 + 204)) * 16384);
+	assert.equal(ram.bufferCacheBytes, (312894 + 204) * 16384);
+	assert.equal(ram.dirtyBytes, null);
+	assert.equal(ram.writebackBytes, null);
+	assert.equal(ram.percent, 69.1);
+	// The old total-minus-freemem formula would report 98.97% for this snapshot.
+	assert.ok(ram.percent < 90);
+
+	// Without a recognisable page size or the inactive queue there is no safe
+	// available-memory estimate, so the caller falls back to os counters.
+	assert.equal(parseDarwinVmStatRam("Pages free: 1.", totalBytes), null);
+	assert.equal(
+		parseDarwinVmStatRam(
+			["Mach Virtual Memory Statistics: (page size of 4096 bytes)", "Pages free: 10."].join("\n"),
+			totalBytes,
+		),
+		null,
+	);
+	assert.equal(parseDarwinVmStatRam(vmStat, 0), null);
+
+	// Inconsistent snapshots (available > total) clamp to fully used.
+	const clamped = parseDarwinVmStatRam(vmStat.replace("312894", "9999999"), totalBytes);
+	assert.ok(clamped !== null);
+	assert.equal(clamped.usedBytes, 0);
+	assert.equal(clamped.percent, 0);
 });
 
 it("resolves Linux block queues purely from dev_t + sysfs DAG (partitions, LUKS/LVM/RAID, overlayfs, Btrfs) without device-name assumptions", () => {

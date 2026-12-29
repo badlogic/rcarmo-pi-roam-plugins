@@ -2,7 +2,7 @@
 // for `rcarmo.powertoys`. Only active sidebar or Code Mode demand schedules background ticks or event-loop monitors;
 // zero timers or observers remain active when idle.
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -214,6 +214,43 @@ export function parseLinuxRamMeminfo(text: string): RamUsageReading | null {
 	return { totalBytes, usedBytes, percent, bufferCacheBytes, dirtyBytes, writebackBytes };
 }
 
+function parseVmStatPageCount(text: string, label: string): number | null {
+	const match = text.match(new RegExp(`^${label}:\\s+(\\d+)\\.$`, "m"));
+	if (!match) return null;
+	const pages = Number(match[1]);
+	return Number.isFinite(pages) && pages >= 0 ? pages : null;
+}
+
+/**
+ * Darwin analogue of `MemAvailable`: `os.freemem()` counts only truly free
+ * pages, while macOS keeps reclaimable pages in the inactive/speculative
+ * queues, so total-minus-freemem saturates at ~99% on any long-lived Mac.
+ * Available here is free + inactive + speculative (purgeable pages are a
+ * property of pages already in those queues, so they are not added again).
+ */
+export function parseDarwinVmStatRam(text: string, totalBytes: number): RamUsageReading | null {
+	if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
+	const pageSizeMatch = text.match(/page size of (\d+) bytes/);
+	const pageSizeBytes = pageSizeMatch ? Number(pageSizeMatch[1]) : Number.NaN;
+	if (!Number.isFinite(pageSizeBytes) || pageSizeBytes <= 0) return null;
+	const freePages = parseVmStatPageCount(text, "Pages free");
+	const inactivePages = parseVmStatPageCount(text, "Pages inactive");
+	if (freePages === null || inactivePages === null) return null;
+	const speculativePages = parseVmStatPageCount(text, "Pages speculative") ?? 0;
+
+	const availableBytes = Math.min(totalBytes, (freePages + inactivePages + speculativePages) * pageSizeBytes);
+	const usedBytes = Math.max(0, totalBytes - availableBytes);
+	const percent = roundPercent((usedBytes / totalBytes) * 100);
+	return {
+		totalBytes,
+		usedBytes,
+		percent,
+		bufferCacheBytes: (inactivePages + speculativePages) * pageSizeBytes,
+		dirtyBytes: null,
+		writebackBytes: null,
+	};
+}
+
 export function parseLinuxSwapMeminfo(text: string): SwapUsageReading | null {
 	const totalBytes = parseKbLine(text, "SwapTotal");
 	const freeBytes = parseKbLine(text, "SwapFree");
@@ -280,6 +317,15 @@ function readHostRamAndSwap(): { readonly ram: RamUsageReading; readonly swap: S
 			const ram = parseLinuxRamMeminfo(meminfo);
 			const swap = parseLinuxSwapMeminfo(meminfo);
 			if (ram) return { ram, swap };
+		} catch {
+			// Fall back to os counters below.
+		}
+	}
+	if (process.platform === "darwin") {
+		try {
+			const output = execFileSync("vm_stat", { encoding: "utf8", timeout: 1000 });
+			const ram = parseDarwinVmStatRam(output, os.totalmem());
+			if (ram) return { ram, swap: null };
 		} catch {
 			// Fall back to os counters below.
 		}
