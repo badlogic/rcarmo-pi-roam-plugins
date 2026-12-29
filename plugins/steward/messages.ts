@@ -4,6 +4,7 @@ import { stewardPlugin } from "./plugin.ts";
 export const messages = stewardPlugin.messages({
 	en: {
 		kindTitle: "Steward",
+		brokerPrivate: "This private Steward worker is not available to open.",
 		tickConfigure: "Configure",
 		statusUnconfigured: "No upstream provider chosen",
 		statusEmpty: "No models whitelisted",

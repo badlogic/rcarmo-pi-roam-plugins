@@ -75,6 +75,7 @@ import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { type MaskingEntry, StewardMasking } from "../../shared/steward-contract.ts";
 import { SessionUsageFeed } from "../../shared/usage-contract.ts";
 import { openNativeBroker } from "./broker.server.ts";
+import { serveBrokerOwnership } from "./broker-ownership.server.ts";
 import {
 	type ContinuityScope,
 	publicProviderTranscript,
@@ -833,6 +834,7 @@ function maskingEntries(): MaskingEntry[] {
 }
 
 export default defineFacet((host, self) => {
+	serveBrokerOwnership(host);
 	contribute(host, stewardPlugin.id("deps"), (depSelf) => {
 		const runtime = depSelf.registry(ServerRuntime);
 		const defs = depSelf.registry(ModelDefinitions);

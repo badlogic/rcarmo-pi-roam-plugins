@@ -19,9 +19,10 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { type ModelId, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { type AssistantMessageEvent, makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
-import { AgentKind, SessionStart, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { AgentKind, SessionStart } from "@earendil-works/pi-roam/v1/sessions";
 import { StewardBroker } from "./broker.contract.ts";
 import { openLocalBrokerStream } from "./broker.local.server.ts";
+import { BrokerOwnership, BrokerWorkspace } from "./broker-ownership.server.ts";
 import { trustedFetchKind } from "./fetch-observer.ts";
 import { stewardPlugin } from "./plugin.ts";
 import { jsonBytes, MAX_CONTEXT_BYTES, sanitizeOptions } from "./proxy.ts";
@@ -83,11 +84,12 @@ export async function openNativeBroker(
 	);
 	if (!providerAnswer) throw new Error("native broker unavailable");
 	const allowFetch = trustedFetchKind(providerAnswer.kind);
+	const owner = await ctx.get(BrokerOwnership, {});
+	const { generation } = await owner.ready({}, ctx);
 	let place: WorkspaceId | undefined;
 	let start: Awaited<ReturnType<typeof ctx.get<typeof SessionStart>>> | undefined;
 	let local: Awaited<ReturnType<typeof openLocalBrokerStream>> | undefined;
 	let closing: Promise<void> | undefined;
-	let shown = false;
 	const close = () => {
 		closing ??= (async () => {
 			let socketFailure: unknown;
@@ -99,22 +101,10 @@ export async function openNativeBroker(
 			start?.release();
 			if (place) {
 				const cleanup = withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT);
-				const target = place;
+				const workspace = place;
 				await hooks.host.root(async (root) => {
-					let hideFailure: unknown;
-					if (shown) {
-						try {
-							const owned = await root.get(Workspace, { workspace: target });
-							if (!owned.hideThing) throw new Error("native broker hide unavailable");
-							await owned.hideThing({ thing: request.provider, shown: false }, root);
-						} catch (error) {
-							hideFailure = error;
-						}
-					}
-					const parent = await root.get(Workspace, { workspace: request.home });
-					if (!parent.removeWorkspace) throw new Error("native broker cleanup unavailable");
-					await parent.removeWorkspace({ workspace: target }, root);
-					if (hideFailure) throw new Error("native broker hide failed", { cause: hideFailure });
+					const active = await root.get(BrokerOwnership, {});
+					await active.clean({ workspace, home: request.home, generation }, root);
 				}, cleanup);
 			}
 			if (socketFailure) throw new Error("native broker socket cleanup failed", { cause: socketFailure });
@@ -124,11 +114,11 @@ export async function openNativeBroker(
 	try {
 		const made = await makeWorkspace(
 			things,
-			SessionWorkspace,
+			BrokerWorkspace,
 			{
 				workspace: request.home,
 				name: "Steward provider broker",
-				input: { shared: false, model: null, location: null },
+				input: {},
 				by: { kind: "plugin", plugin: stewardPlugin.name },
 			},
 			ctx,
@@ -137,8 +127,8 @@ export async function openNativeBroker(
 		const session = sessionOf(place);
 		await hooks.verify();
 		const workspace = await ctx.get(Workspace, { workspace: place });
-		if (!workspace.setShowsThings || !workspace.hideThing) throw new Error("native broker unavailable");
-		await workspace.setShowsThings({ shown: false }, ctx);
+		if (!workspace.hideThing) throw new Error("native broker unavailable");
+		await owner.claim({ workspace: place, home: request.home, generation }, ctx);
 		const hidden = await things.answerOf(
 			{ workspace: place, thing: request.provider, callerKey: callerKeyOf({ kind: "agent", session }) },
 			ctx,
@@ -152,8 +142,8 @@ export async function openNativeBroker(
 		start = await ctx.get(SessionStart, { session });
 		const prepare = async () => {
 			await hooks.verify();
+			await owner.verify({ workspace: made.workspace, home: request.home, generation }, ctx);
 			await workspace.hideThing!({ thing: request.provider, shown: true }, ctx);
-			shown = true;
 			const agents = await ctx.get(ThingsList, { workspace: place!, kind: AgentKind.name, from: "" });
 			const { rows } = await until(agents.list, (v) => v.rows.length === 1, ctx);
 			const agentId = idOf(AgentKind, rows[0]!);

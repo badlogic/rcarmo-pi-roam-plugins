@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT as context, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
@@ -20,7 +21,16 @@ test("server-side broker helper scopes, streams and removes a custom-provider se
 	const staged = join(dir, "catalogue");
 	await stagePlugin(staged, "steward");
 	const fixture = resolve("plugins/steward/test/fixtures/customprovider");
-	server = await testServer({ plugins: [staged, fixture, TEST_MODEL_PROVIDER] }, context);
+	const dataDir = join(dir, "data");
+	server = await testServer({ dataDir, plugins: [staged, fixture, TEST_MODEL_PROVIDER] }, context);
+	const hasGrantRecord = (workspace: string) => {
+		const db = new DatabaseSync(join(dataDir, "steward", "broker-ownership.sqlite"), { readOnly: true });
+		try {
+			return db.prepare("SELECT workspace FROM broker WHERE workspace = ?").get(workspace) !== undefined;
+		} finally {
+			db.close();
+		}
+	};
 	const by = await owner(server, context);
 	await server.host.root(
 		async (ctx) => {
@@ -54,6 +64,7 @@ test("server-side broker helper scopes, streams and removes a custom-provider se
 			);
 			const opened = performance.now();
 			assert.equal(broker.identity.fingerprint, null);
+			assert.equal(hasGrantRecord(broker.identity.session), true);
 			const events = [];
 			for await (const event of broker.events) events.push(event);
 			assert.ok(JSON.stringify(events).includes("CUSTOM_NATIVE_API_EXECUTED"));
@@ -65,6 +76,7 @@ test("server-side broker helper scopes, streams and removes a custom-provider se
 				`synthetic broker: open ${Math.round(opened - begin)} ms; stream and close ${Math.round(performance.now() - opened)} ms`,
 			);
 			assert.deepEqual(await things.archivedOf({ workspaces: [broker.identity.session] }, ctx), []);
+			assert.equal(hasGrantRecord(broker.identity.session), false);
 			const controller = new AbortController();
 			const active = await openNativeBroker(
 				{
@@ -79,11 +91,13 @@ test("server-side broker helper scopes, streams and removes a custom-provider se
 			);
 			const iterator = active.events[Symbol.asyncIterator]();
 			const first = await iterator.next();
+			assert.equal(hasGrantRecord(active.identity.session), true);
 			assert.equal(first.done, false);
 			controller.abort();
 			await Promise.all([active.close(), active.close()]);
 			await iterator.return?.();
 			assert.deepEqual(await things.archivedOf({ workspaces: [active.identity.session] }, ctx), []);
+			assert.equal(hasGrantRecord(active.identity.session), false);
 		},
 		withAbortSignal(AbortSignal.timeout(45000), context),
 	);
