@@ -36,6 +36,7 @@ export function cloneMindmapNode(node: MindmapNode): MindmapNode {
 		...(node.position ? { position: { x: node.position.x, y: node.position.y } } : {}),
 		...(node.textKey ? { textKey: node.textKey } : {}),
 		...(node.explicitEmptyChildren ? { explicitEmptyChildren: true } : {}),
+		...(node.sourceExplicitId ? { sourceExplicitId: true } : {}),
 		instanceToken: node.instanceToken ?? Symbol(node.id),
 	};
 }
@@ -650,6 +651,7 @@ export function cloneSubtreeWithFreshIds(
 			...(!isSubtreeRoot && n.position ? { position: { x: n.position.x, y: n.position.y } } : {}),
 			...(n.textKey ? { textKey: n.textKey } : {}),
 			...(n.explicitEmptyChildren ? { explicitEmptyChildren: true } : {}),
+			...(n.sourceExplicitId ? { sourceExplicitId: true } : {}),
 			instanceToken: Symbol(id),
 		};
 	}

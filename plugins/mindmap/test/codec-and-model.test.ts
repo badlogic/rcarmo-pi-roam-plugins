@@ -10,6 +10,7 @@ import {
 	ensureNodeVisibleTransform,
 	navigateMindmapNode,
 } from "../layout.ts";
+import { applyMindmapOperations } from "../mindmap-diff.ts";
 import {
 	addChildNode,
 	addCrossLink,
@@ -888,4 +889,66 @@ describe("mindmap editing model, cycle-safe reparenting, history, layouts, and S
 		assert.ok(huge.pixelHeight <= MAX_EXPORT_PNG_SIDE);
 		assert.equal(huge.pixelWidth, MAX_EXPORT_PNG_SIDE);
 	});
+});
+
+it("retains mixed and newly explicit IDs while remapping positional IDs on the PiClaw starter", async () => {
+	const raw = await readFile(sampleYamlUrl, "utf8");
+	const source = parseMindmapYaml(raw);
+	assert.ok(source.ok);
+	assert.equal(serializeMindmapYaml(source.document), raw);
+	const original = source.document.root.children[0]!;
+	const result = applyMindmapOperations(source.document, [
+		{ op: "addNode", parentId: "root", text: "New first step", index: 0 },
+		{ op: "addNode", parentId: "root", text: "Explicit task", id: "named-task" },
+		{ op: "updateNode", id: "named-task", text: "Renamed task" },
+		{ op: "upsertLink", from: original.id, to: "named-task", label: "Next" },
+	]);
+	const reopened = parseMindmapYaml(result.yaml);
+	assert.ok(reopened.ok);
+	const children = reopened.document.root.children;
+	assert.deepEqual(
+		children.map((child) => child.text),
+		["New first step", "Install", "Configure", "Explore", "Renamed task"],
+	);
+	assert.deepEqual(result.createdIds, [children[0]!.id, "named-task"]);
+	assert.deepEqual(reopened.document.links, [{ from: original.id, to: "named-task", label: "Next" }]);
+	assert.equal(result.yaml.match(/\bid:/g)?.length, 2, "only the new explicit ID and needed link endpoint");
+	assert.deepEqual(result.diff.addedNodeIds, result.createdIds);
+	assert.deepEqual(result.diff.updatedNodeIds, []);
+	assert.ok(result.idRemaps.length > 0);
+	const second = applyMindmapOperations(reopened.document, [
+		{ op: "updateNode", id: original.id, text: "Modified link endpoint" },
+		{ op: "removeLink", from: original.id, to: "named-task" },
+	]);
+	assert.deepEqual(second.touchedLinks, [{ from: original.id, to: "named-task" }]);
+	const persisted = findNode(second.persistedDocument.root, original.id);
+	assert.deepEqual([persisted?.text, persisted?.sourceExplicitId], ["Modified link endpoint", true]);
+	const cascade = applyMindmapOperations(reopened.document, [{ op: "deleteNode", id: "named-task" }]);
+	assert.deepEqual(cascade.touchedLinks, [{ from: original.id, to: "named-task" }]);
+	assert.throws(
+		() =>
+			applyMindmapOperations(reopened.document, [
+				{ op: "deleteNode", id: "named-task" },
+				{ op: "addNode", parentId: "root", id: "named-task", text: "Replacement" },
+			]),
+		/reserved/,
+	);
+});
+
+it("does not materialise shorthand root for links or attribute transient links", () => {
+	const raw = "title: Root\nchildren:\n  - id: leaf\n    title: Leaf\n";
+	const source = parseMindmapYaml(raw);
+	assert.ok(source.ok);
+	const linked = applyMindmapOperations(source.document, [{ op: "upsertLink", from: "root", to: "leaf" }]);
+	assert.doesNotMatch(linked.yaml, /^id: root$/m);
+	assert.deepEqual(
+		linked.persistedDocument.links.map((l) => [l.from, l.to]),
+		[["root", "leaf"]],
+	);
+	const transient = applyMindmapOperations(source.document, [
+		{ op: "upsertLink", from: "root", to: "leaf" },
+		{ op: "removeLink", from: "root", to: "leaf" },
+	]);
+	assert.equal(transient.yaml, raw);
+	assert.deepEqual(transient.touchedLinks, []);
 });

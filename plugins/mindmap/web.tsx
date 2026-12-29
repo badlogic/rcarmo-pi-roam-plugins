@@ -1,6 +1,7 @@
 import { contribute, defineFacet, lastName, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
-import { type Command, command, useCommand, useEvents, useHeld } from "@earendil-works/pi-roam/v1/web";
+import { CheckRow, type Command, command, useCommand, useEvents, useHeld } from "@earendil-works/pi-roam/v1/web";
 import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
+import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
 import {
 	type SessionPart,
 	SessionParts,
@@ -9,7 +10,14 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { unprotectedSidePaneIds } from "../../shared/pane-close/protection.ts";
-import { MindmapPaneClose, type MindmapPaneCloseEvent, type MindmapSpot, messages } from "./contract.ts";
+import {
+	MINDMAP_TOOL_SWITCHES,
+	MindmapPaneClose,
+	type MindmapPaneCloseEvent,
+	type MindmapSpot,
+	MindmapToolsKind,
+	messages,
+} from "./contract.ts";
 import { MindmapPane, mindmapPaneKey, mindmapPaneRoute } from "./contract.web.ts";
 import { MindmapIcon } from "./icon.tsx";
 import { MindmapSidePane } from "./mindmap-view.tsx";
@@ -82,6 +90,25 @@ const MINDMAP_PART: SessionPart = sidePart({
 
 export default defineFacet((host, self) => {
 	self.contribute(Translations, messages.translations);
+	switchesPage(self, MindmapToolsKind, {
+		makeRow: CheckRow,
+		title: messages.message("toolsKindTitle"),
+		icon: MindmapIcon,
+		switches: MINDMAP_TOOL_SWITCHES,
+		note: messages.message("toolsNote"),
+		hiddenLine: messages.message("toolsHidden"),
+		labels: {
+			read: { label: messages.message("toolRead") },
+			view: { label: messages.message("toolView") },
+			change: {
+				label: messages.message("toolChange"),
+				line: messages.message("toolChangeLine"),
+			},
+			guide: { label: messages.message("toolGuide") },
+			open: { label: messages.message("toolOpen") },
+			close: { label: messages.message("toolClose") },
+		},
+	});
 	contribute(host, mindmapPlugin.id("session-parts"), (partSelf) => {
 		partSelf.contribute(SessionParts, [MINDMAP_PART]);
 	});

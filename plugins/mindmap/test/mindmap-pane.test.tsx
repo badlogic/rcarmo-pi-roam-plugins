@@ -29,9 +29,11 @@ import {
 import { fixturePage, type StandIn, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	MINDMAP_MAX_DEPTH,
+	type MindmapMotion,
 	type MindmapNode,
 	MindmapPaneClose,
 	type MindmapPaneCloseEvent,
+	MindmapRoom,
 	type MindmapSaveResult,
 	MindmapService,
 	messages,
@@ -66,6 +68,27 @@ const PI_KEYS: StandIn = {
 			admit: (_params, principal) =>
 				constant(principal.kind === "person" ? allow({ person: principal.person }) : deny("Signed out")),
 		});
+	},
+};
+
+// Isolated editor cases deliberately do not share a live room; collaboration has its own real browser case.
+const OFFLINE_ROOM: StandIn = {
+	serve: (host) => {
+		host.serve(
+			MindmapRoom,
+			(_params, _p, _grant, self) => ({
+				snapshot: () => constant(null),
+				here: () => constant([]),
+				activity: () => constant([]),
+				motion: () => self.events<MindmapMotion>(),
+				look: async () => null,
+				leave: async () => null,
+				point: async () => null,
+				guide: async () => null,
+				inspect: async () => ({ here: [], activity: [] }),
+			}),
+			{ admit: () => constant(deny("No live room in this fixture.")) },
+		);
 	},
 };
 
@@ -133,11 +156,18 @@ it("edits nodes and cross-links safely, preserves Tab navigation, aborts pointer
 			},
 			serve: [
 				PI_KEYS,
+				OFFLINE_ROOM,
 				{
 					serve: (host) => {
 						host.serve(
 							MindmapService,
 							() => ({
+								openTarget: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
+								changeMap: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
 								findFiles: async () => ({
 									machine,
 									rootFolder: "/workspace",
@@ -536,11 +566,18 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 			},
 			serve: [
 				PI_KEYS,
+				OFFLINE_ROOM,
 				{
 					serve: (host) => {
 						host.serve(
 							MindmapService,
 							() => ({
+								openTarget: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
+								changeMap: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
 								findFiles: async () => ({
 									machine,
 									rootFolder: "/workspace",
@@ -721,6 +758,7 @@ it("handles diagnostics, read-only branch expansion, delayed missing routes, non
 			},
 			serve: [
 				PI_KEYS,
+				OFFLINE_ROOM,
 				{
 					session,
 					serve: (host) => {
@@ -740,6 +778,12 @@ it("handles diagnostics, read-only branch expansion, delayed missing routes, non
 						host.serve(
 							MindmapService,
 							() => ({
+								openTarget: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
+								changeMap: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
 								findFiles: async () => ({
 									machine,
 									rootFolder: "/workspace",
@@ -1053,6 +1097,7 @@ it("serializes queued autosaves without self-conflict and keeps close protection
 			},
 			serve: [
 				PI_KEYS,
+				OFFLINE_ROOM,
 				{
 					session,
 					serve: (host) => {
@@ -1072,6 +1117,12 @@ it("serializes queued autosaves without self-conflict and keeps close protection
 						host.serve(
 							MindmapService,
 							() => ({
+								openTarget: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
+								changeMap: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
 								findFiles: async () => ({
 									machine,
 									rootFolder: "/workspace",
@@ -1268,6 +1319,7 @@ it("does not reload, reset unsaved drafts, or retarget saves when live conversat
 			},
 			serve: [
 				PI_KEYS,
+				OFFLINE_ROOM,
 				standIn(AgentKind, ({ self }) => ({
 					main: constant(ROOT_CONVERSATION),
 					location: liveLocation.watch(self),
@@ -1289,6 +1341,12 @@ it("does not reload, reset unsaved drafts, or retarget saves when live conversat
 						host.serve(
 							MindmapService,
 							() => ({
+								openTarget: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
+								changeMap: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
 								findFiles: async ({ machine: m, folder }) => ({
 									machine: m ?? machine,
 									rootFolder: folder ?? "/workspace",
@@ -1411,9 +1469,10 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 		"      position:",
 		"        x: -95000",
 		"        y: 0",
+		"",
 	].join("\n");
 
-	let holdNextReload: ((fail: boolean) => void) | undefined;
+	let holdNextReload: ((fail: boolean) => void) | "armed" | undefined;
 	let returnStaleConflict = false;
 	let emitClose: ((ev: MindmapPaneCloseEvent) => void) | undefined;
 
@@ -1428,6 +1487,7 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 			},
 			serve: [
 				PI_KEYS,
+				OFFLINE_ROOM,
 				{
 					session,
 					serve: (host) => {
@@ -1447,6 +1507,12 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 						host.serve(
 							MindmapService,
 							() => ({
+								openTarget: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
+								changeMap: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
 								findFiles: async () => ({
 									machine,
 									rootFolder: "/workspace",
@@ -1489,7 +1555,7 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 											diagnostics: parsed.ok ? [] : [...parsed.diagnostics],
 										};
 									}
-									if (holdNextReload !== undefined) {
+									if (holdNextReload === "armed") {
 										const failed = await new Promise<boolean>((r) => {
 											holdNextReload = r;
 										});
@@ -1641,7 +1707,7 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 		fireEvent.change(activeTextarea, { target: { value: "Protected during pending reload" } });
 
 		// Arm held reload and confirm Reload from disk
-		holdNextReload = () => {};
+		holdNextReload = "armed";
 		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-reload-disk]")!);
 		const confirmBtn = await waitFor(() => {
 			const btn = [...document.querySelectorAll("button")].find(
@@ -1661,7 +1727,8 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 		assert.equal(document.querySelector<HTMLButtonElement>("[data-mindmap-add-child]")?.disabled, true);
 
 		// Fail the pending reload -> editor unfreezes and retains the exact inline draft!
-		holdNextReload?.(true);
+		await waitFor(() => assert.ok(typeof holdNextReload === "function"));
+		if (typeof holdNextReload === "function") (holdNextReload as (failed: boolean) => void)(true);
 		await waitFor(() => {
 			assert.ok(document.body.textContent?.includes("Reload denied while editing."));
 		});
@@ -1670,7 +1737,7 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 		await page.loaded();
 		assert.equal(page.errors.length, 0);
 	} finally {
-		holdNextReload?.(false);
+		if (typeof holdNextReload === "function") (holdNextReload as (failed: boolean) => void)(false);
 		await page.close(ctx);
 	}
 });
@@ -1678,7 +1745,7 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Discard, untouched empty titles, keyboard Undo/Redo focus rehoming, delayed picker Open races, and mismatched reload path rejection", async () => {
 	const pathA = "/workspace/alpha.mindmap.yaml";
 	const pathB = "/workspace/bravo.mindmap.yaml";
-	let yamlA = "version: 1\nroot:\n  id: root\n  text: Stale Map A\n";
+	let yamlA = "version: 1\nroot:\n  id: root\n  text: Stale Map A\n  children: []\n";
 	let yamlB = [
 		"version: 1",
 		"layout: horizontal-tree",
@@ -1694,10 +1761,11 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		"  - from: a",
 		"    to: a->a",
 		"    label: forward",
+		"",
 	].join("\n");
 
-	let holdResolveA: (() => void) | undefined;
-	let holdSaveB: (() => void) | undefined;
+	let holdResolveA: (() => void) | "armed" | undefined;
+	let holdSaveB: (() => void) | "armed" | undefined;
 	let symlinkRetargetAToB = false;
 	let forceMismatchedReloadPath = false;
 	let returnStaleOnSaveB = false;
@@ -1732,6 +1800,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 			},
 			serve: [
 				PI_KEYS,
+				OFFLINE_ROOM,
 				standIn(AgentKind, () => ({
 					main: constant(ROOT_CONVERSATION),
 					location: constant({ machine, folder: "/workspace" as FolderPath }),
@@ -1767,6 +1836,12 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 						host.serve(
 							MindmapService,
 							() => ({
+								openTarget: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
+								changeMap: async () => {
+									throw invalid("args", "Not used by this browser fixture.");
+								},
 								findFiles: async () => ({
 									machine,
 									rootFolder: "/workspace",
@@ -1803,7 +1878,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 											kind: "missing" as const,
 										};
 									}
-									if (full === pathA && holdResolveA !== undefined) {
+									if (full === pathA && holdResolveA === "armed") {
 										await new Promise<void>((r) => {
 											holdResolveA = r;
 										});
@@ -1848,7 +1923,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 									};
 								},
 								saveFile: async ({ path, content }): Promise<MindmapSaveResult> => {
-									if (path === pathB && holdSaveB !== undefined) {
+									if (path === pathB && holdSaveB === "armed") {
 										await new Promise<void>((r) => {
 											holdSaveB = r;
 										});
@@ -1940,7 +2015,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 
 		// Hold `resolveTarget` for A, trigger dropdown selection (`onOpenFile` -> `handleFinderOpen(pathA)`),
 		// then open B and release delayed A — stale A must NEVER replace B!
-		holdResolveA = () => {};
+		holdResolveA = "armed";
 		await page.user.click(liveFinderInput());
 		const optionA = await waitFor(() => {
 			const opt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
@@ -1950,7 +2025,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 			return opt;
 		});
 		await page.user.click(optionA);
-		await sleep(30);
+		await waitFor(() => assert.ok(typeof holdResolveA === "function"));
 
 		// Before A finishes resolving, open B from the picker!
 		await page.user.clear(liveFinderInput());
@@ -1965,7 +2040,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		);
 
 		// Release delayed A -> must NOT overwrite B!
-		holdResolveA?.();
+		if (typeof holdResolveA === "function") (holdResolveA as () => void)();
 		await sleep(80);
 		assert.ok(document.querySelector('[data-node-id="a->a"]'), "Delayed A resolve must never replace active B");
 
@@ -2001,18 +2076,18 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		assert.equal(savedB.length, 0, "Untouched empty title F2->Enter must be a no-op with zero saves");
 
 		// 1c. Held autosave finishing for `B` MUST NOT reset Finder input or cancel an already-submitted Open for `A`!
-		holdSaveB = () => {};
+		holdSaveB = "armed";
 		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-add-child]")!);
-		await sleep(420);
+		await waitFor(() => assert.ok(typeof holdSaveB === "function"));
 
-		holdResolveA = () => {};
+		holdResolveA = "armed";
 		await page.user.clear(liveFinderInput());
 		await page.user.type(liveFinderInput(), pathA);
 		await page.user.click(document.querySelector<HTMLElement>("[data-workspace-finder-open] button")!);
-		await sleep(40);
+		await waitFor(() => assert.ok(typeof holdResolveA === "function"));
 
 		// Finish `B`'s held autosave while `route` is still `B` and `A` Open is pending!
-		holdSaveB?.();
+		if (typeof holdSaveB === "function") (holdSaveB as () => void)();
 		await waitFor(() => {
 			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saved");
 		});
@@ -2023,7 +2098,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		);
 
 		// Release `A`'s in-flight `resolveTarget` -> `A` opens cleanly instead of being silently ignored!
-		holdResolveA?.();
+		if (typeof holdResolveA === "function") (holdResolveA as () => void)();
 		await waitFor(
 			() => {
 				assert.ok(document.body.textContent?.includes("Stale Map A"));
@@ -2505,8 +2580,8 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		await page.loaded();
 		assert.equal(page.errors.length, 0);
 	} finally {
-		holdSaveB?.();
-		holdResolveA?.();
+		if (typeof holdSaveB === "function") (holdSaveB as () => void)();
+		if (typeof holdResolveA === "function") (holdResolveA as () => void)();
 		await page.close(ctx);
 	}
 });

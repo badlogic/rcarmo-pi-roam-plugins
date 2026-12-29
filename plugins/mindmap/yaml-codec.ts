@@ -20,6 +20,8 @@ export interface MindmapNode {
 	readonly position?: MindmapPosition | undefined;
 	readonly textKey?: "text" | "title" | undefined;
 	readonly explicitEmptyChildren?: boolean | undefined;
+	/** ID declared in source or explicitly assigned to this node. */
+	readonly sourceExplicitId?: true | undefined;
 	readonly instanceToken?: symbol | undefined;
 }
 
@@ -35,6 +37,8 @@ export interface MindmapSourceFormat {
 	readonly bom: boolean;
 	readonly lineEnding: "\n" | "\r\n";
 	readonly explicitIds: boolean;
+	/** At least one node lacked an explicit source ID. */
+	readonly hasImplicitIds?: boolean | undefined;
 	readonly hasVersion?: boolean | undefined;
 	readonly hasLayout?: boolean | undefined;
 	readonly hasEmptyLinks?: boolean | undefined;
@@ -847,6 +851,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 			...(position ? { position } : {}),
 			...(nodeTextKey ? { textKey: nodeTextKey } : {}),
 			...(explicitEmptyChildren ? { explicitEmptyChildren: true } : {}),
+			...(idEntry ? { sourceExplicitId: true as const } : {}),
 			instanceToken: Symbol(id),
 		};
 	}
@@ -1022,6 +1027,7 @@ export function parseMindmapYaml(rawText: string): MindmapParseResult {
 			bom,
 			lineEnding,
 			explicitIds: explicitIdCount > 0,
+			hasImplicitIds: explicitIdCount < nodeCount,
 			hasVersion,
 			hasLayout,
 			hasEmptyLinks,
@@ -1250,11 +1256,12 @@ export function serializeMindmapYaml(doc: MindmapDocument): string {
 		referencedIds.add(link.to);
 	}
 
-	const includeAllIds = dialect === "document" || (format?.explicitIds ?? false) || referencedIds.size > 0;
+	const includeAllIds =
+		dialect === "document" || (format?.hasImplicitIds === undefined && (format?.explicitIds ?? false));
 
 	function serializeNode(node: MindmapNode, isRoot: boolean): Record<string, unknown> {
 		const out: Record<string, unknown> = {};
-		if (includeAllIds || referencedIds.has(node.id)) {
+		if (includeAllIds || node.sourceExplicitId || (referencedIds.has(node.id) && !(isRoot && node.id === "root"))) {
 			out.id = node.id;
 		}
 		// Canonical `document` dialect always writes `text` for PiClaw compatibility;

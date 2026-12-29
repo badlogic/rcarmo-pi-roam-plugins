@@ -3,6 +3,7 @@ import {
 	BACKGROUND_CONTEXT,
 	type Context,
 	lastName,
+	uuidv7,
 	type WorkspaceId,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
@@ -33,7 +34,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { type SessionTabs, useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { FilePane } from "@earendil-works/pi-roam/v1/web/files";
-import type { PaneId } from "@earendil-works/pi-roam/v1/web/layout";
+import { type PaneId, usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type SidePartProps, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import {
@@ -53,11 +54,14 @@ import { CompactMarkdown } from "../../shared/compact-markdown/compact-markdown.
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
+import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
 import {
+	type MindmapChangeRecord,
 	type MindmapDocument,
 	type MindmapFileSnapshot,
 	type MindmapLayout,
+	type MindmapLook,
 	type MindmapNode,
 	type MindmapSaveResult,
 	MindmapService,
@@ -81,7 +85,9 @@ import {
 	navigateMindmapNode,
 	type PositionedMindmapNode,
 } from "./layout.ts";
+import { MindmapLiveControls, MindmapLiveOverlay, viewerKey } from "./live-controls.web.tsx";
 import styles from "./mindmap.module.css";
+import { persistedNodeIds } from "./mindmap-diff.ts";
 import {
 	addChildNode,
 	addCrossLink,
@@ -113,6 +119,7 @@ import {
 	updateNodeText,
 	validReparentTargets,
 } from "./mindmap-model.ts";
+import { MindmapPresencePublisher, useMindmapRoom } from "./presence.web.tsx";
 import { type MindmapColorScheme, rasterizeMindmapSvgToPng, renderMindmapExportSvg } from "./svg-export.ts";
 
 const EMPTY_READ = [] as const;
@@ -740,6 +747,7 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 					closeKey={verifiedCloseKey}
 					key={`${session}\0${verifiedSpot.machine}\0${verifiedSpot.path}`}
 					onUnsavedChange={onUnsavedChange}
+					sendTarget={{ session, conversation }}
 					target={{
 						workspace: session,
 						machine: verifiedSpot.machine,
@@ -764,12 +772,14 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 function MindmapDocumentHost({
 	client,
 	target,
+	sendTarget,
 	closeKey,
 	onUnsavedChange,
 }: {
 	readonly client: MindmapClient;
 	readonly target: FrozenTarget;
 	readonly closeKey: string;
+	readonly sendTarget: SendTarget;
 	readonly onUnsavedChange: (unsaved: boolean) => void;
 }) {
 	const { t } = useMessages(messages);
@@ -874,6 +884,7 @@ function MindmapDocumentHost({
 				onUnsavedChange={onUnsavedChange}
 				reloading={reloading}
 				snapshot={loaded.snapshot}
+				sendTarget={sendTarget}
 				target={target}
 			/>
 		</>
@@ -883,6 +894,7 @@ function MindmapDocumentHost({
 function MindmapEditorSurface({
 	client,
 	target,
+	sendTarget,
 	snapshot,
 	closeKey,
 	reloading,
@@ -892,6 +904,7 @@ function MindmapEditorSurface({
 	readonly client: MindmapClient;
 	readonly target: FrozenTarget;
 	readonly snapshot: MindmapFileSnapshot;
+	readonly sendTarget: SendTarget;
 	readonly closeKey: string;
 	readonly reloading: boolean;
 	readonly onReloadDisk: () => Promise<void>;
@@ -974,6 +987,7 @@ function MindmapEditorSurface({
 			closeKey={closeKey}
 			initialDoc={initialParsed.document}
 			initialSerializedYaml={initialSerialized.yaml}
+			sendTarget={sendTarget}
 			onOpenInFiles={side ? openInFiles : undefined}
 			onReloadDisk={onReloadDisk}
 			onUnsavedChange={onUnsavedChange}
@@ -1056,12 +1070,19 @@ function ReloadDiskControl({
 	);
 }
 
+function wireIdentity(local: MindmapDocument, persisted: MindmapDocument) {
+	const toWire = persistedNodeIds(local, persisted);
+	const toLocal = new Map([...toWire].map(([a, b]) => [b, a]));
+	return { toWire, toLocal };
+}
+
 function MindmapValidCanvas({
 	client,
 	target,
 	snapshot,
 	initialDoc,
 	initialSerializedYaml,
+	sendTarget,
 	scheme,
 	svgMarkerId,
 	closeKey,
@@ -1075,6 +1096,7 @@ function MindmapValidCanvas({
 	readonly snapshot: MindmapFileSnapshot;
 	readonly initialDoc: MindmapDocument;
 	readonly initialSerializedYaml: string;
+	readonly sendTarget: SendTarget;
 	readonly scheme: MindmapColorScheme;
 	readonly svgMarkerId: string;
 	readonly closeKey: string;
@@ -1086,6 +1108,7 @@ function MindmapValidCanvas({
 	const { t } = useMessages(messages);
 	const tRef = useRef(t);
 	tRef.current = t;
+	const shown = usePaneShown();
 
 	const frozenTargetRef = useRef<FrozenTarget>({
 		workspace: target.workspace,
@@ -1093,7 +1116,20 @@ function MindmapValidCanvas({
 		path: target.path,
 	});
 	const baseRevisionRef = useRef(snapshot.revision);
+	const [tabId] = useState(() => uuidv7());
+	const room = useMindmapRoom(shown ? target : undefined, tabId);
+	const [following, setFollowing] = useState<string | null>(null);
+	const [dismissedGuide, setDismissedGuide] = useState<string | null>(null);
+	const [activeChange, setActiveChange] = useState<MindmapChangeRecord | null>(null);
+	const [liveReadError, setLiveReadError] = useState(false);
+	const [remoteAnnouncement, setRemoteAnnouncement] = useState<{ revision: string; text: string }>();
+	const hasSeenRoomFile = useRef(false);
 	const savedYamlRef = useRef(initialSerializedYaml);
+	const savedDocument = useRef(initialDoc);
+	const rawSavedYaml = useRef(snapshot.content);
+	const latestDocument = useRef(initialDoc);
+	const [ids, setIds] = useState(() => wireIdentity(initialDoc, initialDoc));
+	const [stableSource, setStableSource] = useState(initialSerializedYaml === snapshot.content);
 	const latestYamlRef = useRef(initialSerializedYaml);
 	const conflictRef = useRef<ConflictRecord | null>(null);
 	const saveErrorRef = useRef<string | undefined>(undefined);
@@ -1160,7 +1196,18 @@ function MindmapValidCanvas({
 		readonly hoverTargetId: string | null;
 	} | null>(null);
 
-	const writable = snapshot.writable;
+	const [snapshotWritable, setSnapshotWritable] = useState(snapshot.writable);
+	const previouslyAdmitted = useRef(false);
+	if (room.canEdit !== undefined) previouslyAdmitted.current = true;
+	const fileUnavailable =
+		hasSeenRoomFile.current && (room.roomSnapshot === null || room.roomSnapshot?.valid === false);
+	const writable =
+		stableSource &&
+		!liveReadError &&
+		!fileUnavailable &&
+		(room.canEdit ?? (!previouslyAdmitted.current && snapshotWritable));
+	const writableRef = useRef(writable);
+	writableRef.current = writable;
 	// Retain close protection for any unfinished new or existing link label draft even if the Popover closes.
 	const hasPendingLinkDraft =
 		Object.values(pendingNewLinkDrafts).some((entry) => entry.label.trim().length > 0) ||
@@ -1176,6 +1223,12 @@ function MindmapValidCanvas({
 		editingNodeId !== null ||
 		hasPendingLinkDraft;
 
+	const blockedFromLiveUpdate = useRef(isUnsaved);
+	blockedFromLiveUpdate.current = isUnsaved;
+	const currentDocumentRef = useRef(doc);
+	currentDocumentRef.current = doc;
+	const latestClientRef = useRef(client);
+	latestClientRef.current = client;
 	usePaneCloseProtection(MindmapPane.part, closeKey, isUnsaved);
 	useLayoutEffect(() => {
 		onUnsavedChange(isUnsaved);
@@ -1303,7 +1356,7 @@ function MindmapValidCanvas({
 	const runSaveLoop = useCallback(
 		async (overrideExpectedRevision?: string) => {
 			clearAutosaveTimer();
-			if (!writable || reloading || unmountedRef.current || saveInFlightRef.current) return;
+			if (!writableRef.current || reloading || unmountedRef.current || saveInFlightRef.current) return;
 
 			const frozen = frozenTargetRef.current;
 			if (
@@ -1327,9 +1380,10 @@ function MindmapValidCanvas({
 			let pendingOverride = overrideExpectedRevision;
 
 			try {
-				while (!unmountedRef.current) {
+				while (!unmountedRef.current && writableRef.current) {
 					clearAutosaveTimer();
 					const yamlToSave = latestYamlRef.current;
+					const docToSave = latestDocument.current;
 					if (pendingOverride === undefined && yamlToSave === savedYamlRef.current) {
 						setSaveStatus("saved");
 						break;
@@ -1367,7 +1421,13 @@ function MindmapValidCanvas({
 						return;
 					}
 
+					const persisted = parseMindmapYaml(yamlToSave);
+					if (!persisted.ok) throw new Error("Saved mind map could not be reopened.");
+					const remaps = wireIdentity(docToSave, persisted.document);
 					baseRevisionRef.current = result.revision;
+					savedDocument.current = persisted.document;
+					rawSavedYaml.current = yamlToSave;
+					setIds(remaps);
 					savedYamlRef.current = yamlToSave;
 					conflictRef.current = null;
 					setConflict(null);
@@ -1381,6 +1441,12 @@ function MindmapValidCanvas({
 					// `latestYamlRef.current` changed (for example, a second edit or Undo back to V0)
 					// while `saveFile` was awaiting; loop immediately under the same `saveInFlightRef` guard.
 					setSaveStatus("saving");
+				}
+				if (!unmountedRef.current && latestYamlRef.current !== savedYamlRef.current && !writableRef.current) {
+					const msg = tRef.current("liveWriteAccessLost");
+					saveErrorRef.current = msg;
+					setSaveError(msg);
+					setSaveStatus("refused");
 				}
 			} catch (err) {
 				clearAutosaveTimer();
@@ -1397,13 +1463,14 @@ function MindmapValidCanvas({
 				}
 			}
 		},
-		[clearAutosaveTimer, client, reloading, snapshot.machine, snapshot.path, target.workspace, writable],
+		[clearAutosaveTimer, client, reloading, snapshot.machine, snapshot.path, target.workspace],
 	);
 
 	const enqueueSerializedSave = useCallback(
-		(nextYaml: string) => {
+		(nextYaml: string, nextDoc: MindmapDocument) => {
 			if (!writable || reloading) return;
 			latestYamlRef.current = nextYaml;
+			latestDocument.current = nextDoc;
 			clearAutosaveTimer();
 
 			// While a write is already in flight, `runSaveLoop` will observe `latestYamlRef.current`
@@ -1458,7 +1525,7 @@ function MindmapValidCanvas({
 					pendingNodeFocusRef.current = nextSelected;
 				}
 			}
-			enqueueSerializedSave(checked.yaml);
+			enqueueSerializedSave(checked.yaml, nextDoc);
 			return true;
 		},
 		[doc, editingNodeId, enqueueSerializedSave, reloading, writable, setSelectedNodeId],
@@ -1479,6 +1546,155 @@ function MindmapValidCanvas({
 		},
 		[],
 	);
+
+	// Room snapshots are invalidations, not unconditional replacements. Re-read with the
+	// current caller's authority and preserve any draft started while the request was in flight.
+	const roomSnapshot = room.roomSnapshot;
+	useEffect(() => {
+		if (roomSnapshot === undefined) return;
+		if (roomSnapshot) hasSeenRoomFile.current = true;
+		if (roomSnapshot?.revision === baseRevisionRef.current) {
+			setLiveReadError(false);
+			if (!conflict || saveInFlightRef.current || reloading) return;
+			const abort = new AbortController();
+			// A cached heartbeat is not evidence that the disk is back at our base.
+			void latestClientRef.current
+				.readFile(
+					{ ...frozenTargetRef.current, expectedCanonicalPath: target.path },
+					withAbortSignal(abort.signal, BACKGROUND_CONTEXT),
+				)
+				.then(
+					(snap) => {
+						if (
+							abort.signal.aborted ||
+							conflictRef.current !== conflict ||
+							!snap.valid ||
+							snap.path !== target.path ||
+							snap.machine !== target.machine ||
+							snap.revision !== baseRevisionRef.current
+						)
+							return;
+						const message = tRef.current("baseRestored");
+						setConflict(null);
+						conflictRef.current = null;
+						setSaveError(message);
+						saveErrorRef.current = message;
+						setSaveStatus("refused");
+					},
+					() => {},
+				);
+			return () => abort.abort();
+		}
+		if (!hasSeenRoomFile.current || isUnsaved || saveInFlightRef.current) return;
+		if (!roomSnapshot?.valid) {
+			setLiveReadError(true);
+			return;
+		}
+		const controller = new AbortController();
+		const stillClean = () =>
+			!controller.signal.aborted &&
+			!blockedFromLiveUpdate.current &&
+			!saveInFlightRef.current &&
+			savedYamlRef.current === latestYamlRef.current;
+		void latestClientRef.current
+			.readFile(
+				{
+					workspace: target.workspace,
+					machine: target.machine,
+					path: target.path,
+					expectedCanonicalPath: target.path,
+				},
+				withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
+			)
+			.then(
+				(next) => {
+					if (!stillClean()) return;
+					if (next.machine !== target.machine || next.path !== target.path || !next.valid) {
+						setLiveReadError(true);
+						return;
+					}
+					setSnapshotWritable(next.writable);
+					if (next.revision === baseRevisionRef.current) return;
+					const parsed = parseMindmapYaml(next.content);
+					const serialized = parsed.ok ? trySerializeValidDocument(parsed.document) : undefined;
+					if (!parsed.ok || !serialized?.ok) {
+						setLiveReadError(true);
+						return;
+					}
+					const previous = currentDocumentRef.current;
+					const current = parsed.document;
+					// A shorthand positional ID can identify a different node after an external reorder.
+					// Only use same-session agent lineage, or an explicit persisted ID otherwise.
+					const selectedId = selectedNodeIdRef.current;
+					const wire = selectedId ? ids.toWire.get(selectedId) : undefined;
+					const activity = room.activity.findLast(
+						(entry) => entry.revision === next.revision && entry.previousRevision === baseRevisionRef.current,
+					);
+					const explicit = wire && findNode(savedDocument.current.root, wire)?.sourceExplicitId;
+					const related =
+						wire && activity?.idRemaps && !activity.deletedNodes.some((node) => node.id === wire)
+							? (activity.idRemaps.find((remap) => remap.from === wire)?.to ?? wire)
+							: explicit
+								? wire
+								: undefined;
+					const selected = resolveVisibleSelection(current, current, related ?? null);
+					const focused = document.activeElement?.closest("[data-node-id]");
+					if (
+						focused &&
+						viewportRef.current?.contains(focused) &&
+						focused.getAttribute("data-node-id") !== selected
+					) {
+						pendingNodeFocusRef.current = selected;
+					}
+					baseRevisionRef.current = next.revision;
+					savedYamlRef.current = serialized.yaml;
+					latestYamlRef.current = serialized.yaml;
+					savedDocument.current = current;
+					rawSavedYaml.current = next.content;
+					latestDocument.current = current;
+					setIds(wireIdentity(current, current));
+					setStableSource(serialized.yaml === next.content);
+					setActiveChange(null);
+					setRemoteAnnouncement({
+						revision: next.revision,
+						text: activity
+							? tRef.current(
+									"liveSavedChange",
+									activity.actor.kind === "external"
+										? tRef.current("externalUpdateActor")
+										: activity.actor.name,
+									activity.summary,
+								)
+							: tRef.current("liveRefreshed"),
+					});
+					setSelectedNodeId(selected);
+					setHistory(EMPTY_MINDMAP_HISTORY);
+					dragRef.current = null;
+					setDragOverlay(null);
+					setDoc({
+						...current,
+						reservedIds: new Set([...(previous.reservedIds ?? []), ...(current.reservedIds ?? [])]),
+					});
+					setLiveReadError(false);
+				},
+				() => {
+					if (stillClean()) setLiveReadError(true);
+				},
+			);
+		return () => controller.abort();
+	}, [
+		roomSnapshot,
+		conflict,
+		reloading,
+		room.activity,
+		ids,
+		isUnsaved,
+		resolveVisibleSelection,
+		setSelectedNodeId,
+		target.machine,
+		target.path,
+		target.workspace,
+	]);
 
 	const handleUndo = useCallback(() => {
 		if (!writable || reloading || editingNodeId !== null) return;
@@ -1502,7 +1718,7 @@ function MindmapValidCanvas({
 		} else if (focusWasUndoBtn && res.history.undoStack.length === 0 && res.history.redoStack.length > 0) {
 			pendingToolbarFocusRef.current = "redo";
 		}
-		enqueueSerializedSave(checked.yaml);
+		enqueueSerializedSave(checked.yaml, res.restored);
 	}, [
 		doc,
 		editingNodeId,
@@ -1537,7 +1753,7 @@ function MindmapValidCanvas({
 		} else if (focusWasRedoBtn && res.history.redoStack.length === 0 && res.history.undoStack.length > 0) {
 			pendingToolbarFocusRef.current = "undo";
 		}
-		enqueueSerializedSave(checked.yaml);
+		enqueueSerializedSave(checked.yaml, res.restored);
 	}, [
 		doc,
 		editingNodeId,
@@ -2191,9 +2407,10 @@ function MindmapValidCanvas({
 	}, [availableLinkTargets, linkTargetChoice]);
 
 	const serializedYaml = useMemo(() => {
+		if (!stableSource) return rawSavedYaml.current;
 		const res = trySerializeValidDocument(doc);
 		return res.ok ? res.yaml : savedYamlRef.current;
-	}, [doc]);
+	}, [doc, stableSource]);
 	const hasAnyManualPos = useMemo(() => hasManualPositions(doc.root), [doc.root]);
 
 	const sourceNodeForLinkDrag =
@@ -2271,10 +2488,128 @@ function MindmapValidCanvas({
 			entry.label.trim().length > 0 && (availableLinkTargets.length === 0 || pairKey !== activePairKey),
 	);
 
+	const displayRevision = baseRevisionRef.current;
+	const liveFileChanged =
+		roomSnapshot !== undefined && hasSeenRoomFile.current && roomSnapshot?.revision !== displayRevision;
+	const people = useMemo(
+		() => room.here.filter((viewer) => viewer.tab !== tabId && viewer.tab !== "guide"),
+		[room.here, tabId],
+	);
+	const viewMatchesFile = !isUnsaved && !liveFileChanged && !liveReadError;
+	const currentGuide = viewMatchesFile
+		? room.here.findLast((viewer) => viewer.tab === "guide" && viewer.revision === displayRevision)
+		: undefined;
+	const guideKey = currentGuide?.guideId ?? null;
+	const toLocal = (id: string) => ids.toLocal.get(id);
+	const localIds = (wire: readonly string[]) => wire.flatMap((id) => toLocal(id) ?? []);
+	const localEdges = <T extends { readonly from: string; readonly to: string }>(edges: readonly T[]) =>
+		edges.flatMap((edge) => {
+			const from = toLocal(edge.from),
+				to = toLocal(edge.to);
+			return from && to ? [{ ...edge, from, to }] : [];
+		});
+	const guide =
+		currentGuide && guideKey !== dismissedGuide
+			? {
+					...currentGuide,
+					point: currentGuide.point ? (toLocal(currentGuide.point) ?? null) : null,
+					selectedNodeId: currentGuide.selectedNodeId ? (toLocal(currentGuide.selectedNodeId) ?? null) : null,
+					highlights: localIds(currentGuide.highlights),
+					highlightedLinks: localEdges(currentGuide.highlightedLinks ?? []),
+					callouts: currentGuide.callouts?.flatMap((callout) => {
+						const nodeId = toLocal(callout.nodeId);
+						return nodeId ? [{ ...callout, nodeId }] : [];
+					}),
+				}
+			: undefined;
+	const followed = following ? people.find((viewer) => viewerKey(viewer) === following) : undefined;
+	useEffect(() => {
+		if (following && (!followed || isUnsaved)) {
+			setFollowing(null);
+			return;
+		}
+		if (!viewMatchesFile || !followed?.viewport || followed.revision !== displayRevision) return;
+		const rect = viewportRef.current?.getBoundingClientRect();
+		if (!rect || rect.width <= 0 || rect.height <= 0) return;
+		const vp = followed.viewport;
+		const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min(rect.width / vp.w, rect.height / vp.h)));
+		const next = {
+			zoom,
+			panX: rect.width / 2 - (vp.x + vp.w / 2) * zoom,
+			panY: rect.height / 2 - (vp.y + vp.h / 2) * zoom,
+		};
+		setTransform((prev) =>
+			prev.zoom === next.zoom && prev.panX === next.panX && prev.panY === next.panY ? prev : next,
+		);
+	}, [following, followed, displayRevision, isUnsaved, viewMatchesFile]);
+
+	const activity = room.activity;
+	const remoteChange = roomSnapshot
+		? activity.findLast((entry) => entry.revision === roomSnapshot.revision)
+		: undefined;
+	const active = viewMatchesFile && activeChange?.revision === displayRevision ? activeChange : null;
+	const affectedIds = (entry: MindmapChangeRecord) =>
+		localIds([
+			...entry.addedNodeIds,
+			...entry.updatedNodeIds,
+			...entry.movedNodeIds,
+			...entry.deletedNodes.flatMap(({ parentId }) => (parentId === null ? [] : [parentId])),
+			...[...entry.addedLinks, ...entry.updatedLinks, ...entry.removedLinks].flatMap(({ from, to }) => [from, to]),
+		]);
+	const highlightedNodes = new Set([
+		...(active ? affectedIds(active) : []),
+		...(guide?.highlights ?? []),
+		...(guide?.selectedNodeId ? [guide.selectedNodeId] : []),
+		...(guide?.point ? [guide.point] : []),
+	]);
+	const highlightedEdges = new Set(
+		[
+			...localEdges(active ? [...active.addedLinks, ...active.updatedLinks] : []),
+			...(guide?.highlightedLinks ?? []),
+		].map(({ from, to }) => makeEdgeKey(from, to)),
+	);
+	const inspectChange = (change: MindmapChangeRecord | null) => {
+		setActiveChange(change);
+		setFollowing(null);
+		if (!change || !viewMatchesFile || change.revision !== displayRevision) return;
+		const candidate = affectedIds(change).find((id) => layoutResult.nodeById.has(id));
+		if (!candidate) return;
+		setSelectedNodeId(candidate);
+		const positioned = layoutResult.nodeById.get(candidate),
+			rect = viewportRef.current?.getBoundingClientRect();
+		if (positioned && rect)
+			setTransform((prev) => ensureNodeVisibleTransform(prev, positioned, rect.width, rect.height));
+	};
+
+	function currentLook(): Omit<MindmapLook, "tab"> {
+		const rect = viewportRef.current?.getBoundingClientRect();
+		const { panX, panY, zoom } = transform;
+		const limit = (n: number) => Math.min(1_000_000, Math.max(-1_000_000, n));
+		return {
+			revision: baseRevisionRef.current,
+			cursor: null,
+			viewport:
+				viewMatchesFile && rect && rect.width > 0 && rect.height > 0
+					? {
+							x: limit(-panX / zoom),
+							y: limit(-panY / zoom),
+							w: Math.min(2_000_000, rect.width / zoom),
+							h: Math.min(2_000_000, rect.height / zoom),
+						}
+					: null,
+			selectedNodeId: viewMatchesFile && selectedNodeId ? (ids.toWire.get(selectedNodeId) ?? null) : null,
+			point: null,
+			highlights: [],
+		};
+	}
+
 	const actionsBlocked = reloading || editingNodeId !== null;
 
 	return (
 		<div
+			onKeyDownCapture={(e) => {
+				if (e.key === "Tab" || e.key.startsWith("Arrow")) setFollowing(null);
+			}}
 			aria-busy={reloading || undefined}
 			className={styles.editorRoot}
 			data-mindmap-editor=""
@@ -2312,7 +2647,10 @@ function MindmapValidCanvas({
 					<IconButton
 						aria-label={t("zoomOut")}
 						data-mindmap-zoom-out=""
-						onClick={() => handleZoomStep(1 / ZOOM_FACTOR)}
+						onClick={() => {
+							setFollowing(null);
+							handleZoomStep(1 / ZOOM_FACTOR);
+						}}
 						title={t("zoomOut")}
 					>
 						<span aria-hidden="true">−</span>
@@ -2323,12 +2661,23 @@ function MindmapValidCanvas({
 					<IconButton
 						aria-label={t("zoomIn")}
 						data-mindmap-zoom-in=""
-						onClick={() => handleZoomStep(ZOOM_FACTOR)}
+						onClick={() => {
+							setFollowing(null);
+							handleZoomStep(ZOOM_FACTOR);
+						}}
 						title={t("zoomIn")}
 					>
 						<span aria-hidden="true">+</span>
 					</IconButton>
-					<Button density="compact" data-mindmap-zoom-fit="" hierarchy="secondary" onClick={() => handleFit()}>
+					<Button
+						density="compact"
+						data-mindmap-zoom-fit=""
+						hierarchy="secondary"
+						onClick={() => {
+							setFollowing(null);
+							handleFit();
+						}}
+					>
 						{t("zoomFit")}
 					</Button>
 					{writable ? (
@@ -2673,6 +3022,23 @@ function MindmapValidCanvas({
 					</Popover.Root>
 				</div>
 
+				{room.read ? (
+					<MindmapLiveControls
+						people={people}
+						following={following}
+						onFollow={setFollowing}
+						activity={activity}
+						activeChange={active?.id ?? null}
+						canInspect={(entry) =>
+							viewMatchesFile &&
+							entry.revision === displayRevision &&
+							affectedIds(entry).some((id) => layoutResult.nodeById.has(id))
+						}
+						onHighlight={inspectChange}
+						guide={guide}
+						onDismissGuide={() => setDismissedGuide(guideKey)}
+					/>
+				) : null}
 				<div className={styles.toolbarSpacer} />
 
 				{statusText ? (
@@ -2723,6 +3089,38 @@ function MindmapValidCanvas({
 						{showSource ? t("hideSource") : t("toggleSource")}
 					</Button>
 
+					<SendToAgent
+						compact
+						target={sendTarget}
+						t={t}
+						source={t("shareSource")}
+						disabled={!shown}
+						context={() => {
+							const id = selectedNodeId ? ids.toWire.get(selectedNodeId) : undefined;
+							const saved = id ? findNode(savedDocument.current.root, id) : undefined;
+							return [
+								t("sharePath", snapshot.path),
+								t("shareRevision", displayRevision),
+								...(saved ? [t("shareNode", saved.id, describeNodeTitle(saved))] : []),
+							].join("\n");
+						}}
+						guard={{
+							denied: t("shareAccessDenied"),
+							authorize: async (ctx) => {
+								const res = await client.readFile(
+									{ ...frozenTargetRef.current, expectedCanonicalPath: snapshot.path },
+									ctx,
+								);
+								return (
+									res.valid &&
+									res.revision === displayRevision &&
+									res.machine === snapshot.machine &&
+									res.path === snapshot.path
+								);
+							},
+						}}
+					/>
+
 					{onOpenInFiles ? (
 						<Button density="compact" data-mindmap-open-files="" hierarchy="secondary" onClick={onOpenInFiles}>
 							<OpenInNewIcon />
@@ -2732,6 +3130,30 @@ function MindmapValidCanvas({
 				</div>
 			</div>
 
+			<output className={styles.liveAnnouncement} aria-atomic="true" data-mindmap-live-announcement="">
+				{remoteAnnouncement ? <span key={remoteAnnouncement.revision}>{remoteAnnouncement.text}</span> : null}
+			</output>
+			{room.read ? <MindmapPresencePublisher read={room.read} tab={tabId} current={currentLook} /> : null}
+			{!conflict && !saveError && (liveReadError || (liveFileChanged && isUnsaved && !isSaving)) ? (
+				<div className={styles.banner} data-mindmap-live-change="">
+					<output>
+						{isUnsaved
+							? remoteChange && remoteChange.actor.kind !== "external"
+								? t("conflictUpdatedBy", remoteChange.actor.name)
+								: t("liveDraftNotice")
+							: t("liveFileNotice")}
+					</output>
+					<ReloadDiskControl
+						confirmLabel={t("reloadConfirm")}
+						label={t("reloadDisk")}
+						onConfirm={onReloadDisk}
+						reloading={reloading}
+						title={t("reloadTitle")}
+						unsaved={isUnsaved}
+						warning={t("reloadWarning")}
+					/>
+				</div>
+			) : null}
 			{conflict ? (
 				<div className={styles.banner} data-mindmap-conflict={conflict.reason} role="alert">
 					<span>
@@ -2741,7 +3163,11 @@ function MindmapValidCanvas({
 								? t("busyBanner")
 								: conflict.remoteValid === false
 									? t("conflictMalformedBanner")
-									: t("conflictBanner")}
+									: remoteChange?.revision === conflict.remoteRevision &&
+											remoteChange?.actor.kind !== "external" &&
+											remoteChange
+										? t("conflictUpdatedBy", remoteChange.actor.name)
+										: t("conflictBanner")}
 					</span>
 					<div className={styles.bannerActions}>
 						<ReloadDiskControl
@@ -2825,15 +3251,43 @@ function MindmapValidCanvas({
 				</div>
 			) : null}
 
+			{!stableSource ? <RowNote>{t("sourceFormattingReadonly")}</RowNote> : null}
 			<ErrorLine text={mutationError ?? exportError} />
+			{!writable && editingNodeId !== null ? <RowNote>{t("liveWriteAccessLost")}</RowNote> : null}
 
 			<div className={styles.workspaceSplit}>
 				<div
 					className={styles.canvasViewport}
 					data-creating-link={dragOverlay?.kind === "crosslink" ? "true" : undefined}
 					data-mindmap-viewport=""
+					onPointerDownCapture={() => setFollowing(null)}
 					onPointerDown={handleViewportPointerDown}
-					onWheel={handleViewportWheel}
+					onPointerMove={(event) => {
+						if (!viewMatchesFile || dragRef.current || event.pointerType !== "mouse") return;
+						const rect = event.currentTarget.getBoundingClientRect();
+						const x = (event.clientX - rect.left - transform.panX) / transform.zoom;
+						const y = (event.clientY - rect.top - transform.panY) / transform.zoom;
+						if (Math.abs(x) > 1_000_000 || Math.abs(y) > 1_000_000) return;
+						const card =
+							event.target instanceof Element ? event.target.closest<HTMLElement>("[data-node-id]") : null;
+						const local = card?.dataset.nodeId;
+						const nodeId = local ? ids.toWire.get(local) : undefined;
+						const positioned = local ? layoutResult.nodeById.get(local) : undefined;
+						const offsetX = positioned ? x - positioned.x : 0;
+						const offsetY = positioned ? y - positioned.y : 0;
+						room.pointAt(displayRevision, {
+							x,
+							y,
+							...(nodeId && positioned && Math.abs(offsetX) <= 10_000 && Math.abs(offsetY) <= 10_000
+								? { nodeId, offsetX, offsetY }
+								: {}),
+						});
+					}}
+					onPointerLeave={() => room.pointAt(displayRevision, null)}
+					onWheel={(event) => {
+						setFollowing(null);
+						handleViewportWheel(event);
+					}}
 					ref={viewportRef}
 				>
 					<svg aria-hidden="true" className={styles.connectorSvg} data-mindmap-svg="">
@@ -2863,7 +3317,11 @@ function MindmapValidCanvas({
 								{layoutResult.crossLinks.map((link) => {
 									const pillW = link.label ? Math.max(32, estimateTextLinePx(link.label) + 14) : 0;
 									return (
-										<g data-crosslink={link.key} key={link.key}>
+										<g
+											data-crosslink={link.key}
+											data-live-highlight={highlightedEdges.has(link.key) ? "true" : undefined}
+											key={link.key}
+										>
 											<path
 												className={styles.crossEdge}
 												d={link.path}
@@ -2935,6 +3393,7 @@ function MindmapValidCanvas({
 									className={styles.nodeCard}
 									data-drop-target={isDropTarget ? "true" : undefined}
 									data-link-target={isLinkTarget ? "true" : undefined}
+									data-live-highlight={highlightedNodes.has(item.id) ? "true" : undefined}
 									data-node-id={item.id}
 									data-readonly={!writable ? "true" : undefined}
 									data-root={isRoot ? "true" : undefined}
@@ -3014,7 +3473,7 @@ function MindmapValidCanvas({
 														commitInlineEdit();
 													}
 												}}
-												readOnly={reloading}
+												readOnly={reloading || !writable}
 												ref={inlineTextareaRef}
 												value={editingDraft}
 											/>
@@ -3033,7 +3492,7 @@ function MindmapValidCanvas({
 												<Button
 													density="compact"
 													data-node-editor-apply=""
-													disabled={reloading}
+													disabled={reloading || !writable}
 													onClick={(e) => {
 														e.stopPropagation();
 														commitInlineEdit();
@@ -3070,6 +3529,18 @@ function MindmapValidCanvas({
 							);
 						})}
 					</div>
+					{room.read ? (
+						<MindmapLiveOverlay
+							visible={viewMatchesFile}
+							read={room.read}
+							myTab={tabId}
+							toLocal={ids.toLocal}
+							revision={displayRevision}
+							layout={layoutResult}
+							transform={transform}
+							guide={guide}
+						/>
+					) : null}
 				</div>
 
 				{showSource ? (

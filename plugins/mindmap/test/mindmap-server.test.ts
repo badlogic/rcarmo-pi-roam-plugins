@@ -33,7 +33,7 @@ it("normalizes UI spots and Shows.showPart strings to one canonical per-(machine
 	assert.deepEqual(mindmapPaneRoute.parse([]), { value: undefined, inner: [] });
 });
 
-it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict checks, and pane-only Code Mode tools", async (test) => {
+it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict checks, path queries, and Code Mode pane controls", async (test) => {
 	const { root, close } = await stageMindmap();
 	test.after(close);
 
@@ -113,6 +113,20 @@ it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict
 					searchRes.items.some((item) => item.path.endsWith("docker-compose.yaml")),
 					false,
 				);
+
+				for (const query of [`${folder}/road`, `~/${folder.slice(server.home.length + 1)}/road`]) {
+					const matching = await svc.findFiles({ workspace, machine, folder: "/unrelated", query }, call);
+					assert.equal(matching.rootFolder, folder);
+					assert.ok(matching.items.some((item) => item.path.endsWith("roadmap.mindmap.yml")));
+					assert.ok(!matching.items.some((item) => item.path.endsWith("getting-started.mindmap.yaml")));
+				}
+
+				const homeStep = await svc.findFiles(
+					{ workspace, machine, query: `~/${folder.slice(server.home.length + 1)}/` },
+					call,
+				);
+				assert.equal(homeStep.rootFolder, folder);
+				assert.ok(homeStep.items.some(({ path }) => path.endsWith("roadmap.mindmap.yml")));
 
 				// Plain YAML resolves to "other-file" and refuses readFile / saveFile
 				const plainResolved = await svc.resolveTarget(
