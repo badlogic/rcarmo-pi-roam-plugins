@@ -1,118 +1,92 @@
-// Shared schemas and the `rcarmo.restic.repository` Thing contract.
-// Plaintext credentials never enter the Thing's input, state, or worker memory: a person stages one
-// through `ResticDraft`, the server seals it in `pi.secrets`, and only `credentialConfigured` is shown.
+// Restic v3: scheduling and run attribution. Earlier wire schemas are intentionally frozen.
+import { arr, bool, int, nul, obj, oneOf, opt, PersonId, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import { RunKindSchema as BaseRunKindSchema, summaryFieldsV1 } from "./contract-v1.ts";
+import { RepositoryKind as KindV2, RunKindSchema } from "./contract-v2.ts";
+import { MAX_BACKUP_OPTIONS } from "./validate.ts";
 
-import { arr, bool, int, nul, obj, oneOf, opt, type Static, str, union, viewer } from "@earendil-works/pi-roam/v1";
-import { inputFieldsV1, RepositoryKind as KindV1, setRepositoryFieldsV1, summaryFieldsV1 } from "./contract-v1.ts";
-import { messages } from "./messages.ts";
-import { MAX_BACKUP_OPTIONS, MAX_RESTORE_SELECTION, MAX_SNAPSHOT_ROWS } from "./validate.ts";
-
-export {
-	CredentialHandle,
-	MAX_PRUNE_IDS,
-	type PrunePreview,
-	RepositoryId,
-	RepositoryKind as RepositoryKindV1,
-	type RepositorySummary as RepositorySummaryV1,
-	RepositoryView,
-	ResticDraft,
-	type Retention,
-	RetentionSchema,
-	type RunProgress,
-	RunProgressSchema,
-	type RunRecord,
-	RunRecordSchema,
-	RunResultSchema,
-	type SnapshotRow,
-	SnapshotRowSchema,
-} from "./contract-v1.ts";
-export { messages } from "./messages.ts";
-
-export const RunKindSchema = oneOf("init", "snapshots", "backup", "check", "forget", "restore", "browse", "diff");
-export type RunKind = Static<typeof RunKindSchema>;
+export * from "./contract-v2.ts";
+export { RepositoryKind as RepositoryKindV2, type RepositorySummary as RepositorySummaryV2 } from "./contract-v2.ts";
 
 const ConfigRevision = int({ min: 0 });
-const FullId = str({ min: 64, max: 64 });
-const SnapshotPath = str({ min: 1, max: 4096 });
-const BackupOptionList = arr(str({ min: 1, max: 256 }), { max: MAX_BACKUP_OPTIONS });
-const ReviewedPaths = arr(SnapshotPath, { min: 1, max: MAX_RESTORE_SELECTION });
-const SelectionId = str({ min: 36, max: 36 });
-const SnapshotEntrySchema = obj({
-	path: SnapshotPath,
-	kind: oneOf("file", "directory", "symlink", "other"),
-	size: union([int({ min: 0 }), nul()]),
-});
-export type SnapshotEntry = Static<typeof SnapshotEntrySchema>;
-const SnapshotChangeSchema = obj({ path: SnapshotPath, modifier: str({ min: 1, max: 6 }) });
-export type SnapshotChange = Static<typeof SnapshotChangeSchema>;
-const SnapshotListingSchema = obj({ entries: arr(SnapshotEntrySchema, { max: MAX_SNAPSHOT_ROWS }), partial: bool() });
-export type SnapshotListing = Static<typeof SnapshotListingSchema>;
-const SnapshotDiffSchema = obj({ changes: arr(SnapshotChangeSchema, { max: MAX_SNAPSHOT_ROWS }), partial: bool() });
-export type SnapshotDiff = Static<typeof SnapshotDiffSchema>;
-const RestoreSelectionSchema = obj({ selectionId: SelectionId, expiresAt: int({ min: 0 }), paths: ReviewedPaths });
-export type RestoreSelection = Static<typeof RestoreSelectionSchema>;
 
+const ScheduleRevision = str({ min: 36, max: 36 });
+const ScheduleTimestamp = int({ min: 0 });
+const ScheduleOutcomeSchema = oneOf("missed", "interrupted", "busy", "blocked", "succeeded", "failed");
+const ScheduleAuditSchema = arr(
+	obj({ at: ScheduleTimestamp, outcome: ScheduleOutcomeSchema, authorizer: union([PersonId, nul()]) }),
+	{ max: 20 },
+);
+export type ScheduleAudit = Static<typeof ScheduleAuditSchema>;
+export const ScheduleStatusSchema = obj({
+	cron: str({ min: 1, max: 128 }),
+	timezone: str({ min: 1, max: 100 }),
+	revision: ScheduleRevision,
+	configRevision: ConfigRevision,
+	nextAt: union([ScheduleTimestamp, nul()]),
+	running: bool(),
+	last: union([obj({ at: ScheduleTimestamp, outcome: ScheduleOutcomeSchema }), nul()]),
+});
+export type ScheduleStatus = Static<typeof ScheduleStatusSchema>;
+
+const RunRecordFields = {
+	kind: BaseRunKindSchema,
+	startedAt: int({ min: 0 }),
+	finishedAt: int({ min: 0 }),
+	ok: bool(),
+	exitCode: int(),
+	summary: str({ max: 512 }),
+};
+// Earlier records did not distinguish background and manual runs. Never infer attribution.
+export const RunRecordSchema = obj({ ...RunRecordFields, trigger: opt(oneOf("manual", "scheduled")) });
+export type RunRecord = Static<typeof RunRecordSchema>;
+
+const BackupOptionList = arr(str({ min: 1, max: 256 }), { max: MAX_BACKUP_OPTIONS });
 export const RepositorySummarySchema = obj({
 	...summaryFieldsV1,
 	excludes: BackupOptionList,
 	tags: BackupOptionList,
 	running: union([RunKindSchema, nul()]),
+	history: arr(RunRecordSchema, { max: 20 }),
 });
 export type RepositorySummary = Static<typeof RepositorySummarySchema>;
 
-export const RepositoryInputSchema = obj({
-	...inputFieldsV1,
-	excludes: opt(BackupOptionList),
-	tags: opt(BackupOptionList),
-});
-export type RepositoryInput = Static<typeof RepositoryInputSchema>;
-
-export const SetRepositorySchema = obj({
-	...setRepositoryFieldsV1,
-	excludes: opt(BackupOptionList),
-	tags: opt(BackupOptionList),
-});
-export type SetRepository = Static<typeof SetRepositorySchema>;
-
-/** Version 2 adds read-only snapshot inspection and exact selected-path restore. */
-export const RepositoryKind = KindV1.evolve(
-	(e) =>
-		e
-			.state("summary", RepositorySummarySchema)
-			.args(
-				"restore",
-				obj({
-					snapshotId: FullId,
-					selectionId: opt(SelectionId),
-					expectedRevision: ConfigRevision,
-					target: str({ min: 1, max: 4096 }),
-					confirm: str({ max: 64 }),
-				}),
-			)
-			.method("setRepository", SetRepositorySchema, RepositorySummarySchema)
-			.result("setCredential", RepositorySummarySchema)
-			.result("clearCredential", RepositorySummarySchema)
-			.addMethod(
-				"browseSnapshot",
-				obj({ snapshotId: FullId, directory: SnapshotPath, expectedRevision: ConfigRevision }),
-				SnapshotListingSchema,
-			)
-			.addMethod(
-				"diffSnapshots",
-				obj({ snapshotId: FullId, otherSnapshotId: FullId, expectedRevision: ConfigRevision }),
-				SnapshotDiffSchema,
-			)
-			.addMethod(
-				"previewRestore",
-				obj({ snapshotId: FullId, paths: ReviewedPaths, expectedRevision: ConfigRevision }),
-				RestoreSelectionSchema,
-			)
-			.addTick("inspect", {
-				label: messages.message("tickInspect"),
-				gives: ["read", "browseSnapshot", "diffSnapshots"],
-			})
-			.changeTick("destructive", {
-				gives: ["run", "inspect", "previewPrune", "forgetPrune", "previewRestore", "restore"],
+export const RepositoryKind = KindV2.evolve((e) =>
+	e
+		.state("summary", RepositorySummarySchema)
+		.result("setRepository", RepositorySummarySchema)
+		.result("setCredential", RepositorySummarySchema)
+		.result("clearCredential", RepositorySummarySchema)
+		.addState("schedule", union([ScheduleStatusSchema, nul()]))
+		.addState("scheduleAudit", ScheduleAuditSchema)
+		.addMethod(
+			"setSchedule",
+			obj({
+				expectedRevision: ConfigRevision,
+				expectedSchedule: union([ScheduleRevision, nul()]),
+				cron: str({ min: 1, max: 128 }),
+				timezone: str({ min: 1, max: 100 }),
 			}),
-	{ for: { inspect: "people" }, atLeast: { inspect: viewer }, input: RepositoryInputSchema },
+			ScheduleRevision,
+		)
+		.addMethod("pauseSchedule", obj({ expectedSchedule: ScheduleRevision }), ScheduleRevision)
+		// The implementation requires the server principal and a durable claim.
+		.addMethod(
+			"fireScheduledBackup",
+			obj({ token: ScheduleRevision }),
+			oneOf("busy", "blocked", "succeeded", "failed", "interrupted"),
+		)
+		.changeTick("read", { gives: ["summary", "schedule"] })
+		.changeTick("edit", {
+			gives: [
+				"destructive",
+				"init",
+				"setRepository",
+				"setCredential",
+				"clearCredential",
+				"setSchedule",
+				"pauseSchedule",
+				"fireScheduledBackup",
+				"scheduleAudit",
+			],
+		}),
 );

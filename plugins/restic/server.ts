@@ -7,12 +7,16 @@
 //   (`reachMachine` + the machine rule), one run per repository at a time, recording
 //   structured run history on the Thing.
 
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
 	allow,
 	arr,
+	BACKGROUND_CONTEXT,
+	type Caller,
 	type Context,
 	type Ctx,
+	callerKeyOf,
 	constant,
 	contribute,
 	defineFacet,
@@ -20,23 +24,29 @@ import {
 	forbidden,
 	int,
 	invalid,
+	isChordError,
 	type JsonValue,
 	nul,
 	obj,
 	type PiRoamPrincipal,
 	PluginError,
 	type Reference,
+	reportError,
 	type Static,
 	str,
 	type ThingId,
+	ThingPlace,
 	union,
+	type WorkspaceId,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
-import { callerOf, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { Machine, type MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { callerOf, Gives, processLock, ServerRuntime, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
 import {
 	checkMachine,
 	MachineConnections,
 	machineAnswer,
+	machineAvailable,
 	reachMachine,
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { Secrets, valueUnavailable, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
@@ -45,11 +55,14 @@ import {
 	RepositoryKind,
 	type RepositorySummary,
 	type RepositorySummaryV1,
+	type RepositorySummaryV2,
 	ResticDraft,
 	type RestoreSelection,
 	RetentionSchema,
 	type RunProgress,
 	RunRecordSchema,
+	type ScheduleAudit,
+	type ScheduleStatus,
 	SnapshotRowSchema,
 } from "./contract.ts";
 import { RepositoryGate } from "./gate.ts";
@@ -57,6 +70,8 @@ import { resticPlugin } from "./plugin.ts";
 import { PruneReviews } from "./prune-reviews.ts";
 import { RestoreSelections } from "./restore-selections.ts";
 import { ResticRunError, type RunKind, type RunOutcome, runRestic } from "./runner.ts";
+import { type Claim, type Schedule, ScheduleStore } from "./schedule.server.ts";
+import { type FiringOutcome, ScheduledDelivery, scheduleLockName } from "./scheduled-delivery.ts";
 import { CredentialStaging, credentialBytes, parseCredentialBytes } from "./staging.ts";
 import {
 	EMPTY_RETENTION,
@@ -101,6 +116,8 @@ const EMPTY_RECORD: StoredRecord = {
 
 /** Keep valid pre-release settings and their existing vault binding; active runs and raw-derived caches do not migrate. */
 export function migrateRepositoryRecord(old: JsonValue, from = 1): StoredRecord {
+	// v3 already has backup options and a sanitized repository record. Trigger is optional for historical rows.
+	if (from === 3) return old as unknown as StoredRecord;
 	const stored = old as unknown as Omit<StoredRecord, "configRevision" | "excludes" | "tags"> & {
 		readonly configRevision?: number;
 	};
@@ -129,7 +146,7 @@ export function migrateRepositoryRecord(old: JsonValue, from = 1): StoredRecord 
 }
 
 const RepositoryRecord = resticPlugin.thingValue(RepositoryKind, "record", {
-	version: 3,
+	version: 4,
 	migrate: migrateRepositoryRecord,
 	schema: RecordSchema,
 	empty: EMPTY_RECORD,
@@ -155,9 +172,13 @@ function toSummary(stored: StoredRecord, active: ActiveRun | null = null) {
 	};
 }
 
-/** v1 has neither backup options nor the transient inspect kinds. */
+function toV2Summary(summary: RepositorySummary): RepositorySummaryV2 {
+	return { ...summary, history: summary.history.map(({ trigger: _trigger, ...row }) => row) };
+}
+
+/** v1 also has neither backup options nor the transient inspect kinds. */
 function toV1Summary(current: RepositorySummary): RepositorySummaryV1 {
-	const { excludes: _excludes, tags: _tags, running, progress, ...summary } = current;
+	const { excludes: _excludes, tags: _tags, running, progress, ...summary } = toV2Summary(current);
 	return running === "browse" || running === "diff"
 		? { ...summary, running: null, progress: null }
 		: { ...summary, running, progress };
@@ -193,9 +214,74 @@ function userError(err: unknown): never {
 	throw invalid("args", err instanceof Error ? err.message : String(err));
 }
 
+// A hot replacement must not open another operation while the old scheduled call drains.
+const gateKey = Symbol.for("rcarmo.restic.repository-gate");
+const serverProcess = process as typeof process & { [gateKey]?: RepositoryGate };
+serverProcess[gateKey] ??= new RepositoryGate();
+const repositoryGate = serverProcess[gateKey];
+
+class ScheduleBlocked extends Error {}
+
+async function checkScheduleAccess(
+	things: Reference<typeof Things>,
+	workspace: WorkspaceId,
+	thing: ThingId,
+	machine: ThingId,
+	person: Extract<Caller, { kind: "person" }>,
+	ctx: Context,
+): Promise<void> {
+	const [places, repo, target] = await Promise.all([
+		things.archivedOf({ workspaces: [workspace] }, ctx),
+		things.answerOf({ workspace, thing, callerKey: callerKeyOf(person) }, ctx),
+		machineAnswer(things, workspace, machine, person, ctx),
+	]);
+	if (places[0]?.archived !== false || repo?.kind !== RepositoryKind.name || !repo.ticks.includes("edit")) {
+		throw new ScheduleBlocked("restic: the schedule authorizer no longer has Edit in that workspace");
+	}
+	if (repo.depth !== 0)
+		throw new ScheduleBlocked("restic: edit the backup schedule in the repository’s home workspace");
+	if (!machineAvailable(person, target))
+		throw new ScheduleBlocked("restic: the schedule authorizer no longer has Use on the target machine");
+}
+
+/** Read a live ThingPlace frame. An empty value is a denial, not the Pi workspace alias. */
+async function watchScheduleHome(
+	thing: ThingId,
+	workspace: WorkspaceId,
+	ctx: Ctx<PiRoamPrincipal>,
+	watchCtx: Context,
+	controller?: AbortController,
+): Promise<() => void> {
+	const home = await ctx.get(ThingPlace, { thing }, { readyTimeout: 15_000 });
+	const watch = await home.workspace.watch(watchCtx);
+	const requireHome = () => {
+		if (!home.workspace.value || home.workspace.value !== workspace) {
+			throw new ScheduleBlocked("restic: edit the backup schedule in the repository’s home workspace");
+		}
+	};
+	if (controller) {
+		const moved = () =>
+			controller.abort(new ScheduleBlocked("restic: the repository left the schedule’s home workspace"));
+		watch.start(async (frame) => {
+			if (frame.kind !== "value" || frame.retired || !frame.value || frame.value !== workspace) moved();
+		});
+		void watch.closed.then(() => {
+			if (!watchCtx.abortSignal?.aborted) moved();
+		});
+		requireHome();
+		return requireHome;
+	}
+	try {
+		requireHome();
+		return requireHome;
+	} finally {
+		await watch.stop();
+	}
+}
+
 export default defineFacet((host, self) => {
 	const staging = new CredentialStaging();
-	const gate = new RepositoryGate();
+	const gate = repositoryGate;
 	const reviews = new PruneReviews();
 	const selections = new RestoreSelections();
 	const clearReviews = (thing: ThingId) => {
@@ -217,6 +303,115 @@ export default defineFacet((host, self) => {
 		);
 	});
 	void self;
+
+	let schedules: ScheduleStore | undefined;
+	const scheduledRuns = new Map<ThingId, AbortController>();
+	const delivery = new ScheduledDelivery();
+	const scheduleListeners = new Map<ThingId, Set<(status: ScheduleStatus | null, audit: ScheduleAudit) => void>>();
+	const publishSchedule = (thing: ThingId) => {
+		const targets = scheduleListeners.get(thing);
+		if (!targets?.size) return;
+		const status = schedules?.status(thing) ?? null;
+		const audit = schedules?.audit(thing) ?? [];
+		for (const set of targets) {
+			try {
+				set(status, audit);
+			} catch (error) {
+				if (!isChordError(error, "released"))
+					reportError("restic: could not publish schedule status", error, BACKGROUND_CONTEXT);
+				targets.delete(set);
+			}
+		}
+		if (!targets.size) scheduleListeners.delete(thing);
+	};
+	const scheduleStore = () => {
+		if (!schedules)
+			throw invalid("args", "restic: backup scheduling is unavailable; try again when the server is ready");
+		return schedules;
+	};
+	contribute(host, resticPlugin.id("schedule-loop"), (loopSelf) => {
+		const runtime = loopSelf.registry(ServerRuntime);
+		loopSelf.onLive(async (ctx) => {
+			const { dataDir, host: runtimeHost } = runtime.value;
+			const lock = await processLock(scheduleLockName(dataDir), ctx);
+			let active: Promise<void> | undefined;
+			let store: ScheduleStore | undefined;
+			const signal = ctx.abortSignal;
+			try {
+				signal?.throwIfAborted();
+				const startedAt = Date.now();
+				const opened = new ScheduleStore(join(dataDir, "restic", "schedules.sqlite"));
+				store = opened;
+				schedules = opened;
+				for (;;) {
+					const interrupted = opened.interrupt(startedAt);
+					if (!interrupted.length) break;
+					for (const thing of interrupted) publishSchedule(thing);
+					await delay(5, undefined, { signal });
+				}
+				for (const thing of scheduleListeners.keys()) publishSchedule(thing);
+				const dispatch = async (claim: Claim) => {
+					const drain = delivery.offer(claim);
+					let outcome: FiringOutcome = "failed";
+					try {
+						outcome = await runtimeHost.root(async (root) => {
+							const things = await root.get(Things, {});
+							const saved = opened.claimed(claim.thing, claim.workspace, claim.token);
+							if (!saved) return "blocked";
+							const answers = await things.answerOf(
+								{
+									workspace: saved.workspace,
+									thing: saved.thing,
+									callerKey: callerKeyOf({ kind: "person", person: saved.person }),
+								},
+								root,
+							);
+							if (
+								answers?.kind !== RepositoryKind.name ||
+								answers.depth !== 0 ||
+								!answers.ticks.includes("edit")
+							)
+								return "blocked";
+							const ref = await root.get(
+								RepositoryKind.contract,
+								{ workspace: claim.workspace, thing: claim.thing },
+								{ readyTimeout: 15_000 },
+							);
+							return await ref.fireScheduledBackup!({ token: claim.token }, root);
+						}, ctx);
+					} catch {
+						if (signal?.aborted) outcome = "interrupted";
+					} finally {
+						const settled = await drain(outcome);
+						opened.finish(claim, Date.now(), settled);
+						publishSchedule(claim.thing);
+					}
+				};
+				while (!signal?.aborted) {
+					const { touched, claim } = opened.tick(Date.now(), startedAt, active !== undefined);
+					for (const thing of touched) publishSchedule(thing);
+					if (claim) {
+						active = dispatch(claim)
+							.catch((error) =>
+								reportError("restic: scheduled attempt could not settle", error, BACKGROUND_CONTEXT),
+							)
+							.finally(() => {
+								active = undefined;
+							});
+					}
+					await delay(5_000, undefined, { signal, ref: false });
+				}
+			} finally {
+				try {
+					await active;
+					if (schedules === store) schedules = undefined;
+					store?.close();
+				} finally {
+					await lock.release();
+				}
+			}
+		});
+	});
 
 	// 1. Signed-in person credential staging.
 	host.serve(
@@ -261,6 +456,14 @@ export default defineFacet((host, self) => {
 					setRepository: { args: (old) => old, result: toV1Summary },
 					setCredential: { result: toV1Summary },
 					clearCredential: { result: toV1Summary },
+				},
+			},
+			2: {
+				state: { summary: toV2Summary },
+				methods: {
+					setRepository: { result: toV2Summary },
+					setCredential: { result: toV2Summary },
+					clearCredential: { result: toV2Summary },
 				},
 			},
 		},
@@ -310,6 +513,10 @@ export default defineFacet((host, self) => {
 		},
 		deleted: async (thing, ctx) => {
 			clearReviews(thing);
+			scheduledRuns.get(thing)?.abort();
+			// Missing store is possible during startup/shutdown; a stale row cannot pass admission.
+			schedules?.remove(thing);
+			publishSchedule(thing);
 			const secrets = await ctx.get(Secrets, {});
 			await secrets.keepOnly({ thing }, ctx);
 		},
@@ -317,6 +524,26 @@ export default defineFacet((host, self) => {
 			const record = RepositoryRecord.at(objSelf, thing);
 			const keep = objSelf.registry(MachineConnections);
 			const active = objSelf.writable<ActiveRun | null>(null);
+			const schedule = objSelf.writable<ScheduleStatus | null>(null);
+			const scheduleAudit = objSelf.writable<ScheduleAudit>([]);
+			objSelf.open(
+				async () => {
+					const set = (status: ScheduleStatus | null, audit: ScheduleAudit) => {
+						schedule.set(status);
+						scheduleAudit.set(audit);
+					};
+					const listeners = scheduleListeners.get(thing) ?? new Set<typeof set>();
+					listeners.add(set);
+					scheduleListeners.set(thing, listeners);
+					set(schedules?.status(thing) ?? null, schedules?.audit(thing) ?? []);
+					return set;
+				},
+				(set) => {
+					const listeners = scheduleListeners.get(thing);
+					listeners?.delete(set);
+					if (!listeners?.size) scheduleListeners.delete(thing);
+				},
+			);
 			objSelf.open(
 				async () => {
 					const subscribe = (run: ActiveRun | null) => active.set(run);
@@ -379,18 +606,74 @@ export default defineFacet((host, self) => {
 					readonly selectionId?: string;
 					readonly target?: string;
 					readonly expectedRevision?: number;
+					readonly scheduled?: Schedule & { token: string; controller: AbortController };
 					readonly prune?: { readonly kind: "preview" } | { readonly kind: "apply"; readonly previewId: string };
 				} = {},
 			): Promise<RunOutcome & { readonly review?: PrunePreview; readonly selection?: RestoreSelection }> =>
 				exclusive(async () => {
+					if (extra.scheduled && !scheduleStore().begin(thing, workspace, extra.scheduled.token)) {
+						throw new ScheduleBlocked("restic: the scheduled backup claim is no longer available");
+					}
 					const stored = await readStored(ctx);
+					if (extra.scheduled && stored.configRevision !== extra.scheduled.configRevision)
+						throw new ScheduleBlocked("restic: settings changed; review the backup schedule again");
 					if (extra.expectedRevision !== undefined) requireRevision(stored, extra.expectedRevision);
 					requireRepository(stored);
 					const previewing = extra.prune?.kind === "preview";
 					const readOnly = previewing || kind === "browse" || kind === "diff";
 					// Read live machine permissions before admitting the operation.
 					const machine = stored.machine as ThingId;
-					const things = await withMachineUse(machine, ctx);
+					const scheduled = extra.scheduled;
+					const trigger: "manual" | "scheduled" = scheduled ? "scheduled" : "manual";
+					const authorizer = scheduled ? ({ kind: "person", person: scheduled.person } as const) : undefined;
+					const opCtx = scheduled
+						? withAbortSignal(
+								AbortSignal.any([scheduled.controller.signal, AbortSignal.timeout(6 * 60 * 60_000 + 60_000)]),
+								ctx,
+							)
+						: ctx;
+					const things = authorizer ? await ctx.get(Things, {}) : await withMachineUse(machine, ctx);
+					let requireHome: (() => void) | undefined;
+					const verifyAccess = async () => {
+						if (authorizer && scheduled) {
+							if (scheduleStore().claimed(thing, workspace, scheduled.token)?.revision !== scheduled.revision) {
+								throw new ScheduleBlocked("restic: backup schedule changed");
+							}
+							await checkScheduleAccess(things, workspace, thing, machine, authorizer, opCtx);
+							requireHome?.();
+						} else await withMachineUse(machine, ctx);
+					};
+					if (authorizer && scheduled) {
+						await verifyAccess();
+						requireHome = await watchScheduleHome(thing, workspace, ctx, opCtx, scheduled.controller);
+						const gives = await ctx.get(
+							Gives,
+							{ workspace, callerKey: callerKeyOf(authorizer) },
+							{ readyTimeout: 15_000 },
+						);
+						const watch = await gives.answers.watch(opCtx);
+						const revoke = () =>
+							scheduled.controller.abort(new ScheduleBlocked("restic: scheduled backup access was lost"));
+						const permitted = (answers: typeof watch.value) => {
+							const repo = answers[thing];
+							const target = answers[machine];
+							return (
+								repo?.kind === RepositoryKind.name &&
+								repo.depth === 0 &&
+								repo.ticks.includes("edit") &&
+								target?.implements === Machine.name &&
+								machineAvailable(authorizer, target)
+							);
+						};
+						if (!permitted(watch.value)) revoke();
+						watch.start(async (frame) => {
+							if (frame.kind !== "value" || frame.retired || !permitted(frame.value)) revoke();
+						});
+						void watch.closed.then(() => {
+							if (!opCtx.abortSignal?.aborted) revoke();
+						});
+						opCtx.abortSignal?.throwIfAborted();
+					}
 					const forgetMode =
 						extra.prune?.kind === "apply"
 							? {
@@ -412,7 +695,7 @@ export default defineFacet((host, self) => {
 					if (stored.secretToken === null) {
 						throw invalid("args", "restic: no credential sealed for this repository; add one in Settings");
 					}
-					const hostMachine = await reachMachine(things, keep.value, workspace, machine, ctx).catch(
+					const hostMachine = await reachMachine(things, keep.value, workspace, machine, opCtx).catch(
 						() => undefined,
 					);
 					if (!hostMachine) throw invalid("args", "restic: target machine cannot be reached from here");
@@ -431,7 +714,8 @@ export default defineFacet((host, self) => {
 							clearReviews(thing);
 							await record.update((current) => ({ ...current, snapshots: [], snapshotsAt: null }), ctx);
 						}
-						await withMachineUse(machine, ctx);
+						await verifyAccess();
+						opCtx.abortSignal?.throwIfAborted();
 						const outcome = await withSecret(
 							secrets,
 							{ thing, token: stored.secretToken },
@@ -457,10 +741,11 @@ export default defineFacet((host, self) => {
 										machineRootPaths: [hostMachine.home, hostMachine.env.cwd],
 										onProgress,
 									},
-									ctx,
+									opCtx,
 								),
-							ctx,
+							opCtx,
 						);
+						opCtx.abortSignal?.throwIfAborted();
 						if (previewing) {
 							if (!outcome.ok || !outcome.pruneIds)
 								throw new ResticRunError("restic: could not preview pruning");
@@ -499,6 +784,7 @@ export default defineFacet((host, self) => {
 								history: [
 									{
 										kind,
+										trigger,
 										startedAt,
 										finishedAt: Date.now(),
 										ok: outcome.ok,
@@ -511,6 +797,7 @@ export default defineFacet((host, self) => {
 						}, ctx);
 						return outcome;
 					} catch (err) {
+						if (scheduled && (err instanceof ScheduleBlocked || opCtx.abortSignal?.aborted)) throw err;
 						const diagnostic = valueUnavailable(err)
 							? "restic: the sealed credential can no longer be unlocked; replace it in Settings"
 							: err instanceof ResticRunError
@@ -525,6 +812,7 @@ export default defineFacet((host, self) => {
 										history: [
 											{
 												kind,
+												trigger,
 												startedAt,
 												finishedAt: Date.now(),
 												ok: false,
@@ -542,6 +830,45 @@ export default defineFacet((host, self) => {
 					}
 				});
 
+			const fireScheduled = async (token: string, ctx: Ctx<PiRoamPrincipal>): Promise<FiringOutcome> => {
+				if (caller.kind !== "server") throw forbidden("restic: only the schedule runner may dispatch a firing");
+				// Register handler ownership before any await. The caller may already be unwinding.
+				const finish = delivery.take(token, thing, workspace);
+				if (!finish) return "blocked";
+				const controller = new AbortController();
+				let outcome: FiringOutcome = "failed";
+				let tracked = false;
+				try {
+					ctx.abortSignal?.throwIfAborted();
+					const saved = scheduleStore().claimed(thing, workspace, token);
+					if (!saved) {
+						outcome = "blocked";
+						return outcome;
+					}
+					if (gate.busy(thing)) {
+						outcome = "busy";
+						return outcome;
+					}
+					scheduledRuns.set(thing, controller);
+					tracked = true;
+					const ran = await run("backup", ctx, {
+						scheduled: { ...saved, token, controller },
+						expectedRevision: saved.configRevision,
+					});
+					outcome = ran.ok ? "succeeded" : "failed";
+				} catch (error) {
+					if (ctx.abortSignal?.aborted) outcome = "interrupted";
+					else if (error instanceof ScheduleBlocked || controller.signal.reason instanceof ScheduleBlocked)
+						outcome = "blocked";
+					else if (controller.signal.aborted) outcome = "interrupted";
+				} finally {
+					controller.abort();
+					if (tracked) scheduledRuns.delete(thing);
+					finish(outcome);
+				}
+				return outcome;
+			};
+
 			const resultOf = (outcome: RunOutcome) => {
 				const { kind, ok, exitCode, summary, snapshotId } = outcome;
 				if (kind === "browse" || kind === "diff") throw new Error("Inspection uses a separate result schema");
@@ -549,6 +876,66 @@ export default defineFacet((host, self) => {
 			};
 
 			return {
+				schedule: () => objSelf.derive([schedule], ([value]) => value),
+				scheduleAudit: () => objSelf.derive([scheduleAudit], ([value]) => value),
+				fireScheduledBackup: ({ token }, ctx) => fireScheduled(token, ctx),
+				setSchedule: (args, ctx) =>
+					exclusive(async () => {
+						const author = requirePerson();
+						const stored = await readStored(ctx);
+						requireRevision(stored, args.expectedRevision);
+						requireRepository(stored);
+						if (stored.secretToken === null)
+							throw invalid("args", "restic: set a repository credential before scheduling backups");
+						await checkScheduleAccess(
+							await ctx.get(Things, {}),
+							workspace,
+							thing,
+							stored.machine as ThingId,
+							{ kind: "person", person: author },
+							ctx,
+						).catch(userError);
+						const requireHome = await watchScheduleHome(thing, workspace, ctx, ctx).catch(userError);
+						ctx.abortSignal?.throwIfAborted();
+						try {
+							requireHome();
+							const revision = scheduleStore().save(
+								{
+									thing,
+									workspace,
+									person: author,
+									configRevision: stored.configRevision,
+									cron: args.cron.trim(),
+									timezone: args.timezone.trim(),
+								},
+								args.expectedSchedule,
+								Date.now(),
+							);
+							publishSchedule(thing);
+							return revision;
+						} catch (error) {
+							userError(error);
+						}
+					}),
+				pauseSchedule: async ({ expectedSchedule }, ctx) => {
+					const person = requirePerson();
+					const things = await ctx.get(Things, {});
+					const answer = await things.answerOf(
+						{ workspace, thing, callerKey: callerKeyOf({ kind: "person", person }) },
+						ctx,
+					);
+					if (answer?.kind !== RepositoryKind.name || answer.depth !== 0 || !answer.ticks.includes("edit"))
+						throw forbidden("restic: pausing requires Edit");
+					ctx.abortSignal?.throwIfAborted();
+					try {
+						const revision = scheduleStore().pause(thing, expectedSchedule);
+						scheduledRuns.get(thing)?.abort();
+						publishSchedule(thing);
+						return revision;
+					} catch (error) {
+						userError(error);
+					}
+				},
 				summary: () =>
 					objSelf.derive([record.value, active], ([stored, run]) =>
 						toSummary(stored as unknown as StoredRecord, run),

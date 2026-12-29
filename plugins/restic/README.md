@@ -1,6 +1,6 @@
 # Restic
 
-Browse and compare encrypted Restic snapshots, back up configured paths and restore selected files from Pi Roam. Each Restic repository is a Thing connected to a local path or cloud backend on a machine you choose. This plugin backs up files on demand. It does not configure Pi Roam’s built-in Backup service or replace its recovery workflow.
+Browse and compare encrypted Restic snapshots, back up configured paths and restore selected files from Pi Roam. Each Restic repository is a Thing connected to a local path or cloud backend on a machine you choose. Run file backups on demand or on a schedule. It does not configure Pi Roam’s built-in Backup service or replace its recovery workflow.
 
 ![The Restic Snapshots view with comparison controls, Browse files buttons and expanded snapshot details.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/restic-snapshots.png)
 
@@ -19,6 +19,12 @@ If the repository does not exist yet, open the repository Thing’s **Settings**
 Open the Thing’s **Snapshots** pane. It shows the last 200 cached snapshots, when they were refreshed, and the most recent 20 runs. **Details** shows a snapshot’s full ID, timestamp, source host, paths and tags. Viewers can inspect the cache and history without starting a run.
 
 **Run backup**, **Check repository** and **Refresh snapshots** require **Run backups** on the repository and **Use** on the target machine (**Work** for agents). One operation runs at a time per repository. The pane shows which operation is running and shows progress when Restic reports it. Run **Refresh snapshots** after a backup, initialisation or prune; these operations clear the cache before running, even if they fail.
+
+## Schedule backups
+
+In **Settings** in the repository Thing’s home workspace, enter a five-field cron expression and an IANA time zone such as `Europe/Lisbon`, then choose **Enable backup schedule**. Only a person with repository **Edit** and machine **Use** can enable it. Backups use the saved paths, exclude patterns, tags and credential configuration. The server checks that the same person still has both permissions in the original workspace before it runs a backup. Moving the repository out of that workspace, changing its settings or losing access stops scheduled backups until someone reviews and enables the schedule again.
+
+Settings show the next firing and latest scheduled outcome. Editors can also see up to 20 scheduled attempts with the person ID that authorized each one. The Snapshots run history labels new runs as manual or scheduled. Missed backups are not replayed after downtime or restart. A firing is skipped rather than queued if another operation holds that repository or another scheduled Restic backup is in progress. For multiple repositories, choose different backup times. **Pause backup schedule** stops future firings and requests cancellation of its active run; cancellation cannot undo a backup that already finished on the machine. Scheduling does not initialise, check, prune or restore repositories.
 
 ## Browse files and compare snapshots
 

@@ -1,3 +1,7 @@
+## [0.3.0] - 2026-12-29
+
+- Add opt-in scheduled backups to the repository Thing’s Settings. Choose a cron expression and time zone, see the next firing, and pause the schedule. Runs recheck access in the repository’s home workspace and do not replay missed firings. Run history identifies manual and scheduled runs; editors can see who authorized each scheduled attempt. Pruning remains manual and requires the exact snapshot review.
+
 ## [0.2.0] - 2026-12-29
 
 - Browse snapshot folders and compare two snapshots with bounded, redacted results and a partial-result notice.

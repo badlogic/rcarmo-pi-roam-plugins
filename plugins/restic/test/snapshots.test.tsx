@@ -56,6 +56,7 @@ const summary: RepositorySummary = {
 			ok: true,
 			exitCode: 0,
 			summary: "Snapshot a4f2c83d · 42 files",
+			trigger: "scheduled",
 		},
 	],
 };
@@ -105,6 +106,11 @@ it("inspects snapshots read-only and pins restores and pruning to their reviewed
 				},
 				standIn(RepositoryKind, ({ self }) => ({
 					summary: () => sample.watch(self),
+					schedule: () => self.derive([], () => null),
+					scheduleAudit: () => self.derive([], () => []),
+					setSchedule: unexpected,
+					pauseSchedule: unexpected,
+					fireScheduledBackup: unexpected,
 					backup: unexpected,
 					check: unexpected,
 					listSnapshots: unexpected,
@@ -164,6 +170,7 @@ it("inspects snapshots read-only and pins restores and pruning to their reviewed
 	);
 	test.after(() => page.close(context));
 	await page.render(<Snapshots />);
+	await page.screen.findByText(/Scheduled · Succeeded/);
 	const details = await page.screen.findByRole("button", { name: "Details for snapshot a4f2c83d" });
 	details.focus();
 	await page.user.keyboard("{Enter}");
