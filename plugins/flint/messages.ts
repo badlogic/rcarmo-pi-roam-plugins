@@ -167,6 +167,7 @@ export const messages = flintPlugin.messages({
 		renamePreview: (links: number, files: number) =>
 			links === 0 ? "No links point here." : `Update ${links} link(s) in ${files} note(s).`,
 		renameApply: "Rename and update links",
+		renamePreviewButton: "Preview link updates",
 		renameNoLinks: "Rename only",
 		deleteTitle: (name: string) => `Delete ${name}?`,
 		deleteTrashNote: "The file moves to the vault .trash folder.",

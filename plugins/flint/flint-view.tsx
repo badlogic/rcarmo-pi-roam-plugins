@@ -2010,32 +2010,10 @@ function FlintExplorer({
 		});
 	};
 
-	const beginRename = async (entry: ExplorerEntry) => {
+	const beginRename = (entry: ExplorerEntry) => {
 		const rel = entry.path.startsWith(`${root}/`) ? entry.path.slice(root.length + 1) : entry.path;
 		setRename({ from: entry.path, kind: entry.kind, input: rel, preview: null });
 		setDeleting(null);
-		if (updateLinks) {
-			try {
-				const preview = await client
-					.renameEntry(
-						{
-							workspace,
-							...(machine !== undefined ? { machine } : {}),
-							...(folder !== undefined ? { folder } : {}),
-							from: entry.path,
-							to: entry.path,
-							updateLinks: true,
-							planOnly: true,
-						},
-						BACKGROUND_CONTEXT,
-					)
-					.catch(() => null);
-				// Same-name plan is refused by the server; preview with a temp name instead.
-				void preview;
-			} catch {
-				// Preview is fetched on demand below.
-			}
-		}
 	};
 
 	const previewRename = async () => {
@@ -2249,7 +2227,7 @@ function FlintExplorer({
 							</Button>
 						</>
 					)}
-					<Button density="compact" hierarchy="tertiary" onClick={() => void beginRename(entry)} type="button">
+					<Button density="compact" hierarchy="tertiary" onClick={() => beginRename(entry)} type="button">
 						{t("renameButton")}
 					</Button>
 					<Button density="compact" hierarchy="tertiary" onClick={() => void beginDelete(entry)} type="button">
@@ -2328,7 +2306,7 @@ function FlintExplorer({
 								hierarchy="secondary"
 								onClick={() => void previewRename()}
 							>
-								{t("renamePreview", 0, 0)}
+								{t("renamePreviewButton")}
 							</Button>
 						)}
 						<Button
