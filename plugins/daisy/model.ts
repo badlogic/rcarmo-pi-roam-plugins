@@ -83,9 +83,17 @@ export function expandRoot(root: string, home: string, platform: RootPlatform): 
 	return trimmed;
 }
 
-/** True when `path` is `prefix` itself or below it (either separator spelling). */
-export function isUnder(path: string, prefix: string): boolean {
-	const norm = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "");
+/** Compares resolved machine paths on component boundaries. POSIX backslashes are literal. */
+export function isUnder(path: string, prefix: string, platform: RootPlatform): boolean {
+	const norm = (value: string) =>
+		(platform === "windows"
+			? value
+					.replace(/\\/g, "/")
+					.toLowerCase()
+					.replace(/^\/\/\?\/unc\//, "//")
+					.replace(/^\/\/\?\/([a-z]:\/)/, "$1")
+			: value
+		).replace(/\/+$/, "");
 	const p = norm(path);
 	const base = norm(prefix);
 	return p === base || p.startsWith(`${base}/`);
@@ -111,55 +119,61 @@ export interface DuParse {
 }
 
 /**
- * Parses `du -k -d <depth> -- <root>` output (`<KiB>\t<path>` per line, deepest
- * first, root last). Paths may contain spaces; a path containing a tab or newline
- * cannot be represented and its line is skipped. Directory sizes are `du`'s own
- * allocated totals; a synthetic "(files)" child carries the remainder a directory
- * holds beyond its listed subdirectories, so the sunburst shares add up.
+ * Parses `du -k -d <depth> -- <root>` output (`<KiB>\t<path>` per record, root last).
+ * A missing root means no usable total (for example when the stream hit its cap first).
+ * GNU `du -0` permits newline characters in paths without ambiguity.
  */
-export function parseDuOutput(text: string, root: string, options: { maxNodes?: number } = {}): DuParse {
+export function parseDuOutput(
+	text: string,
+	root: string,
+	options: { maxNodes?: number; nulTerminated?: boolean } = {},
+): DuParse {
 	const maxNodes = options.maxNodes ?? MAX_NODES;
-	const entries: { path: string; bytes: number }[] = [];
+	const normalizedRoot = root.replace(/\/+$/, "") || "/";
+	const prefix = normalizedRoot === "/" ? "/" : `${normalizedRoot}/`;
+	const records = text.split(options.nulTerminated ? "\0" : "\n");
+	if (options.nulTerminated) records.pop(); // Ignore an unterminated (potentially truncated) record.
+	const entries: { path: string; bytes: number; depth: number }[] = [];
 	const seen = new Set<string>();
-	for (const line of text.split("\n")) {
-		const tab = line.indexOf("\t");
+	for (const record of records) {
+		const tab = record.indexOf("\t");
 		if (tab <= 0) continue;
-		const kib = Number(line.slice(0, tab).trim());
-		const path = line.slice(tab + 1).replace(/\r$/, "");
-		if (!Number.isFinite(kib) || kib < 0 || !path || seen.has(path)) continue;
+		const kib = record.slice(0, tab).trim();
+		if (!/^\d+$/.test(kib)) continue;
+		const bytes = Number(kib) * 1024;
+		const rawPath = options.nulTerminated ? record.slice(tab + 1) : record.slice(tab + 1).replace(/\r$/, "");
+		if (!rawPath) continue;
+		const path = rawPath.replace(/\/+$/, "") || "/";
+		const depth = path === normalizedRoot ? 0 : path.slice(prefix.length).split("/").length;
+		if (!Number.isFinite(bytes) || seen.has(path) || (depth !== 0 && !path.startsWith(prefix))) continue;
 		seen.add(path);
-		entries.push({ path, bytes: kib * 1024 });
+		entries.push({ path, bytes, depth });
 	}
-	const rootEntry =
-		entries.find((entry) => entry.path === root) ??
-		entries.reduce<{ path: string; bytes: number } | undefined>(
-			(best, entry) => (best === undefined || entry.path.length < best.path.length ? entry : best),
-			undefined,
-		);
-	if (!rootEntry) return { nodes: [], totalBytes: 0, truncated: false };
+	const rootEntry = entries.find((entry) => entry.depth === 0);
+	if (!rootEntry) return { nodes: [], totalBytes: 0, truncated: entries.length > 0 };
 
-	const depthOf = (path: string) => {
-		const rel = path.slice(rootEntry.path.length).replace(/^\//, "");
-		return rel === "" ? 0 : rel.split("/").length;
-	};
-	const sorted = entries
-		.filter((entry) => entry.path === rootEntry.path || entry.path.startsWith(`${rootEntry.path}/`))
-		.sort((a, b) => depthOf(a.path) - depthOf(b.path) || b.bytes - a.bytes);
-	const truncated = sorted.length > maxNodes;
-	const kept = truncated ? sorted.slice(0, maxNodes) : sorted;
-
+	entries.sort((a, b) => a.depth - b.depth || b.bytes - a.bytes);
 	const indexByPath = new Map<string, number>();
 	const nodes: FlatNode[] = [];
-	for (const entry of kept) {
-		const depth = depthOf(entry.path);
-		const parentPath = entry.path.slice(0, entry.path.lastIndexOf("/")) || "/";
-		const parent = depth === 0 ? -1 : (indexByPath.get(parentPath) ?? 0);
-		indexByPath.set(entry.path, nodes.length);
+	let truncated = false;
+	for (const entry of entries) {
+		if (nodes.length >= maxNodes) {
+			truncated = true;
+			break;
+		}
+		const { path, bytes, depth } = entry;
+		const split = path.lastIndexOf("/");
+		const parent = depth === 0 ? -1 : indexByPath.get(path.slice(0, split) || "/");
+		if (parent === undefined || (depth > 0 && nodes[parent]?.depth !== depth - 1)) {
+			truncated = true;
+			continue;
+		}
+		indexByPath.set(path, nodes.length);
 		nodes.push({
-			path: entry.path,
-			name: depth === 0 ? entry.path : (entry.path.split("/").pop() ?? entry.path),
+			path,
+			name: depth === 0 ? path : path.slice(split + 1),
 			parent,
-			size: entry.bytes,
+			size: bytes,
 			kind: "dir",
 			depth,
 			partial: false,
@@ -173,19 +187,24 @@ export function parseDuOutput(text: string, root: string, options: { maxNodes?: 
  * partition shares are honest. The remainder is the parent's own files plus anything
  * below the depth or node bound.
  */
-export function withRemainders(nodes: readonly FlatNode[]): FlatNode[] {
+export function withRemainders(nodes: readonly FlatNode[], foldedParents?: ReadonlySet<number>): FlatNode[] {
 	const childSum = new Map<number, number>();
 	for (const node of nodes) {
 		if (node.parent >= 0) childSum.set(node.parent, (childSum.get(node.parent) ?? 0) + node.size);
 	}
 	const out = [...nodes];
+	const paths = new Set(nodes.map((node) => node.path));
 	nodes.forEach((node, index) => {
 		const listed = childSum.get(index);
-		if (listed === undefined) return;
-		const remainder = node.size - listed;
+		if (listed === undefined && !foldedParents?.has(index)) return;
+		const remainder = node.size - (listed ?? 0);
 		if (remainder > 0) {
+			const base = `${node.path.replace(/\/+$/, "")}/(other)`;
+			let path = base;
+			for (let suffix = 2; paths.has(path); suffix++) path = `${base} ${suffix}`;
+			paths.add(path);
 			out.push({
-				path: `${node.path}/(other)`,
+				path,
 				name: "(other)",
 				parent: index,
 				size: remainder,
@@ -243,13 +262,16 @@ export function flatToTree(nodes: readonly FlatNode[]): TreeNode | undefined {
 		partial: node.partial,
 		children: [],
 	}));
-	let root: TreeNode | undefined;
-	nodes.forEach((node, index) => {
-		if (node.parent < 0 || node.parent === index) root = built[index];
-		else built[node.parent]?.children.push(built[index]!);
-	});
+	const retained = new Set([0]);
+	for (let index = 1; index < nodes.length; index++) {
+		const node = nodes[index]!;
+		if (retained.has(node.parent) && nodes[node.parent]!.depth + 1 === node.depth) {
+			built[node.parent]!.children.push(built[index]!);
+			retained.add(index);
+		}
+	}
 	for (const node of built) node.children.sort((a, b) => b.size - a.size);
-	return root ?? built[0];
+	return built[0];
 }
 
 /** Largest entries below the root, for lists and agent summaries. */
@@ -275,30 +297,35 @@ export function clampDepth(depth: number | undefined): number {
 	return Math.min(MAX_DEPTH, Math.max(1, Math.floor(depth)));
 }
 
-/**
- * Caps retained nodes at `limit`, keeping the largest. Ancestors survive because a
- * parent is never smaller than its children and ties break towards shallower depth;
- * dropped weight folds into the parent's "(other)" remainder on the next
- * `withRemainders` pass.
- */
-export function capFlatNodes(nodes: readonly FlatNode[], limit = MAX_NODES): FlatNode[] {
-	if (nodes.length <= limit) return [...nodes];
-	const ranked = nodes
-		.map((node, index) => ({ node, index }))
-		.sort((a, b) => b.node.size - a.node.size || a.node.depth - b.node.depth)
-		.slice(0, limit);
-	const keep = new Set(ranked.map((entry) => entry.index));
+/** Retains matching nodes of a parent-first tree, dropping a subtree with its parent. */
+export function retainFlatSubtree(
+	nodes: readonly FlatNode[],
+	keep: (node: FlatNode, index: number) => boolean,
+): FlatNode[] {
 	const remap = new Map<number, number>();
 	const out: FlatNode[] = [];
 	nodes.forEach((node, index) => {
-		if (!keep.has(index)) return;
+		if (!keep(node, index)) return;
+		const root = index === 0 && node.depth === 0 && node.parent === -1;
+		const parent = root ? -1 : remap.get(node.parent);
+		if (parent === undefined || (!root && nodes[node.parent]!.depth + 1 !== node.depth)) return;
 		remap.set(index, out.length);
-		out.push({
-			...node,
-			parent: node.parent < 0 ? -1 : (remap.get(node.parent) ?? 0),
-		});
+		out.push({ ...node, parent });
 	});
 	return out;
+}
+
+/** Caps retained nodes, keeping the largest without orphaning descendants. */
+export function capFlatNodes(nodes: readonly FlatNode[], limit = MAX_NODES): FlatNode[] {
+	if (limit <= 0) return [];
+	if (nodes.length <= limit) return retainFlatSubtree(nodes, () => true);
+	const ranked = nodes
+		.map((node, index) => ({ node, index }))
+		.slice(1)
+		.sort((a, b) => b.node.size - a.node.size || a.node.depth - b.node.depth)
+		.slice(0, limit - 1);
+	const keep = new Set(ranked.map((entry) => entry.index));
+	return retainFlatSubtree(nodes, (_node, index) => index === 0 || keep.has(index));
 }
 
 /**
@@ -442,15 +469,13 @@ export function segmentDetail(
 		.sort((a, b) => b.size - a.size)
 		.slice(0, bounded)
 		.map((child) => infos.get(child.path)!);
-	const prefix = node.path.endsWith("/") ? node.path : `${node.path}/`;
 	const largestDescendants = nodes
-		.filter(
-			(child) => child.path !== node.path && (child.path.startsWith(prefix) || isDescendant(nodes, child, index)),
-		)
+		.filter((_child, childIndex) => isDescendant(nodes, childIndex, index))
 		.sort((a, b) => b.size - a.size)
 		.slice(0, bounded)
 		.map((child) => infos.get(child.path)!);
-	const parent = node.parent >= 0 ? infos.get(nodes[node.parent]!.path) : undefined;
+	const parentPath = node.parent >= 0 && node.parent < index ? nodes[node.parent]?.path : undefined;
+	const parent = parentPath === undefined ? undefined : infos.get(parentPath);
 	return {
 		segment: infos.get(node.path)!,
 		...(parent ? { parent } : {}),
@@ -459,12 +484,12 @@ export function segmentDetail(
 	};
 }
 
-function isDescendant(nodes: readonly FlatNode[], node: FlatNode, ancestorIndex: number): boolean {
-	let cursor = node.parent;
-	let guard = 0;
-	while (cursor >= 0 && guard++ < 128) {
-		if (cursor === ancestorIndex) return true;
-		cursor = nodes[cursor]?.parent ?? -1;
+function isDescendant(nodes: readonly FlatNode[], index: number, ancestorIndex: number): boolean {
+	while (index > ancestorIndex) {
+		const parent = nodes[index]!.parent;
+		if (parent < 0 || parent >= index) return false;
+		if (parent === ancestorIndex) return true;
+		index = parent;
 	}
 	return false;
 }

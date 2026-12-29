@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, type Static } from "@earendil-works/pi-roam/v1";
 import { Machine, type MachineRow, Machines } from "@earendil-works/pi-roam/v1/environments";
+import type { Send } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
@@ -16,8 +17,13 @@ import {
 	DaisyPanePreference,
 	DaisyPollPreference,
 	DaisySession,
+	type DaisyShared,
+	type ScanArgs,
 	type ScanResult,
+	type SegmentDetailQueryArgs,
+	segmentDetail,
 } from "../contract.ts";
+import { watchKey } from "../updates.ts";
 import daisyWeb, { DaisySidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -103,9 +109,97 @@ const sampleResult: ScanResult = {
 	changed: [{ path: "/home/example/Videos", deltaBytes: 5 * 1024 ** 2 }],
 };
 
-async function mountDaisy(t: TestContext) {
+const watchOptions = { depth: 6, ignoreDefaults: true, extraIgnores: [], oneFileSystem: false };
+const summaryTitle = "Send to Agent";
+const askTitle = "Ask Agent about segment";
+
+function resultFor(scanId: string, root: string, machine: string, depth = 6): ScanResult {
+	const resolved = root === "~" ? sampleResult.root : root;
+	return {
+		...sampleResult,
+		scanId,
+		root: resolved,
+		machine,
+		depth,
+		nodes: sampleResult.nodes.map((node) => ({
+			...node,
+			path: node.path.replace(sampleResult.root, resolved),
+			name: node.depth === 0 ? resolved : node.name,
+		})),
+		changed: [],
+	};
+}
+
+async function mountDaisy(
+	t: TestContext,
+	options: {
+		readonly scan?: (args: ScanArgs) => ScanResult | Promise<ScanResult>;
+		readonly authorize?: (args: SegmentDetailQueryArgs) => boolean | Promise<boolean>;
+		readonly send?: Parameters<typeof sendStandIn>[1];
+	} = {},
+) {
 	const machines = standInValue({ rows, moreAfter: false });
-	const scans: unknown[] = [];
+	const scans: ScanArgs[] = [];
+	const reads: string[] = [];
+	const guards: SegmentDetailQueryArgs[] = [];
+	const sent: Static<typeof Send>[] = [];
+	const retained = new Map<string, ScanResult>();
+	const shared = standInValue<DaisyShared>({
+		view: null,
+		here: [
+			{
+				tab: "peer-tab",
+				by: { kind: "person", person: "peer" } as never,
+				name: "Peer",
+				machine: thisDevice,
+				root: "~",
+				zoomPath: [],
+				selectedPath: "/home/example/Videos",
+				hoverPath: null,
+				following: true,
+				visible: true,
+				updatedAt: "2026-12-29T10:00:00.000Z",
+			},
+		],
+		snapshot: null,
+		updating: false,
+		watching: false,
+		lastError: null,
+	});
+	const publish = (next: ScanResult, requestKey: string) => {
+		retained.set(next.scanId, next);
+		const {
+			scanId,
+			machine,
+			machineName,
+			root,
+			method,
+			totalBytes,
+			scannedAt,
+			trigger,
+			changedCount,
+			totalDeltaBytes,
+			truncated,
+		} = next;
+		shared.set({
+			...shared.value,
+			here: shared.value.here.map((peer) => ({ ...peer, name: scanId, selectedPath: null })),
+			snapshot: {
+				scanId,
+				requestKey,
+				machine,
+				machineName,
+				root,
+				method,
+				totalBytes,
+				scannedAt,
+				trigger,
+				changedCount,
+				totalDeltaBytes,
+				truncated,
+			},
+		});
+	};
 	const page = await fixturePage(
 		{
 			tree: {
@@ -121,7 +215,11 @@ async function mountDaisy(t: TestContext) {
 				[DaisyLivePreference, false],
 			],
 			serve: [
-				sendStandIn(session),
+				sendStandIn(session, async (args, conversation) => {
+					assert.equal(conversation, ROOT_CONVERSATION);
+					sent.push(args);
+					await options.send?.(args, conversation);
+				}),
 				{
 					serve: (host) => {
 						host.serve(
@@ -149,11 +247,20 @@ async function mountDaisy(t: TestContext) {
 										})),
 									scan: async (args) => {
 										scans.push(args);
-										return { ...sampleResult, scanId: args.scanId, root: args.root };
+										const result = options.scan
+											? await options.scan(args)
+											: resultFor(args.scanId, args.root, args.machine, args.depth);
+										retained.set(result.scanId, result);
+										return result;
 									},
 									cancel: async () => ({ cancelled: false }),
-									lastResult: async () => null,
-									result: async () => sampleResult,
+									lastResult: async () => {
+										throw new Error("Read-only access must not request a private snapshot");
+									},
+									result: async ({ scanId }) => {
+										reads.push(scanId);
+										return retained.get(scanId) ?? null;
+									},
 									segments: async () => ({
 										scanId: "fixture-1",
 										machine: thisDevice,
@@ -164,43 +271,48 @@ async function mountDaisy(t: TestContext) {
 										offset: 0,
 										segments: [],
 									}),
-									segment: async () => null,
+									segment: async (args) => {
+										guards.push(args);
+										if (options.authorize && !(await options.authorize(args))) return null;
+										const result = args.scanId ? retained.get(args.scanId) : undefined;
+										const detail =
+											result && segmentDetail(result.nodes, args.segmentId, undefined, args.limit);
+										if (!result || !detail) return null;
+										const {
+											scanId,
+											machine,
+											machineName,
+											root,
+											scannedAt,
+											totalBytes,
+											capacityBytes,
+											freeBytes,
+										} = result;
+										return {
+											scanId,
+											machine,
+											machineName,
+											root,
+											scannedAt,
+											totalBytes,
+											capacityBytes,
+											freeBytes,
+											...detail,
+											parent: detail.parent ?? null,
+										};
+									},
 								};
 							},
 							{ admit: () => constant(allow({})) },
 						);
 						host.serve(
 							DaisySession,
-							(_params, _principal, _admitted, self) => {
-								const cell = self.writable({
-									view: null,
-									here: [
-										{
-											tab: "peer-tab",
-											by: { kind: "person", person: "peer" } as never,
-											name: "Peer",
-											machine: thisDevice,
-											root: "~",
-											zoomPath: [],
-											selectedPath: "/home/example/Videos",
-											hoverPath: null,
-											following: true,
-											visible: true,
-											updatedAt: "2026-12-29T10:00:00.000Z",
-										},
-									],
-									snapshot: null,
-									updating: false,
-									watching: false,
-									lastError: null,
-								});
-								return {
-									shared: self.derive([cell], ([value]) => value),
-									look: async () => ({ ok: true }),
-									leave: async () => ({ ok: true }),
-									setView: async () => ({ revision: 1, applied: true }),
-								};
-							},
+							(_params, _principal, _admitted, self) => ({
+								shared: shared.watch(self),
+								look: async () => ({ ok: true }),
+								leave: async () => ({ ok: true }),
+								setView: async () => ({ revision: 1, applied: true }),
+							}),
 							{ admit: () => constant(allow({})) },
 						);
 					},
@@ -213,14 +325,14 @@ async function mountDaisy(t: TestContext) {
 	);
 	t.after(() => page.close(context));
 	page.render(<DaisySidePane session={session} conversation={ROOT_CONVERSATION} />);
-	return { ...page, scans };
+	return { ...page, scans, reads, guards, sent, machines, publish };
 }
 
 it("scans the selected machine and draws the sunburst with largest entries", async (t) => {
 	const { screen, user, scans, errors } = await mountDaisy(t);
 	const scan = await screen.findByRole("button", { name: "Scan" });
 	await user.click(scan);
-	await screen.findByText(/100 MiB in ~/);
+	await screen.findByText(/100 MiB in \/home\/example/);
 	assert.equal(scans.length, 1);
 	assert.ok(document.querySelector("[data-sunburst]") !== null);
 	assert.ok(document.querySelector('[data-sunburst-segment="Videos"]') !== null);
@@ -247,4 +359,112 @@ it("disables scanning for a read-only machine and says why", async (t) => {
 	await screen.findByText(/Read only/);
 	const scan = screen.getByRole("button", { name: "Scan" }) as HTMLButtonElement;
 	assert.equal(scan.disabled, true);
+});
+
+it("adopts only snapshots for the independent pane's exact raw root and options", async (t) => {
+	const { screen, user, reads, publish } = await mountDaisy(t);
+	await user.click(await screen.findByRole("button", { name: "Scan" }));
+	await screen.findByText(/100 MiB in \/home\/example/);
+	await user.click(document.querySelector("[data-daisy-follow-checkbox]")!);
+
+	const sameFolder = resultFor("expanded-root", "~", thisDevice);
+	publish(sameFolder, watchKey(thisDevice, "/home/example", watchOptions));
+	await screen.findByText("expanded-root");
+	publish(resultFor("different-depth", "~", thisDevice, 9), watchKey(thisDevice, "~", { ...watchOptions, depth: 9 }));
+	await screen.findByText("different-depth");
+	assert.deepEqual(reads, []);
+
+	const matching = { ...resultFor("matching-request", "~", thisDevice), totalBytes: 120 * 1024 ** 2 };
+	publish(matching, watchKey(thisDevice, "~", watchOptions));
+	await screen.findByText(/120 MiB in \/home\/example/);
+	assert.deepEqual(reads, ["matching-request"]);
+});
+
+it("drops a late scan and revokes an open preview even with another target available", async (t) => {
+	const release = Promise.withResolvers<void>();
+	t.after(() => release.resolve());
+	const { screen, user, machines, sent } = await mountDaisy(t, {
+		scan: async (args) => {
+			if (args.machine === thisDevice) await release.promise;
+			return resultFor(args.scanId, args.machine === thisDevice ? "/fixture/old" : "/fixture/current", args.machine);
+		},
+	});
+	const picker = await screen.findByLabelText("Machine");
+	machines.set({ rows: [rows[0]!, { ...rows[1]!, access: "use" }], moreAfter: false });
+	fireEvent.change(await screen.findByLabelText("Folder to scan"), { target: { value: "/fixture/old" } });
+	await user.click(await screen.findByRole("button", { name: "Scan" }));
+	await screen.findByRole("button", { name: "Cancel scan" });
+	fireEvent.change(picker, { target: { value: watchHost } });
+	fireEvent.change(await screen.findByLabelText("Folder to scan"), { target: { value: "/fixture/current" } });
+	await user.click(await screen.findByRole("button", { name: "Scan" }));
+	await screen.findByText(/100 MiB in \/fixture\/current/);
+	release.resolve();
+	await user.click(await screen.findByRole("button", { name: summaryTitle }));
+	await screen.findByRole("dialog", { name: summaryTitle });
+	assert.match(document.querySelector("[data-pane-send-preview]")?.textContent ?? "", /\/fixture\/current/);
+	assert.equal(document.body.textContent?.includes("/fixture/old"), false);
+
+	// First downgrade Use, then remove the source completely; neither can retain the chart or preview.
+	machines.set({ rows, moreAfter: false });
+	await screen.findByText(/Read only/);
+	await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+	assert.equal(document.body.textContent?.includes("/fixture/current"), false);
+	assert.equal((screen.getByLabelText("Folder to scan") as HTMLInputElement).value, "");
+	assert.equal(sent.length, 0);
+	machines.set({ rows: [rows[0]!], moreAfter: false });
+	await screen.findByText("Choose a machine");
+	assert.equal((picker as HTMLSelectElement).value, "");
+	assert.ok(!screen.queryByRole("button", { name: summaryTitle }));
+});
+
+it("checks the exact segment at submit, cancels a late guard and safely retries", async (t) => {
+	const allow = Promise.withResolvers<boolean>();
+	t.after(() => allow.resolve(false));
+	let attempt = 0;
+	const { screen, user, guards, scans, sent } = await mountDaisy(t, {
+		authorize: async () => {
+			attempt++;
+			if (attempt === 1) return allow.promise;
+			return attempt >= 3;
+		},
+	});
+	await user.click(await screen.findByRole("button", { name: "Scan" }));
+	await screen.findByText(/100 MiB in \/home\/example/);
+	const segmentId = "/home/example/Videos";
+	await user.click(document.querySelector('[data-daisy-segment="/home/example/Videos"] button')!);
+	await user.click(await screen.findByRole("button", { name: askTitle }));
+	await user.type(await screen.findByLabelText("Optional note"), "Cancelled draft");
+	await user.click(screen.getByRole("button", { name: "Send" }));
+	await waitFor(() => assert.equal(guards.length, 1));
+	await user.keyboard("{Escape}");
+	await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+	allow.resolve(true);
+
+	await user.click(screen.getByRole("button", { name: askTitle }));
+	await screen.findByRole("dialog", { name: summaryTitle });
+	const text = document.querySelector("[data-pane-send-preview]")?.textContent;
+	assert.ok(text?.includes(JSON.stringify({ machine: thisDevice, scanId: scans[0]?.scanId, segmentId })));
+	const note = await screen.findByLabelText<HTMLTextAreaElement>("Optional note");
+	assert.equal(note.value, "");
+	await user.type(note, "Review the folder size");
+	await user.click(screen.getByRole("button", { name: "Send" }));
+	await screen.findByRole("alert");
+	assert.equal(sent.length, 0);
+	assert.equal(note.value, "Review the folder size");
+	await user.click(screen.getByRole("button", { name: "Send" }));
+	await waitFor(() => assert.equal(sent.length, 1));
+	assert.deepEqual(
+		guards,
+		Array.from({ length: 3 }, () => ({
+			workspace: session,
+			machine: thisDevice,
+			scanId: scans[0]?.scanId,
+			segmentId,
+			limit: 1,
+		})),
+	);
+	const message = String(sent[0]?.parts[0]);
+	assert.deepEqual(JSON.parse(message.split("\n")[1]!), { source: "Daisy", context: text });
+	assert.match(message, /Review the folder size$/);
+	assert.doesNotMatch(message, /Cancelled draft|Projects/);
 });

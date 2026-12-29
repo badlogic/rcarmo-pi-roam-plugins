@@ -57,6 +57,20 @@ describe("segment listing (pane/agent consistency)", () => {
 		assert.equal(segmentDetail(nodes, "/nope"), undefined);
 	});
 
+	it("uses the parent graph, not a path prefix, and ignores invalid parent cycles", () => {
+		const root = nodes[0]!;
+		const invalid: FlatNode[] = [
+			root,
+			nodes[1]!,
+			{ ...nodes[2]!, parent: 2 }, // Self-parent nested under Videos by spelling alone.
+			{ ...nodes[2]!, path: `${root.path}/Videos/disconnected-a`, parent: 4 },
+			{ ...nodes[2]!, path: `${root.path}/Videos/disconnected-b`, parent: 3 },
+			{ ...nodes[2]!, path: `${root.path}/Videos/out-of-range`, parent: 400 },
+		];
+		assert.deepEqual(segmentDetail(invalid, nodes[1]!.path)?.largestDescendants, []);
+		assert.equal(segmentDetail(invalid, invalid[5]!.path)?.parent, undefined);
+	});
+
 	it("annotates deltas against the previous snapshot and diffs by path", () => {
 		const previous = sizesByPath(nodes);
 		const next = nodes.map((node) =>

@@ -1,13 +1,11 @@
-// Scan engine for `rcarmo.daisy`. Runs on the server facet against a reached
-// machine host: POSIX machines are measured with `du` (allocated disk usage),
-// Windows machines and exec failures fall back to a bounded filesystem walk
-// (apparent sizes). Every command is an argv array — user data is never
-// interpolated into a shell string — and output, depth, nodes and time are capped.
+// Scan engine for `rcarmo.daisy`. GNU du measures allocated usage where it can
+// scan without touching machine-managed paths; the bounded walk measures
+// apparent sizes elsewhere. All commands are argv arrays, never shell strings.
 //
 // Provenance: traversal and ignore ideas adapted from rcarmo/daisy (MIT,
 // © Rui Carmo) at 011ae038cccc00defc0875079e435082452267f1 (`src/scanner.ts`).
 
-import type { Context } from "@earendil-works/pi-roam/v1";
+import { awaitWithContext, BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import {
 	type Capacity,
 	capFlatNodes,
@@ -16,9 +14,9 @@ import {
 	isUnder,
 	MAX_NODES,
 	MAX_OUTPUT_BYTES,
-	type NodeKind,
 	parseDfOutput,
 	parseDuOutput,
+	retainFlatSubtree,
 	SCAN_TIMEOUT_MS,
 	shouldIgnore,
 	withRemainders,
@@ -34,15 +32,18 @@ export interface ScanHost {
 
 export interface ScanFileInfo {
 	readonly name: string;
-	readonly path: string;
 	readonly kind: "file" | "directory" | "symlink";
 	readonly size: number;
-	readonly mtimeMs: number;
 }
 
 export type ScanResultOrError<T> =
 	| { readonly ok: true; readonly value: T }
 	| { readonly ok: false; readonly error: { readonly code: string; readonly message: string } };
+
+interface ScanDirReader {
+	next(maxEntries: number, context: Context): Promise<ScanResultOrError<{ entries: ScanFileInfo[]; done: boolean }>>;
+	close(context: Context): Promise<void>;
+}
 
 export interface ScanEnv {
 	exec(
@@ -53,7 +54,8 @@ export interface ScanEnv {
 		},
 		context: Context,
 	): Promise<ScanResultOrError<{ exitCode: number }>>;
-	listDir(path: string, context: Context): Promise<ScanResultOrError<ScanFileInfo[]>>;
+	canonicalPath(path: string, context: Context): Promise<ScanResultOrError<string>>;
+	openDirReader(path: string, context: Context): Promise<ScanResultOrError<ScanDirReader>>;
 	fileInfo(path: string, context: Context): Promise<ScanResultOrError<ScanFileInfo>>;
 }
 
@@ -67,6 +69,24 @@ export interface ScanOptions {
 	readonly onProgress?: ((phase: string, entries: number) => void) | undefined;
 }
 
+/** Internal engine limits, never supplied by a viewer or tool caller. */
+interface ScanLimits {
+	readonly timeoutMs: number;
+	readonly walkEntries: number;
+	readonly walkPages: number;
+	readonly walkNodes: number;
+}
+
+const LIMITS: ScanLimits = {
+	timeoutMs: SCAN_TIMEOUT_MS,
+	walkEntries: MAX_NODES * 2,
+	walkPages: 8_000,
+	walkNodes: MAX_NODES - 1024,
+};
+const WALK_PAGE_SIZE = 128;
+const ADDITIONAL_WALK_DEPTH = 24;
+const PROGRESS_STEP = 250;
+
 export interface ScanOutcome {
 	readonly method: "du" | "walk";
 	readonly nodes: FlatNode[];
@@ -77,6 +97,33 @@ export interface ScanOutcome {
 	readonly warnings: string[];
 }
 
+const isHidden = (host: ScanHost, path: string) => host.hidden.some((hidden) => isUnder(path, hidden, host.platform));
+
+/** Checks an expanded root on its machine. Watchers must also refuse `containsHidden` roots. */
+export async function admitScanRoot(
+	host: ScanHost,
+	root: string,
+	ctx: Context,
+): Promise<{ readonly root: string; readonly containsHidden: boolean }> {
+	const refuseHidden = (path: string) => {
+		if (isHidden(host, path)) throw new Error("Daisy does not scan Pi-managed folders.");
+	};
+	ctx.abortSignal?.throwIfAborted();
+	refuseHidden(root);
+	const placed = await host.env.canonicalPath(root, ctx);
+	ctx.abortSignal?.throwIfAborted();
+	if (!placed.ok) throw new Error(placed.error.message);
+	refuseHidden(placed.value);
+	const info = await host.env.fileInfo(placed.value, ctx);
+	ctx.abortSignal?.throwIfAborted();
+	if (!info.ok) throw new Error(info.error.message);
+	if (info.value.kind !== "directory") throw new Error("Choose a folder to scan.");
+	return {
+		root: placed.value,
+		containsHidden: host.hidden.some((hidden) => isUnder(hidden, placed.value, host.platform)),
+	};
+}
+
 interface ExecCapture {
 	readonly exitCode: number;
 	readonly stdout: string;
@@ -84,7 +131,7 @@ interface ExecCapture {
 	readonly outputTruncated: boolean;
 }
 
-/** Runs one argv command, retaining at most `MAX_OUTPUT_BYTES` of combined output. */
+/** Runs one argv command, retaining at most `MAX_OUTPUT_BYTES` of combined UTF-8 output. */
 async function capture(
 	env: ScanEnv,
 	argv: readonly string[],
@@ -96,79 +143,45 @@ async function capture(
 	let stderr = "";
 	let retained = 0;
 	let outputTruncated = false;
-	let lines = 0;
+	let entries = 0;
+	let reported = 0;
+	ctx.abortSignal?.throwIfAborted();
 	const result = await env.exec(
 		argv,
 		{
 			timeout: timeoutMs,
 			onOutput: (text, _context, info) => {
-				if (info.stream === "stdout" && onEntries) {
-					lines += text.split("\n").length - 1;
-					onEntries(lines);
-				}
-				if (retained >= MAX_OUTPUT_BYTES) {
+				if (ctx.abortSignal?.aborted || outputTruncated) return;
+				const bytes = Buffer.byteLength(text);
+				if (bytes > MAX_OUTPUT_BYTES - retained) {
 					outputTruncated = true;
 					return;
 				}
-				const room = MAX_OUTPUT_BYTES - retained;
-				const kept = text.length > room ? text.slice(0, room) : text;
-				if (kept.length < text.length) outputTruncated = true;
-				retained += kept.length;
-				if (info.stream === "stdout") stdout += kept;
-				else stderr += kept;
+				retained += bytes;
+				if (info.stream === "stdout") {
+					stdout += text;
+					if (onEntries) {
+						entries += text.split("\0").length - 1;
+						if (entries - reported >= PROGRESS_STEP) {
+							reported = entries;
+							onEntries(entries);
+						}
+					}
+				} else stderr += text;
 			},
 		},
 		ctx,
 	);
+	ctx.abortSignal?.throwIfAborted();
 	if (!result.ok) return { errorCode: result.error.code, message: result.error.message };
 	return { exitCode: result.value.exitCode, stdout, stderr, outputTruncated };
 }
 
-type DuFlavour = "gnu" | "bsd" | "unknown";
-
-/** Probes the `du` flavour with argv-only commands; never a shell string. */
-async function probeDu(env: ScanEnv, ctx: Context): Promise<DuFlavour> {
-	const version = await capture(env, ["du", "--version"], 10_000, ctx);
-	if (!("errorCode" in version) && /gnu|coreutils/i.test(version.stdout + version.stderr)) {
-		return "gnu";
-	}
-	const uname = await capture(env, ["uname", "-s"], 10_000, ctx);
-	if (!("errorCode" in uname) && /darwin|bsd/i.test(uname.stdout)) return "bsd";
-	if (!("errorCode" in uname) && /linux/i.test(uname.stdout)) return "gnu";
-	return "unknown";
-}
-
-function duArgv(flavour: DuFlavour, options: ScanOptions, ignores: readonly string[], withExcludes: boolean): string[] {
-	const argv = ["du", "-k", "-d", String(options.depth)];
-	if (options.oneFileSystem) argv.push("-x");
-	if (withExcludes) {
-		for (const pattern of ignores) {
-			if (flavour === "gnu") argv.push(`--exclude=${pattern}`);
-			else if (flavour === "bsd") argv.push("-I", pattern);
-		}
-	}
-	argv.push("--", options.root);
-	return argv;
-}
-
-/** Drops ignored subtrees from parsed nodes and renumbers parents. */
-export function filterIgnored(nodes: readonly FlatNode[], ignores: readonly string[]): FlatNode[] {
-	if (ignores.length === 0) return [...nodes];
-	const dropped = new Set<number>();
-	nodes.forEach((node, index) => {
-		if (node.depth > 0 && (shouldIgnore(node.name, ignores) || dropped.has(node.parent))) {
-			dropped.add(index);
-		}
-	});
-	if (dropped.size === 0) return [...nodes];
-	const remap = new Map<number, number>();
-	const out: FlatNode[] = [];
-	nodes.forEach((node, index) => {
-		if (dropped.has(index)) return;
-		remap.set(index, out.length);
-		out.push({ ...node, parent: node.parent < 0 ? -1 : (remap.get(node.parent) ?? 0) });
-	});
-	return out;
+/** Escape shell-pattern metacharacters other than the glob-lite edge wildcards. */
+function duExclude(pattern: string): string {
+	const first = pattern.startsWith("*") ? 1 : 0;
+	const last = pattern.endsWith("*") && pattern.length > first ? pattern.length - 1 : pattern.length;
+	return `${pattern.slice(0, first)}${pattern.slice(first, last).replace(/[\\*?[\]]/g, "\\$&")}${pattern.slice(last)}`;
 }
 
 async function scanWithDu(
@@ -177,244 +190,233 @@ async function scanWithDu(
 	ignores: readonly string[],
 	ctx: Context,
 ): Promise<ScanOutcome | undefined> {
-	const warnings: string[] = [];
 	options.onProgress?.("Probing du", 0);
-	const flavour = await probeDu(host.env, ctx);
-	options.signal.throwIfAborted();
+	const version = await capture(host.env, ["du", "--version"], 10_000, ctx);
+	if ("errorCode" in version || version.exitCode !== 0 || !/^du \(GNU coreutils\)/.test(version.stdout)) {
+		return undefined;
+	}
 
-	let run = await capture(
-		host.env,
-		duArgv(flavour, options, ignores, flavour !== "unknown"),
-		SCAN_TIMEOUT_MS,
-		ctx,
-		(entries) => options.onProgress?.("Scanning with du", entries),
+	const argv = ["du", "-0", "-k", "-d", String(options.depth)];
+	if (options.oneFileSystem) argv.push("-x");
+	for (const pattern of ignores) {
+		if (pattern) argv.push(`--exclude=${duExclude(pattern)}`);
+	}
+	argv.push("--", options.root);
+	const run = await capture(host.env, argv, SCAN_TIMEOUT_MS, ctx, (entries) =>
+		options.onProgress?.("Scanning with du", entries),
 	);
 	if ("errorCode" in run) {
 		if (run.errorCode === "aborted" || run.errorCode === "timeout") throw new Error(run.message);
-		return undefined; // spawn_error / shell_unavailable: walk instead.
+		return undefined;
 	}
-	// Unsupported flags (old du, busybox): retry plain, then post-filter ignores.
-	if (run.exitCode !== 0 && run.stdout.trim() === "" && /invalid|unknown|unrecognized|usage/i.test(run.stderr)) {
-		warnings.push("This du does not support depth or exclude flags; results were filtered afterwards.");
-		run = await capture(host.env, ["du", "-k", options.root], SCAN_TIMEOUT_MS, ctx, (entries) =>
-			options.onProgress?.("Scanning with du", entries),
-		);
-		if ("errorCode" in run) return undefined;
-	}
-	options.signal.throwIfAborted();
 
-	const parsed = parseDuOutput(run.stdout, options.root);
-	if (parsed.nodes.length === 0) return undefined;
-	let nodes = filterIgnored(
-		parsed.nodes.filter((node) => !host.hidden.some((hidden) => isUnder(node.path, hidden))),
-		flavour === "unknown" ? ignores : [],
-	);
-	// Depth bound for the plain-du fallback path.
-	nodes = nodes.filter((node) => node.depth <= options.depth);
-	nodes = capFlatNodes(
-		withRemainders(
-			capFlatNodes(
-				nodes.filter((node) => node.kind !== "other"),
-				MAX_NODES - 1024,
-			),
-		),
-	);
-	const root = nodes.find((node) => node.depth === 0);
+	const parsed = parseDuOutput(run.stdout, options.root, { nulTerminated: true });
+	if (parsed.nodes.length === 0) return undefined; // Never retry du without its guards.
+	const raw = retainFlatSubtree(parsed.nodes, (node) => node.kind !== "other" && node.depth <= options.depth);
+	const withOther = withRemainders(capFlatNodes(raw, LIMITS.walkNodes));
+	const nodes = capFlatNodes(withOther);
 	const skipped = run.stderr.split("\n").filter((line) => /permission denied|not permitted/i.test(line)).length;
-	if (run.exitCode !== 0) {
-		warnings.push("du reported errors; unreadable folders are missing or partial.");
-	}
-	if (run.outputTruncated || parsed.truncated) {
-		warnings.push("The scan hit its entry limit; small folders were folded into (other).");
-	}
+	const warnings: string[] = [];
+	if (run.exitCode !== 0) warnings.push("du reported errors; unreadable folders are missing or partial.");
+	const truncated =
+		parsed.truncated || run.outputTruncated || raw.length > LIMITS.walkNodes || withOther.length > MAX_NODES;
+	if (truncated) warnings.push("The scan hit its entry limit; some segments were omitted.");
 
-	options.onProgress?.("Reading capacity", parsed.nodes.length);
+	options.onProgress?.("Reading capacity", raw.length);
 	const df = await capture(host.env, ["df", "-kP", "--", options.root], 15_000, ctx).catch(() => undefined);
+	ctx.abortSignal?.throwIfAborted();
 	const capacity = df && !("errorCode" in df) && df.exitCode === 0 ? parseDfOutput(df.stdout) : undefined;
-
-	return {
-		method: "du",
-		nodes,
-		totalBytes: root?.size ?? parsed.totalBytes,
-		...(capacity ? { capacity } : {}),
-		truncated: parsed.truncated || run.outputTruncated,
-		skipped,
-		warnings,
-	};
+	return { method: "du", nodes, totalBytes: parsed.totalBytes, capacity, truncated, skipped, warnings };
 }
 
-interface WalkNode {
-	path: string;
-	name: string;
-	kind: NodeKind;
-	depth: number;
-	size: number;
-	partial: boolean;
-	children: WalkNode[];
-}
+type WalkNode = { -readonly [Key in keyof FlatNode]: FlatNode[Key] };
 
-/** Bounded apparent-size walk: no symlink following, hidden paths excluded. */
-export async function scanWithWalk(
+/**
+ * Breadth-first apparent-size walk. One reader, one host call at a time. Both
+ * visited entries and page calls (even empty pages) share scan-wide budgets.
+ * Below reporting depth, aggregate into the nearest retained ancestor.
+ */
+async function scanWithWalk(
 	host: ScanHost,
 	options: ScanOptions,
 	ignores: readonly string[],
 	ctx: Context,
+	limits: ScanLimits,
 ): Promise<ScanOutcome> {
-	const warnings: string[] = [];
 	let skipped = 0;
 	let seen = 0;
+	let pages = 0;
+	let reported = 0;
 	let truncated = false;
-	const sep = host.platform === "windows" ? "\\" : "/";
+	const windows = host.platform === "windows";
+	const sep = windows ? "\\" : "/";
 	const join = (dir: string, name: string) => (dir.endsWith(sep) ? `${dir}${name}` : `${dir}${sep}${name}`);
-	const hidden = (path: string) => host.hidden.some((prefix) => isUnder(path, prefix));
-
-	const rootInfo = await host.env.fileInfo(options.root, ctx);
-	if (!rootInfo.ok) throw new Error(rootInfo.error.message);
-
-	const walk = async (path: string, name: string, depth: number): Promise<WalkNode> => {
-		options.signal.throwIfAborted();
-		seen += 1;
-		if (seen % 250 === 0) options.onProgress?.("Walking folders", seen);
-		const node: WalkNode = { path, name, kind: "dir", depth, size: 0, partial: false, children: [] };
-		if (depth >= options.depth || seen > MAX_NODES * 4) {
-			if (seen > MAX_NODES * 4) truncated = true;
-			// Still account the subtree below the reporting depth, bounded.
-			node.size = await subtreeSize(path, depth);
-			return node;
+	const root: WalkNode = {
+		path: options.root,
+		name: options.root,
+		parent: -1,
+		depth: 0,
+		size: 0,
+		kind: "dir",
+		partial: false,
+	};
+	const nodes: WalkNode[] = [root];
+	const foldedParents = new Set<number>();
+	const queue = [{ path: options.root, depth: 0, report: 0 }];
+	const haveBudget = () => pages < limits.walkPages && seen < limits.walkEntries;
+	const check = () => ctx.abortSignal?.throwIfAborted();
+	options.onProgress?.("Walking folders", seen);
+	for (let cursor = 0; cursor < queue.length; cursor++) {
+		check();
+		const directory = queue[cursor]!;
+		const owner = nodes[directory.report]!;
+		if (!haveBudget() || directory.depth > options.depth + ADDITIONAL_WALK_DEPTH) {
+			owner.partial = truncated = true;
+			continue;
 		}
-		const listing = await host.env.listDir(path, ctx);
-		if (!listing.ok) {
-			skipped += 1;
-			node.partial = true;
-			return node;
+		// Recheck as close to opening as the host API allows. Neither this check
+		// nor the reader can prevent a concurrent replacement between calls.
+		const info = await host.env.fileInfo(directory.path, ctx);
+		check();
+		if (!info.ok || info.value.kind !== "directory") {
+			if (directory.depth === 0) throw new Error("The scan root changed or cannot be read.");
+			owner.partial = true;
+			skipped++;
+			continue;
 		}
-		// Bounded concurrency over entries.
-		const entries = listing.value;
-		const queue = [...entries];
-		const workers = Array.from({ length: Math.min(8, queue.length) }, async () => {
+		const opened = await host.env.openDirReader(directory.path, ctx);
+		if (!opened.ok) {
+			check();
+			if (directory.depth === 0) throw new Error(opened.error.message);
+			owner.partial = true;
+			skipped++;
+			continue;
+		}
+		try {
 			for (;;) {
-				const entry = queue.shift();
-				if (!entry) return;
-				options.signal.throwIfAborted();
-				const childPath = entry.path || join(path, entry.name);
-				if (hidden(childPath) || shouldIgnore(entry.name, ignores)) {
-					skipped += 1;
-					continue;
+				check();
+				if (!haveBudget()) {
+					owner.partial = truncated = true;
+					break;
 				}
-				if (entry.kind === "directory") {
-					node.children.push(await walk(childPath, entry.name, depth + 1));
-				} else {
-					seen += 1;
-					node.children.push({
-						path: childPath,
-						name: entry.name,
-						kind: entry.kind === "symlink" ? "link" : "file",
-						depth: depth + 1,
-						size: Math.max(0, entry.size),
-						partial: false,
-						children: [],
-					});
+				pages++;
+				const max = Math.min(WALK_PAGE_SIZE, limits.walkEntries - seen);
+				const page = await opened.value.next(max, ctx);
+				check();
+				if (!page.ok) {
+					if (directory.depth === 0) throw new Error(page.error.message);
+					owner.partial = true;
+					skipped++;
+					break;
 				}
+				if (page.value.entries.length > max) owner.partial = truncated = true;
+				for (let i = 0; i < Math.min(max, page.value.entries.length); i++) {
+					seen++;
+					const entry = page.value.entries[i]!;
+					if (
+						!entry.name ||
+						entry.name === "." ||
+						entry.name === ".." ||
+						entry.name.includes("/") ||
+						(windows && entry.name.includes("\\"))
+					) {
+						owner.partial = true;
+						skipped++;
+						continue;
+					}
+					const path = join(directory.path, entry.name);
+					if (isHidden(host, path) || shouldIgnore(entry.name, ignores)) {
+						skipped++;
+						continue;
+					}
+					const depth = directory.depth + 1;
+					const kind = entry.kind === "directory" ? "dir" : entry.kind === "symlink" ? "link" : "file";
+					const size = kind === "dir" || !Number.isFinite(entry.size) ? 0 : Math.max(0, entry.size);
+					let report = directory.report;
+					if (depth <= options.depth) {
+						if (nodes.length < limits.walkNodes) {
+							report = nodes.length;
+							nodes.push({
+								path,
+								name: entry.name,
+								parent: directory.report,
+								depth,
+								size,
+								kind,
+								partial: false,
+							});
+						} else {
+							truncated = true;
+							foldedParents.add(report);
+						}
+					}
+					if (kind === "dir") queue.push({ path, depth, report });
+					else if (report === directory.report) owner.size += size;
+				}
+				if (seen - reported >= PROGRESS_STEP) {
+					reported = seen;
+					options.onProgress?.("Walking folders", seen);
+				}
+				if (page.value.done) break;
 			}
-		});
-		await Promise.all(workers);
-		node.children.sort((a, b) => b.size - a.size);
-		node.size = node.children.reduce((sum, child) => sum + child.size, 0);
-		node.partial = node.children.some((child) => child.partial);
-		return node;
-	};
-
-	/** Apparent size below the reporting depth, without retaining nodes. */
-	const subtreeSize = async (path: string, depth: number): Promise<number> => {
-		if (depth > options.depth + 24 || seen > MAX_NODES * 8) {
-			truncated = true;
-			return 0;
+		} finally {
+			// Readers need to close even when the scan's signal is already aborted.
+			const cleanup = withAbortSignal(AbortSignal.timeout(2_000), BACKGROUND_CONTEXT);
+			await opened.value.close(cleanup).catch(() => undefined);
 		}
-		options.signal.throwIfAborted();
-		const listing = await host.env.listDir(path, ctx);
-		if (!listing.ok) {
-			skipped += 1;
-			return 0;
-		}
-		let total = 0;
-		for (const entry of listing.value) {
-			const childPath = entry.path || join(path, entry.name);
-			if (hidden(childPath) || shouldIgnore(entry.name, ignores)) {
-				skipped += 1;
-				continue;
-			}
-			seen += 1;
-			total += entry.kind === "directory" ? await subtreeSize(childPath, depth + 1) : Math.max(0, entry.size);
-		}
-		return total;
-	};
-
-	options.onProgress?.("Walking folders", 0);
-	const rootName =
-		options.root
-			.replace(/[\\/]+$/, "")
-			.split(/[\\/]/)
-			.pop() || options.root;
-	const tree =
-		rootInfo.value.kind === "directory"
-			? await walk(options.root, rootName, 0)
-			: {
-					path: options.root,
-					name: rootName,
-					kind: (rootInfo.value.kind === "symlink" ? "link" : "file") as NodeKind,
-					depth: 0,
-					size: Math.max(0, rootInfo.value.size),
-					partial: false,
-					children: [],
-				};
-
-	// Flatten breadth-first, retaining at most MAX_NODES; the rest folds into (other).
-	const nodes: FlatNode[] = [];
-	const queue: { node: WalkNode; parent: number }[] = [{ node: tree, parent: -1 }];
-	while (queue.length > 0) {
-		const { node, parent } = queue.shift()!;
-		if (nodes.length >= MAX_NODES) {
-			truncated = true;
-			break;
-		}
-		const index = nodes.length;
-		nodes.push({
-			path: node.path,
-			name: node.depth === 0 ? node.path : node.name,
-			parent,
-			size: node.size,
-			kind: node.kind,
-			depth: node.depth,
-			partial: node.partial,
-		});
-		for (const child of node.children) queue.push({ node: child, parent: index });
 	}
-	if (options.oneFileSystem) {
-		warnings.push("Staying on one filesystem only applies to du scans; this walk may cross mounts.");
+	check();
+	for (let i = nodes.length - 1; i > 0; i--) {
+		const node = nodes[i]!;
+		const parent = nodes[node.parent]!;
+		parent.size += node.size;
+		parent.partial ||= node.partial;
 	}
+	const warnings: string[] = [];
 	if (skipped > 0) warnings.push("Some entries were skipped (ignored, hidden or unreadable).");
-	if (truncated) warnings.push("The walk hit its entry limit; totals may be partial.");
+	const withOther = withRemainders(nodes, foldedParents);
+	truncated ||= withOther.length > MAX_NODES;
+	if (truncated) warnings.push("The walk hit its scan limits; some entries or sizes may be missing.");
 	return {
 		method: "walk",
-		nodes: capFlatNodes(withRemainders(capFlatNodes(nodes, MAX_NODES - 1024))),
-		totalBytes: tree.size,
+		nodes: capFlatNodes(withOther),
+		totalBytes: root.size,
 		truncated,
 		skipped,
 		warnings,
 	};
 }
 
-/** Scans one reached host: `du` on POSIX where possible, the walk otherwise. */
-export async function scanHost(host: ScanHost, options: ScanOptions, ctx: Context): Promise<ScanOutcome> {
-	const ignores = [...(options.ignoreDefaults ? DEFAULT_IGNORES : []), ...options.extraIgnores];
-	if (host.platform === "posix") {
-		const outcome = await scanWithDu(host, options, ignores, ctx);
-		if (outcome) return outcome;
-		const walked = await scanWithWalk(host, options, ignores, ctx);
-		return {
-			...walked,
-			warnings: ["du was unavailable on this machine; sizes are apparent file sizes.", ...walked.warnings],
-		};
-	}
-	return scanWithWalk(host, options, ignores, ctx);
+/** Scans one reached host under one deadline shared by admission, commands and walk. */
+export async function scanHost(
+	host: ScanHost,
+	options: ScanOptions,
+	ctx: Context,
+	limits: ScanLimits = LIMITS,
+): Promise<ScanOutcome> {
+	const scanCtx = withAbortSignal(AbortSignal.any([options.signal, AbortSignal.timeout(limits.timeoutMs)]), ctx);
+	scanCtx.abortSignal?.throwIfAborted();
+	const scan = async () => {
+		const { root, containsHidden } = await admitScanRoot(host, options.root, scanCtx);
+		const resolved = { ...options, root };
+		const ignores = [...(options.ignoreDefaults ? DEFAULT_IGNORES : []), ...options.extraIgnores];
+		if (host.platform === "posix" && !containsHidden) {
+			const outcome = await scanWithDu(host, resolved, ignores, scanCtx);
+			if (outcome) return outcome;
+		}
+		if (options.oneFileSystem) {
+			throw new Error(
+				"Daisy cannot stay on one filesystem with this scan method. Turn off ‘Stay on one filesystem’ to use the walk.",
+			);
+		}
+		const walked = await scanWithWalk(host, resolved, ignores, scanCtx, limits);
+		if (host.platform === "windows") return walked;
+		const warning = containsHidden
+			? "This folder contains Pi-managed folders. The walk excluded them and measured apparent file sizes."
+			: "Compatible du was unavailable; the walk measured apparent file sizes.";
+		return { ...walked, warnings: [warning, ...walked.warnings] };
+	};
+	// A transport can be slow to settle an aborted I/O. Stop awaiting it, while
+	// the scan itself schedules no more work and closes any reader it holds.
+	return awaitWithContext(scan(), scanCtx);
 }

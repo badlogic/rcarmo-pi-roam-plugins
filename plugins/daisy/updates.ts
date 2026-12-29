@@ -26,6 +26,11 @@ export function watchKey(machine: string, root: string, options: WatchOptions): 
 	]);
 }
 
+/** Namespace an internal key without changing the raw request key used by the pane. */
+export function workspaceKey(workspace: string, key: string): string {
+	return JSON.stringify([workspace, key]);
+}
+
 /** How long a viewer's lease lasts without renewal. */
 export const LEASE_MS = 45_000;
 /** How often an open, visible pane renews its lease. */
@@ -99,4 +104,49 @@ export function freshness(args: {
 	if (args.watching) return age <= WATCH_SAFETY_POLL_MS ? "live" : "stale";
 	if (args.pollSeconds > 0) return age <= args.pollSeconds * 2500 ? "polling" : "stale";
 	return "manual";
+}
+
+/** A bounded native watch startup. Keep ownership until the post-open grant check succeeds. */
+export async function acquireWatch<T>(
+	open: () => Promise<T>,
+	mayKeep: () => Promise<boolean>,
+	close: (watch: T) => Promise<void>,
+	signal: AbortSignal,
+): Promise<(() => Promise<void>) | undefined> {
+	signal.throwIfAborted();
+	let release: (() => Promise<void>) | undefined;
+	let handedOff = false;
+	let onAbort: (() => void) | undefined;
+	const aborted = new Promise<never>((_, reject) => {
+		onAbort = () => {
+			if (!handedOff) void release?.();
+			reject(signal.reason);
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+	const opening = (async () => {
+		const watch = await open();
+		let closed: Promise<void> | undefined;
+		const stop = () => {
+			closed ??= Promise.resolve()
+				.then(() => close(watch))
+				.catch(() => {});
+			return closed;
+		};
+		release = stop;
+		try {
+			signal.throwIfAborted();
+			if (!(await mayKeep())) return undefined;
+			signal.throwIfAborted();
+			handedOff = true;
+			return stop;
+		} finally {
+			if (!handedOff) await stop();
+		}
+	})();
+	try {
+		return await Promise.race([opening, aborted]);
+	} finally {
+		if (onAbort) signal.removeEventListener("abort", onAbort);
+	}
 }

@@ -4,6 +4,7 @@
 import { Button, Field, Input, SegmentedControl, Stack } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
+	type Context,
 	callerKeyOf,
 	contribute,
 	defineFacet,
@@ -43,7 +44,7 @@ import {
 	sidePart,
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { cursorColor } from "../../shared/presence-cursor/presence-cursor.tsx";
@@ -74,6 +75,7 @@ import { DaisyPane } from "./contract.web.ts";
 import styles from "./daisy.module.css";
 import { DaisyIcon } from "./icon.tsx";
 import { daisyPlugin } from "./plugin.ts";
+import { watchKey } from "./updates.ts";
 
 export { DaisyIcon } from "./icon.tsx";
 
@@ -297,6 +299,14 @@ function toSunburst(node: TreeNode): SunburstNode {
 }
 
 type DaisySessionClient = Held<typeof DaisySession, typeof SHARED_READ>["plain"];
+type ScanSource = {
+	readonly client: DaisyClient;
+	readonly session: SessionId;
+	readonly machine: string;
+	readonly key: string;
+};
+type ShowShare = (text: string, segmentId?: string) => ReactNode;
+const NO_ZOOM: readonly string[] = [];
 
 export function DaisyPaneView({
 	session,
@@ -319,20 +329,22 @@ export function DaisyPaneView({
 	const [pollSeconds] = usePreference(DaisyPollPreference);
 	const [live] = usePreference(DaisyLivePreference);
 	const [kinds, setKinds] = useState<ReadonlyMap<string, DaisyTarget>>(new Map());
-	const [machine, setMachine] = useState<string>("");
+	const [machine, setMachine] = useState<string>();
 	const [root, setRoot] = useState("~");
 	const [depth, setDepth] = useState<number | undefined>(undefined);
 	const [ignoreDefaults, setIgnoreDefaults] = useState(true);
 	const [extraIgnores, setExtraIgnores] = useState("");
 	const [oneFileSystem, setOneFileSystem] = useState(false);
-	const [result, setResult] = useState<ScanResult | null>(null);
-	const [resultKey, setResultKey] = useState("");
-	const [stale, setStale] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const [scanning, setScanning] = useState<string | null>(null);
-	const [hover, setHover] = useState<SunburstNode | null>(null);
-	const [selectedPath, setSelectedPath] = useState<string | null>(null);
-	const [zoomPath, setZoomPath] = useState<readonly string[]>([]);
+	const [retained, setRetained] = useState<{ source: ScanSource; result: ScanResult }>();
+	const [failure, setFailure] = useState<{ source: ScanSource; message: string }>();
+	const [pending, setPending] = useState<{ source: ScanSource; scanId: string }>();
+	const [hovered, setHovered] = useState<{ source: ScanSource; node: SunburstNode | null }>();
+	const [selection, setSelection] = useState<{
+		session: SessionId;
+		key: string;
+		path: string | null;
+		zoom: readonly string[];
+	}>();
 	const [following, setFollowing] = useState(true);
 	const [search, setSearch] = useState("");
 	const [sort, setSort] = useState<SegmentSort>("size");
@@ -341,12 +353,15 @@ export function DaisyPaneView({
 	const scanSeq = useRef(0);
 	const tab = useMemo(() => uuidv7(), []);
 	const adoptedRevision = useRef(0);
-	const autoScanned = useRef(new Set<string>());
+	const autoScanned = useRef<ScanSource>(undefined);
+	const inFlight = useRef<{ source: ScanSource; scanId: string }>(undefined);
+	const currentSource = useRef<ScanSource>(undefined);
 
 	const rows = machines.kind === "ready" ? machines.rows : [];
-	const selected = rows.find((row) => row.machine === machine) ?? rows[0];
+	const selected = rows.find((row) => row.machine === machine);
 	const selectedMachine = selected?.machine;
 	const selectedAccess = selected?.access;
+	const canUse = selectedAccess === "use";
 	const effectiveDepth = depth ?? defaultDepth;
 	const extraList = useMemo(
 		() =>
@@ -357,9 +372,63 @@ export function DaisyPaneView({
 				.slice(0, 50),
 		[extraIgnores],
 	);
-	const viewKey = selected
-		? JSON.stringify([selected.machine, root.trim() || "~", effectiveDepth, ignoreDefaults, extraList, oneFileSystem])
+	const rawRoot = root.trim() || "~";
+	const viewKey = selectedMachine
+		? watchKey(selectedMachine, rawRoot, {
+				depth: effectiveDepth,
+				ignoreDefaults,
+				extraIgnores: extraList,
+				oneFileSystem,
+			})
 		: "";
+	// Use a new identity on every visit, including A → B → A. A previous visit's reply is not a cache.
+	const source = useMemo<ScanSource | undefined>(
+		() => (canUse && selectedMachine ? { client, session, machine: selectedMachine, key: viewKey } : undefined),
+		[client, session, canUse, selectedMachine, viewKey],
+	);
+	const result = source && retained?.source === source ? retained.result : undefined;
+	const error = source && failure?.source === source ? failure.message : undefined;
+	const scanning = source && pending?.source === source ? pending.scanId : undefined;
+	const currentSelection =
+		source && selection?.session === session && selection.key === viewKey ? selection : undefined;
+	const selectedPath = currentSelection?.path ?? null;
+	const zoomPath = currentSelection?.zoom ?? NO_ZOOM;
+	const hover = source && hovered?.source === source ? hovered.node : null;
+
+	useLayoutEffect(() => {
+		currentSource.current = source;
+		return () => {
+			currentSource.current = undefined;
+		};
+	}, [source]);
+
+	useEffect(() => {
+		setRetained((before) => (before?.source === source ? before : undefined));
+		setFailure((before) => (before?.source === source ? before : undefined));
+		setPending((before) => (before?.source === source ? before : undefined));
+		setHovered((before) => (before?.source === source ? before : undefined));
+		setSelection((before) =>
+			source && before?.session === session && before.key === source.key ? before : undefined,
+		);
+		setSearch("");
+	}, [source, session]);
+
+	const firstMachine = rows[0]?.machine;
+	useEffect(() => {
+		// Pick a default once. If it disappears, don't apply its path to another machine.
+		if (machine === undefined && firstMachine) setMachine(firstMachine);
+	}, [machine, firstMachine]);
+
+	const resetTargetOptions = useCallback(() => {
+		setRoot("~");
+		setDepth(undefined);
+		setIgnoreDefaults(true);
+		setExtraIgnores("");
+		setOneFileSystem(false);
+	}, []);
+	useEffect(() => {
+		if (!canUse) resetTargetOptions();
+	}, [canUse, resetTargetOptions]);
 
 	useEffect(() => {
 		let liveFlag = true;
@@ -388,7 +457,14 @@ export function DaisyPaneView({
 	// Follow the shared view: adopt machine/root/options/zoom/selection as others present.
 	useEffect(() => {
 		const view = shared?.view;
-		if (!following || !view || !view.machine || view.revision <= adoptedRevision.current) return;
+		if (
+			!following ||
+			!view ||
+			view.revision <= adoptedRevision.current ||
+			machines.kind !== "ready" ||
+			!machines.rows.some((row) => row.machine === view.machine && row.access === "use")
+		)
+			return;
 		adoptedRevision.current = view.revision;
 		setMachine(view.machine);
 		setRoot(view.root);
@@ -396,9 +472,13 @@ export function DaisyPaneView({
 		setIgnoreDefaults(view.ignoreDefaults);
 		setExtraIgnores(view.extraIgnores.join(", "));
 		setOneFileSystem(view.oneFileSystem);
-		setZoomPath(view.zoomPath);
-		setSelectedPath(view.selectedPath);
-	}, [shared?.view, following]);
+		setSelection({
+			session,
+			key: watchKey(view.machine, view.root, view),
+			path: view.selectedPath,
+			zoom: view.zoomPath,
+		});
+	}, [shared?.view, following, machines, session]);
 
 	const present = useCallback(
 		(
@@ -443,7 +523,7 @@ export function DaisyPaneView({
 			void sessionClient
 				.setView({ ...proposed, revision: view?.revision ?? 0 }, BACKGROUND_CONTEXT)
 				.then(({ revision, applied }) => {
-					if (applied) adoptedRevision.current = revision;
+					if (applied) adoptedRevision.current = Math.max(adoptedRevision.current, revision);
 				})
 				.catch(() => {});
 		},
@@ -465,17 +545,17 @@ export function DaisyPaneView({
 
 	// Presence + update lease: heartbeat while open; hidden panes lapse server-side.
 	useEffect(() => {
-		if (!sessionClient || !selected) return;
+		if (!sessionClient) return;
 		const look = () => {
 			void sessionClient
 				.look(
 					{
 						tab,
-						machine: selected.machine,
-						root: root.trim() || "~",
+						machine: source?.machine ?? "",
+						root: source ? rawRoot : "",
 						depth: effectiveDepth,
 						ignoreDefaults,
-						extraIgnores: extraList,
+						extraIgnores: source ? extraList : [],
 						oneFileSystem,
 						zoomPath: [...zoomPath],
 						selectedPath,
@@ -497,9 +577,9 @@ export function DaisyPaneView({
 		};
 	}, [
 		sessionClient,
-		selected,
+		source,
 		tab,
-		root,
+		rawRoot,
 		effectiveDepth,
 		ignoreDefaults,
 		extraList,
@@ -520,59 +600,56 @@ export function DaisyPaneView({
 		[sessionClient, tab],
 	);
 
-	// A newer shared snapshot (watch/poll/other viewer/agent) replaces ours.
+	const keepResult = useCallback((forSource: ScanSource, next: ScanResult) => {
+		if (currentSource.current !== forSource || next.machine !== forSource.machine) return;
+		setRetained((before) =>
+			before?.source === forSource && before.result.scannedAt > next.scannedAt
+				? before
+				: { source: forSource, result: next },
+		);
+	}, []);
+
+	// A shared update belongs only to its original workspace, raw root and scan options.
+	const snapshot = shared?.snapshot;
+	const snapshotId =
+		snapshot?.requestKey === source?.key && snapshot?.machine === source?.machine ? snapshot?.scanId : undefined;
+	const currentSharedId = useRef<string>(undefined);
+	useLayoutEffect(() => {
+		currentSharedId.current = snapshotId;
+	}, [snapshotId]);
 	useEffect(() => {
-		const snapshot = shared?.snapshot;
-		if (!snapshot || !selectedMachine || snapshot.machine !== selectedMachine) return;
-		if (result?.scanId === snapshot.scanId) return;
-		let liveFlag = true;
-		client
-			.result({ workspace: session, machine: snapshot.machine, scanId: snapshot.scanId }, BACKGROUND_CONTEXT)
+		if (!source || !snapshotId || result?.scanId === snapshotId) return;
+		let active = true;
+		void client
+			.result({ workspace: source.session, machine: source.machine, scanId: snapshotId }, BACKGROUND_CONTEXT)
 			.then((next) => {
-				if (liveFlag && next) {
-					setResult(next);
-					setResultKey(viewKey);
-					setStale(false);
-				}
+				if (active && currentSharedId.current === snapshotId && next?.scanId === snapshotId)
+					keepResult(source, next);
 			})
 			.catch(() => {});
 		return () => {
-			liveFlag = false;
+			active = false;
 		};
-	}, [shared?.snapshot, selectedMachine, result?.scanId, client, session, viewKey]);
+	}, [snapshotId, source, result?.scanId, client, keepResult]);
 
-	// Read-only viewers see the last completed scan for the selected machine.
-	useEffect(() => {
-		if (!selectedMachine || selectedAccess === "use") return;
-		let liveFlag = true;
-		client
-			.lastResult({ workspace: session, machine: selectedMachine }, BACKGROUND_CONTEXT)
-			.then((last) => {
-				if (liveFlag && last) {
-					setResult(last);
-					setResultKey("");
-					setStale(true);
-				}
-			})
-			.catch(() => {});
-		return () => {
-			liveFlag = false;
-		};
-	}, [client, session, selectedMachine, selectedAccess]);
-
+	const currentPresent = useRef(present);
+	useLayoutEffect(() => {
+		currentPresent.current = present;
+	}, [present]);
 	const runScan = useCallback(async () => {
-		if (!selected || selected.access !== "use" || scanning) return;
-		const scanViewKey = viewKey;
-		const scanId = `pane-${Date.now().toString(36)}-${++scanSeq.current}`;
-		setScanning(scanId);
-		setError(null);
+		if (!source || currentSource.current !== source || inFlight.current?.source === source) return;
+		const scanId = `pane-${tab}-${++scanSeq.current}`;
+		const attempt = { source, scanId };
+		inFlight.current = attempt;
+		setPending(attempt);
+		setFailure(undefined);
 		try {
 			const next = await client.scan(
 				{
 					scanId,
-					workspace: session,
-					machine: selected.machine,
-					root: root.trim() || "~",
+					workspace: source.session,
+					machine: source.machine,
+					root: rawRoot,
 					depth: effectiveDepth,
 					ignoreDefaults,
 					extraIgnores: extraList,
@@ -580,58 +657,93 @@ export function DaisyPaneView({
 				},
 				BACKGROUND_CONTEXT,
 			);
-			setResult(next);
-			setResultKey(scanViewKey);
-			setStale(false);
-			present({});
+			if (currentSource.current === source && next.machine === source.machine) {
+				keepResult(source, next);
+				currentPresent.current({});
+			}
 		} catch (err) {
-			setError(err instanceof Error ? err.message : t("scanFailed"));
-			if (result) setStale(true);
+			if (currentSource.current === source) {
+				setFailure({ source, message: err instanceof Error ? err.message : t("scanFailed") });
+			}
 		} finally {
-			setScanning(null);
+			if (inFlight.current === attempt) inFlight.current = undefined;
+			setPending((before) => (before === attempt ? undefined : before));
 		}
-	}, [
-		client,
-		session,
-		selected,
-		scanning,
-		root,
-		effectiveDepth,
-		ignoreDefaults,
-		extraList,
-		oneFileSystem,
-		result,
-		t,
-		present,
-		viewKey,
-	]);
+	}, [client, source, tab, rawRoot, effectiveDepth, ignoreDefaults, extraList, oneFileSystem, keepResult, t]);
 
-	// Live panes scan once per target; the server watcher/poller keeps it fresh after.
+	// Live panes scan once per visit; the server watcher/poller keeps it fresh after.
 	useEffect(() => {
-		if (!live || !visible || !selected || selected.access !== "use" || scanning) return;
-		if (result && resultKey === viewKey && !stale) return;
-		if (autoScanned.current.has(viewKey)) return;
+		if (!live || !visible || !source || scanning || result || autoScanned.current === source) return;
 		const timer = setTimeout(() => {
-			autoScanned.current.add(viewKey);
+			autoScanned.current = source;
 			void runScan();
 		}, 600);
 		return () => clearTimeout(timer);
-	}, [live, visible, selected, scanning, result, resultKey, stale, viewKey, runScan]);
+	}, [live, visible, source, scanning, result, runScan]);
 
 	const cancel = useCallback(async () => {
-		if (!scanning || !selected) return;
+		if (!scanning || !source || currentSource.current !== source) return;
 		await client
-			.cancel({ workspace: session, machine: selected.machine, scanId: scanning }, BACKGROUND_CONTEXT)
+			.cancel({ workspace: source.session, machine: source.machine, scanId: scanning }, BACKGROUND_CONTEXT)
 			.catch(() => {});
-	}, [client, scanning, selected, session]);
+	}, [client, scanning, source]);
 
 	const send = usePaneSend(sendTarget);
-	const tree = useMemo(() => (result ? flatToTree(result.nodes) : undefined), [result]);
+	const currentShare = useRef<{ result: ScanResult | undefined; selectedPath: string | null }>(undefined);
+	useLayoutEffect(() => {
+		currentShare.current = { result, selectedPath };
+		return () => {
+			currentShare.current = undefined;
+		};
+	}, [result, selectedPath]);
+	const showShare: ShowShare = (text, segmentId) => {
+		if (!result || !source) return null;
+		const stillCurrent = () =>
+			currentSource.current === source &&
+			currentShare.current?.result === result &&
+			(segmentId === undefined || currentShare.current.selectedPath === segmentId);
+		const authorize = async (ctx: Context) => {
+			if (!stillCurrent()) return false;
+			const target = segmentId ?? result.root;
+			const check = await client.segment(
+				{
+					workspace: source.session,
+					machine: source.machine,
+					scanId: result.scanId,
+					segmentId: target,
+					limit: 1,
+				},
+				ctx,
+			);
+			return (
+				stillCurrent() &&
+				check?.scanId === result.scanId &&
+				check.machine === source.machine &&
+				check.segment.id === target
+			);
+		};
+		return (
+			<Fragment key={JSON.stringify([source.key, result.scanId, segmentId])}>
+				{send({
+					source: t("paneTitle"),
+					t,
+					context: () => (stillCurrent() ? text : null),
+					...(segmentId === undefined ? {} : { compact: true, triggerLabel: t("askSegmentLabel") }),
+					guard: { authorize, denied: t("shareUnavailable") },
+				})}
+			</Fragment>
+		);
+	};
 	const activeHere = progress.active.find((scan) => scan.scanId === scanning);
 	const peers = (shared?.here ?? []).filter((row) => row.tab !== tab);
 	const peerSegments = peers
-		.filter((row) => row.selectedPath && row.machine === selected?.machine)
+		.filter((row) => source && row.selectedPath && row.machine === source.machine && row.root === rawRoot)
 		.map((row) => ({ id: row.selectedPath!, color: cursorColor(callerKeyOf(row.by)) }));
+	const sharedView = shared?.view;
+	const inSharedView =
+		source &&
+		sharedView?.machine === source.machine &&
+		watchKey(sharedView.machine, sharedView.root, sharedView) === source.key;
 
 	if (machines.kind === "loading") {
 		return (
@@ -667,7 +779,7 @@ export function DaisyPaneView({
 	const ageSeconds = result ? Math.max(0, Math.round((now - Date.parse(result.scannedAt)) / 1000)) : 0;
 	const freshnessLabel = !live
 		? t("liveOff")
-		: shared?.watching
+		: inSharedView && shared?.watching
 			? t("liveWatching")
 			: pollSeconds > 0
 				? t("livePolling", pollSeconds)
@@ -686,13 +798,15 @@ export function DaisyPaneView({
 								value={selected?.machine ?? ""}
 								onChange={(event) => {
 									setMachine(event.target.value);
-									setResult(null);
-									setStale(false);
-									setError(null);
-									setSelectedPath(null);
-									setZoomPath([]);
+									resetTargetOptions();
+									setSelection(undefined);
 								}}
 							>
+								{!selected && (
+									<option value="" disabled>
+										{t("chooseMachine")}
+									</option>
+								)}
 								{rows.map((row) => (
 									<option key={row.machine} value={row.machine}>
 										{row.name} · {kinds.get(row.machine)?.kindLabel ?? t("kindMachine")} · {row.access}
@@ -712,12 +826,14 @@ export function DaisyPaneView({
 							<Input
 								data-daisy-root=""
 								placeholder={t("rootPlaceholder")}
-								value={root}
+								value={canUse ? root : ""}
+								disabled={!canUse}
 								onChange={(event) => setRoot(event.target.value)}
 							/>
 						</Field.Root>
 						<Button
 							density="compact"
+							disabled={!canUse}
 							onClick={() => {
 								setRoot("~");
 								present({ root: "~", zoomPath: [], selectedPath: null });
@@ -727,6 +843,7 @@ export function DaisyPaneView({
 						</Button>
 						<Button
 							density="compact"
+							disabled={!canUse}
 							onClick={() => {
 								setRoot("/");
 								present({ root: "/", zoomPath: [], selectedPath: null });
@@ -766,23 +883,19 @@ export function DaisyPaneView({
 								{result ? t("rescanAction") : t("scanAction")}
 							</Button>
 						)}
-						{result && sendTarget
-							? send({
-									source: t("paneTitle"),
-									t,
-									triggerLabel: t("sendSummaryLabel"),
-									context: () =>
-										t(
-											"sendSummary",
-											result.machineName,
-											result.root,
-											formatBytes(result.totalBytes),
-											result.method === "du" ? t("methodDu") : t("methodWalk"),
-											largestEntries(result.nodes, 5)
-												.map((node) => `${node.path} (${formatBytes(node.size)})`)
-												.join(", "),
-										),
-								})
+						{result
+							? showShare(
+									t(
+										"sendSummary",
+										result.machineName,
+										result.root,
+										formatBytes(result.totalBytes),
+										result.method === "du" ? t("methodDu") : t("methodWalk"),
+										largestEntries(result.nodes, 5)
+											.map((node) => `${node.path} (${formatBytes(node.size)})`)
+											.join(", "),
+									),
+								)
 							: null}
 					</div>
 					<RowList>
@@ -810,7 +923,8 @@ export function DaisyPaneView({
 						<Field.Label>{t("extraIgnoresLabel")}</Field.Label>
 						<Input
 							placeholder={t("extraIgnoresPlaceholder")}
-							value={extraIgnores}
+							value={canUse ? extraIgnores : ""}
+							disabled={!canUse}
 							onChange={(event) => setExtraIgnores(event.target.value)}
 						/>
 					</Field.Root>
@@ -818,7 +932,7 @@ export function DaisyPaneView({
 						{selected?.name} · {kinds.get(selected?.machine ?? "")?.kindLabel ?? t("kindMachine")} · {accessLabel}
 						{" · "}
 						{freshnessLabel}
-						{shared?.updating || scanning ? ` · ${t("updatingLabel")}` : ""}
+						{(inSharedView && shared?.updating) || scanning ? ` · ${t("updatingLabel")}` : ""}
 						{result ? ` · ${t("updatedAgo", `${ageSeconds}s ago`)}` : ""}
 					</p>
 					{peers.length > 0 ? (
@@ -830,7 +944,7 @@ export function DaisyPaneView({
 									className={styles.badge}
 									style={{ borderColor: cursorColor(callerKeyOf(row.by)) }}
 								>
-									{row.selectedPath
+									{row.selectedPath && source && row.machine === source.machine && row.root === rawRoot
 										? t(
 												"viewerLookingAt",
 												row.name || "Someone",
@@ -839,12 +953,12 @@ export function DaisyPaneView({
 										: row.name || "Someone"}
 								</span>
 							))}
-							{shared?.view?.byName ? (
+							{inSharedView && shared?.view?.byName ? (
 								<span className={styles.badge}>{t("presentingLabel", shared.view.byName)}</span>
 							) : null}
 						</div>
 					) : null}
-					{shared?.lastError ? <RowNote>{shared.lastError}</RowNote> : null}
+					{inSharedView && shared?.lastError ? <RowNote>{shared.lastError}</RowNote> : null}
 				</div>
 
 				{scanning ? (
@@ -854,12 +968,12 @@ export function DaisyPaneView({
 				) : null}
 				<ErrorLine text={error ?? undefined} />
 
-				{result && tree ? (
+				{source && result ? (
 					<DaisyResultView
 						result={result}
-						stale={stale}
+						stale={error !== undefined}
 						hover={hover}
-						onHover={setHover}
+						onHover={(node) => setHovered({ source, node })}
 						zoomPath={zoomPath}
 						selectedPath={selectedPath}
 						peerSegments={peerSegments}
@@ -867,10 +981,9 @@ export function DaisyPaneView({
 						onSearch={setSearch}
 						sort={sort}
 						onSort={setSort}
-						sendTarget={sendTarget}
+						showShare={showShare}
 						onSelectSegment={(path, nextZoom) => {
-							setSelectedPath(path);
-							setZoomPath(nextZoom);
+							setSelection({ session, key: source.key, path, zoom: nextZoom });
 							present({ zoomPath: nextZoom, selectedPath: path });
 						}}
 					/>
@@ -894,7 +1007,7 @@ export function DaisyResultView({
 	onSearch,
 	sort = "size",
 	onSort,
-	sendTarget,
+	showShare,
 	onSelectSegment,
 }: {
 	readonly result: ScanResult;
@@ -908,11 +1021,10 @@ export function DaisyResultView({
 	readonly onSearch?: (value: string) => void;
 	readonly sort?: SegmentSort;
 	readonly onSort?: (value: SegmentSort) => void;
-	readonly sendTarget?: SendTarget | undefined;
+	readonly showShare?: ShowShare;
 	readonly onSelectSegment?: (path: string | null, zoomPath: readonly string[]) => void;
 }) {
 	const { t } = useMessages(messages);
-	const send = usePaneSend(sendTarget);
 	const side = useSessionSide();
 	const [copied, setCopied] = useState<string | null>(null);
 	const [shownState, setShownState] = useState({ key: "", value: 50 });
@@ -952,14 +1064,19 @@ export function DaisyResultView({
 			side.open(FilesPane, { spot: { machine, path: parent } });
 		}
 	};
-	const zoomFor = (path: string): string[] => {
+	const zoomFor = (path: string): string[] | undefined => {
 		const chain: string[] = [];
-		let cursor = result.nodes.find((node) => node.path === path);
-		while (cursor && cursor.depth > 0) {
-			chain.unshift(cursor.path);
-			cursor = cursor.parent >= 0 ? result.nodes[cursor.parent] : undefined;
+		const visited = new Set<number>();
+		let cursor = result.nodes.findIndex((node) => node.path === path);
+		while (cursor >= 0) {
+			const node = result.nodes[cursor];
+			if (!node || visited.has(cursor)) return undefined;
+			if (node.depth === 0) return node.parent === -1 ? chain.reverse() : undefined;
+			visited.add(cursor);
+			chain.push(node.path);
+			cursor = node.parent;
 		}
-		return chain;
+		return undefined;
 	};
 	return (
 		<div data-daisy-result="">
@@ -1041,22 +1158,20 @@ export function DaisyResultView({
 						? t("selectedSegment", selected.path, selected.sizeLabel, `${selected.shareRootPercent}%`)
 						: ""}
 			</p>
-			{selected && sendTarget
-				? send({
-						source: t("paneTitle"),
-						t,
-						triggerLabel: t("askSegmentLabel"),
-						context: () =>
-							t(
-								"askSegment",
-								selected.path,
-								selected.sizeLabel,
-								`${selected.shareRootPercent}%`,
-								result.machineName,
-								result.root,
-								result.scanId,
-							),
-					})
+			{selected && showShare
+				? showShare(
+						t(
+							"askSegment",
+							selected.path,
+							selected.sizeLabel,
+							`${selected.shareRootPercent}%`,
+							result.machineName,
+							result.machine,
+							result.root,
+							result.scanId,
+						),
+						selected.id,
+					)
 				: null}
 			{selected && side ? (
 				<Button density="compact" onClick={() => reveal(selected)}>
@@ -1098,7 +1213,10 @@ export function DaisyResultView({
 							type="button"
 							className={styles.segmentRow}
 							aria-current={segment.path === selectedPath ? "true" : undefined}
-							onClick={() => onSelectSegment?.(segment.path, zoomFor(segment.path))}
+							onClick={() => {
+								const zoom = zoomFor(segment.path);
+								if (zoom) onSelectSegment?.(segment.path, zoom);
+							}}
 						>
 							<span className={styles.largestPath}>{segment.path}</span>
 							<span className={styles.largestSize}>

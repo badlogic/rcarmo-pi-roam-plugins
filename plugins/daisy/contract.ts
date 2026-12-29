@@ -76,7 +76,7 @@ export const DaisyPollPreference = daisyPlugin.preference<number>("poll-seconds"
 export const DaisyLivePreference = daisyPlugin.preference<boolean>("live-updates", {
 	version: 1,
 	schema: bool(),
-	default: true,
+	default: false,
 });
 
 export const MachineAccessSchema = union([lit("use"), lit("read"), lit("none")]);
@@ -123,7 +123,7 @@ export const ScanResultSchema = obj({
 	warnings: arr(str({ max: 500 }), { max: 20 }),
 	/** What started this scan: a person/agent request, a filesystem watch, or a poll. */
 	trigger: union([lit("manual"), lit("watch"), lit("poll")]),
-	/** Previous snapshot of the same machine+root+options this one diffs against. */
+	/** Previous snapshot of the same workspace, machine, requested root and options. */
 	previousScanId: union([str({ max: 100 }), nul()]),
 	changedCount: int({ min: 0 }),
 	totalDeltaBytes: num(),
@@ -131,9 +131,11 @@ export const ScanResultSchema = obj({
 });
 export type ScanResult = Static<typeof ScanResultSchema>;
 
-/** Snapshot identity shared by pane, presence and agent tools. */
+/** Snapshot identity shared by panes in the originating workspace. */
 export const SnapshotMetaSchema = obj({
 	scanId: str({ min: 1, max: 100 }),
+	/** The raw machine, root and options key, before resolving aliases such as ~. */
+	requestKey: str({ min: 1 }),
 	machine: str({ min: 1, max: 200 }),
 	machineName: str({ max: 300 }),
 	root: str({ max: 4096 }),
@@ -159,7 +161,7 @@ export const ScanArgsSchema = obj({
 });
 export type ScanArgs = Static<typeof ScanArgsSchema>;
 
-/** Live progress for scans running on this server, whoever started them. */
+/** Progress for scans started by the pane's caller. */
 export const ScanProgressSchema = obj({
 	active: arr(
 		obj({
@@ -193,7 +195,7 @@ export type Segment = Static<typeof SegmentSchema>;
 export const SegmentQuerySchema = obj({
 	workspace: WorkspaceId,
 	machine: str({ min: 1, max: 200 }),
-	/** Snapshot to read; omitted means the latest for the machine. */
+	/** Snapshot to read; omitted means the latest for the machine in this workspace. */
 	scanId: opt(str({ min: 1, max: 100 })),
 	parentPath: opt(str({ max: 4096 })),
 	query: opt(str({ max: 500 })),
@@ -258,7 +260,7 @@ export const DaisyAdmin = daisyPlugin.remote("admin", {
 			obj({ workspace: WorkspaceId, machine: str({ min: 1, max: 200 }), scanId: str({ min: 1, max: 100 }) }),
 			obj({ cancelled: bool() }),
 		),
-		/** Last completed scan for a machine, for read-only viewers. Null when none. */
+		/** Last completed scan for a machine in this workspace; requires Use. Null when none. */
 		lastResult: method(
 			obj({ workspace: WorkspaceId, machine: str({ min: 1, max: 200 }) }),
 			union([ScanResultSchema, nul()]),
