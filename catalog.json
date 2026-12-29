@@ -1371,6 +1371,53 @@
       "contributors": []
     },
     {
+      "slug": "webhooks",
+      "pluginName": "rcarmo.webhooks",
+      "packageName": "@rcarmo/pi-roam-plugin-webhooks",
+      "title": "Webhooks",
+      "version": "0.1.0",
+      "description": "Incoming webhooks as Pi Roam things: token-gated URLs that run an optional sandboxed script and start work in their session.",
+      "icon": "subdirectory_arrow_right",
+      "iconSvg": "plugins/webhooks/icon.svg",
+      "default": "off",
+      "path": "plugins/webhooks",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.chrome",
+        "pi.coding",
+        "pi.commands",
+        "pi.harness",
+        "pi.preferences",
+        "pi.providers",
+        "pi.secrets",
+        "pi.sessions",
+        "pi.things",
+        "pi.transcript"
+      ],
+      "tags": [
+        "automation",
+        "bookmarklets",
+        "integrations",
+        "webhooks"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/webhooks/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.webhooks"
+      },
+      "updatedAt": "2026-12-29",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "webterm",
       "pluginName": "rcarmo.webterm",
       "packageName": "@rcarmo/pi-roam-plugin-webterm",
