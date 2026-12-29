@@ -80,8 +80,15 @@ Reviewed summary`"]
 - Viewers with **Read** access see a **Read-only** badge and can browse lanes, follow board links and view **Source**, while editing controls stay disabled. If **Use** access is revoked while a draft is open, saving switches the pane to **Read-only** without discarding your draft so you can still copy it from **Source**, confirm **Revert** to discard local edits, or choose **Reload disk** after access is restored.
 - Failed saves and failed disk reloads report the error and keep your unsaved draft (and any conflict notice) in place.
 - If the file changed on disk after you opened it, **Save** stops without replacing the newer file and shows a conflict alert; **Reload disk** asks for confirmation before discarding local edits. External processes have no kernel-level compare-and-swap between the server’s check and write.
-- **Send to Agent** previews the board path, lane and card counts, and any selected card’s first-line summary, re-checking your live access to that board when you submit.
-- From Code Mode, `rcarmo__kanban__board__open({ path, machine? })` opens a `.kanban.md` board beside the conversation without taking focus (falling back to the **Kanban** board picker with `pickerFallback: true` when `machine::path` exceeds the 200-character `ShownPart` wire limit), and `rcarmo__kanban__board__close({ path?, machine? })` returns `{ requested: true }` for clean matching tabs while skipping tabs with unsaved work or open forms.
+- **Send to Agent** previews the saved path, revision, counts and optional selected card summary and ID. It refuses to send if the saved revision or your access changed. It does not share draft text.
+
+## Work together
+
+People who have the same board open in a session see each other’s pointers and which saved item a form is editing. Choose a viewer’s name to follow their focus or pointer. Agent guidance can highlight items and add short callouts without changing the file.
+
+A clean pane reloads changed files in place. If you have an open form or a local draft, Kanban keeps it and shows the conflict instead. **Activity** lists recent saves and disk updates with affected lanes and cards where they can be identified. Choose **Locate** next to a change in the current revision to see it on the board. Activity is bounded and stays in the active session; it is not an audit log. File changes made outside that session’s Kanban controls have no attributed author.
+
+Agents can open, close, read and guide boards in the session’s folders with Work on the machine and the relevant tool switch on. To let them save, open **Settings → Agent tools → Kanban** in the session, make a local override, leave **Change board** on and use **Share** to grant **File editor** to the session’s agents. An ordinary **Editor** role or Work alone does not grant writes. See `rcarmo.kanban:agent-guide` in Docs for the revision-checked batch API.
 
 ## Installation
 

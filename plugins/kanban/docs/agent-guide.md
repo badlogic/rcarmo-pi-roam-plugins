@@ -1,19 +1,40 @@
-# Open and coordinate Kanban boards
+# Work with Kanban boards
 
-When a workspace tracks tasks in `.kanban.md` files, open the relevant board beside the conversation so people can review lanes, move cards and save changes in place.
+Use the Kanban tools to inspect, edit or point out work in a session’s `.kanban.md` boards. Markdown is the source of truth. The tools do not see browser drafts.
 
-## Open or close a board pane
+## Read and open
 
-Inspect `api("rcarmo__kanban")` in Code Mode. Call `rcarmo__kanban__board__open({ path })` for an existing `.kanban.md` file on the conversation’s machine, or pass an explicit `machine` ID with a full path. The pane opens beside the conversation without taking focus (`focus: false`). If the encoded `machine::path` value exceeds Pi Roam’s 200-character `ShownPart` limit, the tool opens the **Kanban** board picker pane instead and returns `pickerFallback: true` with the resolved `machine` and `path`. Plain `.md` files are refused so standard Markdown stays in **Files**.
+Inspect `api("rcarmo__kanban")` in Code Mode. Use `rcarmo__kanban__board__read({ path, machine? })` to get the canonical path, full revision, lanes, cards, links and active views. Relative paths resolve from the conversation’s working folder. For a different machine, pass its ID and a full path. The tools require Work on that machine, a path inside the session’s folders and an enabled switch. They refuse ordinary Markdown and symbolic links that escape those folders.
 
-Each person’s browser checks its own live machine and folder access through `KanbanService`. **Read** access opens a read-only board; **Use** access enables editing and saving when the file’s Markdown structure is lossless.
+`rcarmo__kanban__board__open({ path, machine? })` shows the board beside the conversation. If its `machine::path` exceeds Pi Roam’s 200-character route limit, it opens the picker and returns `pickerFallback: true`. Each person still needs their own access. `rcarmo__kanban__board__close({ path?, machine? })` requests closure; use the canonical path returned by `open` or `read`, or omit both inputs for all clean Kanban tabs in this session. `{ requested: true }` is not a closure confirmation. Unsaved drafts and open forms are protected.
 
-Call `rcarmo__kanban__board__close({ path, machine })` (or omit both for all clean Kanban tabs in the session) to request closure. Targeted requests match both `machine` and `path`, returning `{ requested: true }` without confirming whether a browser closed a tab. Tabs with unsaved edits, open card or lane forms, or loads or saves in progress stay open; reverting local edits after a save conflict leaves the tab clean and closable while keeping the stale-disk reload notice visible.
+## Change a saved board
 
-## Respect local drafts and UI-only actions
+A person must make a **Kanban** tools override in the session, enable **Change board**, and grant **File editor** to the session’s agents in **Share**. Work or the ordinary **Editor** role alone does not grant writes. An inherited File editor role does not suffice.
 
-`rcarmo.kanban` exposes no agent write or draft-inspection tools. Edits in the **Kanban** pane remain local to the person’s browser until they choose **Save** (`Cmd+S` or `Ctrl+S`).
+Read first. Pass the canonical `machine` and `path`, complete `expectedRevision` and an `operations` list to `rcarmo__kanban__board__change`. For example, with `board` from `read`:
 
-- Before editing a `.kanban.md` file directly with standard workspace file tools, check whether someone has unsaved edits open in the **Kanban** pane so you do not trigger a revision conflict.
-- Only a person can choose **Save**, **Revert**, **Reload disk** (after a conflict) or **Send to Agent** in the UI.
-- **Send to Agent** verifies live board access again before sending and shares the board path, lane and card counts, and the selected card’s first-line summary—never the full file contents.
+```ts
+await tools.rcarmo__kanban__board__change({
+  machine: board.machine,
+  path: board.path,
+  expectedRevision: board.revision,
+  operations: [
+    { op: "set_checked", card: { id: board.lanes[0].cards[0].id }, checked: true },
+    { op: "add_lane", title: "Review", clientId: "review" },
+    { op: "add_card", lane: { id: "new:review" }, title: "Review the completed task" },
+  ],
+});
+```
+
+- Lane operations: `add_lane`, `rename_lane`, `move_lane`, `delete_lane`. Deleting a populated lane requires `allowNonEmpty: true`.
+- Card operations: `add_card`, `edit_card`, `set_checked`, `move_card`, `archive_card`, `restore_card`, `delete_card`, `delete_archived_card`.
+- Prefer IDs from the current `read`. For new items, use a unique `clientId` and refer to it as `new:<clientId>` later in the same batch. Positions are zero-based; after positions shift, target items by ID. If you use `expectedTitle`, pass the whole title, including continuations.
+- A batch of up to 64 operations makes one revision-checked save. A refused operation leaves the file unchanged. On `conflict`, read again and reconsider the operations. Do not retry stale IDs or fall back to writing raw Markdown.
+- Boards are limited to 2 MiB. Structured reads are limited to files up to 256 KiB and results up to 512 KiB. Unsupported Markdown opens read-only; the tools cannot create new files.
+
+## Guide people without editing
+
+Call `rcarmo__kanban__board__guide({ machine, path, guide })` with the canonical target and `guide.revision` from `read`. Use item IDs for `focusTargetId`, `highlights` and `callouts: [{ targetId, text }]`. A `point` has `kind` (`lane`, `card` or `archive`), `targetId`, and item-relative `rx` and `ry` from `0` to `1`. Use `clear: true` to remove your guidance. It expires after five minutes or when the revision changes. Keep callouts short and free of private information.
+
+A person still chooses **Save**, **Revert**, **Reload disk**, **Send to Agent** and whether to follow a cursor in the pane. **Send to Agent** verifies that the board is still accessible and its saved revision still matches the preview. It shares a path, revision, counts and an optional saved card summary and ID, not the draft. The session’s **Activity** list is temporary. Writes outside that session’s Kanban controls appear as disk updates without an author.

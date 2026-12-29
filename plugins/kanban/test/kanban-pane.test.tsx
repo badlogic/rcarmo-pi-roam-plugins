@@ -30,6 +30,7 @@ import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { fixturePage, type StandIn, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	encodeKanbanShowSpot,
+	KanbanBoardFeed,
 	type KanbanBoardSnapshot,
 	type KanbanCloseTarget,
 	KanbanPaneClose,
@@ -67,6 +68,22 @@ const PI_KEYS: StandIn = {
 			admit: (_params, principal) =>
 				constant(principal.kind === "person" ? allow({ person: principal.person }) : deny("Signed out")),
 		});
+	},
+};
+
+// These cases test the editor in isolation. Real collaboration is exercised with two signed-in browsers.
+const OFFLINE_FEED: StandIn = {
+	serve: (host) => {
+		host.serve(
+			KanbanBoardFeed,
+			() => ({
+				sync: async () => {
+					throw forbidden("Not a live fixture.");
+				},
+				leave: async () => null,
+			}),
+			{ admit: () => constant(deny("No live feed in this fixture.")) },
+		);
 	},
 };
 
@@ -218,6 +235,7 @@ it("edits, drags by card grip with before/after slot ordering, preserves focus &
 			facets: [{ name: "rcarmo.kanban", facet: kanbanWeb }],
 			serve: [
 				PI_KEYS,
+				OFFLINE_FEED,
 				sendStandIn(session, (call) => {
 					sentMessages.push(call);
 				}),
@@ -522,6 +540,11 @@ it("edits, drags by card grip with before/after slot ordering, preserves focus &
 		return dialog.textContent ?? "";
 	});
 	assert.match(previewText, /Lanes: 3/);
+	assert.match(previewText, /Revision: [0-9a-f]{64}/);
+	diskRevision = "9".repeat(64);
+	await page.user.click(within(document.body).getByRole("button", { name: /^Send$/ }));
+	await waitFor(() => assert.match(document.body.textContent ?? "", /The board changed or access was lost/));
+	assert.equal(sentMessages.length, 0);
 
 	// Re-open the board UI from scratch (unmount -> remount reading saved diskText) and verify full UI persistence!
 	await page.render(<div data-unmounted="" />);
@@ -578,6 +601,7 @@ it("handles read-only access, revoked Use on save, unsupported Markdown, failed 
 			facets: [{ name: "rcarmo.kanban", facet: kanbanWeb }],
 			serve: [
 				PI_KEYS,
+				OFFLINE_FEED,
 				{
 					session,
 					serve: (host) => {
@@ -958,6 +982,7 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 			facets: [{ name: "rcarmo.kanban", facet: kanbanWeb }],
 			serve: [
 				PI_KEYS,
+				OFFLINE_FEED,
 				sendStandIn(session, (call) => {
 					sentPayloads.push(call);
 				}),
@@ -1046,6 +1071,7 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 								},
 								openBoard: async ({ path }) => {
 									openBoardCalls += 1;
+									if (!allowResolve) throw forbidden("Access revoked.");
 									openedPaths.push(path);
 									const md = path === VALID_B_PATH ? boardBMarkdown : boardMarkdown;
 									return makeSnapshot(md, path, true, "1".repeat(64));
@@ -1301,7 +1327,7 @@ it("verifies canonical route formatting, folder-change immunity, form contention
 	const submitSendBtn = within(document.body).getByRole("button", { name: "Send" });
 	await page.user.click(submitSendBtn);
 	await waitFor(() => {
-		assert.match(document.body.textContent ?? "", /Board access is no longer available; nothing was sent/);
+		assert.match(document.body.textContent ?? "", /The board changed or access was lost/);
 	});
 	assert.equal(sentPayloads.length, 0);
 	allowResolve = true;

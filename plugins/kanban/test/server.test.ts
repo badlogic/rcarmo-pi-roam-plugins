@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -50,6 +51,44 @@ async function stageKanban() {
 	} catch (err) {
 		await close();
 		throw err;
+	}
+}
+
+async function pausedRealpath<T>(
+	path: string,
+	at: number,
+	run: () => Promise<T>,
+	revoke: () => Promise<unknown>,
+	expected: RegExp,
+) {
+	const real = fs.realpath;
+	const hit = Promise.withResolvers<void>(),
+		resume = Promise.withResolvers<void>();
+	let count = 0;
+	fs.realpath = (async (...args: Parameters<typeof real>) => {
+		if (args[0] === path && ++count === at) {
+			hit.resolve();
+			await resume.promise;
+		}
+		return real(...args);
+	}) as typeof real;
+	syncBuiltinESMExports();
+	try {
+		const pending = run().then(
+			(value) => ({ value }),
+			(error) => ({ error }),
+		);
+		await Promise.race([hit.promise, pending]);
+		assert.equal(count, at);
+		await revoke();
+		resume.resolve();
+		const answer = await pending;
+		assert.ok("error" in answer, JSON.stringify(answer));
+		assert.match(String(answer.error), expected);
+	} finally {
+		resume.resolve();
+		fs.realpath = real;
+		syncBuiltinESMExports();
 	}
 }
 
@@ -116,10 +155,8 @@ it("enforces person-only machine RBAC, pre/post-canonical .kanban.md checks, rev
 
 		try {
 			const workspace = harness.workspace;
-			const reader = await server.client(
-				await person(server, { name: "Viewer", in: [workspace], role: "viewer" }, ctx),
-				ctx,
-			);
+			const viewer = await person(server, { name: "Viewer", in: [workspace], role: "viewer" }, ctx);
+			const reader = await server.client(viewer, ctx);
 			const outsider = await server.client(await person(server, { name: "Outsider" }, ctx), ctx);
 
 			await admin.root(async (call) => {
@@ -619,7 +656,7 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 				assert.match(await readFile(boardPath, "utf8"), /## QA/);
 				const next = await readFeed("personTab", board.revision);
 				assert.equal(next.activity[0]?.source, "agent");
-				assert.ok(!next.here.length);
+				assert.ok(next.here.every((v) => v.tab === "commit" && v.revision === next.revision));
 				await writeFile(boardPath, beforeFile);
 				let external = next;
 				for (let tries = 0; tries < 15 && external.revision !== board.revision; tries++) {
@@ -631,7 +668,115 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 				assert.equal(external.activity[0]?.actorKey, undefined);
 				await grant(false);
 				await assert.rejects(service.changeBoard(request, call), /File editor/);
+				await grant(true);
+				const work = (on: boolean) =>
+					store.setRole(
+						{
+							workspace,
+							thing: machine,
+							party: { kind: "agent", session },
+							by,
+							source: { kind: "manual" },
+							role: on ? "editor" : "none",
+						},
+						ctx,
+					);
+				for (const [flip, expected] of [
+					[(on: boolean) => editSwitch("change", on), /switched off/],
+					[work, /requires Work|switched off/],
+					[grant, /File editor/],
+				] as const) {
+					await pausedRealpath(
+						boardPath,
+						2,
+						() => service.changeBoard(request, call),
+						() => flip(false),
+						expected,
+					);
+					assert.equal(await readFile(boardPath, "utf8"), beforeFile);
+					await flip(true);
+				}
 			}, ctx);
+			const revokeViewer = () =>
+				store.setRole(
+					{
+						workspace,
+						thing: machine,
+						party: { kind: "person", person: viewer.person },
+						by,
+						source: { kind: "manual" },
+						role: "none",
+					},
+					ctx,
+				);
+			await pausedRealpath(
+				boardPath,
+				1,
+				() => readFeed("revoked", "0".repeat(64)),
+				revokeViewer,
+				/access was revoked/,
+			);
+			const editViewer = () =>
+				store.setRole(
+					{
+						workspace,
+						thing: machine,
+						party: { kind: "person", person: viewer.person },
+						by,
+						source: { kind: "manual" },
+						role: "editor",
+					},
+					ctx,
+				);
+			await editViewer();
+			await reader.root(async (c) => {
+				const service = await c.get(KanbanService, {}),
+					base = await service.openBoard(scope, c);
+				await pausedRealpath(
+					boardPath,
+					2,
+					() =>
+						service.saveBoard(
+							{
+								...scope,
+								content: beforeFile.replace("## Done", "## Never written"),
+								expectedRevision: base.revision,
+							},
+							c,
+						),
+					revokeViewer,
+					/access was revoked/,
+				);
+				assert.equal(await readFile(boardPath, "utf8"), beforeFile);
+			}, ctx);
+			await editViewer();
+			const competing = await reader.root(async (c) => {
+				const service = await c.get(KanbanService, {}),
+					base = await service.openBoard(scope, c);
+				return Promise.all([
+					service.saveBoard(
+						{
+							...scope,
+							content: beforeFile.replace("## Done", "## Human update"),
+							expectedRevision: base.revision,
+						},
+						c,
+					),
+					harness.host.root(
+						async (worker) =>
+							(await worker.get(KanbanAgentService, { session })).changeBoard(
+								{
+									...spot,
+									expectedRevision: base.revision,
+									operations: [{ op: "add_lane", title: "Agent update" }],
+								},
+								worker,
+							),
+						ctx,
+					),
+				]);
+			}, ctx);
+			assert.equal(competing.filter((r) => r.ok).length, 1);
 			assert.deepEqual(server.errors, []);
 		} finally {
 			await harness.close(ctx);

@@ -41,6 +41,9 @@ export class Rooms {
 			this.counters.set(key, { second, spent: 1 });
 		} else if (++old.spent > limit) throw invalid("args", "Too many board requests. Try again shortly.");
 	}
+	find({ workspace, machine, path }: Scope) {
+		return this.rooms.get(JSON.stringify([workspace, machine, path]));
+	}
 	at({ workspace, machine, path }: Scope) {
 		const key = JSON.stringify([workspace, machine, path]);
 		let room = this.rooms.get(key);
@@ -60,6 +63,7 @@ export class Rooms {
 export class Room {
 	private viewers = new Map<string, { view: KanbanViewer; until: number }>();
 	private ids = new Map<string, string>();
+	private positions = new Map<string, string>();
 	private source?: Source;
 	private seq = 0;
 	private idle?: ReturnType<typeof setTimeout>;
@@ -139,13 +143,21 @@ export class Room {
 		this.generation++;
 		this.checked = Date.now();
 		this.ids.clear();
+		this.positions.clear();
 		this.viewers.clear();
 		const doc = assignRevisionIds(parseKanbanMarkdown(next.content), next.revision);
-		for (const lane of doc.lanes) {
+		for (const [l, lane] of doc.lanes.entries()) {
 			this.ids.set(lane.id, "lane");
-			for (const card of lane.cards) this.ids.set(card.id, "card");
+			this.positions.set(`${l}:`, lane.id);
+			for (const [c, card] of lane.cards.entries()) {
+				this.ids.set(card.id, "card");
+				this.positions.set(`${l}:${c}`, card.id);
+			}
 		}
-		for (const card of doc.archive) this.ids.set(card.id, "archive");
+		for (const [i, card] of doc.archive.entries()) {
+			this.ids.set(card.id, "archive");
+			this.positions.set(`-1:${i}`, card.id);
+		}
 	}
 	observe(next: Source, who?: ReturnType<typeof actor>, diff?: BoardDiffSummary) {
 		const before = this.source;
@@ -167,6 +179,22 @@ export class Room {
 			items: [...change.items],
 		};
 		this.activity = [entry, ...this.activity].slice(0, 12);
+		if (who?.by.kind === "agent") {
+			const last = change.items.findLast((item) => item.laneIndex !== undefined && !item.kind.endsWith("_deleted"));
+			const id = last && this.positions.get(`${last.laneIndex}:${last.cardIndex ?? ""}`);
+			const kind = id ? this.ids.get(id) : undefined;
+			if (id && (kind === "lane" || kind === "card" || kind === "archive"))
+				this.put(
+					{
+						...who,
+						tab: "commit",
+						revision: next.revision,
+						cursor: { kind, targetId: id, rx: 0.6, ry: 0.5 },
+						focusTargetId: id,
+					},
+					6000,
+				);
+		}
 	}
 	list() {
 		const now = Date.now();

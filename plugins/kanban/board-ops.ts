@@ -97,7 +97,7 @@ function collectTokensLinks(tokens: readonly CardInlineToken[], out: BoardLinkRe
 	for (const tok of tokens) {
 		if (tok.kind === "boardLink") {
 			const key = `${tok.target}\0${tok.label}`;
-			if (!seen.has(key) && out.length < 32) {
+			if (!seen.has(key) && out.length < 32 && tok.target.length <= 4096 && tok.label.length <= 1024) {
 				seen.add(key);
 				out.push({ target: tok.target, label: tok.label });
 			}

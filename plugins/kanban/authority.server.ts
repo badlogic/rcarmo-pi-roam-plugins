@@ -42,11 +42,11 @@ export async function authorizeAgent<T = undefined>(
 	const gives = await ctx.get(Gives, { workspace, callerKey });
 	const answers = await gives.answers.watch(ctx);
 	try {
-		if (!Object.hasOwn(answers.value, session)) throw forbidden("No access to session.");
+		if (!Object.hasOwn(gives.answers.value, session)) throw forbidden("No access to session.");
 		const list = await ctx.get(ThingsList, { workspace, kind: KanbanToolsKind.name, from: "" });
 		const rows = await list.list.watch(ctx);
 		try {
-			const nearest = rows.value.rows.findLast((row) => !row.hidden);
+			const nearest = list.list.value.rows.findLast((row) => !row.hidden);
 			const thing = nearest && idOf(KanbanToolsKind, nearest);
 			if (!thing) throw forbidden("Kanban tools unavailable here.");
 			const answer = await things.answerOf({ workspace, thing, callerKey }, ctx);
@@ -62,20 +62,21 @@ export async function authorizeAgent<T = undefined>(
 				function check() {
 					if (
 						ref.state.value.kind !== "live" ||
-						!withTicks(ref, "use") ||
-						off.value.includes(tool) ||
-						rows.value.rows.findLast((row) => !row.hidden)?.thing !== thing ||
-						!Object.hasOwn(answers.value, workspace)
+						(withTicks(ref, "use")?.disabled.value.includes(tool) ?? true) ||
+						list.list.value.rows.findLast((row) => !row.hidden)?.thing !== thing ||
+						!Object.hasOwn(gives.answers.value, workspace)
 					)
 						throw forbidden(`Kanban ${tool} unavailable or switched off.`);
+					if (!gives.answers.value[spot.machine]?.ticks.includes("work"))
+						throw forbidden("Kanban requires Work on this machine.");
 					if (write && !withTicks(ref, "use", "changeFiles")) throw forbidden(noEdit);
 				}
-				check();
 				const { machine, path } = spot;
 				if (!isFullPath(path) || !isKanbanBoardPath(path))
 					throw invalid("args", "Expected a full .kanban.md path.");
 				const reach = await placeReachNow(things, { workspace, machine }, caller, ctx);
 				if (reach.kind !== "use") throw forbidden("Kanban requires Work on this machine.");
+				check();
 				const folders = await foldersNow(await ctx.get(PlaceFoldersOf, { workspace, machine }), ctx);
 				if (!inFolders(folders, path)) throw outsideFolders(path);
 				const host = await reachMachine(things, keep, workspace, machine, ctx);
@@ -84,11 +85,12 @@ export async function authorizeAgent<T = undefined>(
 				if (!inFolders(folders, canonical)) throw outsideFolders(path);
 				if (!isKanbanBoardPath(canonical) || ((tool === "change" || tool === "guide") && canonical !== path))
 					throw invalid("args", "Board canonical target changed through a symbolic link.");
-				if (
-					!answers.value[machine]?.ticks.includes("work") ||
-					!inFolders(await foldersNow(await ctx.get(PlaceFoldersOf, { workspace, machine }), ctx), canonical)
-				)
-					throw outsideFolders(path);
+				const place = await ctx.get(PlaceFoldersOf, { workspace, machine });
+				const confined = inFolders(await foldersNow(place, ctx), canonical);
+				place.release();
+				if (!confined) throw outsideFolders(path);
+				if ((await placeReachNow(things, { workspace, machine }, caller, ctx)).kind !== "use")
+					throw forbidden("Kanban requires Work on this machine.");
 				const fresh = await things.answerOf({ workspace, thing, callerKey }, ctx);
 				if (!fresh?.ticks.includes("use") || (write && (fresh.depth !== 0 || !fresh.ticks.includes("changeFiles"))))
 					throw forbidden(noEdit);
@@ -96,15 +98,15 @@ export async function authorizeAgent<T = undefined>(
 				ctx.abortSignal?.throwIfAborted();
 				return { host, path: canonical, result: await run?.(host, canonical) };
 			} finally {
-				await off.stop();
+				await off.stop().catch(() => {});
 				ref.release();
 			}
 		} finally {
-			await rows.stop();
+			await rows.stop().catch(() => {});
 			list.release();
 		}
 	} finally {
-		await answers.stop();
+		await answers.stop().catch(() => {});
 		gives.release();
 	}
 }

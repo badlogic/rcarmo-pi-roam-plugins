@@ -51,8 +51,10 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>, guard: FileRevision
 				const gen = room.generation;
 				const snapshot = await readRevisionText(host.env, path, KANBAN_MAX_BYTES, ctx);
 				if (!snapshot) throw invalid("args", "Board missing.");
-				await access({ ...spot, path }, tool, ctx);
-				if (gen !== room.generation || guard.isSaving(host.env.id, path))
+				const latest = await access({ ...spot, path }, tool, ctx);
+				if (latest.path !== path || latest.host.env.id !== host.env.id)
+					throw invalid("args", "Board target changed; read again.");
+				if ((gen !== room.generation && snapshot.revision !== room.revision) || guard.isSaving(host.env.id, path))
 					throw invalid("args", "Board changed; read again.");
 				room.observe(snapshot);
 				return { path, snapshot, room };
@@ -93,7 +95,6 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>, guard: FileRevision
 				changeBoard: async ({ expectedRevision, operations, ...spot }, ctx) => {
 					rooms.budget(who.by, 24);
 					const { host, path } = await access(spot, "change", ctx);
-					const room = rooms.at({ workspace: session, machine: spot.machine, path });
 					// The guard compares all 64 revision characters before parsing or selecting anything.
 					const outcome = await guard.checkAndWrite({
 						env: host.env,
@@ -123,10 +124,13 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>, guard: FileRevision
 								async (live, canonical) => {
 									if (live.env.id !== host.env.id || canonical !== path)
 										throw invalid("args", "Board machine changed.");
-									return live.env.writeFile(path, encoded, ctx);
+									return revision === current.revision
+										? { ok: true as const, value: undefined }
+										: live.env.writeFile(path, encoded, ctx);
 								},
 							);
 							if (!written?.ok) throw invalid("args", written?.error.message ?? "Write failed.");
+							const room = rooms.at({ workspace: session, machine: spot.machine, path });
 							room.observe({ revision: current.revision, content: before });
 							room.observe({ revision, content: result.markdown }, who, result.diff);
 							const info = await host.env.fileInfo(path, ctx);
@@ -140,12 +144,16 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>, guard: FileRevision
 								mtimeMs: info.ok ? info.value.mtimeMs : Date.now(),
 								appliedCount: result.appliedCount,
 								...result.diff,
+								summary: revision === current.revision ? "No board changes" : result.diff.summary,
 								items: [...result.diff.items],
 							};
 						},
 					});
 					if (outcome.ok) return outcome.value;
-					if (outcome.reason === "stale")
+					if (outcome.reason === "stale") {
+						const live = await access(spot, "change", ctx);
+						if (live.host.env.id !== host.env.id || live.path !== path)
+							throw invalid("args", "Board target changed; read again.");
 						return {
 							ok: false as const,
 							reason: "conflict" as const,
@@ -153,6 +161,7 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>, guard: FileRevision
 							currentRevision: outcome.current.revision,
 							mtimeMs: outcome.current.mtimeMs,
 						};
+					}
 					return { ok: false as const, reason: outcome.reason, error: "Board is busy or missing." };
 				},
 			};

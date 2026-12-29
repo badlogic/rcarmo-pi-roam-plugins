@@ -23,14 +23,21 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
-import { callerOfPrincipal, Gives, Things } from "@earendil-works/pi-roam/v1/server";
+import { callerOfPrincipal, Gives, Things, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
 import {
 	MachineConnections,
 	type MachineHost,
 	type MachineKeep,
 	reachMachine,
 } from "@earendil-works/pi-roam/v1/server/environments";
-import { PlaceFoldersOf, placeReachNow, reachablePath } from "@earendil-works/pi-roam/v1/server/files";
+import {
+	inFolders,
+	PlaceFoldersOf,
+	placeReachNow,
+	reachablePath,
+	sameFolders,
+} from "@earendil-works/pi-roam/v1/server/files";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	createFileRevisionGuard,
 	decodeStrictUtf8,
@@ -145,51 +152,64 @@ export default defineFacet((host) => {
 			const things = self.get(Things, {});
 			const keep = self.registry(MachineConnections);
 			const who = actor(p);
-			async function access(ctx: Ctx<PiRoamPrincipal>) {
-				const { workspace, machine, path } = scope;
-				if (!isFullPath(path)) throw invalid("args", "Board feed requires a canonical path.");
-				const ref = await ctx.get(Gives, { workspace, callerKey: callerKeyOf(who.by) });
-				const answers = await ref.answers.watch(ctx);
-				try {
-					if (!Object.hasOwn(answers.value, workspace)) throw forbidden("No access to workspace.");
-					const reach = await placeReachNow(things, scope, who.by, ctx);
-					if (reach.kind === "none") throw forbidden(reach.denial.text, { message: reach.denial.message });
-					const machineHost = await connectMachineInWorkspace(things, keep.value, workspace, machine, ctx);
-					const canonical = await reachablePath(machineHost, reach, workspace, path, ctx);
-					requireKanbanPath(canonical);
-					if (canonical !== path) throw invalid("args", "Board canonical target changed.");
-					if (!Object.hasOwn(answers.value, workspace)) throw forbidden("No access to workspace.");
-					return { machineHost, reach };
-				} finally {
-					await answers.stop();
-				}
-			}
 			return {
 				sync: async (look, ctx) => {
 					rooms.budget(who.by, 24);
-					const { machineHost, reach } = await access(ctx);
-					const room = rooms.at(scope);
-					room.touch(machineHost.env, scope.path);
-					if (!room.revision || Date.now() - room.checked >= 1000) {
-						const gen = room.generation;
-						const snapshot = await readRevisionText(machineHost.env, scope.path, KANBAN_MAX_BYTES, ctx);
-						if (!snapshot) throw invalid("args", "Board missing.");
+					const { workspace, machine, path } = scope;
+					if (!isFullPath(path)) throw invalid("args", "Board feed requires a canonical path.");
+					const ref = await ctx.get(Gives, { workspace, callerKey: callerKeyOf(who.by) });
+					const answers = await ref.answers.watch(ctx);
+					const room = rooms.find(scope);
+					try {
+						if (!Object.hasOwn(ref.answers.value, workspace)) throw forbidden("No access to session.");
+						const place = await ctx.get(WorkspaceKindOf, { workspace });
+						const kind = await valueOnce(place.kind, ctx);
+						place.release();
+						if (kind !== SessionWorkspace.name) throw forbidden("Board feed is session-only.");
+						const reach = await placeReachNow(things, scope, who.by, ctx);
+						if (reach.kind === "none") throw forbidden(reach.denial.text, { message: reach.denial.message });
+						const machineHost = await connectMachineInWorkspace(things, keep.value, workspace, machine, ctx);
+						const canonical = await reachablePath(machineHost, reach, workspace, path, ctx);
+						requireKanbanPath(canonical);
+						if (canonical !== path) throw invalid("args", "Board canonical target changed.");
+						const gen = room?.generation ?? 0;
+						const needsRead = !room?.revision || Date.now() - room.checked >= 1000;
+						const snapshot = needsRead
+							? await readRevisionText(machineHost.env, path, KANBAN_MAX_BYTES, ctx)
+							: undefined;
+						if (needsRead && !snapshot) throw invalid("args", "Board missing.");
+						const fresh = await placeReachNow(things, scope, who.by, ctx);
+						if (!Object.hasOwn(ref.answers.value, workspace) || fresh.kind === "none")
+							throw forbidden("Board access was revoked.");
+						if (
+							fresh.kind === "read" &&
+							!inFolders(fresh.folders, path) &&
+							!(reach.kind === "read" && sameFolders(reach.folders, fresh.folders))
+						)
+							throw forbidden("Board access changed.");
 						ctx.abortSignal?.throwIfAborted();
-						if (gen === room.generation && !revisionGuard.isSaving(machineHost.env.id, scope.path))
-							room.observe(snapshot);
+						const active = rooms.at(scope);
+						active.touch(machineHost.env, path);
+						if (snapshot && gen === active.generation && !revisionGuard.isSaving(machineHost.env.id, path))
+							active.observe(snapshot);
+						if (!active.revision) throw invalid("args", "Board is changing. Try again.");
+						active.look(who, look);
+						return {
+							revision: active.revision,
+							writable: fresh.kind === "use",
+							here: active.list(),
+							activity: active.activity,
+						};
+					} catch (error) {
+						room?.leave(who.by, look.tab);
+						throw error;
+					} finally {
+						await answers.stop().catch(() => {});
+						ref.release();
 					}
-					if (!room.revision) throw invalid("args", "Board is changing. Try again.");
-					ctx.abortSignal?.throwIfAborted();
-					room.look(who, look);
-					return {
-						revision: room.revision,
-						writable: reach.kind === "use",
-						here: room.list(),
-						activity: room.activity,
-					};
 				},
 				leave: async ({ tab }) => {
-					rooms.at(scope).leave(who.by, tab);
+					rooms.find(scope)?.leave(who.by, tab);
 					return null;
 				},
 			};
@@ -439,6 +459,19 @@ export default defineFacet((host) => {
 						throw invalid("args", `Board file not found: "${resolvedPath}".`);
 					}
 
+					const finalReach = await placeReachNow(
+						things,
+						{ workspace, machine },
+						callerOfPrincipal(callCtx.principal!),
+						callCtx,
+					);
+					if (
+						finalReach.kind === "none" ||
+						(finalReach.kind === "read" &&
+							!inFolders(finalReach.folders, resolvedPath) &&
+							!(reach.kind === "read" && sameFolders(reach.folders, finalReach.folders)))
+					)
+						throw forbidden("Board access changed.");
 					const parsed = parseKanbanMarkdown(snapshot.content);
 					return {
 						machine,
@@ -447,7 +480,7 @@ export default defineFacet((host) => {
 						size: snapshot.size,
 						mtimeMs: snapshot.mtimeMs,
 						revision: snapshot.revision,
-						writable: reach.kind === "use",
+						writable: finalReach.kind === "use",
 						formatEditable: parsed.editable,
 						...(parsed.unsupportedReason !== undefined ? { unsupportedReason: parsed.unsupportedReason } : {}),
 					};
@@ -579,6 +612,23 @@ export default defineFacet((host) => {
 								error: "The board file was removed on disk. Your draft was not saved.",
 							};
 						}
+						const live = await resolveAuthorizedMachine(workspace, machine, callCtx);
+						if (
+							live.machineHost.env.id !== machineHost.env.id ||
+							(await reachablePath(live.machineHost, live.reach, workspace, path, callCtx)) !== resolvedPath
+						)
+							throw forbidden("Board access or target changed.");
+						if (
+							(
+								await placeReachNow(
+									things,
+									{ workspace, machine },
+									callerOfPrincipal(callCtx.principal!),
+									callCtx,
+								)
+							).kind !== "use"
+						)
+							throw forbidden("Board write access was revoked.");
 						let remoteContent: string | undefined;
 						try {
 							remoteContent = decodeStrictUtf8(outcome.current.bytes, KANBAN_MAX_BYTES);

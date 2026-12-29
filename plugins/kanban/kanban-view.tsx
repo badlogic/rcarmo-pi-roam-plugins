@@ -94,6 +94,15 @@ import {
 } from "./contract.ts";
 import { KanbanPane, kanbanPaneKey, kanbanPaneRoute } from "./contract.web.ts";
 import styles from "./kanban.module.css";
+import {
+	Activity,
+	boardItems,
+	locate,
+	NO_PEERS,
+	PeerOverlay,
+	presenceLook,
+	useBoardPresence,
+} from "./presence.web.tsx";
 
 const EMPTY_READ = [] as const;
 type KanbanClient = Held<typeof KanbanService, typeof EMPTY_READ>["plain"];
@@ -1120,6 +1129,32 @@ export interface KanbanBoardEditorProps {
 	readonly onOpenBoard: (spot: KanbanSpot) => void;
 }
 
+function reconcileLocalIds(before: KanbanBoardDocument, after: KanbanBoardDocument): KanbanBoardDocument {
+	const unique = <T extends { readonly title: string }>(rows: readonly T[]) => {
+		const map = new Map<string, T | undefined>();
+		for (const row of rows) map.set(row.title, map.has(row.title) ? undefined : row);
+		return map;
+	};
+	const old = unique(before.lanes),
+		now = unique(after.lanes);
+	const retain = (prior: readonly KanbanCard[], next: readonly KanbanCard[]) => {
+		const left = unique(prior),
+			right = unique(next);
+		return next.map((c) => {
+			const id = right.get(c.title) && left.get(c.title)?.id;
+			return id ? { ...c, id } : c;
+		});
+	};
+	return {
+		...after,
+		archive: retain(before.archive, after.archive),
+		lanes: after.lanes.map((lane) => {
+			const row = now.get(lane.title) && old.get(lane.title);
+			return row ? { ...lane, id: row.id, cards: retain(row.cards, lane.cards) } : lane;
+		}),
+	};
+}
+
 export function KanbanBoardEditor({
 	workspace,
 	target,
@@ -1138,6 +1173,9 @@ export function KanbanBoardEditor({
 	const side = useSessionSide();
 	const shown = usePaneShown();
 	const rootRef = useRef<HTMLDivElement>(null);
+	const mouse = useRef<{ x: number; y: number } | null>(null);
+	const pendingReveal = useRef<string>(undefined);
+	const [feedError, setFeedError] = useState(false);
 
 	const [reloadSeq, setReloadSeq] = useState(0);
 	const [loading, setLoading] = useState(true);
@@ -1278,6 +1316,112 @@ export function KanbanBoardEditor({
 	const hasOpenForm = Boolean(editingCard || addingCard || addingLane || renamingLane);
 	const canEdit = Boolean(loaded?.snapshot.writable && board?.editable && !saving && !loading);
 	const canMutate = canEdit && !hasOpenForm;
+
+	const initial = loaded?.initialBoard,
+		revision = loaded?.snapshot.revision;
+	const items = useMemo(() => (initial && revision ? boardItems(initial, revision) : undefined), [initial, revision]);
+	const status = useRef({ dirty, hasOpenForm, saving, loading });
+	status.current = { dirty, hasOpenForm, saving, loading };
+	const { state: live, tab: liveTab } = useBoardPresence(
+		loaded
+			? { workspace: loaded.workspace, machine: loaded.snapshot.machine, path: loaded.snapshot.path }
+			: undefined,
+		shown,
+		loaded?.snapshot.revision,
+		() =>
+			presenceLook(
+				rootRef.current,
+				items ?? undefined,
+				viewMode === "board" ? mouse.current : null,
+				editingCard?.cardId ?? renamingLane?.laneId ?? addingCard?.laneId,
+			),
+		async (next, context, error) => {
+			const current = loadedRef.current;
+			if (!current) return;
+			if (!next) {
+				if (isForbiddenError(error)) {
+					setFeedError(true);
+					setLoaded((old) =>
+						old?.snapshot.writable ? { ...old, snapshot: { ...old.snapshot, writable: false } } : old,
+					);
+				}
+				return;
+			}
+			setFeedError(false);
+			if (next.writable !== current.snapshot.writable)
+				setLoaded((old) =>
+					old && old.snapshot.revision === current.snapshot.revision
+						? { ...old, snapshot: { ...old.snapshot, writable: next.writable } }
+						: old,
+				);
+			if (next.revision === current.snapshot.revision || status.current.loading || status.current.saving) return;
+			const guarded = () =>
+				status.current.dirty || status.current.hasOpenForm || status.current.saving || status.current.loading;
+			const notice = () =>
+				setConflict((old) =>
+					old?.remoteRevision === next.revision
+						? old
+						: { remoteRevision: next.revision, remoteMtimeMs: next.activity[0]?.at ?? 0 },
+				);
+			if (guarded()) {
+				notice();
+				return;
+			}
+			const snap = await client.openBoard(
+				{
+					workspace: current.workspace,
+					machine: current.snapshot.machine,
+					path: current.snapshot.path,
+					expectedCanonicalPath: current.snapshot.path,
+				},
+				context,
+			);
+			if (
+				context.abortSignal?.aborted ||
+				loadedRef.current?.snapshot.revision !== current.snapshot.revision ||
+				snap.path !== current.snapshot.path ||
+				snap.machine !== current.snapshot.machine
+			)
+				return;
+			if (guarded()) {
+				notice();
+				return;
+			}
+			if (snap.revision === current.snapshot.revision) return;
+			const initialBoard = reconcileLocalIds(current.initialBoard, parseKanbanMarkdown(snap.content));
+			dragStateRef.current = null;
+			setLoaded({ ...current, snapshot: snap, initialBoard });
+			setBoard(initialBoard);
+			setConflict(null);
+			setJustSaved(false);
+			setSelectedCard((old) =>
+				old && initialBoard.lanes.some((l) => l.id === old.laneId && l.cards.some((c) => c.id === old.cardId))
+					? old
+					: null,
+			);
+		},
+	);
+	const reveal = useCallback(
+		(id: string) => {
+			pendingReveal.current = id;
+			setViewMode("board");
+			if (items?.byId.get(id)?.kind === "archive") setShowArchive(true);
+			const el = locate(rootRef.current, id, items ?? undefined);
+			if (el) {
+				pendingReveal.current = undefined;
+				el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+				el.dataset.kanbanLocated = "";
+				window.setTimeout(() => {
+					delete el.dataset.kanbanLocated;
+				}, 1200);
+			}
+		},
+		[items],
+	);
+	useLayoutEffect(() => {
+		const id = pendingReveal.current;
+		if (id && viewMode === "board" && (items?.byId.get(id)?.kind !== "archive" || showArchive)) reveal(id);
+	}, [reveal, viewMode, showArchive, items]);
 
 	// Protect dirty drafts, open forms and active loads/saves against agent close requests and picker navigation.
 	// A clean reverted tab (even with a stale-disk conflict notice) remains closable so the person is never trapped.
@@ -1507,14 +1651,18 @@ export function KanbanBoardEditor({
 	}
 
 	const fileName = lastName(loaded.snapshot.path) || loaded.snapshot.path;
-	const totalCards = board.lanes.reduce((sum, lane) => sum + lane.cards.length, 0);
-	const completedCards = board.lanes.reduce((sum, lane) => sum + lane.cards.filter((card) => card.checked).length, 0);
 
 	return (
 		<div
 			className={styles.editorRoot}
 			data-kanban-board={loaded.snapshot.path}
 			data-kanban-editable={canEdit ? "true" : "false"}
+			onPointerMove={(event) => {
+				mouse.current = { x: event.clientX, y: event.clientY };
+			}}
+			onPointerLeave={() => {
+				mouse.current = null;
+			}}
 			onKeyDownCapture={(event) => {
 				if (
 					(event.ctrlKey || event.metaKey) &&
@@ -1550,6 +1698,14 @@ export function KanbanBoardEditor({
 					</SegmentedControl.Item>
 				</SegmentedControl.Root>
 
+				{live ? (
+					<Activity
+						state={live}
+						items={items ?? undefined}
+						revision={loaded.snapshot.revision}
+						onLocate={reveal}
+					/>
+				) : null}
 				{!loaded.snapshot.writable ? (
 					<Chip.Root data-kanban-readonly="">
 						<Chip.Label>{t("readOnlyBadge")}</Chip.Label>
@@ -1616,32 +1772,48 @@ export function KanbanBoardEditor({
 							context={() => {
 								const lines: string[] = [
 									t("shareFile", loaded.snapshot.path),
-									t("shareSummary", board.lanes.length, totalCards, completedCards),
+									t("shareRevision", loaded.snapshot.revision),
+									t(
+										"shareSummary",
+										loaded.initialBoard.lanes.length,
+										loaded.initialBoard.lanes.reduce((n, l) => n + l.cards.length, 0),
+										loaded.initialBoard.lanes.reduce(
+											(n, l) => n + l.cards.filter((c) => c.checked).length,
+											0,
+										),
+									),
 								];
 								if (selectedCard) {
-									const selLane = board.lanes.find((l) => l.id === selectedCard.laneId);
+									const selLane = loaded.initialBoard.lanes.find((l) => l.id === selectedCard.laneId);
 									const selCard = selLane?.cards.find((c) => c.id === selectedCard.cardId);
 									if (selLane && selCard) {
 										lines.push(t("shareSelectedCard", selLane.title, cardSummary(selCard.title)));
+										const id = items?.byLocal.get(selCard.id)?.id;
+										if (id) lines.push(t("shareItemId", id));
 									}
 								}
 								if (dirty) lines.push(t("shareDraft"));
 								return lines.join("\n");
 							}}
-							disabled={!shown}
+							disabled={!shown || feedError}
 							guard={{
-								denied: t("shareAccessDenied"),
+								denied: t("shareStaleRevision"),
 								authorize: async (guardCtx) => {
 									try {
-										const res = await client.resolveTarget(
+										const res = await client.openBoard(
 											{
 												workspace: loaded.workspace,
 												machine: loaded.snapshot.machine,
-												target: loaded.snapshot.path,
+												path: loaded.snapshot.path,
+												expectedCanonicalPath: loaded.snapshot.path,
 											},
 											guardCtx,
 										);
-										return res.kind === "board" && res.resolvedPath === loaded.snapshot.path;
+										return (
+											res.path === loaded.snapshot.path &&
+											res.revision === loaded.snapshot.revision &&
+											res.machine === loaded.snapshot.machine
+										);
 									} catch {
 										return false;
 									}
@@ -1736,7 +1908,18 @@ export function KanbanBoardEditor({
 			</header>
 
 			<LoadingStatus label={loading ? t("loading") : undefined} />
-			<ErrorLine text={actionError} />
+			<ErrorLine text={feedError ? t("boardAccessLost") : actionError} />
+			{shown && viewMode === "board" && live ? (
+				<PeerOverlay
+					root={rootRef}
+					items={items ?? undefined}
+					views={live.revision === loaded.snapshot.revision ? live.here : NO_PEERS}
+					tab={liveTab}
+					revision={loaded.snapshot.revision}
+					onLocate={reveal}
+					pulse={live.activity[0]?.seq}
+				/>
+			) : null}
 
 			{!board.editable && board.unsupportedReason ? (
 				<div className={styles.noticeBanner} data-kanban-unsupported-banner="" role="alert">
@@ -1746,7 +1929,13 @@ export function KanbanBoardEditor({
 
 			{conflict ? (
 				<div className={styles.noticeBanner} data-kanban-conflict="" role="alert">
-					<span>{dirty || hasOpenForm ? t("statusConflict") : t("statusStale")}</span>
+					<span>
+						{dirty || hasOpenForm
+							? live?.activity[0]?.revision === conflict.remoteRevision && live.activity[0].actorName
+								? t("statusConflictActor", live.activity[0].actorName, live.activity[0].summary)
+								: t("statusConflict")
+							: t("statusStale")}
+					</span>
 					<div className={styles.noticeActions}>
 						{dirty || hasOpenForm ? (
 							<ConfirmPopover
@@ -1782,7 +1971,7 @@ export function KanbanBoardEditor({
 				</div>
 			) : null}
 
-			{viewMode === "source" ? (
+			{feedError && !dirty && !hasOpenForm ? null : viewMode === "source" ? (
 				<div className={styles.sourceContainer} data-kanban-source-view="">
 					<RowNote>{t("sourceReadOnlyNote")}</RowNote>
 					<pre className={styles.sourcePre} data-kanban-source="" data-selectable="">

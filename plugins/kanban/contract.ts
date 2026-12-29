@@ -212,22 +212,6 @@ export const KanbanGuideInputSchema = obj({
 });
 export type KanbanGuideInput = Static<typeof KanbanGuideInputSchema>;
 
-/** Validated intermediate board preview emitted ONLY by server-side agent cursor walks (never human drafts). */
-export const KanbanStagedPreviewSchema = obj({
-	baseRevision: RevisionSchema,
-	content: str({ max: KANBAN_MAX_BYTES }),
-});
-export type KanbanStagedPreview = Static<typeof KanbanStagedPreviewSchema>;
-
-export const KanbanMotionSchema = obj({
-	who: Caller,
-	name: str({ max: 200 }),
-	at: opt(union([SemanticAnchorSchema, nul()])),
-	pulseSeq: opt(int({ min: 0 })),
-	stage: opt(union([KanbanStagedPreviewSchema, nul()])),
-});
-export type KanbanMotion = Static<typeof KanbanMotionSchema>;
-
 export const BoardChangeItemSchema = obj({
 	kind: oneOf(
 		"lane_added",

@@ -445,3 +445,48 @@
 		overflow-y: visible;
 	}
 }
+
+/* Presence is an item-relative overlay, not part of the scrollable board. */
+.editorRoot {
+	position: relative;
+	isolation: isolate;
+}
+.cursorOverlay {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	overflow: clip;
+	z-index: 3;
+}
+.peers,
+.callouts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+}
+.callouts {
+	background: var(--semantic-color-background-fill-secondary);
+}
+[data-kanban-guided],
+[data-kanban-located] {
+	outline: 2px solid var(--semantic-color-border-focus);
+	outline-offset: -2px;
+}
+.activity {
+	inline-size: min(25rem, calc(100dvw - 2rem));
+	max-block-size: min(24rem, 55dvh);
+	overflow: auto;
+	overflow-wrap: anywhere;
+	padding: var(--semantic-dimension-space-padding-small);
+	font: var(--semantic-typography-ui-secondary);
+}
+.activity li {
+	margin-block: var(--semantic-dimension-space-gap-x-small);
+}
+.activity del,
+.activity ins {
+	display: block;
+	color: var(--semantic-color-text-secondary);
+	white-space: pre-wrap;
+}
