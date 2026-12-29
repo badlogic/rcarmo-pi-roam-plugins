@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.0] - 2026-12-29
+
+- Mark the workspace-scoped allowance and credit meters as the 1.0 release.
+
 ## [0.1.22] - 2026-12-29
 
 - Limit the sidebar and footer gauge to providers available in the active session or the New Session composer’s **Where** workspace.

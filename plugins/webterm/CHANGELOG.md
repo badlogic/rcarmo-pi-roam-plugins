@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.15] - 2026-12-29
+
+- Show **Open in Ghostty** as a terminal icon in Daisy’s toolbar. The tooltip names the destination folder.
+
 ## [0.1.14] - 2026-12-29
 
 - Label the folder launcher **Open in Ghostty** to distinguish it from the built-in Terminals pane.

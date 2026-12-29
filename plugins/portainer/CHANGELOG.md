@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.0] - 2026-12-29
+
+- Mark the Docker inventory dashboard and permission-checked management tools as the 1.0 release.
+
 ## [0.3.2] - 2026-12-28
 
 - The dashboard and session pane share matching inventory and container snapshot requests.

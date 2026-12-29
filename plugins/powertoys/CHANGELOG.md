@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.0] - 2026-12-29
+
+- Mark the preferences, session diagnostics and system meters as the 1.0 release.
+
 ## [0.7.34] - 2026-12-29
 
 - Fix falsely high macOS RAM readings in the System meter by counting reclaimable pages. The `vm_stat` probe runs asynchronously and falls back to the OS counters if it fails.

@@ -5,20 +5,12 @@
 // roam-test: server plugins/daisy/test/screenshot.node.ts
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
-import {
-	allow,
-	constant,
-	BACKGROUND_CONTEXT as context,
-	defineFacet,
-	deny,
-	type Static,
-} from "@earendil-works/pi-roam/v1";
+import { allow, constant, BACKGROUND_CONTEXT as context, deny, type Static } from "@earendil-works/pi-roam/v1";
 import { Machine, type MachineRow, Machines } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import type { Send } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { Components, componentOf, useHeld, useRegistry } from "@earendil-works/pi-roam/v1/web";
-import { FolderPicker, type PickerProps } from "@earendil-works/pi-roam/v1/web/files";
+import { useHeld, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
 import { SessionSideProvider } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor } from "@testing-library/dom";
@@ -164,7 +156,6 @@ async function mountDaisy(
 		readonly live?: boolean;
 		readonly closeTest?: boolean;
 		readonly withFiles?: boolean;
-		readonly folderPicker?: (props: PickerProps) => void;
 		readonly matches?: (input: FindFilesInput) => FindFilesResult | Promise<FindFilesResult>;
 		readonly machineList?: "empty" | "unavailable" | "failed";
 		readonly scan?: (args: ScanArgs) => ScanResult | Promise<ScanResult>;
@@ -426,33 +417,7 @@ async function mountDaisy(
 				},
 			],
 			builtIns: ["things", "chrome", "preferences", "sessions", "transcript", "mentions", "layout", "coding"],
-			facets: [
-				{ name: "rcarmo.daisy", facet: daisyWeb },
-				...(options.folderPicker
-					? [
-							{
-								name: "fixture.folders",
-								facet: defineFacet((_host, self) => {
-									self.contribute(Components, [
-										componentOf(FolderPicker, function Picker(props) {
-											return (
-												<button
-													type="button"
-													onClick={() => {
-														options.folderPicker?.(props);
-														props.onPick("/fixture/chosen folder ");
-													}}
-												>
-													Use fixture folder
-												</button>
-											);
-										}),
-									]);
-								}),
-							},
-						]
-					: []),
-			],
+			facets: [{ name: "rcarmo.daisy", facet: daisyWeb }],
 		},
 		context,
 	);
@@ -557,7 +522,16 @@ it("scans the selected machine and shows the sunburst with a native Files action
 	assert.ok(document.querySelector("[data-sunburst]") !== null);
 	assert.ok(document.querySelector('[data-sunburst-segment="Videos"]') !== null);
 	assert.ok(!screen.queryByText("Segments"));
-	await screen.findByRole("button", { name: "Open in Files: /home/example" });
+	const files = await screen.findByRole("button", { name: "Open in Files: /home/example" });
+	const bar = document.querySelector("[data-daisy-toolbar]")!;
+	assert.ok(bar.contains(files) && bar.contains(scan));
+	assert.equal(files.textContent?.trim(), "");
+	const chat = await screen.findByRole("button", { name: askTitle });
+	assert.equal(chat.textContent?.trim(), "");
+	const current = document.querySelector("[data-daisy-current-path]")!;
+	assert.ok(current.contains(chat));
+	assert.equal(current.querySelector("bdi")?.textContent, "/home/example");
+	assert.ok(chat.compareDocumentPosition(current.querySelector("bdi")!) & Node.DOCUMENT_POSITION_FOLLOWING);
 	await captureDaisyPane();
 	// Zoom into Videos using its chart segment.
 	fireEvent.click(document.querySelector('[data-sunburst-segment="Videos"]')!, { detail: 1 });
@@ -565,7 +539,9 @@ it("scans the selected machine and shows the sunburst with a native Files action
 		assert.ok(document.querySelector('[data-sunburst] [aria-current="true"]')?.textContent === "Videos"),
 	);
 	assert.ok(!screen.queryByText(/people here|shared view by/i));
-	await screen.findByText(/\/home\/example\/Videos · 60\.0 MiB/);
+	await screen.findByText(/60\.0 MiB · 60% of measured total/);
+	assert.equal(current.querySelector("bdi")?.textContent, "/home/example/Videos");
+	assert.ok(bar.contains(await screen.findByRole("button", { name: "Open in Files: /home/example/Videos" })));
 	assert.deepEqual(errors, []);
 });
 
@@ -1172,30 +1148,30 @@ for (const width of [360, 760]) {
 	});
 }
 
-it("uses the native folder picker on the chosen machine without scanning or sharing a draft", async (t) => {
-	const picked: Pick<PickerProps, "workspace" | "machine" | "start" | "frame">[] = [];
+it("uses a single folder field and keeps a clicked match exact until Scan folder", async (t) => {
+	const path = "/fixture/chosen folder ";
 	const { screen, user, scans, presented } = await mountDaisy(t, {
-		folderPicker: ({ workspace, machine, start, frame }) => {
-			picked.push({
-				workspace,
-				machine,
-				...(start === undefined ? {} : { start }),
-				...(frame === undefined ? {} : { frame }),
-			});
-		},
+		matches: (input) => ({
+			machine: input.machine!,
+			rootFolder: "/fixture",
+			truncated: false,
+			items: [{ kind: "directory", path, displayPath: `${path}/` }],
+		}),
 	});
 	await openSetup({ screen, user });
-	const browse = screen.getByRole("button", { name: "Browse folders" });
-	await user.click(browse);
-	await user.click(await screen.findByRole("button", { name: "Use fixture folder" }));
-	const path = await screen.findByLabelText<HTMLInputElement>("Folder to scan");
-	assert.equal(path.value, "/fixture/chosen folder ");
-	assert.equal(document.activeElement === screen.getByRole("button", { name: "Browse folders" }), true);
-	assert.deepEqual(picked, [{ workspace: session, machine: thisDevice, start: "~", frame: "inline" }]);
+	const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Folder to scan" });
+	assert.ok(!screen.queryByRole("button", { name: /^(Home|Root|Browse folders)$/ }));
+	assert.ok(!screen.queryByRole("group", { name: "Folder presets" }));
+	await user.click(input);
+	await user.clear(input);
+	await user.type(input, "chosen");
+	await user.click(await screen.findByRole("option", { name: /chosen folder/ }));
+	assert.equal(input.value, path);
+	assert.equal(document.activeElement === input, true);
 	assert.equal(scans.length, 0);
 	assert.equal(presented.length, 0);
 	await user.click(screen.getByRole("button", { name: "Scan folder" }));
-	await waitFor(() => assert.equal(scans[0]?.root, "/fixture/chosen folder "));
+	await waitFor(() => assert.equal(scans[0]?.root, path));
 });
 
 it("posts the current segment reference to chat and gives a grouped segment its real parent folder", async (t) => {
@@ -1216,6 +1192,7 @@ it("posts the current segment reference to chat and gives a grouped segment its 
 			scanId: scans[0]?.scanId,
 			segmentId,
 		};
+		assert.equal(document.querySelector("[data-daisy-current-path] bdi")?.textContent, reference.path);
 		const text = document.querySelector("[data-pane-send-preview]")?.textContent;
 		assert.ok(text?.includes(JSON.stringify(reference)));
 		await user.click(await screen.findByRole("button", { name: "Post to chat" }));
@@ -1261,6 +1238,12 @@ it("uses WorkspacePathFinder to complete folders on the chosen machine, and only
 	await waitFor(() => assert.equal(input.value, "proj"));
 	await waitFor(() => assert.ok(requests.some(({ query }) => query === "proj")));
 	await screen.findByRole("option", { name: /Projects\// });
+	const list = screen.getByRole("listbox", { name: "Folder to scan" });
+	const advanced = screen.getByRole("button", { name: "Advanced scan options" });
+	assert.ok(
+		list.getBoundingClientRect().bottom <= advanced.getBoundingClientRect().top,
+		"matches leave scan options visible",
+	);
 	await captureDaisyPane();
 	assert.ok(!screen.queryByRole("option", { name: /Projects\.txt/ }));
 	assert.ok(

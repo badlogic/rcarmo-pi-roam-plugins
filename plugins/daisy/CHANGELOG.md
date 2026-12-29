@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.0] - 2026-12-29
+
+- Use one **Folder to scan** field for suggestions and direct paths. It replaces the Home, Root and Browse folders buttons. Selecting a match changes the draft without scanning.
+- Move Files and Ghostty to the toolbar beside Rescan. Use the chat icon before the current path to review and share it.
+
 ## [0.1.4] - 2026-12-29
 
 - Use the shared workspace typeahead for **Folder to scan**. Matches stay on the selected machine; picking a folder does not start a scan.

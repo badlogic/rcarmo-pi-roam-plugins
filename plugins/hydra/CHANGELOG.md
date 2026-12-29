@@ -1,3 +1,7 @@
+## [1.0.0] - 2026-12-29
+
+- Release the plugin and matching Linux x64 and arm64 packages as 1.0. The pairing protocol and upgrade procedure are unchanged.
+
 ## [0.3.5] - 2026-12-27
 
 - Change a paired host’s existing Linux execution account with `rebind --user NAME`. Hydra keeps the pairing, both homes and the retained release for binary rollback, and refuses while Work sessions are running.
