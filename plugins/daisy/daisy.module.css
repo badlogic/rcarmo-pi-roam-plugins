@@ -32,8 +32,7 @@
 
 .barTools,
 .detailHeader,
-.actions,
-.setupActions {
+.actions {
 	display: flex;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-x-small, 4px);
@@ -43,17 +42,12 @@
 	flex: none;
 }
 
-.actions,
-.setupActions {
+.actions {
 	flex-wrap: wrap;
 }
 
-.setupActions,
 .detailHeader {
 	justify-content: space-between;
-}
-
-.detailHeader {
 	inline-size: 100%;
 }
 
@@ -66,6 +60,13 @@
 	max-block-size: var(--available-height);
 	overflow: auto;
 	padding: var(--semantic-dimension-space-padding-medium, 12px);
+}
+
+/* Keep the matches inside the popover without covering the scan options. */
+.setup [data-workspace-finder-list] {
+	position: static;
+	margin-inline: var(--semantic-dimension-space-padding-small);
+	box-shadow: none;
 }
 
 .setupTrigger {
@@ -82,13 +83,6 @@
 	border-radius: 50%;
 	background: var(--semantic-color-background-fill-primary-information);
 	pointer-events: none;
-}
-
-.scanGroup {
-	min-inline-size: 0;
-	margin: 0;
-	padding: 0;
-	border: 0;
 }
 
 .advancedTrigger[data-panel-open] svg {

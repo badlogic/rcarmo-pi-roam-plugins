@@ -594,27 +594,24 @@ export function DaisyPaneView({
 		},
 		[following, presentAction, sessionClient, shared?.view, source, t],
 	);
-	const commitTarget = (scan: boolean, preset?: string) => {
+	const commitTarget = () => {
 		if (!source || scanning) return;
-		const next = preset === undefined ? fields : { ...fields, root: preset };
-		const nextOptions = scanOptions(next, defaultDepth);
+		const nextOptions = scanOptions(fields, defaultDepth);
 		const key = watchKey(source.machine, nextOptions.root, nextOptions);
 		const same = key === source.key;
 		present(nextOptions, same ? selectedPath : null, same ? zoomPath : NO_ZOOM, () => {
-			setCommittedTarget(next);
+			setCommittedTarget(fields);
 			setDraft(undefined);
 			if (!same) setSelection(undefined);
-			if (scan) {
-				if (setup.open) setup.onOpenChange(false);
-				setRequestedScan({ from: source, key });
-			}
+			if (setup.open) setup.onOpenChange(false);
+			setRequestedScan({ from: source, key });
 		});
 	};
 	const onTargetKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
 		if (event.nativeEvent.isComposing || event.repeat) return;
 		if (event.key === "Enter") {
 			event.preventDefault();
-			commitTarget(true);
+			commitTarget();
 		} else if (event.key === "Escape" && draft && !presentAction.pending) {
 			event.stopPropagation();
 			setDraft(undefined);
@@ -972,7 +969,7 @@ export function DaisyPaneView({
 						aria-busy={Boolean(scanning) || undefined}
 						disabled={!canUse || presentAction.pending || Boolean(scanning)}
 						focusableWhenDisabled={canUse}
-						onClick={() => commitTarget(true)}
+						onClick={commitTarget}
 					>
 						<RefreshIcon />
 					</DashboardAction>

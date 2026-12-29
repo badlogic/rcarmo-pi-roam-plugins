@@ -2,7 +2,7 @@
 
 When someone asks what is using space on a machine, scan it with Daisy and report the total, the method, and the largest entries. Daisy is read-only: it never deletes, moves or changes files.
 
-In the pane, people use the **Folder to scan** typeahead or **Browse folders** in **Scan setup**. Completion lists one directory at a time on the selected machine and requires Use. Selecting a folder changes only the draft; Scan applies it. The chart stays in place during local drill-down; scan status and warnings sit beside or below it.
+In the pane, people use the **Folder to scan** typeahead in **Scan setup**. Completion lists one directory at a time on the selected machine and requires Use. Selecting a folder changes only the draft; Scan applies it. The chart stays in place during local drill-down; scan status and warnings sit beside or below it.
 
 ## Find a target, then scan
 

@@ -2,7 +2,7 @@
 
 ## [1.0.0] - 2026-12-29
 
-- Mark the cross-machine storage scan, sunburst and folder picker as the 1.0 release.
+- Use one **Folder to scan** field for suggestions and direct paths. It replaces the Home, Root and Browse folders buttons. Selecting a match changes the draft without scanning.
 
 ## [0.1.4] - 2026-12-29
 
