@@ -40,15 +40,19 @@ const grouped = [
 	"- [ ] Same label",
 	`- [ ] ${longStep}`,
 	"- [ ] <img src=x onerror=alert(1)>",
-	"- [ ] Check assumptions",
 	"",
-	"## Omitted section",
+	"## Checkpoint",
 	"- [x] This completed step still counts",
 	"",
 	"Fix and verify",
 	"--------------",
 	"- [-] Run the final check",
 	"- [ ] Report back",
+	"- [ ] Check assumptions",
+	"",
+	"## Follow-up",
+	"- [ ] Hidden follow-up",
+	"- [ ] Another hidden follow-up",
 ].join("\n");
 
 async function checkTheme(browser: Browser, viewport: typeof DESKTOP, opposite: "light" | "dark") {
@@ -249,18 +253,20 @@ it(
 			);
 			assert.deepEqual(
 				await browser.evaluate(`[...document.querySelectorAll('${result} h4')].map(e => e.textContent)`),
-				["Investigate", "Omitted section", "Fix and verify"],
+				["Investigate", "Checkpoint", "Fix and verify"],
 			);
 			assert.deepEqual(
 				await browser.evaluate(
 					`[...document.querySelectorAll('${result} li')].map(e => e.getAttribute('data-checklist-status'))`,
 				),
-				["pending", "pending", "pending", "completed", "in_progress", "pending"],
+				["pending", "pending", "completed", "in_progress", "pending", "pending"],
 			);
 			assert.equal(
-				await browser.evaluate(`${find(result)}.textContent.includes('2/8 completed') &&
+				await browser.evaluate(`${find(result)}.textContent.includes('2/10 completed') &&
 			${find(result)}.textContent.includes('2 earlier steps in Plan') &&
+			${find(result)}.textContent.includes('2 later steps in Plan') &&
 			!${find(result)}.textContent.includes('Same label') &&
+			!${find(result)}.textContent.includes('Hidden follow-up') &&
 			${find(result)}.textContent.includes('Pending Report back') &&
 			${find(result)}.textContent.includes('<img src=x onerror=alert(1)>') && !${find(`${result} img`)} &&
 			!document.body.innerText.includes('Current session Plan checklist:')`),
@@ -268,7 +274,8 @@ it(
 			);
 			assert.equal(
 				await browser.evaluate(
-					`${find(result)}.textContent.indexOf("2 earlier steps in Plan") < ${find(result)}.textContent.indexOf("Investigate")`,
+					`${find(result)}.textContent.indexOf("2 earlier steps in Plan") < ${find(result)}.textContent.indexOf("Investigate") &&
+					${find(result)}.textContent.indexOf("2 later steps in Plan") > ${find(result)}.textContent.indexOf("Check assumptions")`,
 				),
 				true,
 			);

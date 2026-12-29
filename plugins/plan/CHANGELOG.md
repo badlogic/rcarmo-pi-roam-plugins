@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.18] - 2026-12-29
+
+- Keep the in-progress step near the centre of the conversation preview and count hidden steps before and after the visible list.
+
 ## [0.1.17] - 2026-12-28
 
 - Show the last six checklist steps in the conversation preview and count omitted earlier steps above them.
