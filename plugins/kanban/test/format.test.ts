@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+	addCard,
+	addLane,
+	archiveCard,
+	deleteCard,
+	deleteLane,
+	escapeCardLine,
+	moveCard,
+	moveLane,
+	parseKanbanMarkdown,
+	renameLane,
+	restoreArchivedCard,
+	serializeKanbanMarkdown,
+	toggleCardChecked,
+	unescapeCardLine,
+	updateCardTitle,
+} from "../board-format.ts";
+import {
+	isKanbanBoardPath,
+	parseWikiLinkInner,
+	resolveBoardLinkTargetPath,
+	tokenizeCardInline,
+} from "../board-links.ts";
+
+const STARTER_BOARD = `---
+
+## Backlog
+
+- [ ] Explore new ideas
+- [ ] Read the docs
+
+## In Progress
+
+- [ ] Set up workspace
+- [ ] Try the kanban editor
+
+## Done
+
+- [x] Install starter
+`;
+
+describe("board-format parser & serializer", () => {
+	it("round-trips the starter board byte-for-byte", () => {
+		const parsed = parseKanbanMarkdown(STARTER_BOARD);
+		assert.equal(parsed.editable, true);
+		assert.equal(parsed.lanes.length, 3);
+		assert.deepEqual(
+			parsed.lanes.map((l) => l.title),
+			["Backlog", "In Progress", "Done"],
+		);
+		assert.deepEqual(
+			parsed.lanes[0]!.cards.map((c) => ({ title: c.title, checked: c.checked })),
+			[
+				{ title: "Explore new ideas", checked: false },
+				{ title: "Read the docs", checked: false },
+			],
+		);
+		assert.equal(parsed.lanes[2]!.cards[0]!.checked, true);
+		assert.equal(serializeKanbanMarkdown(parsed), STARTER_BOARD);
+	});
+
+	it("preserves UTF-8 BOM, CRLF line endings, frontmatter, preamble notes, Archive and kanban:settings", () => {
+		const raw = [
+			"\uFEFF---",
+			"kanban-plugin: board",
+			"owner: core",
+			"---",
+			"",
+			"# Platform Roadmap",
+			"",
+			"Introductory context that must survive card movement.",
+			"",
+			"## Ready",
+			"",
+			"- [ ] Draft specification",
+			"  Include migration steps",
+			"",
+			"  Keep blank paragraph gap",
+			"- [X] Custom uppercase marker",
+			"",
+			"---",
+			"",
+			"## Archive",
+			"",
+			"- [x] Shipped prototype",
+			"",
+			"%% kanban:settings",
+			"```",
+			'{"kanban-plugin":"board","lane-width":272}',
+			"```",
+			"%%",
+			"",
+		].join("\r\n");
+
+		const parsed = parseKanbanMarkdown(raw);
+		assert.equal(parsed.editable, true);
+		assert.equal(parsed.hasBom, true);
+		assert.equal(parsed.eol, "\r\n");
+		assert.equal(parsed.lanes.length, 1);
+		assert.equal(parsed.lanes[0]!.cards.length, 2);
+		assert.equal(
+			parsed.lanes[0]!.cards[0]!.title,
+			"Draft specification\nInclude migration steps\n\nKeep blank paragraph gap",
+		);
+		assert.equal(parsed.lanes[0]!.cards[1]!.checkChar, "X");
+		assert.equal(parsed.archive.length, 1);
+		assert.equal(parsed.archive[0]!.title, "Shipped prototype");
+		assert.equal(serializeKanbanMarkdown(parsed), raw);
+	});
+
+	it("maintains an exact backslash bijection for # and --- prefixes on card lines", () => {
+		for (const sample of ["#tag", "\\#tag", "\\\\#tag", "---", "\\---", "## heading", "plain text"]) {
+			assert.equal(unescapeCardLine(escapeCardLine(sample)), sample);
+		}
+		assert.equal(escapeCardLine("#issue"), "\\#issue");
+		assert.equal(escapeCardLine("---"), "\\---");
+
+		let board = parseKanbanMarkdown("## Backlog\n");
+		const laneId = board.lanes[0]!.id;
+		board = addCard(board, laneId, "#urgent\n---\n  indented detail\n\\#literal-backslash").board;
+		const serialized = serializeKanbanMarkdown(board);
+		assert.match(serialized, /- \[ \] \\#urgent\n {2}\\---\n {4}indented detail\n {2}\\\\#literal-backslash/);
+
+		const reopened = parseKanbanMarkdown(serialized);
+		assert.equal(reopened.editable, true);
+		assert.equal(reopened.lanes[0]!.cards[0]!.title, "#urgent\n---\n  indented detail\n\\#literal-backslash");
+	});
+
+	it("supports card create, edit, complete, delete, reorder, cross-lane move, archive and restore", () => {
+		let board = parseKanbanMarkdown(STARTER_BOARD);
+		const [backlog, doing, done] = board.lanes;
+		assert.ok(backlog && doing && done);
+
+		const added = addCard(board, backlog.id, "Link [[../shared/ops|Shared ops]]");
+		board = added.board;
+		assert.ok(added.cardId);
+
+		// Reorder within Backlog to index 0
+		board = moveCard(board, {
+			cardId: added.cardId,
+			fromLaneId: backlog.id,
+			toLaneId: backlog.id,
+			toIndex: 0,
+		});
+		assert.equal(board.lanes[0]!.cards[0]!.id, added.cardId);
+
+		// Move across lanes to In Progress index 1
+		board = moveCard(board, {
+			cardId: added.cardId,
+			fromLaneId: backlog.id,
+			toLaneId: doing.id,
+			toIndex: 1,
+		});
+		assert.equal(board.lanes[0]!.cards.length, 2);
+		assert.equal(board.lanes[1]!.cards[1]!.id, added.cardId);
+
+		// Edit title and complete
+		board = updateCardTitle(board, doing.id, added.cardId, "Updated [[ops-roadmap]]\nSecond line");
+		board = toggleCardChecked(board, doing.id, added.cardId);
+		assert.equal(board.lanes[1]!.cards[1]!.checked, true);
+
+		// Add, rename, reorder and delete lanes
+		board = addLane(board, "Review");
+		const reviewId = board.lanes[3]!.id;
+		board = renameLane(board, reviewId, "QA Review");
+		board = moveLane(board, reviewId, 2);
+		assert.equal(board.lanes[2]!.title, "QA Review");
+		board = deleteLane(board, reviewId);
+		assert.equal(board.lanes.length, 3);
+
+		// Archive and restore
+		board = archiveCard(board, doing.id, added.cardId);
+		assert.equal(board.archive.length, 1);
+		assert.equal(board.archive[0]!.checked, true);
+		board = restoreArchivedCard(board, added.cardId, done.id);
+		assert.equal(board.archive.length, 0);
+		assert.equal(board.lanes[2]!.cards.at(-1)?.checked, false);
+
+		// Delete card and round-trip
+		board = deleteCard(board, done.id, added.cardId);
+		const markdown = serializeKanbanMarkdown(board);
+		const reopened = parseKanbanMarkdown(markdown);
+		assert.equal(reopened.editable, true);
+		assert.deepEqual(
+			reopened.lanes.map((l) => ({
+				title: l.title,
+				cards: l.cards.map((c) => ({ title: c.title, checked: c.checked })),
+			})),
+			board.lanes.map((l) => ({
+				title: l.title,
+				cards: l.cards.map((c) => ({ title: c.title, checked: c.checked })),
+			})),
+		);
+	});
+
+	it("refuses lossy writes on malformed or unsupported Markdown structures", () => {
+		const unsupportedFixtures: Array<[string, string]> = [
+			["unclosed frontmatter", "---\nkanban-plugin: board\n## Backlog\n\n- [ ] Task\n"],
+			["orphan task before lanes", "- [ ] Orphan item\n\n## Backlog\n\n- [ ] Task\n"],
+			["unindented paragraph inside lane", "## Backlog\n\nFreeform paragraph\n\n- [ ] Task\n"],
+			["plain non-task bullet inside lane", "## Backlog\n\n- Plain bullet\n- [ ] Task\n"],
+			["subheading inside lane", "## Backlog\n\n### Sub-group\n\n- [ ] Task\n"],
+			["fenced code block inside lane", "## Backlog\n\n```ts\nconst x = 1;\n```\n"],
+			["non-Archive section after ---", "## Backlog\n\n- [ ] Task\n\n---\n\n## Notes\n\n- [ ] Item\n"],
+			["unclosed kanban:settings", "## Backlog\n\n- [ ] Task\n\n%% kanban:settings\n```\n{}\n```\n"],
+			["trailing text after kanban:settings", "## Backlog\n\n%% kanban:settings\n{}\n%%\nExtra line\n"],
+			["third-level headings without lanes", "### Not a lane\n\n- [ ] Task\n"],
+			["bare CR line endings", "## Backlog\r- [ ] Task\r"],
+		];
+
+		for (const [label, input] of unsupportedFixtures) {
+			const parsed = parseKanbanMarkdown(input);
+			assert.equal(parsed.editable, false, `Expected "${label}" to be non-editable`);
+			assert.ok(parsed.unsupportedReason, `Expected unsupportedReason for "${label}"`);
+			assert.throws(() => serializeKanbanMarkdown(parsed), /unsupported|unclosed|expected|before|after/i);
+		}
+	});
+});
+
+describe("board-links wiki & relative link resolution", () => {
+	it("recognises only .kanban.md board paths, never generic .md files", () => {
+		assert.equal(isKanbanBoardPath("roadmap.kanban.md"), true);
+		assert.equal(isKanbanBoardPath("/work/boards/SPRINT.KANBAN.MD"), true);
+		assert.equal(isKanbanBoardPath("README.md"), false);
+		assert.equal(isKanbanBoardPath("kanban.md"), false);
+		assert.equal(isKanbanBoardPath("roadmap.kanban"), false);
+	});
+
+	it("resolves [[board]], relative paths and [[board|label]] against the current board directory", () => {
+		const current = "/workspace/boards/team/current.kanban.md";
+
+		const bare = parseWikiLinkInner("ops-roadmap");
+		assert.ok(bare);
+		assert.equal(bare.displayLabel, "ops-roadmap");
+		assert.deepEqual(resolveBoardLinkTargetPath(current, bare.target), {
+			ok: true,
+			path: "/workspace/boards/team/ops-roadmap.kanban.md",
+		});
+
+		const rel = parseWikiLinkInner("../shared/backlog|Shared backlog");
+		assert.ok(rel);
+		assert.equal(rel.displayLabel, "Shared backlog");
+		assert.deepEqual(resolveBoardLinkTargetPath(current, rel.target), {
+			ok: true,
+			path: "/workspace/boards/shared/backlog.kanban.md",
+		});
+
+		assert.deepEqual(resolveBoardLinkTargetPath(current, "./q4/plan.kanban.md"), {
+			ok: true,
+			path: "/workspace/boards/team/q4/plan.kanban.md",
+		});
+
+		assert.deepEqual(resolveBoardLinkTargetPath(current, "sprint.kanban#doing"), {
+			ok: true,
+			path: "/workspace/boards/team/sprint.kanban.md",
+		});
+
+		// Reject traversal above root, non-board extensions and schemes
+		assert.equal(resolveBoardLinkTargetPath(current, "../../../../escape").ok, false);
+		assert.equal(resolveBoardLinkTargetPath(current, "notes.md").ok, false);
+		assert.equal(resolveBoardLinkTargetPath(current, "javascript:alert(1)").ok, false);
+	});
+
+	it("tokenises inline card formatting and keeps code spans inert", () => {
+		const tokens = tokenizeCardInline(
+			"Check `[[literal]]` then open [[../shared/backlog|Shared]] or [Docs](https://example.com)",
+		);
+		assert.deepEqual(
+			tokens.map(({ offset: _offset, ...rest }) => rest),
+			[
+				{ kind: "text", text: "Check " },
+				{ kind: "code", text: "[[literal]]" },
+				{ kind: "text", text: " then open " },
+				{ kind: "boardLink", target: "../shared/backlog", label: "Shared" },
+				{ kind: "text", text: " or " },
+				{ kind: "externalLink", href: "https://example.com", label: "Docs" },
+			],
+		);
+	});
+});

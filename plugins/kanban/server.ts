@@ -1,0 +1,482 @@
+// Server facet for `rcarmo.kanban`: serves `KanbanService` to signed-in persons only,
+// enforcing live `placeReachNow` + `reachablePath` checks on every read, link lookup and save,
+// verifying `.kanban.md` suffixes both before and after symlink canonicalisation, and using
+// `shared/file-revision` for bounded `noFollow` UTF-8 snapshots and SHA-256 revision checks.
+
+import {
+	allow,
+	appendedPath,
+	type Context,
+	type Ctx,
+	constant,
+	defineFacet,
+	deny,
+	forbidden,
+	invalid,
+	isFullPath,
+	lastName,
+	type PiRoamPrincipal,
+	parentPath,
+	type Reference,
+	type Watchable,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { callerOfPrincipal, Things } from "@earendil-works/pi-roam/v1/server";
+import {
+	MachineConnections,
+	type MachineHost,
+	type MachineKeep,
+	reachMachine,
+} from "@earendil-works/pi-roam/v1/server/environments";
+import { PlaceFoldersOf, placeReachNow, reachablePath } from "@earendil-works/pi-roam/v1/server/files";
+import {
+	createFileRevisionGuard,
+	decodeStrictUtf8,
+	fileRevision,
+	readRevisionText,
+} from "../../shared/file-revision/server.ts";
+import { WorkspaceSearchPool } from "../../shared/workspace-finder/file-search.ts";
+import { matchFuzzyPath, TYPEAHEAD_LIMIT_DEFAULT } from "../../shared/workspace-finder/typeahead.ts";
+import { parseKanbanMarkdown } from "./board-format.ts";
+import { isKanbanBoardPath, resolveBoardLinkTargetPath } from "./board-links.ts";
+import { KANBAN_MAX_BYTES, KanbanService } from "./contract.ts";
+
+const PERSON_ONLY_REASON = "Kanban requires a signed-in person.";
+
+async function valueOnce<T>(member: Watchable<T>, ctx: Context): Promise<T> {
+	const watched = await member.watch(ctx);
+	try {
+		return watched.value;
+	} finally {
+		await watched.stop();
+	}
+}
+
+async function connectMachineInWorkspace(
+	things: Reference<typeof Things>,
+	keep: MachineKeep,
+	workspace: WorkspaceId,
+	machine: MachineId,
+	ctx: Context,
+): Promise<MachineHost> {
+	const host = await reachMachine(things, keep, workspace, machine, ctx);
+	if (!host) {
+		throw forbidden(`Kanban could not reach machine ${machine} in workspace ${workspace}.`);
+	}
+	return host;
+}
+
+async function resolveWorkspaceRootFolder(
+	workspace: WorkspaceId,
+	machine: MachineId,
+	explicitFolder: string | undefined,
+	machineHost: MachineHost,
+	callCtx: Ctx<PiRoamPrincipal>,
+): Promise<string> {
+	if (explicitFolder?.trim()) {
+		return explicitFolder.trim();
+	}
+	try {
+		const placeRef = await callCtx.get(PlaceFoldersOf, { workspace, machine });
+		const folders = await valueOnce(placeRef.folders, callCtx);
+		if (folders.length > 0 && folders[0]) {
+			return folders[0];
+		}
+	} catch {
+		// Fall back to machine home when place folders are unset.
+	}
+	return machineHost.home;
+}
+
+function expandPathAgainstRoot(rawPath: string, rootFolder: string, homeFolder: string): string {
+	const trimmed = rawPath.trim();
+	if (trimmed === "~") return homeFolder;
+	if (trimmed.startsWith("~/")) return `${homeFolder.replace(/\/+$/, "")}/${trimmed.slice(2)}`;
+	if (isFullPath(trimmed)) return trimmed;
+	return appendedPath(rootFolder, trimmed) ?? `${rootFolder.replace(/\/+$/, "")}/${trimmed}`;
+}
+
+function requireKanbanPath(path: string, contextLabel = "Board path"): void {
+	if (!isKanbanBoardPath(path)) {
+		throw invalid("args", `${contextLabel} must end with ".kanban.md". Plain Markdown stays in Files.`);
+	}
+}
+
+async function reachableOrMissingPath(
+	machineHost: MachineHost,
+	reach: Exclude<Awaited<ReturnType<typeof placeReachNow>>, { readonly kind: "none" }>,
+	workspace: WorkspaceId,
+	candidatePath: string,
+	callCtx: Ctx<PiRoamPrincipal>,
+): Promise<{ readonly exists: true; readonly path: string } | { readonly exists: false; readonly path: string }> {
+	try {
+		const canonical = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx);
+		return { exists: true, path: canonical };
+	} catch (err) {
+		const parent = parentPath(candidatePath);
+		const name = lastName(candidatePath);
+		if (!parent || !name) throw err;
+		// Verify the parent folder is reachable under `reach` before revealing `not_found`.
+		const canonicalParent = await reachablePath(machineHost, reach, workspace, parent, callCtx);
+		const targetInParent = appendedPath(canonicalParent, name) ?? `${canonicalParent.replace(/\/+$/, "")}/${name}`;
+		const info = await machineHost.env.fileInfo(targetInParent, callCtx);
+		if (!info.ok && info.error.code === "not_found") {
+			return { exists: false, path: targetInParent };
+		}
+		throw err;
+	}
+}
+
+export default defineFacet((host) => {
+	const searchPool = new WorkspaceSearchPool();
+	const revisionGuard = createFileRevisionGuard();
+
+	host.serve(
+		KanbanService,
+		(_params, _principal, _admitted, svcSelf) => {
+			const things = svcSelf.get(Things, {});
+			const keep = svcSelf.registry(MachineConnections);
+
+			const resolveAuthorizedMachine = async (
+				workspace: WorkspaceId,
+				machine: MachineId,
+				callCtx: Ctx<PiRoamPrincipal>,
+				requireUse = false,
+			) => {
+				if (callCtx.principal?.kind !== "person") {
+					throw forbidden(PERSON_ONLY_REASON);
+				}
+				const caller = callerOfPrincipal(callCtx.principal);
+				const reach = await placeReachNow(things, { workspace, machine }, caller, callCtx);
+				if (reach.kind === "none") {
+					throw forbidden(reach.denial.text, { message: reach.denial.message });
+				}
+				if (requireUse && reach.kind !== "use") {
+					throw forbidden("Saving a board requires Use access on the machine.");
+				}
+				const machineHost = await connectMachineInWorkspace(things, keep.value, workspace, machine, callCtx);
+				return { reach, machineHost };
+			};
+
+			return {
+				findFiles: async ({ workspace, machine, folder, query, limit }, callCtx) => {
+					if (callCtx.principal?.kind !== "person") {
+						throw forbidden(PERSON_ONLY_REASON);
+					}
+					if (!machine) {
+						throw invalid("args", "Select a workspace machine before searching for boards.");
+					}
+					const { reach, machineHost } = await resolveAuthorizedMachine(workspace, machine, callCtx);
+					const rootFolder = await resolveWorkspaceRootFolder(workspace, machine, folder, machineHost, callCtx);
+
+					const wantLimit = Math.max(1, Math.min(50, limit ?? TYPEAHEAD_LIMIT_DEFAULT));
+					const trimmed = query.trim();
+					const isStep = trimmed.startsWith("/") || trimmed === "~" || trimmed.startsWith("~/");
+
+					if (trimmed === "") {
+						const boardsOnly = await searchPool.searchWorkspace({
+							host: machineHost,
+							reach,
+							workspace,
+							rootFolder,
+							query: ".kanban.md",
+							limit: 50,
+							context: callCtx,
+						});
+						const items = boardsOnly.items
+							.filter((item) => item.kind === "directory" || isKanbanBoardPath(item.path))
+							.map(({ marks: _marks, ...rest }) => rest)
+							.slice(0, wantLimit);
+						return {
+							machine,
+							rootFolder: boardsOnly.rootFolder,
+							items,
+							truncated: boardsOnly.truncated,
+						};
+					}
+
+					const primary = await searchPool.searchWorkspace({
+						host: machineHost,
+						reach,
+						workspace,
+						rootFolder,
+						query,
+						limit: 50,
+						context: callCtx,
+					});
+					let items = primary.items.filter((item) => item.kind === "directory" || isKanbanBoardPath(item.path));
+
+					// In large repos where generic files crowd the top 50, also check `.kanban.md` matches.
+					if (!isStep && !trimmed.endsWith("/") && !items.some((item) => item.kind === "file")) {
+						const boardCandidates = await searchPool.searchWorkspace({
+							host: machineHost,
+							reach,
+							workspace,
+							rootFolder,
+							query: ".kanban.md",
+							limit: 50,
+							context: callCtx,
+						});
+						const seen = new Set(items.map((item) => item.path));
+						for (const item of boardCandidates.items) {
+							if (seen.has(item.path) || !isKanbanBoardPath(item.path)) continue;
+							const m = matchFuzzyPath(trimmed, item.displayPath);
+							if (!m) continue;
+							seen.add(item.path);
+							items.push({
+								path: item.path,
+								displayPath: item.displayPath,
+								kind: item.kind,
+								...(m.marks.length > 0 ? { marks: m.marks } : {}),
+							});
+						}
+					}
+
+					items = items.slice(0, wantLimit);
+					return {
+						machine,
+						rootFolder: primary.rootFolder,
+						items,
+						truncated: primary.truncated,
+					};
+				},
+
+				resolveTarget: async ({ workspace, machine, folder, baseBoardPath, target }, callCtx) => {
+					const { reach, machineHost } = await resolveAuthorizedMachine(workspace, machine, callCtx);
+
+					if (baseBoardPath !== undefined) {
+						if (!isFullPath(baseBoardPath)) {
+							throw invalid("args", "Base board path must be a full path.");
+						}
+						requireKanbanPath(baseBoardPath, "Base board path");
+						const canonicalBase = await reachablePath(machineHost, reach, workspace, baseBoardPath, callCtx);
+						requireKanbanPath(canonicalBase, "Base board path");
+
+						const resolvedLink = resolveBoardLinkTargetPath(canonicalBase, target);
+						if (!resolvedLink.ok) {
+							return { kind: "invalid" as const, machine, error: resolvedLink.error };
+						}
+						requireKanbanPath(resolvedLink.path, "Board link");
+
+						const checked = await reachableOrMissingPath(
+							machineHost,
+							reach,
+							workspace,
+							resolvedLink.path,
+							callCtx,
+						);
+						if (!checked.exists) {
+							return { kind: "missing" as const, machine, resolvedPath: checked.path };
+						}
+						const canonicalTarget = checked.path;
+						if (!isKanbanBoardPath(canonicalTarget)) {
+							return {
+								kind: "invalid" as const,
+								machine,
+								error: "Board link changes file format through a symbolic link.",
+							};
+						}
+
+						const info = await machineHost.env.fileInfo(canonicalTarget, callCtx);
+						if (!info.ok) {
+							if (info.error.code === "not_found") {
+								return { kind: "missing" as const, machine, resolvedPath: canonicalTarget };
+							}
+							throw invalid("args", `Cannot inspect "${canonicalTarget}": ${info.error.message}`);
+						}
+						if (info.value.kind === "directory") {
+							return {
+								kind: "invalid" as const,
+								machine,
+								error: `"${canonicalTarget}" is a folder, not a .kanban.md board.`,
+							};
+						}
+						if (info.value.kind !== "file") {
+							return {
+								kind: "invalid" as const,
+								machine,
+								error: `"${canonicalTarget}" is not a regular file.`,
+							};
+						}
+						return { kind: "board" as const, machine, resolvedPath: canonicalTarget };
+					}
+
+					const rootFolder =
+						isFullPath(target.trim()) && !target.trim().startsWith("~")
+							? machineHost.home
+							: await resolveWorkspaceRootFolder(workspace, machine, folder, machineHost, callCtx);
+					const candidatePath = expandPathAgainstRoot(target, rootFolder, machineHost.home);
+					const checked = await reachableOrMissingPath(machineHost, reach, workspace, candidatePath, callCtx);
+					if (!checked.exists) {
+						return { kind: "missing" as const, machine, resolvedPath: checked.path };
+					}
+					const resolvedPath = checked.path;
+
+					const info = await machineHost.env.fileInfo(resolvedPath, callCtx);
+					if (!info.ok) {
+						if (info.error.code === "not_found") {
+							return { kind: "missing" as const, machine, resolvedPath };
+						}
+						throw invalid("args", `Cannot inspect "${resolvedPath}": ${info.error.message}`);
+					}
+					if (info.value.kind === "directory") {
+						return { kind: "directory" as const, machine, resolvedPath };
+					}
+					if (info.value.kind !== "file") {
+						return {
+							kind: "invalid" as const,
+							machine,
+							error: `"${resolvedPath}" is not a regular file.`,
+						};
+					}
+					if (!isKanbanBoardPath(candidatePath) || !isKanbanBoardPath(resolvedPath)) {
+						return {
+							kind: "invalid" as const,
+							machine,
+							error: "Kanban opens .kanban.md files only. Plain Markdown stays in Files.",
+						};
+					}
+					return { kind: "board" as const, machine, resolvedPath };
+				},
+
+				openBoard: async ({ workspace, machine, folder, path }, callCtx) => {
+					const { reach, machineHost } = await resolveAuthorizedMachine(workspace, machine, callCtx);
+					const rootFolder =
+						isFullPath(path.trim()) && !path.trim().startsWith("~")
+							? machineHost.home
+							: await resolveWorkspaceRootFolder(workspace, machine, folder, machineHost, callCtx);
+					const candidatePath = expandPathAgainstRoot(path, rootFolder, machineHost.home);
+					requireKanbanPath(candidatePath);
+
+					const resolvedPath = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx);
+					if (!isKanbanBoardPath(resolvedPath)) {
+						throw invalid("args", "Board path changes file format through a symbolic link.");
+					}
+
+					const snapshot = await readRevisionText(machineHost.env, resolvedPath, KANBAN_MAX_BYTES, callCtx);
+					if (!snapshot) {
+						throw invalid("args", `Board file not found: "${resolvedPath}".`);
+					}
+
+					const parsed = parseKanbanMarkdown(snapshot.content);
+					return {
+						machine,
+						path: resolvedPath,
+						content: snapshot.content,
+						size: snapshot.size,
+						mtimeMs: snapshot.mtimeMs,
+						revision: snapshot.revision,
+						writable: reach.kind === "use",
+						formatEditable: parsed.editable,
+						...(parsed.unsupportedReason !== undefined ? { unsupportedReason: parsed.unsupportedReason } : {}),
+					};
+				},
+
+				saveBoard: async ({ workspace, machine, path, content, expectedRevision }, callCtx) => {
+					if (!isFullPath(path)) {
+						throw invalid("args", "Saving a board requires a full file path.");
+					}
+					requireKanbanPath(path);
+
+					const { reach, machineHost } = await resolveAuthorizedMachine(workspace, machine, callCtx, true);
+					const checked = await reachableOrMissingPath(machineHost, reach, workspace, path, callCtx);
+					if (!checked.exists) {
+						return {
+							ok: false as const,
+							reason: "missing" as const,
+							error: "The board file was removed on disk. Your draft was not saved.",
+						};
+					}
+					const resolvedPath = checked.path;
+					if (!isKanbanBoardPath(resolvedPath)) {
+						throw invalid("args", "Board path changes file format through a symbolic link.");
+					}
+
+					// Validate outgoing UTF-8, NUL bytes, byte budget and lossless Kanban structure before touching disk.
+					const encoded = new TextEncoder().encode(content);
+					decodeStrictUtf8(encoded, KANBAN_MAX_BYTES);
+					const parsedOutgoing = parseKanbanMarkdown(content);
+					if (!parsedOutgoing.editable) {
+						throw invalid(
+							"args",
+							parsedOutgoing.unsupportedReason ?? "Board contains unsupported Markdown and cannot be saved.",
+						);
+					}
+
+					const outcome = await revisionGuard.checkAndWrite({
+						env: machineHost.env,
+						path: resolvedPath,
+						expectedRevision,
+						maxBytes: KANBAN_MAX_BYTES,
+						ctx: callCtx,
+						write: async (current) => {
+							const currentText = decodeStrictUtf8(current.bytes, KANBAN_MAX_BYTES);
+							const parsedCurrent = parseKanbanMarkdown(currentText);
+							if (!parsedCurrent.editable) {
+								throw invalid(
+									"args",
+									parsedCurrent.unsupportedReason ??
+										"Existing file contains unsupported Markdown; refusing a lossy board save.",
+								);
+							}
+
+							// ExecutionEnv.writeFile has no external compare-and-swap across separate processes.
+							const written = await machineHost.env.writeFile(resolvedPath, encoded, callCtx);
+							if (!written.ok) {
+								throw invalid("args", `Could not save "${resolvedPath}": ${written.error.message}`);
+							}
+							const afterInfo = await machineHost.env.fileInfo(resolvedPath, callCtx);
+							return {
+								mtimeMs: afterInfo.ok ? afterInfo.value.mtimeMs : Date.now(),
+								revision: fileRevision(resolvedPath, encoded),
+							};
+						},
+					});
+
+					if (!outcome.ok) {
+						if (outcome.reason === "busy") {
+							return {
+								ok: false as const,
+								reason: "busy" as const,
+								error: "A save is already in progress for this board. Try again.",
+							};
+						}
+						if (outcome.reason === "missing") {
+							return {
+								ok: false as const,
+								reason: "missing" as const,
+								error: "The board file was removed on disk. Your draft was not saved.",
+							};
+						}
+						let remoteContent: string | undefined;
+						try {
+							remoteContent = decodeStrictUtf8(outcome.current.bytes, KANBAN_MAX_BYTES);
+						} catch {
+							remoteContent = undefined;
+						}
+						return {
+							ok: false as const,
+							reason: "conflict" as const,
+							error: "The board file changed on disk since it was opened.",
+							remoteRevision: outcome.current.revision,
+							remoteMtimeMs: outcome.current.mtimeMs,
+							...(remoteContent !== undefined ? { remoteContent } : {}),
+						};
+					}
+
+					return {
+						ok: true as const,
+						path: resolvedPath,
+						size: encoded.byteLength,
+						mtimeMs: outcome.value.mtimeMs,
+						revision: outcome.value.revision,
+					};
+				},
+			};
+		},
+		{
+			admit: (_params, principal) => constant(principal?.kind === "person" ? allow({}) : deny(PERSON_ONLY_REASON)),
+		},
+	);
+});
