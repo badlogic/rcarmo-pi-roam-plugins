@@ -2,7 +2,10 @@
 
 ## [0.1.2] - 2026-12-29
 
-- Harden stored credentials across upgrades: unknown fields in old data no longer lock Turnstile out, a future stored field cannot be dropped by the first write after migration, and a legacy passkey that has not yet proved its host no longer counts as the last usable factor. Deleting people now attempts every authenticator-secret removal and reports failures together. No stored-data shape changes; this version can be downgraded to 0.1.1 or 0.1.0.
+- Harden stored credentials across upgrades. A legacy passkey that has not yet signed in at its host no longer counts as the last usable sign-in method, so it cannot be the reason codes or another passkey may be removed. It still signs in at the `PI_TURNSTILE_ORIGIN` host and counts from then on. Until then, a person who signs in with a code is offered to add a passkey.
+- Deleting people now removes their authenticator secrets from the vault before Turnstile forgets them. If the vault is not ready or a removal fails, the accounts stay and Pi's removal job tries again, instead of leaving the secrets behind.
+- Saving copies every stored field, so a field added by a later version is saved rather than ignored. Migrating early pilot data still refuses unknown fields.
+- No stored-data shape changes: this version can be downgraded to 0.1.1 or 0.1.0.
 
 ## [0.1.1] - 2026-12-29
 

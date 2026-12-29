@@ -24,8 +24,12 @@ export type Issued = Static<typeof Issued>;
 function fail(): never {
 	throw new Error("Unrecognised Turnstile credential data");
 }
-function record(value: unknown): Record<string, unknown> {
+// An object with exactly `fields`: an unknown field fails like a missing one. In credential data an
+// unrecognised field may carry meaning (a disabled key, a revoked enrolment) that dropping would undo.
+function record(value: unknown, fields: readonly string[]): Record<string, unknown> {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) fail();
+	const keys = Object.keys(value);
+	if (keys.length !== fields.length || !keys.every((key) => fields.includes(key))) fail();
 	return value as Record<string, unknown>;
 }
 function text(value: unknown): string {
@@ -44,16 +48,16 @@ function list(value: unknown): unknown[] {
 // v1 did not store an RP ID. Do not assign those keys to whichever host someone happens to visit next:
 // they migrate with `rpId: null` and adopt a relying party only on a successful sign-in there.
 //
-// Reconstruction is explicit field by field, not a closed-schema check of the whole payload: an
-// unknown extra field in an old store (a pilot build, a hand-edited backup) is dropped instead of
-// making the whole credential document unreadable, while a missing or wrong-typed known field still
-// fails closed with the stored data kept. Known values are preserved exactly.
+// Reconstruction is explicit field by field, so every value is copied exactly and nothing from the
+// old payload reaches the new document unchecked. Like v1's own closed schema, it fails closed: an
+// unknown, missing or wrong-typed field makes the document unreadable (Turnstile fails `broken`, the
+// stored data is kept and native owner sign-in still works) rather than migrating without it.
 function migrateV1(value: unknown): State {
-	const old = record(value);
+	const old = record(value, ["accounts", "issued", "paused", "revision"]);
 	return {
 		accounts: list(old.accounts).map((entry) => {
-			const account = record(entry);
-			const totp = account.totp === null ? null : record(account.totp);
+			const account = record(entry, ["person", "subject", "label", "totp", "keys"]);
+			const totp = account.totp === null ? null : record(account.totp, ["revision", "secretToken", "step"]);
 			return {
 				person: text(account.person) as Account["person"],
 				subject: text(account.subject),
@@ -63,7 +67,7 @@ function migrateV1(value: unknown): State {
 						? null
 						: { revision: text(totp.revision), secretToken: text(totp.secretToken), step: whole(totp.step) },
 				keys: list(account.keys).map((entry) => {
-					const key = record(entry);
+					const key = record(entry, ["id", "name", "publicKey", "counter", "createdAt", "lastUsedAt"]);
 					return {
 						id: text(key.id),
 						name: text(key.name),
@@ -77,7 +81,7 @@ function migrateV1(value: unknown): State {
 			};
 		}),
 		issued: list(old.issued).map((entry) => {
-			const row = record(entry);
+			const row = record(entry, ["person", "id", "factor", "at"]);
 			return {
 				person: text(row.person) as Issued["person"],
 				id: text(row.id) as Issued["id"],
@@ -98,10 +102,11 @@ export function migrateCredentials(value: unknown, from: number): State {
 }
 
 /**
- * Commit `state` into the document draft. Every field present on `state` is copied — never a
- * hand-maintained field list — so a field a future schema version adds survives its first write
- * instead of migrating in and then silently vanishing. Fields only on the draft are left alone.
- * `revision` is the concurrency fence: it must still match, and it advances by one.
+ * Commit `state` into the document draft. Every field present on `state` is copied, not a
+ * hand-maintained list of fields, so a change to a field a later schema version adds is saved
+ * instead of being silently ignored. Fields only on the draft are left alone; the document's closed
+ * schema still refuses a field it does not declare. `revision` is the concurrency fence: it must
+ * still match, and it advances by one.
  */
 export function applySavedState(draft: State, state: State): void {
 	if (draft.revision !== state.revision) throw new Error("Credential state changed; retry");

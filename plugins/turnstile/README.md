@@ -29,7 +29,7 @@ Turnstile adds methods to existing accounts. It cannot create people, change rol
 
 ## Upgrading
 
-Upgrading Turnstile keeps your passkeys, authenticator enrolments and sign-in names: stored data migrates in place, and anything the new version cannot recognise makes Turnstile refuse to load instead of resetting it. There is no downgrade past a version that changed the stored data — older code refuses newer data — so back up your Pi before upgrading. If you set `PI_TURNSTILE_ORIGIN` for passkeys enrolled by an early version, keep it set until each of those keys has signed in once. See [security and recovery](SECURITY.md) for the full upgrade contract.
+Upgrading Turnstile keeps your passkeys, authenticator enrolments and sign-in names: stored data migrates in place, and anything the new version cannot recognise makes Turnstile refuse to load instead of resetting it. There is no downgrade past a version that changed the stored data, because older code refuses newer data, so back up your Pi before upgrading. If you set `PI_TURNSTILE_ORIGIN` for passkeys enrolled by an early version, keep it set until each of those keys has signed in once. See [security and recovery](SECURITY.md) for the full upgrade contract.
 
 ## Installation
 
@@ -37,4 +37,3 @@ Upgrading Turnstile keeps your passkeys, authenticator enrolments and sign-in na
 pi-roam plugin install git:github.com/rcarmo/pi-roam-plugins --yes
 pi-roam plugin on rcarmo.turnstile
 ```
-

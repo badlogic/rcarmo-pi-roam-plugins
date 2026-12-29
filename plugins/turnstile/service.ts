@@ -158,16 +158,13 @@ export class LocalAuth {
 		return account.keys.filter((key) => key.rpId !== null && admitted.has(key.rpId));
 	}
 	// Remove every named vault secret, even when some removals fail, then report the failures
-	// together. Callers have already committed the document without these tokens, so stopping at
-	// the first failure would orphan the remaining ciphertext with no record of its token.
+	// together. Stopping at the first failure would leave the remaining secrets behind even when the
+	// vault could have removed them. Removal is safe to repeat.
 	async #removeSecrets(tokens: readonly string[], ctx: Context) {
-		const thing = this.#bridge.anchor();
+		if (tokens.length === 0) return;
+		const thing = this.#anchor();
 		let failures = 0;
 		for (const token of tokens) {
-			if (!thing) {
-				failures++;
-				continue;
-			}
 			try {
 				await this.#bridge.remove(thing, token, ctx);
 			} catch {
@@ -517,6 +514,8 @@ export class LocalAuth {
 			if (this.#usableKeys(account).length === 0)
 				reject("Add a passkey at a registered direct address before turning off codes.");
 			if (account.totp) {
+				// Refuse before committing when the vault anchor is not ready, so the secret can still be
+				// removed once the document no longer names it.
 				this.#anchor();
 				await this.#update({ ...account, totp: null }, BACKGROUND_CONTEXT, account);
 				await this.#revokeFactor(account, totpFactor(account.totp.revision), BACKGROUND_CONTEXT);
@@ -601,6 +600,23 @@ export class LocalAuth {
 	deletePeople(persons: readonly PersonId[], ctx: Context) {
 		return this.#queue.run(async () => {
 			const gone = new Set(persons);
+			this.#approvals.deleteWhere((p) => gone.has(p));
+			this.#grants.deleteWhere((a) => gone.has(a.person));
+			this.#setups.deleteWhere((a) => gone.has(a.actor.person));
+			// Do not sweep the entire vault at boot or apply; remove only known secrets belonging to
+			// deleted accounts. Remove them before the document forgets their tokens: this step runs in
+			// the host's sign-out job, which retries the whole step until it succeeds, so a vault that is
+			// not ready or a failed removal leaves the accounts in place for the retry instead of
+			// orphaning the secrets. The removed people can no longer sign in, and removal is safe to
+			// repeat.
+			await this.#removeSecrets(
+				this.#bridge
+					.read()
+					.accounts.flatMap((account) =>
+						gone.has(account.person) && account.totp ? [account.totp.secretToken] : [],
+					),
+				ctx,
+			);
 			const old = this.#bridge.read();
 			await this.#bridge.save(
 				{
@@ -608,17 +624,6 @@ export class LocalAuth {
 					accounts: old.accounts.filter((a) => !gone.has(a.person)),
 					issued: old.issued.filter((i) => !gone.has(i.person)),
 				},
-				ctx,
-			);
-			this.#approvals.deleteWhere((p) => gone.has(p));
-			this.#grants.deleteWhere((a) => gone.has(a.person));
-			this.#setups.deleteWhere((a) => gone.has(a.actor.person));
-			// Do not sweep the entire vault at boot or apply; remove only known secrets belonging to
-			// deleted accounts. Every removal is attempted; failures are reported together.
-			await this.#removeSecrets(
-				old.accounts.flatMap((account) =>
-					gone.has(account.person) && account.totp ? [account.totp.secretToken] : [],
-				),
 				ctx,
 			);
 		});
