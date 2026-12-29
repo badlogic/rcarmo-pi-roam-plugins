@@ -13,6 +13,7 @@ import {
 	prepareSubmission,
 	type Reply,
 	replyText,
+	saidAt,
 	withSuggested,
 } from "./decisions.ts";
 import { BLOCKER, CHECKLIST } from "./fixtures.ts";
@@ -104,6 +105,18 @@ test("only visible answers leave the private draft, even when IDs name Object pr
 		answered: ["__proto__"],
 		reply: { each: { ["__proto__"]: { picks: ["Yes"], words: "" } } },
 	});
+	const containsPrivateMetadata = { picks: ["Yes"], words: "OK", privateNote: "Do not send" };
+	const review = prepareSubmission(
+		decision,
+		{ each: { ["__proto__"]: containsPrivateMetadata }, all: "" },
+		["__proto__"],
+		false,
+	);
+	assert.equal(review.ok, true);
+	if (review.ok) {
+		assert.deepEqual(saidAt(review.reply.each, "__proto__"), { picks: ["Yes"], words: "OK" });
+		assert.notEqual(saidAt(review.reply.each, "__proto__")?.picks, containsPrivateMetadata.picks);
+	}
 	assert.equal(filled.each.closed, prior);
 	assert.equal(filled.all, "General");
 	assert.deepEqual(prepareSubmission(decision, draft, ["constructor"], false), { ok: false, issue: "empty" });

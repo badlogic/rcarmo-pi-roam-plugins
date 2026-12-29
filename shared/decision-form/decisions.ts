@@ -154,7 +154,7 @@ export function prepareSubmission(
 	const each = Object.fromEntries(
 		decision.questions.flatMap(({ id }) => {
 			const said = left.includes(id) ? saidAt(draft.each, id) : undefined;
-			return isSaid(said) ? [[id, said] as const] : [];
+			return isSaid(said) ? [[id, { picks: [...said.picks], words: said.words }] as const] : [];
 		}),
 	);
 	const reply = { each, ...(showGeneralAnswer ? { all: draft.all } : {}) };

@@ -62,6 +62,11 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 
 	await page.user.click(change);
 	assert.equal(form.querySelector("[data-decision-general]") === null, true);
+	const remaining = row("first").querySelector<HTMLInputElement>("input")!;
+	remaining.focus();
+	press(remaining, "Enter");
+	assert.equal(document.activeElement === form.querySelector("[data-kurowire-send]"), true);
+	assert.deepEqual(outgoing, [], "a partial multi-question decision still requires explicit Send");
 	await page.user.click(await page.screen.findByRole("button", { name: "Send" }));
 	assert.deepEqual(outgoing, [{ each: { first: { picks: ["Run the tests"], words: "" } } }]);
 	await page.user.click(change);

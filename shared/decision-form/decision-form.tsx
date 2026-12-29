@@ -96,20 +96,21 @@ export function DecisionForm({
 	const left = leftIds ?? questions.map(({ id }) => id);
 	const form = useRef<HTMLFormElement>(null);
 	const [issue, setIssue] = useState<ReplyIssue>();
-	const open = questions.filter(({ id }) => left.includes(id));
-	const multiple = open.length > 1;
-	const many = multiple && mode === "full";
+	const open = questions.flatMap((one, at) => (left.includes(one.id) ? [{ one, at }] : []));
+	const multiple = questions.length > 1;
+	const numbered = multiple && mode === "full";
+	const showGeneral = open.length > 1 && mode === "full";
 	// A reply that was accepted is final for this person: a quorum request may stay open, but nothing is sent twice.
 	const canWrite = status.kind === "open" || status.kind === "stale";
 	const disabled = !canWrite;
 	const canSend = status.kind === "open";
-	const first = open[0]?.id;
+	const first = open[0]?.at;
 	useEffect(() => {
-		if (autoFocus && canWrite && first !== undefined) focusOn(form.current, 0);
+		if (autoFocus && canWrite && first !== undefined) focusOn(form.current, first);
 	}, [autoFocus, canWrite, first]);
 	// What was typed here is private: a form that is read-only or settled shows the questions, never a draft.
 	const shown = status.kind === "read-only" || status.kind === "settled" ? EMPTY_REPLY : reply;
-	const answered = open.filter(({ id }) => isSaid(saidAt(shown.each, id))).length;
+	const answered = open.filter(({ one }) => isSaid(saidAt(shown.each, one.id))).length;
 	const say = (id: string, said: Said) => {
 		setIssue(undefined);
 		onReply({ ...reply, each: { ...reply.each, [id]: said } });
@@ -118,23 +119,23 @@ export function DecisionForm({
 		if (!canSend) {
 			return;
 		}
-		const checked = prepareSubmission(decision, reply, left, many);
+		const checked = prepareSubmission(decision, reply, left, showGeneral);
 		if (!checked.ok) {
 			setIssue(checked.issue);
 			if (checked.issue === "empty") {
-				focusOn(form.current, open.length ? 0 : undefined);
+				focusOn(form.current, first);
 			}
 			return;
 		}
 		onSubmit(checked.reply, checked.answered);
 	};
-	const suggestions = hasSuggestion(decision, reply, left);
+	const suggestions = open.length > 1 && hasSuggestion(decision, reply, left);
 	const note = status.kind === "settled" ? labels.settled(status.mine, status.outcome) : statusNote(status, labels);
 	return (
 		<form
 			className={styles.form}
 			data-decision-form={status.kind}
-			data-many={many ? "" : undefined}
+			data-many={numbered ? "" : undefined}
 			data-mode={mode}
 			onBlur={(event: FocusEvent) => {
 				// Leaving the form clears a message about what was tried, not what was typed.
@@ -156,21 +157,21 @@ export function DecisionForm({
 				{mode === "full" ? <h3 className={styles.heading}>{decision.about}</h3> : null}
 				{explanation === undefined ? null : <p className={styles.quiet}>{explanation}</p>}
 				<ol className={styles.questions}>
-					{open.map((one, n) => (
+					{open.map(({ one, at }, n) => (
 						<Row
-							at={n}
+							at={at}
 							disabled={disabled}
 							key={one.id}
 							labels={labels}
-							many={many}
+							many={numbered}
 							one={one}
-							onNext={() => (multiple ? focusOn(form.current, n + 1 < open.length ? n + 1 : undefined) : send())}
+							onNext={() => (multiple ? focusOn(form.current, open[n + 1]?.at) : send())}
 							onSay={(said) => say(one.id, said)}
 							said={saidAt(shown.each, one.id) ?? NOTHING}
 						/>
 					))}
 				</ol>
-				{many ? (
+				{showGeneral ? (
 					<Words
 						disabled={disabled}
 						label={labels.toAll}
