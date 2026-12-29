@@ -1,7 +1,7 @@
 // Steward worker facet: a thin proxy shell. It forwards each request
 // (model, context, options) to the server facet through StewardProxy and
 // replays the stream events that come back. Upstream credentials, the
-// router model and masked models never reach this facet: the upstream call,
+// classifier and pool configuration never reach this facet. The upstream call,
 // Auto routing and the classifier all run server-side.
 import {
 	BACKGROUND_CONTEXT,
