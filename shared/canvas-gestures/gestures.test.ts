@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { attachGestures } from "./gestures.ts";
+
+// Synthetic stage: no browser or host session; real capture is checked during consumer integration.
+test("navigation is local, respects domain handlers and detaches listeners", () => {
+	class FakeElement extends EventTarget {
+		clientHeight = 400;
+		captured = new Set<number>();
+		ownerDocument = { defaultView: new EventTarget() };
+		closest() {
+			return null;
+		}
+		getBoundingClientRect() {
+			return { left: 10, top: 20 };
+		}
+		setPointerCapture(id: number) {
+			this.captured.add(id);
+		}
+		hasPointerCapture(id: number) {
+			return this.captured.has(id);
+		}
+		releasePointerCapture(id: number) {
+			this.captured.delete(id);
+		}
+	}
+	const original = globalThis.Element;
+	globalThis.Element = FakeElement as unknown as typeof Element;
+	try {
+		const stage = new FakeElement(),
+			changes: string[] = [];
+		let ends = 0;
+		const detach = attachGestures(stage as unknown as HTMLElement, {
+			camera: { panBy: (x, y) => changes.push(`pan:${x},${y}`), zoomBy: () => changes.push("zoom") },
+			accepts: (e) => !(e as unknown as { deny?: boolean }).deny,
+			onEnd: () => ends++,
+		});
+		const fire = (name: string, props: Record<string, unknown>) => {
+			const e = new Event(name, { cancelable: true });
+			Object.assign(e, props);
+			(name === "pointermove" || name === "pointerup" || name === "pointercancel"
+				? stage.ownerDocument.defaultView
+				: stage
+			).dispatchEvent(e);
+			return e;
+		};
+		fire("pointerdown", { pointerId: 1, pointerType: "mouse", button: 0, clientX: 10, clientY: 20, deny: true });
+		fire("pointermove", { pointerId: 1, clientX: 30, clientY: 20 });
+		assert.deepEqual(changes, []);
+		fire("pointerdown", { pointerId: 2, pointerType: "mouse", button: 0, clientX: 10, clientY: 20 });
+		fire("pointermove", { pointerId: 2, clientX: 20, clientY: 20 });
+		fire("pointercancel", { pointerId: 2 });
+		assert.deepEqual(changes, ["pan:10,0"]);
+		assert.equal(ends, 1);
+		assert.equal(stage.captured.size, 0);
+		fire("pointerdown", { pointerId: 3, pointerType: "touch", button: 0, clientX: 10, clientY: 20 });
+		fire("pointerdown", { pointerId: 4, pointerType: "touch", button: 0, clientX: 30, clientY: 20 });
+		fire("pointermove", { pointerId: 4, pointerType: "touch", clientX: 50, clientY: 20 });
+		assert.deepEqual(changes.slice(1), ["pan:10,0", "zoom"]);
+		fire("pointercancel", { pointerId: 3 });
+		const ctrl = fire("wheel", {
+			deltaMode: 0,
+			deltaY: 10,
+			deltaX: 0,
+			clientX: 20,
+			clientY: 20,
+			metaKey: false,
+			ctrlKey: true,
+		});
+		assert.equal(ctrl.defaultPrevented, false);
+		detach();
+		fire("wheel", { deltaMode: 0, deltaY: 10, deltaX: 0, clientX: 20, clientY: 20, metaKey: false, ctrlKey: false });
+		assert.equal(changes.length, 3);
+	} finally {
+		globalThis.Element = original;
+	}
+});
