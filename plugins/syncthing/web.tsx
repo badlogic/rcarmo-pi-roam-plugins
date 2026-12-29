@@ -1,3 +1,4 @@
+import { Stack } from "@earendil-works/elanor-react";
 import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { command, useCommand, useEvents, useHeld } from "@earendil-works/pi-roam/v1/web";
@@ -9,7 +10,9 @@ import { unprotectedSidePaneIds } from "../../shared/pane-close/protection.ts";
 import { SyncthingPaneClose } from "./contract.ts";
 import { SyncthingPane, syncthingPaneRoute } from "./contract.web.ts";
 import { SyncthingIcon } from "./icon.tsx";
+import { registerInboxForms } from "./inbox-forms.tsx";
 import { messages } from "./messages.ts";
+import { AgentAccess, DaemonControls, WithOwner } from "./owner-controls.tsx";
 import { Management } from "./pane.tsx";
 import { syncthingPlugin } from "./plugin.ts";
 
@@ -39,6 +42,7 @@ function Commands({ open }: SideCommandsProps<ConversationKey | undefined>) {
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
 	command(self, openCommand);
+	registerInboxForms(self);
 	self.contribute(SessionParts, [
 		sidePart({
 			token: SyncthingPane,
@@ -56,6 +60,18 @@ export default defineFacet((_host, self) => {
 		name: "syncthing",
 		title: messages.message("title"),
 		icon: SyncthingIcon,
-		component: () => <Management preferences />,
+		component: () => (
+			<Stack gap="large">
+				<Management preferences />
+				<WithOwner>
+					{(owner) => (
+						<Stack gap="large">
+							<DaemonControls owner={owner} />
+							<AgentAccess owner={owner} />
+						</Stack>
+					)}
+				</WithOwner>
+			</Stack>
+		),
 	});
 });

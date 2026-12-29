@@ -114,3 +114,85 @@ Feature: Manage local synchronisation as a Pi owner
     When a daemon check fails
     Then I see the last successful results and my draft
     And saving stays unavailable until a check succeeds
+
+  Scenario: Reminders reach Inbox without an open pane
+    Given no Syncthing pane is open
+    When a device asks to pair or a paired device offers a folder
+    Then the owner gets one Inbox reminder per request, without paths or full device IDs
+    And later checks and restarts do not add another reminder for the same request
+    When the owner accepts the request from the reminder
+    Then the reminder is marked handled
+    When the owner dismisses a reminder instead
+    Then the request stays pending in Syncthing
+
+  Scenario: A long outage alerts once
+    Given the daemon has been unavailable for five minutes
+    Then the owner gets one Inbox alert with a start action
+    And a stop the owner asked for raises no alert
+
+  Scenario: An agent needs a time-limited grant
+    Given a session has no Syncthing access
+    When its agent inspects Syncthing
+    Then the call is refused
+    When the agent asks for inspect access for one hour
+    And another admin tries to answer the review
+    Then only the owner can allow it
+    When the owner allows it
+    Then the agent can read status but cannot change anything
+
+  Scenario Outline: Significant agent changes wait for approval
+    Given a session has operate access
+    When its agent proposes to <change>
+    Then the owner reviews <details> in Inbox
+    And nothing changes until the owner allows it
+    Examples:
+      | change                       | details                                         |
+      | pair a device                | the full device ID and that no folder is shared |
+      | accept a folder offer        | the destination and its existing entries        |
+      | remove a recipient           | which device stops receiving the folder         |
+      | shorten retention            | the current and new retention                   |
+      | restore a retained version   | the copy and the new path                       |
+      | stop the daemon              | that synchronisation pauses                     |
+
+  Scenario: An approval applies once and only to an unchanged target
+    Given the owner allowed an agent's change
+    When the target device, folder, offer or destination changed after the review
+    Then the change does not run and the agent sees it as stale
+    When only unrelated settings changed
+    Then the change runs once
+    And answering the same review again changes nothing
+
+  Scenario: Revoking access stops pending changes
+    Given an agent's change awaits approval
+    When the owner revokes the session's access and then allows the change
+    Then the change does not run
+
+  Scenario: Restoring a version never replaces a file
+    Given another device replaced a file and the earlier copy was archived
+    When an approved restore runs
+    Then the earlier copy is written to a new file beside the original
+    And the current file is unchanged
+
+  Scenario: A pending request keeps one reminder while it stays pending
+    Given the owner has a reminder for a device's pairing request
+    When the device reconnects and Syncthing refreshes the request's time
+    Then no new reminder is raised
+    When the request goes away and the device asks again later
+    Then a new reminder is raised
+
+  Scenario: A review shows every detail or is refused
+    Given an agent proposes a change with many recipients or long paths
+    When every detail fits the review
+    Then each one appears in its own labelled row
+    When they do not fit
+    Then the proposal is refused and the agent is asked to split it
+
+  Scenario: A replaced grant invalidates waiting changes
+    Given an agent's change awaits approval
+    When the owner approves a new grant for the same session and then allows the change
+    Then the change does not run
+
+  Scenario: A restart does not replay a change
+    Given a change was being applied when the server stopped
+    When the server starts again
+    Then the change is reported as failed, not run again

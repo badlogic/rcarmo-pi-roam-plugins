@@ -85,16 +85,97 @@ export async function profile(home: string, signal: AbortSignal) {
 	return key;
 }
 
+export type DaemonPhase = "starting" | "running" | "stopped" | "unavailable";
+export type DaemonState = {
+	readonly phase: DaemonPhase;
+	readonly since: number;
+	/** When the daemon last stopped running unasked, kept across retries until it runs again or is stopped. */
+	readonly outage?: number;
+};
+
+const RETRY_MS = 15_000;
+
 export class Daemon {
 	private client?: Rest;
 	private problem = "Syncthing is starting. Retry shortly.";
+	// Held: an owner or approved agent stopped the daemon. Recovery must not start it
+	// again until an explicit start or the plugin loads again.
+	private held = false;
+	private restarting = false;
+	private kill: (() => void) | undefined;
+	private wake: (() => void) | undefined;
+	private current: DaemonState = { phase: "starting", since: Date.now() };
+	private readonly retryMs: number;
+	constructor(retryMs = RETRY_MS) {
+		this.retryMs = retryMs;
+	}
 	readonly request: Rest = (...args) => {
 		if (!this.client) throw new Error(this.problem);
 		return this.client(...args);
 	};
+	state(): DaemonState {
+		return this.current;
+	}
+	private outage: number | undefined;
+	private ready = 0;
+	/** How many times a process became ready. A restart is done when this rises and it runs. */
+	readiness(): number {
+		return this.ready;
+	}
+	private enter(phase: DaemonPhase) {
+		const now = Date.now();
+		if (phase === "running" || phase === "stopped") this.outage = undefined;
+		else if (phase === "unavailable") this.outage ??= now;
+		const since = this.current.phase === phase ? this.current.since : now;
+		this.current = this.outage === undefined ? { phase, since } : { phase, since, outage: this.outage };
+	}
+	/** Stop the managed process and keep it stopped. Configuration and identity stay on disk. */
+	stop() {
+		this.held = true;
+		this.problem = "Syncthing is stopped. Start it from Syncthing preferences.";
+		this.kill?.();
+		this.wake?.();
+	}
+	/** Start a stopped daemon, or retry an unavailable one now. */
+	start() {
+		this.held = false;
+		this.wake?.();
+	}
+	/** Stop the current process and start it again immediately with the same profile. */
+	restart() {
+		this.held = false;
+		this.restarting = true;
+		this.kill?.();
+		this.wake?.();
+	}
+	private pause(ms: number, signal: AbortSignal) {
+		return new Promise<void>((resolve) => {
+			// An abort listener never fires for a signal that is already aborted.
+			if (signal.aborted) {
+				resolve();
+				return;
+			}
+			const done = () => {
+				clearTimeout(timer);
+				signal.removeEventListener("abort", done);
+				this.wake = undefined;
+				resolve();
+			};
+			const timer = setTimeout(done, ms);
+			this.wake = done;
+			signal.addEventListener("abort", done, { once: true });
+		});
+	}
 	async run(dataDir: string, signal: AbortSignal) {
 		const home = join(dataDir, "rcarmo.syncthing");
 		while (!signal.aborted) {
+			if (this.held) {
+				this.enter("stopped");
+				await this.pause(2 ** 31 - 1, signal);
+				continue;
+			}
+			this.enter("starting");
+			this.problem = "Syncthing is starting. Retry shortly.";
 			let dir: string | undefined;
 			try {
 				await mkdir(dataDir, { recursive: true });
@@ -121,15 +202,18 @@ export class Daemon {
 				const stop = () => {
 					child.kill("SIGTERM");
 				};
+				this.kill = stop;
 				signal.addEventListener("abort", stop, { once: true });
 				try {
 					const rest = transport(socket, key, signal);
 					const ended = exited.then(() => true);
-					for (let attempt = 0; attempt < 100 && !signal.aborted; attempt++) {
+					for (let attempt = 0; attempt < 100 && !signal.aborted && !this.held; attempt++) {
 						if (await Promise.race([ended, delay(100, false)])) break;
 						try {
 							await rest("system/ping");
 							this.client = rest;
+							this.ready += 1;
+							this.enter("running");
 							break;
 						} catch {
 							/* The listener opens after the database. */
@@ -139,6 +223,7 @@ export class Daemon {
 					await exited;
 				} finally {
 					this.client = undefined;
+					this.kill = undefined;
 					signal.removeEventListener("abort", stop);
 				}
 			} catch {
@@ -146,9 +231,15 @@ export class Daemon {
 			} finally {
 				if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
 			}
+			if (this.held) continue;
+			if (this.restarting) {
+				this.restarting = false;
+				continue;
+			}
+			this.enter("unavailable");
 			this.problem =
 				"Syncthing is unavailable. Check the Syncthing 2 binary, profile permissions and free space. Retrying every 15 seconds.";
-			await delay(15000, undefined, { signal }).catch(() => undefined);
+			await this.pause(this.retryMs, signal);
 		}
 	}
 }
