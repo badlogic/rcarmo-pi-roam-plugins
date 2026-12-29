@@ -1231,21 +1231,29 @@ function preferredBoardCardGap(board: KanbanBoardDocument, lane?: KanbanLane): s
 	return "\n";
 }
 
-export function addLane(board: KanbanBoardDocument, rawTitle: string): KanbanBoardDocument {
+export function addLane(
+	board: KanbanBoardDocument,
+	rawTitle: string,
+	options?: { readonly atIndex?: number | undefined; readonly id?: string | undefined },
+): KanbanBoardDocument {
 	const title = normalizeLaneTitle(rawTitle);
 	if (!title || !board.editable) return board;
 	const newLane: KanbanLane = {
-		id: makeKanbanId("lane"),
+		id: options?.id ?? makeKanbanId("lane"),
 		title,
 		rawHeadingLine: `## ${title}`,
 		afterHeadingSep: "\n\n",
 		cardSeparators: [],
 		cards: [],
 	};
-	const nextInterSeps = insertGapAt(board.interLaneSeps, board.lanes.length, board.lanes.length, "\n\n");
+	const insertAt =
+		options?.atIndex === undefined ? board.lanes.length : Math.max(0, Math.min(options.atIndex, board.lanes.length));
+	const nextLanes = [...board.lanes];
+	nextLanes.splice(insertAt, 0, newLane);
+	const nextInterSeps = insertGapAt(board.interLaneSeps, board.lanes.length, insertAt, "\n\n");
 	return {
 		...board,
-		lanes: [...board.lanes, newLane],
+		lanes: nextLanes,
 		interLaneSeps: nextInterSeps,
 	};
 }
@@ -1309,20 +1317,37 @@ export function addCard(
 	board: KanbanBoardDocument,
 	laneId: string,
 	rawTitle: string,
+	options?: {
+		readonly atIndex?: number | undefined;
+		readonly checked?: boolean | undefined;
+		readonly checkChar?: string | undefined;
+		readonly id?: string | undefined;
+	},
 ): { readonly board: KanbanBoardDocument; readonly cardId?: string } {
 	const title = normalizeCardTitle(rawTitle);
 	if (!title.trim() || !board.editable) return { board };
-	const cardId = makeKanbanId("card");
+	const checked = options?.checked ?? false;
+	const rawCheckChar = options?.checkChar;
+	const checkChar = checked
+		? rawCheckChar && rawCheckChar !== " " && isSingleCodePoint(rawCheckChar)
+			? rawCheckChar
+			: "x"
+		: " ";
+	const cardId = options?.id ?? makeKanbanId("card");
 	let added = false;
 	const lanes = board.lanes.map((lane) => {
 		if (lane.id !== laneId) return lane;
 		added = true;
+		const insertAt =
+			options?.atIndex === undefined ? lane.cards.length : Math.max(0, Math.min(options.atIndex, lane.cards.length));
 		const fallbackGap = preferredBoardCardGap(board, lane);
-		const nextSeps = insertGapAt(lane.cardSeparators ?? [], lane.cards.length, lane.cards.length, fallbackGap);
+		const nextSeps = insertGapAt(lane.cardSeparators ?? [], lane.cards.length, insertAt, fallbackGap);
+		const nextCards = [...lane.cards];
+		nextCards.splice(insertAt, 0, { id: cardId, title, checked, checkChar });
 		return {
 			...lane,
 			cardSeparators: nextSeps,
-			cards: [...lane.cards, { id: cardId, title, checked: false, checkChar: " " }],
+			cards: nextCards,
 		};
 	});
 	return added ? { board: { ...board, lanes }, cardId } : { board };
@@ -1352,6 +1377,37 @@ export function updateCardTitle(
 				title,
 				rawLines: buildEditedCardRawLines(card, title),
 			};
+		});
+		return laneChanged ? { ...lane, cards } : lane;
+	});
+	return changed ? { ...board, lanes } : board;
+}
+
+export function setCardChecked(
+	board: KanbanBoardDocument,
+	laneId: string,
+	cardId: string,
+	checked: boolean,
+	customCheckChar?: string,
+): KanbanBoardDocument {
+	if (!board.editable) return board;
+	let changed = false;
+	const lanes = board.lanes.map((lane) => {
+		if (lane.id !== laneId) return lane;
+		let laneChanged = false;
+		const cards = lane.cards.map((card) => {
+			if (card.id !== cardId) return card;
+			const desiredChar = checked
+				? customCheckChar && customCheckChar !== " " && isSingleCodePoint(customCheckChar)
+					? customCheckChar
+					: card.checkChar !== " " && isSingleCodePoint(card.checkChar)
+						? card.checkChar
+						: "x"
+				: " ";
+			if (card.checked === checked && card.checkChar === desiredChar) return card;
+			changed = true;
+			laneChanged = true;
+			return updateCardMarkerOnly(card, checked, desiredChar);
 		});
 		return laneChanged ? { ...lane, cards } : lane;
 	});
@@ -1422,10 +1478,22 @@ export function archiveCard(board: KanbanBoardDocument, laneId: string, cardId: 
 	};
 }
 
+export function deleteArchivedCard(board: KanbanBoardDocument, cardId: string): KanbanBoardDocument {
+	if (!board.editable) return board;
+	const archiveIdx = board.archive.findIndex((card) => card.id === cardId);
+	if (archiveIdx === -1) return board;
+	return {
+		...board,
+		archive: board.archive.filter((_, idx) => idx !== archiveIdx),
+		archiveCardSeparators: removeGapAt(board.archiveCardSeparators, board.archive.length, archiveIdx),
+	};
+}
+
 export function restoreArchivedCard(
 	board: KanbanBoardDocument,
 	cardId: string,
 	targetLaneId?: string,
+	atIndex?: number,
 ): KanbanBoardDocument {
 	if (!board.editable) return board;
 	const archiveIdx = board.archive.findIndex((card) => card.id === cardId);
@@ -1460,11 +1528,14 @@ export function restoreArchivedCard(
 		...board,
 		lanes: board.lanes.map((lane) => {
 			if (lane.id !== destLane.id) return lane;
+			const insertAt = atIndex === undefined ? lane.cards.length : Math.max(0, Math.min(atIndex, lane.cards.length));
 			const fallbackGap = preferredBoardCardGap(board, lane);
+			const nextCards = [...lane.cards];
+			nextCards.splice(insertAt, 0, restoredCard);
 			return {
 				...lane,
-				cards: [...lane.cards, restoredCard],
-				cardSeparators: insertGapAt(lane.cardSeparators ?? [], lane.cards.length, lane.cards.length, fallbackGap),
+				cards: nextCards,
+				cardSeparators: insertGapAt(lane.cardSeparators ?? [], lane.cards.length, insertAt, fallbackGap),
 			};
 		}),
 		archive: nextArchive,

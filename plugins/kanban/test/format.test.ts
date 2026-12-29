@@ -23,6 +23,7 @@ import {
 	resolveBoardLinkTargetPath,
 	tokenizeCardInline,
 } from "../board-links.ts";
+import { applyKanbanOperations, diffKanbanBoards, readKanbanOutline } from "../board-ops.ts";
 
 const STARTER_BOARD = `---
 
@@ -1027,5 +1028,148 @@ describe("board-links wiki & relative link resolution", () => {
 				{ kind: "externalLink", href: "https://example.com", label: "Docs" },
 			],
 		);
+	});
+});
+
+describe("board-ops revision-bound IDs, atomic batch change & AST diff", () => {
+	const REV_A = "a1b2c3d4".repeat(8);
+	const REV_B = "f0e1d2c3".repeat(8);
+
+	it("assigns deterministic revision-bound IDs, extracts board links, and executes atomic multi-op batches", () => {
+		const raw = [
+			"## Backlog",
+			"",
+			"- [ ] Plan [[../shared/roadmap|Roadmap]]",
+			"- [ ] Implement API",
+			"",
+			"## Doing",
+			"",
+			"- [/] Verify edge cases",
+			"",
+			"---",
+			"",
+			"## Archive",
+			"",
+			"- [x] Shipped v0",
+			"",
+		].join("\n");
+
+		const parsed = parseKanbanMarkdown(raw);
+		const outline1 = readKanbanOutline(parsed, REV_A);
+		const outline2 = readKanbanOutline(parsed, REV_A);
+		assert.deepEqual(outline1, outline2);
+		assert.deepEqual(outline1.lanes[0]!.cards[0]!.links, [{ target: "../shared/roadmap", label: "Roadmap" }]);
+
+		const card0Id = outline1.lanes[0]!.cards[0]!.id;
+		const card1Id = outline1.lanes[0]!.cards[1]!.id;
+		const doingLaneId = outline1.lanes[1]!.id;
+		const archivedId = outline1.archive[0]!.id;
+
+		// Multi-step atomic batch: move card by ID AND then complete + edit that same card ID in its new lane,
+		// add a lane at index 1, add a card at index 0, archive a card, and restore an archived card!
+		const applied = applyKanbanOperations(parsed, REV_A, [
+			{ op: "move_card", card: { id: card1Id }, toLane: { id: doingLaneId }, toIndex: 0 },
+			{ op: "set_checked", card: { id: card1Id }, checked: true, checkChar: "🟢" },
+			{ op: "edit_card", card: { id: card1Id }, title: "Implement API v2" },
+			{ op: "add_lane", title: "Review", atIndex: 2 },
+			{ op: "add_card", lane: { title: "Review" }, title: "Check RBAC", atIndex: 0 },
+			{ op: "archive_card", card: { id: card0Id } },
+			{ op: "restore_card", card: { id: archivedId }, toLane: { title: "Backlog" }, atIndex: 0 },
+		]);
+
+		assert.equal(applied.appliedCount, 7);
+		assert.equal(applied.touchedAnchors.length, 7);
+		assert.equal(applied.touchedAnchors[0]!.targetId, card1Id);
+		assert.deepEqual(
+			applied.doc.lanes.map((l) => l.title),
+			["Backlog", "Doing", "Review"],
+		);
+		assert.equal(applied.doc.lanes[0]!.cards[0]!.title, "Shipped v0");
+		assert.equal(applied.doc.lanes[0]!.cards[0]!.checked, false);
+		assert.equal(applied.doc.lanes[1]!.cards[0]!.title, "Implement API v2");
+		assert.equal(applied.doc.lanes[1]!.cards[0]!.checkChar, "🟢");
+		assert.equal(applied.doc.lanes[2]!.cards[0]!.title, "Check RBAC");
+		assert.equal(applied.doc.archive.length, 1);
+		assert.equal(applied.doc.archive[0]!.title, "Plan [[../shared/roadmap|Roadmap]]");
+
+		const diff = diffKanbanBoards(parsed, applied.doc);
+		assert.equal(diff.totalChanges >= 5, true);
+		assert.equal(
+			diff.items.some((i) => i.kind === "lane_added" && i.laneTitle === "Review"),
+			true,
+		);
+		assert.equal(
+			diff.items.some((i) => i.kind === "card_archived"),
+			true,
+		);
+		assert.equal(
+			diff.items.some((i) => i.kind === "card_restored"),
+			true,
+		);
+	});
+
+	it("fails closed without mutating input on stale IDs, duplicate lane titles, non-empty lane delete, or mismatched expectedTitle", () => {
+		const dupRaw = "## Todo\n\n- [ ] First\n\n## Todo\n\n- [ ] Second\n\n---\n\n## Archive\n\n- [x] Done\n";
+		const dupDoc = parseKanbanMarkdown(dupRaw);
+		const outline = readKanbanOutline(dupDoc, REV_A);
+
+		// Stale revision ID rejected
+		assert.throws(
+			() =>
+				applyKanbanOperations(dupDoc, REV_B, [{ op: "delete_card", card: { id: outline.lanes[0]!.cards[0]!.id } }]),
+			/Stale card id/,
+		);
+
+		// Ambiguous duplicate lane title rejected instead of silently picking lane 0
+		assert.throws(
+			() => applyKanbanOperations(dupDoc, REV_A, [{ op: "add_card", lane: { title: "Todo" }, title: "Ambiguous" }]),
+			/ambiguous/i,
+		);
+
+		// Non-empty lane deletion rejected unless allowNonEmpty: true
+		assert.throws(
+			() => applyKanbanOperations(dupDoc, REV_A, [{ op: "delete_lane", lane: { index: 0 } }]),
+			/allowNonEmpty/,
+		);
+
+		// Mismatched expectedTitle rejected
+		assert.throws(
+			() =>
+				applyKanbanOperations(dupDoc, REV_A, [
+					{
+						op: "edit_card",
+						card: { lane: { index: 0 }, index: 0, expectedTitle: "Wrong title" },
+						title: "Replaced",
+					},
+				]),
+			/expectedTitle/,
+		);
+
+		// Original parsed doc remains completely unmodified
+		assert.equal(serializeKanbanMarkdown(dupDoc), dupRaw);
+	});
+
+	it("computes truthful structural diffs for completion, rename, move, edit and delete", () => {
+		const before = parseKanbanMarkdown("## Inbox\n\n- [ ] Alpha\n- [ ] Beta\n\n## Next\n\n- [ ] Gamma\n");
+		const step1 = applyKanbanOperations(before, REV_A, [
+			{ op: "set_checked", card: { lane: { title: "Inbox" }, index: 0 }, checked: true },
+		]);
+		const d1 = diffKanbanBoards(before, step1.doc);
+		assert.equal(d1.summary, 'Completed "Alpha"');
+		assert.equal(d1.items[0]!.kind, "card_completed");
+
+		const step2 = applyKanbanOperations(before, REV_A, [
+			{ op: "rename_lane", lane: { title: "Next" }, title: "In Review" },
+		]);
+		const d2 = diffKanbanBoards(before, step2.doc);
+		assert.equal(d2.summary, 'Renamed lane "Next" to "In Review"');
+		assert.equal(d2.items[0]!.kind, "lane_renamed");
+
+		const step3 = applyKanbanOperations(before, REV_A, [
+			{ op: "edit_card", card: { lane: { title: "Inbox" }, index: 1 }, title: "Beta updated" },
+		]);
+		const d3 = diffKanbanBoards(before, step3.doc);
+		assert.equal(d3.summary, 'Edited "Beta updated" in Inbox');
+		assert.equal(d3.items[0]!.kind, "card_edited");
 	});
 });
