@@ -405,6 +405,10 @@
 	transition: transform 120ms ease;
 }
 
+.subscriptions-root details:not([open]) > summary > .subscription-chevron:dir(rtl) {
+	transform: rotate(180deg);
+}
+
 .subscriptions-root details[open] > summary > .subscription-chevron {
 	transform: rotate(90deg);
 }
