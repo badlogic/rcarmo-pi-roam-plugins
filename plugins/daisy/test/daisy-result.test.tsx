@@ -1,16 +1,20 @@
 // roam-test: server shared/test/scheme.node.ts
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, defineFacet } from "@earendil-works/pi-roam/v1";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { Components, componentOf } from "@earendil-works/pi-roam/v1/web";
 import { FilesPane } from "@earendil-works/pi-roam/v1/web/files";
 import { SessionSideProvider } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
+import { FolderTerminalAction } from "../../../shared/folder-terminal.web.ts";
 import { fixturePage } from "../../../shared/test/component.ts";
 import type { ScanResult } from "../contract.ts";
 import web, { DaisyResultView } from "../web.tsx";
 
 const viewport = { width: 1200, height: 900, phone: false };
+const session = ids.session("daisy-result");
 const root = "/fixture";
 const longName = `long-${"b".repeat(230)}`;
 const longPath = `${root}/${longName}`;
@@ -44,11 +48,26 @@ const sample: ScanResult = {
 };
 
 async function openResult(t: TestContext, result: ScanResult) {
+	const terminalTargets: { session: string; machine: string; folder: string }[] = [];
 	const page = await fixturePage(
 		{
 			viewport,
 			builtIns: ["things", "chrome", "preferences", "transcript"],
-			facets: [{ name: "rcarmo.daisy", facet: web }],
+			facets: [
+				{ name: "rcarmo.daisy", facet: web },
+				{
+					name: "fixture.terminal",
+					facet: defineFacet((_host, self) => {
+						self.contribute(Components, [
+							componentOf(FolderTerminalAction, (target) => (
+								<button type="button" onClick={() => terminalTargets.push(target)}>
+									Fixture terminal
+								</button>
+							)),
+						]);
+					}),
+				},
+			],
 		},
 		context,
 	);
@@ -62,6 +81,7 @@ async function openResult(t: TestContext, result: ScanResult) {
 				<div data-result-test-pane="" style={{ width: "720px", container: "daisy / inline-size" }}>
 					<DaisyResultView
 						result={result}
+						session={session}
 						selectedPath={selection.path}
 						zoomPath={selection.zoom}
 						onSelectSegment={(path, zoom) => select({ path, zoom })}
@@ -71,7 +91,7 @@ async function openResult(t: TestContext, result: ScanResult) {
 		);
 	}
 	page.render(<Harness />);
-	return { ...page, opened };
+	return { ...page, opened, terminalTargets };
 }
 
 it("names the zoom and scan denominators and warns about incomplete sizes", async (t) => {
@@ -88,7 +108,7 @@ it("names the zoom and scan denominators and warns about incomplete sizes", asyn
 });
 
 it("opens native Files at the current folder or a leaf’s real parent, without a second file list", async (t) => {
-	const { behavior, screen, user, opened, errors } = await openResult(t, sample);
+	const { behavior, screen, user, opened, terminalTargets, errors } = await openResult(t, sample);
 	const open = (path: string) => screen.findByRole("button", { name: `Open in Files: ${path}` });
 	const segment = (name: string) => {
 		const path = [...document.querySelectorAll("[data-sunburst-segment]")].find(
@@ -116,6 +136,8 @@ it("opens native Files at the current folder or a leaf’s real parent, without 
 	fireEvent.click(segment("nested"));
 	await waitFor(() => assert.equal(currentZoom(), "nested"));
 	await user.click(await open(longPath));
+	await user.click(await screen.findByRole("button", { name: "Fixture terminal" }));
+	assert.deepEqual(terminalTargets, [{ session, machine: sample.machine, folder: longPath }]);
 	await goUp();
 	await waitFor(() => assert.equal(currentZoom(), longName));
 	await goUp();

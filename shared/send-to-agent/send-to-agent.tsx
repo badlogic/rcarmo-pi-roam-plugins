@@ -49,7 +49,8 @@ type Recipient = {
 export type ChooseSendRecipient = (review: (recipient: Recipient) => ReactNode) => ReactNode;
 type Destination = { target: SendTarget; sender: Sender } | { chooseRecipient: ChooseSendRecipient };
 const NO_READ = [] as const;
-const MAX = 4000;
+export const MAX_PANE_SNAPSHOT = 4000;
+const MAX_NOTE = 4000;
 
 /** Use the pane's own conversation. Never infer one from a file URL or the active browser tab. */
 export function SendToAgent({ target, ...props }: Props) {
@@ -104,12 +105,12 @@ function SendPopup(props: Omit<Props, "target"> & Destination) {
 				return;
 			}
 			const raw = pointerText.current ?? capture();
-			const text = raw.slice(0, MAX).toWellFormed();
+			const text = raw.slice(0, MAX_PANE_SNAPSHOT).toWellFormed();
 			setSnapshot({
 				id: ++opening.current,
 				source: props.source,
 				text,
-				truncated: raw.length > MAX,
+				truncated: raw.length > MAX_PANE_SNAPSHOT,
 				guard: props.guard,
 			});
 		} else {
@@ -130,7 +131,7 @@ function SendPopup(props: Omit<Props, "target"> & Destination) {
 						props.captureOnPointerDown !== false &&
 						event.button === 0 &&
 						typeof props.context === "function"
-							? capture().slice(0, MAX + 1)
+							? capture().slice(0, MAX_PANE_SNAPSHOT + 1)
 							: undefined;
 				}}
 				onPointerCancel={() => {
@@ -164,7 +165,7 @@ function SendPopup(props: Omit<Props, "target"> & Destination) {
 										opening.current === snapshot.id &&
 										(!snapshot.guard ||
 											typeof props.context !== "string" ||
-											props.context.slice(0, MAX).toWellFormed() === snapshot.text),
+											props.context.slice(0, MAX_PANE_SNAPSHOT).toWellFormed() === snapshot.text),
 									close: () => {
 										if (opening.current === snapshot.id) onOpenChange(false);
 									},
@@ -319,7 +320,7 @@ function Preview({
 							autoFocus
 							aria-label={t("paneSendNote")}
 							placeholder={t("paneSendNote")}
-							maxLength={MAX}
+							maxLength={MAX_NOTE}
 							readOnly={action.pending}
 							value={note}
 							onValueChange={setNote}

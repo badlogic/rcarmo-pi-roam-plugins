@@ -58,6 +58,18 @@ export function shouldIgnore(name: string, patterns: readonly string[]): boolean
 
 export type RootPlatform = "posix" | "windows";
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are refused, not trimmed out.
+const ROOT_CONTROL = /[\u0000-\u001f\u007f]/;
+
+/** A picked path may end in literal spaces. Trim the home alias, not a path component. */
+export function scanRootInput(root: string): string {
+	if (ROOT_CONTROL.test(root)) return root;
+	const path = root.trimStart();
+	return path.startsWith("/") || path.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(path) || /^~[\\/]/.test(path)
+		? path
+		: path.trimEnd();
+}
+
 /**
  * Validates a scan root for the target platform. `~` and `~/…` (or `~\…`) are
  * accepted and expanded by the server against the machine's home; anything else must
@@ -65,11 +77,10 @@ export type RootPlatform = "posix" | "windows";
  * command or line into `du` output parsing.
  */
 export function validateRoot(root: string, platform: RootPlatform): string | undefined {
-	const trimmed = root.trim();
+	const trimmed = scanRootInput(root);
 	if (!trimmed) return "Enter a folder to scan.";
 	if (trimmed.length > 1024) return "That path is too long.";
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point.
-	if (/[\u0000-\u001f\u007f]/.test(trimmed)) return "That path contains control characters.";
+	if (ROOT_CONTROL.test(trimmed)) return "That path contains control characters.";
 	if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return undefined;
 	if (platform === "windows") {
 		if (/^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\")) return undefined;
@@ -81,7 +92,7 @@ export function validateRoot(root: string, platform: RootPlatform): string | und
 
 /** Expands a leading `~` against the machine's home folder. */
 export function expandRoot(root: string, home: string, platform: RootPlatform): string {
-	const trimmed = root.trim();
+	const trimmed = scanRootInput(root);
 	if (trimmed === "~") return home;
 	if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
 		const sep = platform === "windows" ? "\\" : "/";
