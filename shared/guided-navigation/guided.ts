@@ -190,7 +190,7 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 	let disposed = false;
 	/** Each resolution takes a ticket; only the newest may act. */
 	let ticket = 0;
-	let pending: AbortController | undefined;
+	let pending: { controller: AbortController; guide: Guide<A> } | undefined;
 	let revealing = false;
 	/** The scope Follow began in: it ends with it. */
 	let followScope = "";
@@ -208,8 +208,9 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 	};
 	const cancel = () => {
 		ticket++;
-		pending?.abort();
+		const previous = pending;
 		pending = undefined;
+		previous?.controller.abort();
 	};
 	const stamp = (actor: string, seq: number) => {
 		lastSeq.delete(actor);
@@ -242,7 +243,7 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 		cancel();
 		const mine = ticket;
 		const controller = new AbortController();
-		pending = controller;
+		pending = { controller, guide };
 		const finish = (target: R | undefined): "shown" | "editing" | Dropped => {
 			if (disposed || mine !== ticket) {
 				return "stale";
@@ -314,7 +315,7 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 			if (self !== undefined && guide.by.key === self) {
 				return { dropped: "own" };
 			}
-			if (done.has(guide.id) || state.offer?.guide.id === guide.id) {
+			if (done.has(guide.id) || state.offer?.guide.id === guide.id || pending?.guide.id === guide.id) {
 				return { dropped: "duplicate" };
 			}
 			const last = lastSeq.get(guide.by.key);
@@ -341,6 +342,8 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 			if (offered !== undefined && !isLater(guide, offered)) {
 				return { dropped: "superseded" };
 			}
+			// An accepted new offer supersedes a move that has not finished resolving yet.
+			if (pending) cancel();
 			set({ offer: { guide }, status: undefined });
 			return "offered";
 		},
@@ -355,6 +358,7 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 			if (disposed) {
 				return;
 			}
+			if (state.following?.key !== actor.key && pending) cancel();
 			followScope = host.scope();
 			set({ following: actor });
 			const guide = state.offer?.guide;
@@ -405,6 +409,7 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 			if (held !== undefined) {
 				held.touched = true;
 			}
+			if (pending) cancel();
 			api.stopFollowing();
 		},
 		editingOutOfSight() {
@@ -412,8 +417,8 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 		},
 		revoke(id) {
 			done.add(id);
+			if (pending?.guide.id === id) cancel();
 			if (state.offer?.guide.id === id) {
-				cancel();
 				set({ offer: undefined });
 			}
 		},
@@ -422,8 +427,8 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 			lastApplied.delete(actorKey);
 			const gone = state.following?.key === actorKey;
 			const offered = state.offer?.guide.by.key === actorKey;
+			if (pending?.guide.by.key === actorKey || gone) cancel();
 			if (gone || offered) {
-				cancel();
 				set({
 					...(gone ? { following: undefined } : {}),
 					...(offered ? { offer: undefined } : {}),
@@ -435,6 +440,7 @@ export function createGuidedNavigation<A, R = A, M = unknown>(
 				return;
 			}
 			const next: { -readonly [K in keyof GuideState<A>]?: GuideState<A>[K] } = {};
+			if (pending && staleness(pending.guide) !== undefined) cancel();
 			const offered = state.offer?.guide;
 			if (offered !== undefined && staleness(offered) !== undefined) {
 				next.offer = undefined;

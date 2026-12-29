@@ -73,17 +73,21 @@ export function GuideBar<A>({
 	const text = sentence(state, labels);
 	const bar = useRef<HTMLElement>(null);
 	/** Set by a press inside the bar only: an update from a remote guide never moves focus. */
-	const pressed = useRef(false);
+	const pressed = useRef<HTMLElement | null>(null);
+	const press = (action: () => unknown) => () => {
+		const active = bar.current?.ownerDocument.activeElement;
+		pressed.current = active instanceof HTMLElement && bar.current?.contains(active) ? active : null;
+		void action();
+	};
 	// biome-ignore lint/correctness/useExhaustiveDependencies: it runs after each state change, and only a press arms it.
 	useLayoutEffect(() => {
-		if (!pressed.current) {
-			return;
-		}
-		pressed.current = false;
+		const button = pressed.current;
+		if (!button) return;
+		pressed.current = null;
 		const root = bar.current;
-		const active = document.activeElement;
+		const active = root?.ownerDocument.activeElement;
 		// The pressed button left with its offer: focus goes to Back or Stop, else to the bar, never to the page body.
-		if (root !== null && (active === null || active === document.body || !root.contains(active))) {
+		if (root !== null && !root.contains(button) && (!active || active === root.ownerDocument.body)) {
 			const next = root.querySelector<HTMLElement>("[data-guide-back], [data-guide-stop]") ?? root;
 			next.focus({ preventScroll: true });
 		}
@@ -95,6 +99,8 @@ export function GuideBar<A>({
 			className={styles.bar}
 			data-guide-bar=""
 			data-empty={text === "" ? "" : undefined}
+			ref={bar}
+			tabIndex={-1}
 		>
 			<output className={styles.text} data-guide-text="">
 				{text}
@@ -106,7 +112,7 @@ export function GuideBar<A>({
 							data-guide-show=""
 							density="compact"
 							hierarchy="primary"
-							onClick={() => void actions.show()}
+							onClick={press(actions.show)}
 							type="button"
 						>
 							{labels.show}
@@ -116,7 +122,7 @@ export function GuideBar<A>({
 								data-guide-follow=""
 								density="compact"
 								hierarchy="secondary"
-								onClick={() => actions.follow(by)}
+								onClick={press(() => actions.follow(by))}
 								type="button"
 							>
 								{labels.follow(by)}
@@ -126,7 +132,7 @@ export function GuideBar<A>({
 							data-guide-dismiss=""
 							density="compact"
 							hierarchy="tertiary"
-							onClick={() => actions.dismiss()}
+							onClick={press(actions.dismiss)}
 							type="button"
 						>
 							{labels.dismiss}
@@ -138,7 +144,7 @@ export function GuideBar<A>({
 						data-guide-stop=""
 						density="compact"
 						hierarchy="secondary"
-						onClick={() => actions.stopFollowing()}
+						onClick={press(actions.stopFollowing)}
 						type="button"
 					>
 						{labels.stopFollowing}
@@ -149,7 +155,7 @@ export function GuideBar<A>({
 						data-guide-back=""
 						density="compact"
 						hierarchy="secondary"
-						onClick={() => void actions.back()}
+						onClick={press(actions.back)}
 						type="button"
 					>
 						{labels.back}

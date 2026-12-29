@@ -55,6 +55,10 @@ test("navigation is local, respects domain handlers and detaches listeners", () 
 		assert.equal(stage.captured.size, 0);
 		fire("pointerdown", { pointerId: 3, pointerType: "touch", button: 0, clientX: 10, clientY: 20 });
 		fire("pointerdown", { pointerId: 4, pointerType: "touch", button: 0, clientX: 30, clientY: 20 });
+		// Model the bubbling loss from a child when implicit touch capture transfers to the stage.
+		const childLoss = Object.assign(new Event("lostpointercapture", { bubbles: true }), { pointerId: 3 });
+		Object.defineProperty(childLoss, "target", { value: new FakeElement() });
+		stage.dispatchEvent(childLoss);
 		fire("pointermove", { pointerId: 4, pointerType: "touch", clientX: 50, clientY: 20 });
 		assert.deepEqual(changes.slice(1), ["pan:10,0", "zoom"]);
 		fire("pointercancel", { pointerId: 3 });

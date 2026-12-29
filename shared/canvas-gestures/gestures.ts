@@ -110,6 +110,11 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	const cancel = (e: PointerEvent) => {
 		if (points.has(e.pointerId)) finish(true);
 	};
+	// Touch and pen may implicitly capture a child. Transferring that capture to the stage
+	// bubbles a loss from the child, while the stage's own gesture is still active.
+	const lost = (e: PointerEvent) => {
+		if (e.target === element) cancel(e);
+	};
 	const key = (e: KeyboardEvent) => {
 		if (e.key === "Escape" && points.size) {
 			finish(true);
@@ -145,7 +150,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	win?.addEventListener("pointermove", move);
 	win?.addEventListener("pointerup", up);
 	win?.addEventListener("pointercancel", cancel);
-	element.addEventListener("lostpointercapture", cancel);
+	element.addEventListener("lostpointercapture", lost);
 	element.addEventListener("wheel", wheel, { passive: false });
 	element.addEventListener("keydown", key);
 	element.ownerDocument.defaultView?.addEventListener("blur", blur);
@@ -157,7 +162,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		win?.removeEventListener("pointermove", move);
 		win?.removeEventListener("pointerup", up);
 		win?.removeEventListener("pointercancel", cancel);
-		element.removeEventListener("lostpointercapture", cancel);
+		element.removeEventListener("lostpointercapture", lost);
 		element.removeEventListener("wheel", wheel);
 		element.removeEventListener("keydown", key);
 		element.ownerDocument.defaultView?.removeEventListener("blur", blur);

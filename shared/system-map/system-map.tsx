@@ -93,11 +93,11 @@ export interface SystemMapProps {
 		>
 	>;
 	readonly peers?: readonly PeerOutline[];
+	/** Resource identity stays stable when an offer is withdrawn. */
+	readonly navigationContext?: { readonly scope: string; readonly revision?: string };
 	readonly guidance?:
 		| {
 				readonly id: string;
-				readonly scope: string;
-				readonly revision: string;
 				readonly name: string;
 				readonly actor: string;
 				readonly nodes: readonly string[];
@@ -174,6 +174,7 @@ export function SystemMap({
 	onNavigate,
 	labels = {},
 	peers: peerOutlines,
+	navigationContext,
 	guidance,
 }: SystemMapProps) {
 	const [uncontrolledFocus, setUncontrolledFocus] = useState<SystemMapFocus | null>(() => spec.defaultFocus ?? null);
@@ -512,14 +513,15 @@ export function SystemMap({
 		[camera],
 	);
 	const guideId = guidance?.id;
-	const guideScope = guidance?.scope ?? spec.id ?? "map";
+	const guideScope = navigationContext?.scope ?? spec.id ?? "map";
+	const guideRevision = navigationContext?.revision;
 	const guideSequence = useRef(0);
 	const lastGuide = useRef<string | undefined>(undefined);
 	const guideInput = useRef(guidance);
 	guideInput.current = guidance;
 	const { navigation, state: guideState } = useGuidedNavigation<readonly string[], Camera, Camera>({
 		scope: () => guideScope,
-		revision: () => guidance?.revision,
+		revision: () => guideRevision,
 		resolve: (ids) => fitBoxes(ids.flatMap((id) => layout.nodeById.get(id) ?? [])),
 		capture: () => camera.value,
 		reveal: (next) => {
@@ -543,14 +545,20 @@ export function SystemMap({
 		const seq = ++guideSequence.current;
 		void navigation.receive({
 			id: guide.id,
-			scope: guide.scope,
-			revision: guide.revision,
+			scope: guideScope,
+			revision: guideRevision,
 			anchor: guide.nodes,
 			by: { key: guide.actor, kind: "agent", name: guide.name },
 			seq,
 			at: seq,
 		});
-	}, [navigation, guideId]);
+	}, [navigation, guideId, guideScope, guideRevision]);
+
+	const showGuide = guideId !== undefined && guideState.offer?.guide.id === guideId;
+	const backFromGuide = () => {
+		navigation.back();
+		rootRef.current?.querySelector<HTMLElement>("[data-canvas-navigation] button")?.focus();
+	};
 
 	const startNavigation = useCallback(() => {
 		autoFitRef.current = false;
@@ -645,7 +653,7 @@ export function SystemMap({
 				const node = layout.nodeById.get(id),
 					el = viewportRef.current;
 				if (!node || !el) return;
-				autoFitRef.current = false;
+				startNavigation();
 				const { clientWidth: w, clientHeight: h } = el;
 				const scale = Math.min(Math.max(1, transform.scale), (w - 36) / node.w, (h - 36) / node.h);
 				if (scale > 0)
@@ -656,7 +664,7 @@ export function SystemMap({
 					});
 			},
 		}),
-		[fitToViewport, zoomBy, transform, layout, setTransform],
+		[fitToViewport, zoomBy, transform, layout, setTransform, startNavigation],
 	);
 	const toggleNodeFocus = useCallback(
 		(nodeId: string) => {
@@ -1068,21 +1076,24 @@ export function SystemMap({
 								: undefined
 						}
 					/>
-					{((guideState.offer?.guide.id === guideId && guideId !== undefined) || guideState.back) && (
+					{(showGuide || guideState.back) && (
 						<Button
 							density="compact"
 							hierarchy="tertiary"
-							onClick={() => {
-								if (guideState.offer?.guide.id === guideId && guideId !== undefined) void navigation.show();
-								else {
-									navigation.back();
-									rootRef.current?.querySelector<HTMLElement>("[data-canvas-navigation] button")?.focus();
-								}
-							}}
+							data-systemmap-guide-action={showGuide ? "show" : "back"}
+							onClick={showGuide ? () => void navigation.show() : backFromGuide}
 						>
-							{guideState.offer?.guide.id === guideId && guideId !== undefined
-								? (labels.showGuide ?? "Show guide")
-								: (labels.back ?? "Back to previous view")}
+							{showGuide ? (labels.showGuide ?? "Show guide") : (labels.back ?? "Back to previous view")}
+						</Button>
+					)}
+					{showGuide && guideState.back && (
+						<Button
+							density="compact"
+							hierarchy="tertiary"
+							data-systemmap-guide-action="back"
+							onClick={backFromGuide}
+						>
+							{labels.back ?? "Back to previous view"}
 						</Button>
 					)}
 				</div>

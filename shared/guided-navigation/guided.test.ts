@@ -186,11 +186,10 @@ test("a slow resolution is ignored once another guide, a reset or teardown came 
 	nav.receive(guide(AGENT, { card: "a" }, { scope: view.scope }));
 	const first = nav.show();
 	nav.receive(guide(AGENT, { card: "b" }, { scope: view.scope }));
-	const second = nav.show();
-	assert.equal(view.signals[0]?.aborted, true);
+	assert.equal(view.signals[0]?.aborted, true, "a newer offer cancels a Show even before it is opened");
 	release();
 	assert.equal(await first, "stale");
-	assert.equal(await second, "shown");
+	assert.equal(await nav.show(), "shown");
 	assert.deepEqual(view.scroll, { lane: "todo", index: 1 });
 
 	view.gate = new Promise<void>((resolve) => {
@@ -206,6 +205,27 @@ test("a slow resolution is ignored once another guide, a reset or teardown came 
 	nav.dispose();
 	release();
 	assert.equal(await fourth, "stale");
+	assert.deepEqual(view.scroll, { lane: "todo", index: 1 });
+
+	const other = createGuidedNavigation(view.host);
+	view.gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	other.receive(guide(ANN, { card: "a" }, { scope: view.scope }));
+	const browsing = other.show();
+	other.navigated();
+	release();
+	assert.equal(await browsing, "stale", "manual navigation cancels a Show without Follow");
+
+	view.gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	other.follow(AGENT);
+	const revoked = guide(AGENT, { card: "a" }, { scope: view.scope });
+	const moving = other.receive(revoked);
+	other.revoke(revoked.id);
+	release();
+	assert.deepEqual(await moving, { dropped: "stale" });
 	assert.deepEqual(view.scroll, { lane: "todo", index: 1 });
 });
 

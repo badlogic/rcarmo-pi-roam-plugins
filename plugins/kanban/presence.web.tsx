@@ -398,6 +398,7 @@ export function PeerOverlay({
 				!/^(?:Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown|Escape|Tab)$/.test(event.key)
 			)
 				return;
+			jumps.navigated();
 			last.current = "";
 			setFollowing(undefined);
 		}
@@ -409,7 +410,7 @@ export function PeerOverlay({
 			scope.removeEventListener("pointerdown", stop, true);
 			scope.removeEventListener("keydown", stop, true);
 		};
-	}, [root]);
+	}, [root, jumps]);
 	const navigation = useRef(manualNavigation);
 	const peer = peers.find((v) => peerKey(v) === following);
 	const followId = peer?.focusTargetId ?? peer?.cursor?.targetId;
