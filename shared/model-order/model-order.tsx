@@ -63,7 +63,8 @@ type Drag = { readonly id: string; readonly from: number; readonly over: number;
  */
 export function ModelOrder({ items, onChange, labels, disabled = false, readOnly = false }: Props) {
 	const ids = modelOrderIds(items);
-	const byId = new Map(items.map((item) => [item.id, item]));
+	const byId = new Map<string, (typeof items)[number]>();
+	for (const item of items) if (!byId.has(item.id)) byId.set(item.id, item);
 	const rows = ids.map((id) => byId.get(id)!);
 	const [drag, setDrag] = useState<Drag | undefined>(undefined);
 	const [announcement, setAnnouncement] = useState<{ text: string; seq: number }>({ text: "", seq: 0 });
@@ -116,9 +117,10 @@ export function ModelOrder({ items, onChange, labels, disabled = false, readOnly
 
 	function onHandlePointerUp() {
 		if (!drag) return;
-		const { id, over } = drag;
+		const { id, from, over } = drag;
 		setDrag(undefined);
-		commit(moveModelIdTo(ids, id, over), id);
+		// `over` is an insertion index (midpoints passed); convert to final index.
+		commit(moveModelIdTo(ids, id, over > from ? over - 1 : over), id);
 	}
 
 	if (rows.length === 0) {

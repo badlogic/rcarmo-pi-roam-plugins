@@ -6,7 +6,7 @@ Wrap an upstream model provider in a place, hide the upstream there, and expose 
 
 ## How it works
 
-Make a Steward in the place (folder) whose scope you want to limit, choose an already-defined upstream provider, and whitelist models with the same dual-list editor as PowerToys (searchable Available and Whitelisted panes, Select visible, up to 512 models, saved models kept when the upstream is unavailable). Then hide the upstream provider in that place with Disable here in its Settings, from that place. Sessions in that place and below then see only the steward and its whitelist; other places are unaffected. Several stewards can wrap different upstreams, each with its own whitelist.
+Make a Steward in the place (folder) whose scope you want to limit, choose an already-defined upstream provider, and whitelist models with a dual-list editor like PowerToys' (searchable Available and Whitelisted panes, Select visible, up to 512 models, saved models kept when the upstream is unavailable). Then hide the upstream provider in that place with Disable here in its Settings, from that place. Sessions in that place and below then see only the steward and its whitelist; other places are unaffected. Several stewards can wrap different upstreams, each with its own whitelist.
 
 Enforcement is at provider level, not picker filtering: non-whitelisted models are not listed, have no definition, and are rejected if requested directly. An empty whitelist exposes nothing (fail closed), unlike PowerToys' personal allowlist where empty means all shown, because a folder policy that silently exposes everything would defeat the point.
 
@@ -38,7 +38,7 @@ flowchart LR
 
 ## Limits
 
-Hiding uses the host's Disable here, so it applies from the place where you hide the upstream and below; it does not remove the upstream from places above or beside it, and people who can configure that place can show it again. Typed image and classifier models are not exposed through a steward. This plugin is untested in a live Pi Roam instance.
+Hiding uses the host's Disable here, so it applies from the place where you hide the upstream and below; it does not remove the upstream from places above or beside it, and people who can configure that place can show it again. Typed image and classifier models can be whitelisted and listed but are not usable through chat dispatch. This plugin is untested in a live Pi Roam instance.
 
 ## Installation
 

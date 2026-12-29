@@ -8,7 +8,6 @@ import {
 	bool,
 	EpochMs,
 	editor,
-	type IdOf,
 	int,
 	map,
 	method,
@@ -82,17 +81,6 @@ export const RouteDecision = obj({
 });
 export type RouteDecision = Static<typeof RouteDecision>;
 
-/** One upstream candidate for the Settings picker: a provider thing and its rows. */
-export const UpstreamCandidate = obj({
-	provider: ProviderId,
-	name: str(),
-	providerName: str(),
-	kind: str(),
-	supported: arr(str()),
-	models: arr(obj({ model: ModelId, name: str() })),
-});
-export type UpstreamCandidate = Static<typeof UpstreamCandidate>;
-
 /**
  * A steward. Making one is a person's (Editor of the place); its maker is
  * Admin. Configure (Admin) chooses the upstream and edits the whitelist; the
@@ -128,6 +116,7 @@ export const StewardModels = stewardPlugin.thing("models", {
 	ticks: {
 		configure: {
 			label: messages.message("tickConfigure"),
+			for: "people",
 			gives: ["config", "status", "lastDecision", "setUpstream", "setWhitelist", "setRouter", "candidates"],
 		},
 	},
@@ -136,9 +125,6 @@ export const StewardModels = stewardPlugin.thing("models", {
 		whitelist: opt(arr(WhitelistItem, { max: MAX_MODEL_ALLOWLIST_ITEMS })),
 	}),
 });
-
-export type StewardId = IdOf<typeof StewardModels>;
-export const StewardId = str<StewardId>();
 
 /**
  * Worker-to-server request authorization: the worker facet asks for one
@@ -150,18 +136,12 @@ export const StewardId = str<StewardId>();
  */
 export const StewardAuth = stewardPlugin.remote("auth", {
 	version: 1,
-	params: {},
+	params: { meta: str({ max: 200 }) },
 	hostAddress: () => Server(),
 	admission: obj({}),
 	methods: {
-		plan: method(
-			obj({ meta: str({ max: 200 }) }),
-			obj({ config: StewardConfig, models: arr(ModelInfo), definitions: map(unknown()) }),
-		),
-		authorize: method(
-			obj({ meta: str({ max: 200 }), model: ModelId, purpose: oneOf("request", "router") }),
-			RequestAuth,
-		),
-		recordDecision: method(obj({ meta: str({ max: 200 }), decision: RouteDecision }), obj({ recorded: bool() })),
+		plan: method(obj({}), obj({ config: StewardConfig, models: arr(ModelInfo), definitions: map(unknown()) })),
+		authorize: method(obj({ model: ModelId, purpose: oneOf("request", "router") }), RequestAuth),
+		recordDecision: method(obj({ decision: RouteDecision }), obj({ recorded: bool() })),
 	},
 });

@@ -105,7 +105,8 @@ it("tier ranks map to least, standard and most at every size", () => {
 	assert.equal(tierForIndex(1, 2), "most");
 	assert.equal(tierForIndex(1, 4), "standard");
 	assert.equal(indexForTier("least", 4), 0);
-	assert.equal(indexForTier("standard", 4), 2);
+	assert.equal(indexForTier("standard", 4), 1);
+	assert.equal(indexForTier("standard", 2), 0);
 	assert.equal(indexForTier("most", 4), 3);
 	assert.equal(indexForTier("most", 0), -1);
 });
@@ -170,7 +171,11 @@ it("classifier replies parse only into the closed enum", () => {
 	assert.deepEqual(parseClassifierReply('```json\n{"index":2}\n```', 3), { tier: "most", index: 2 });
 	assert.deepEqual(parseClassifierReply("tier: standard", 3), { tier: "standard" });
 	assert.deepEqual(parseClassifierReply("2", 3), { tier: "most", index: 2 });
-	assert.deepEqual(parseClassifierReply("I would choose most", 3), { tier: "most" });
+	assert.equal(parseClassifierReply("I would choose most", 3), undefined);
+	assert.equal(parseClassifierReply("not least", 3), undefined);
+	assert.equal(parseClassifierReply('{"tier":""}', 3), undefined);
+	assert.equal(parseClassifierReply('{"tier":"0x2"}', 3), undefined);
+	assert.equal(parseClassifierReply('{"tier":"most","index":0}', 3), undefined);
 	// Conflicting, out-of-range, empty and model-name replies are rejected.
 	assert.equal(parseClassifierReply("least or most", 3), undefined);
 	assert.equal(parseClassifierReply("5", 3), undefined);
@@ -287,4 +292,35 @@ it("decision records match the wire shape and bound their fields", () => {
 	assert.equal(none.chosen, "");
 	assert.equal(none.at, 0);
 	assert.equal(none.routerModel, "");
+});
+
+it("two-model pool: standard work does not route to the most powerful model", () => {
+	const two = tierOrdering({
+		whitelist: ["fast", "deep"],
+		order: ["fast", "deep"],
+		offered: [info("fast", "Fast", 0.3, 1.2), info("deep", "Deep", 5, 25)],
+		requireOffered: true,
+	});
+	assert.equal(decideRoute({ tiers: two, features: { text: "Explain how TCP works" } }).chosen, "fast");
+	assert.equal(decideRoute({ tiers: two, classifierReply: "standard" }).chosen, "fast");
+});
+
+it("sticky de-escalates to least and needs both session keys", () => {
+	const key = routeSessionKey({ meta: "m", session: "s", tiers });
+	const dropped = decideRoute({
+		tiers,
+		features: { text: "hi" },
+		sticky: true,
+		previous: { sessionKey: key, chosen: "deep" },
+		sessionKey: key,
+	});
+	assert.equal(dropped.chosen, "fast");
+	const unkeyed = decideRoute({
+		tiers,
+		features: { text: "Explain TCP" },
+		sticky: true,
+		previous: { chosen: "deep" },
+		sessionKey: key,
+	});
+	assert.notEqual(unkeyed.source, "session");
 });

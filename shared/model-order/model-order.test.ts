@@ -72,3 +72,16 @@ test("same order compares rank, not identity", () => {
 	expect(sameModelOrder(ids, ["deep", "standard", "fast"])).toBe(false);
 	expect(sameModelOrder(ids, ["fast", "standard"])).toBe(false);
 });
+
+test("drag composition: insertion index converts to final index without overshoot", () => {
+	const four = ["a", "b", "c", "d"];
+	const midpoints = [10, 30, 50, 70];
+	const drag = (from: number, y: number) => {
+		const over = dropIndexForPointer(midpoints, y);
+		return moveModelIdTo(four, four[from]!, over > from ? over - 1 : over);
+	};
+	expect(drag(0, 31)).toEqual(["b", "a", "c", "d"]);
+	expect(drag(0, 51)).toEqual(["b", "c", "a", "d"]);
+	expect(drag(3, 29)).toEqual(["a", "d", "b", "c"]);
+	expect(drag(1, 31)).toEqual(four);
+});

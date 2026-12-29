@@ -99,8 +99,10 @@ type Snapshot = {
 	readonly info: ModelProviderInfo | undefined;
 	readonly models: readonly import("@earendil-works/pi-roam/v1/providers").ModelInfo[];
 	readonly missing: boolean;
+	readonly upstream: string;
+	readonly fetchedAt: number;
 };
-const NO_SNAPSHOT: Snapshot = { info: undefined, models: [], missing: false };
+const NO_SNAPSHOT: Snapshot = { info: undefined, models: [], missing: false, upstream: "", fetchedAt: 0 };
 
 type MetaEntry = {
 	readonly thing: string;
@@ -150,12 +152,12 @@ async function fetchSnapshot(config: StewardConfig, ctx: Ctx<PiRoamPrincipal>): 
 		const ref = await holdProvider({ workspace: pi, thing: config.upstream as ProviderId }, ctx);
 		try {
 			const [info, models] = await Promise.all([valueOnce(ref.info, ctx), valueOnce(ref.models, ctx)]);
-			return { info, models: models.rows, missing: false };
+			return { info, models: models.rows, missing: false, upstream: config.upstream, fetchedAt: Date.now() };
 		} finally {
 			ref.release();
 		}
 	} catch {
-		return { info: undefined, models: [], missing: true };
+		return { info: undefined, models: [], missing: true, upstream: config.upstream, fetchedAt: Date.now() };
 	}
 }
 
@@ -216,7 +218,14 @@ async function delegateAuthorize(
 			try {
 				const bound = await wd.definition!({ provider: config.upstream as ProviderId, model }, ctx);
 				if (bound.kind !== "bound") throw refused(messages.message("refusedMissing"));
-				return await ref.authorize({ model, revision: bound.revision }, ctx);
+				const auth = await ref.authorize({ model, revision: bound.revision }, ctx);
+				const boundHeaders =
+					bound.definition !== null && typeof bound.definition === "object"
+						? (bound.definition as { headers?: Record<string, string> }).headers
+						: undefined;
+				return boundHeaders
+					? { ...auth, auth: { ...auth.auth, headers: { ...boundHeaders, ...(auth.auth.headers ?? {}) } } }
+					: auth;
 			} finally {
 				wd.release();
 			}
@@ -231,7 +240,7 @@ function checkUsable(config: StewardConfig, model: ModelId, purpose: "request" |
 	if (config.upstreamKind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
 	if (!supportedUpstreamKind(config.upstreamKind)) throw refused(messages.message("refusedUnsupported"));
 	if (purpose === "router") {
-		if (!config.routerModel || model !== config.routerModel)
+		if (!config.routerEnabled || !config.routerModel || model !== config.routerModel)
 			throw refused(messages.message("refusedNotWhitelisted", model));
 		return;
 	}
@@ -240,19 +249,17 @@ function checkUsable(config: StewardConfig, model: ModelId, purpose: "request" |
 }
 
 const NOT_USING: Admission<never> = deny("steward: not an agent that may use a steward");
-const USING: Admission<Record<string, never>> = allow({});
 function admitUsing(
-	_params: unknown,
+	params: { meta: string },
 	principal: PiRoamPrincipal,
 	self: AdmitSelf,
 ): Watchable<Admission<Record<string, never>>> {
 	const caller = callerOfPrincipal(principal);
 	if (caller.kind !== "agent") return constant(NOT_USING);
-	return self.derive([givesTo(self, caller.session, caller)], ([answers]) =>
-		Object.values(answers).some(({ kind, ticks }) => kind === StewardModels.name && ticks.includes("use"))
-			? USING
-			: NOT_USING,
-	);
+	return self.derive([givesTo(self, caller.session, caller)], ([answers]) => {
+		const answer = Object.hasOwn(answers, params.meta) ? answers[params.meta] : undefined;
+		return answer?.kind === StewardModels.name && answer.ticks.includes("use") ? allow({}) : NOT_USING;
+	});
 }
 
 async function listWorkspaces(ctx: Ctx<PiRoamPrincipal>): Promise<WorkspaceId[]> {
@@ -288,6 +295,8 @@ async function candidates(
 		const listed = await valueOnce(things.list, ctx).catch(() => null);
 		if (!listed) continue;
 		for (const row of listed.rows) {
+			if (!row.letIn || row.hidden) continue;
+			if (!supportedUpstreamKind(row.kind)) continue;
 			const provider = idOf(ModelProvider, row);
 			if (!provider || seen.has(provider)) continue;
 			seen.add(provider);
@@ -356,8 +365,8 @@ export default defineFacet((host, self) => {
 
 	host.serve(
 		StewardAuth,
-		(_params, _principal, _admitted, _svcSelf) => ({
-			plan: async ({ meta }, ctx) => {
+		({ meta }, _principal, _admitted, _svcSelf) => ({
+			plan: async (_args, ctx) => {
 				const entry = registry.get(meta);
 				if (!entry) throw refused(messages.message("refusedMissing"));
 				const config = entry.config();
@@ -368,7 +377,7 @@ export default defineFacet((host, self) => {
 					await serverHost.root(async (root) => {
 						const wanted = new Set([
 							...config.whitelist.map((i) => i.model),
-							...(config.routerModel ? [config.routerModel as ModelId] : []),
+							...(config.routerEnabled && config.routerModel ? [config.routerModel as ModelId] : []),
 						]);
 						for (const model of wanted) {
 							const def = await upstreamDefinition(config, model, root);
@@ -376,9 +385,13 @@ export default defineFacet((host, self) => {
 						}
 					}, ctx);
 				}
-				return { config: config as StewardConfigWire, models: [...snap.models], definitions: defs };
+				return {
+					config: config as StewardConfigWire,
+					models: exposedModels(config, snap.models),
+					definitions: defs,
+				};
 			},
-			authorize: async ({ meta, model, purpose }, ctx) => {
+			authorize: async ({ model, purpose }, ctx) => {
 				const entry = registry.get(meta);
 				if (!entry) throw refused(messages.message("refusedMissing"));
 				const config = entry.config();
@@ -386,7 +399,7 @@ export default defineFacet((host, self) => {
 				if (!serverHost) throw refused(messages.message("refusedMissing"));
 				return serverHost.root((root) => delegateAuthorize(config, model, root), ctx);
 			},
-			recordDecision: async ({ meta, decision }, ctx) => {
+			recordDecision: async ({ decision }, ctx) => {
 				const entry = registry.get(meta);
 				if (!entry) return { recorded: false };
 				await entry.recordDecision(decision, ctx);
@@ -400,8 +413,8 @@ export default defineFacet((host, self) => {
 		StewardMasking,
 		(_params, _principal, _admitted, svcSelf) => {
 			const entries = svcSelf.writable<MaskingEntry[]>([]);
-			const timer = setInterval(() => entries.set(maskingEntries()), 15_000);
 			svcSelf.onLive(async (ctx) => {
+				const timer = setInterval(() => entries.set(maskingEntries()), 15_000);
 				entries.set(maskingEntries());
 				try {
 					await new Promise<void>((done) =>
@@ -420,9 +433,9 @@ export default defineFacet((host, self) => {
 		},
 		{
 			admit: (_params, principal) =>
-				principal?.kind === "person" || principal?.kind === "server" || principal?.kind === "worker"
+				principal?.kind === "server" || principal?.kind === "worker"
 					? constant(allow({}))
-					: constant(deny("steward: sign-in required")),
+					: constant(deny("steward: plugin code only")),
 		},
 	);
 
@@ -431,8 +444,17 @@ export default defineFacet((host, self) => {
 		values: [ConfigValue, DecisionValue, PromptCacheValue],
 		making: async ({ thing, input }, ctx) => {
 			if (input.upstream) {
+				if (input.upstream === thing) throw refused(messages.message("refusedLoop"));
+				const found = await candidates(ctx as Ctx<PiRoamPrincipal>);
+				const kind = found.kinds.find((k) => k.provider === input.upstream)?.kind ?? "";
+				if (kind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
+				if (!supportedUpstreamKind(kind)) throw refused(messages.message("refusedUnsupported"));
+				const row = found.rows.find((r) => r.provider === input.upstream);
 				const config = normalizeStewardConfig({
 					upstream: input.upstream,
+					upstreamName: row?.name ?? "",
+					upstreamKind: kind,
+					providerType: providerTypeOfKind(kind),
 					whitelist: input.whitelist ?? [],
 					revision: 1,
 					updatedAt: epochNow(),
@@ -446,10 +468,13 @@ export default defineFacet((host, self) => {
 			const promptCache = PromptCacheValue.at(thingSelf, thing);
 			const snap = thingSelf.writable<Snapshot>(NO_SNAPSHOT);
 			const config = () => normalizeStewardConfig(configValue.value);
+			let refreshSeq = 0;
 			const refresh = async (ctx: Context) => {
 				if (!serverHost) return;
-				const next = await serverHost.root((root) => fetchSnapshot(config(), root), ctx);
-				snap.set(next);
+				const seq = ++refreshSeq;
+				const cfg = config();
+				const next = await serverHost.root((root) => fetchSnapshot(cfg, root), ctx);
+				if (seq === refreshSeq && config().upstream === cfg.upstream) snap.set(next);
 			};
 			const entry: MetaEntry = {
 				thing,
@@ -458,7 +483,10 @@ export default defineFacet((host, self) => {
 				snapshot: () => snap.value,
 				refresh,
 				recordDecision: async (decision, ctx) => {
-					await decisionValue.update(() => decision, ctx as never);
+					await decisionValue.update(
+						(current) => (decision.at >= (current?.at ?? 0) ? decision : current),
+						ctx as never,
+					);
 				},
 			};
 			registry.set(thing, entry);
@@ -471,16 +499,21 @@ export default defineFacet((host, self) => {
 					);
 				} finally {
 					clearInterval(timer);
-					registry.delete(thing);
+					if (registry.get(thing) === entry) registry.delete(thing);
 				}
 			});
-			const save = async (next: StewardConfig, ctx: Context) => {
-				const committed = normalizeStewardConfig({
-					...next,
-					revision: config().revision + 1,
-					updatedAt: epochNow(),
-				});
-				await configValue.update(() => committed as StewardConfigWire, ctx as never);
+			const save = async (patch: Partial<StewardConfig>, ctx: Context) => {
+				let committed: StewardConfig = config();
+				await configValue.update((current) => {
+					const cur = normalizeStewardConfig(current);
+					committed = normalizeStewardConfig({
+						...cur,
+						...patch,
+						revision: cur.revision + 1,
+						updatedAt: epochNow(),
+					});
+					return committed as StewardConfigWire;
+				}, ctx as never);
 				await refresh(ctx as never).catch(() => {});
 				return committed as StewardConfigWire;
 			};
@@ -488,9 +521,10 @@ export default defineFacet((host, self) => {
 				thingSelf,
 				thingSelf.derive([snap, configValue.value], ([snapshot]) => {
 					const cfg = config();
+					if (!supportedUpstreamKind(cfg.upstreamKind) || snapshot.upstream !== cfg.upstream) return [];
 					const exposed = exposedModels(cfg, snapshot.models);
 					if (cfg.routerEnabled && exposed.length > 0) {
-						const least = exposed.find((m) => m.model === cfg.order[0]) ?? exposed[0]!;
+						const least = cfg.order.map((id) => exposed.find((m) => m.model === id)).find(Boolean) ?? exposed[0]!;
 						return [
 							{ ...least, model: AUTO_MODEL_ID, name: "Auto" },
 							...exposed.filter((m) => m.model !== AUTO_MODEL_ID),
@@ -518,11 +552,13 @@ export default defineFacet((host, self) => {
 				modelsRefreshedAt: thingSelf.derive(
 					[snap],
 					([snapshot]): { kind: "refreshed"; at: ReturnType<typeof epochNow> } | { kind: "never" } =>
-						snapshot.info ? { kind: "refreshed", at: epochNow() } : { kind: "never" },
+						snapshot.fetchedAt > 0 ? { kind: "refreshed", at: snapshot.fetchedAt as never } : { kind: "never" },
 				),
 				authorize: async ({ model }) => {
 					const cfg = config();
 					if (!cfg.upstream) throw refused(messages.message("refusedUnconfigured"));
+					if (cfg.upstreamKind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
+					if (!supportedUpstreamKind(cfg.upstreamKind)) throw refused(messages.message("refusedUnsupported"));
 					if (cfg.whitelist.length === 0) throw refused(messages.message("refusedEmpty"));
 					if (model !== undefined && model !== AUTO_MODEL_ID && !isExposed(cfg, model))
 						throw refused(messages.message("refusedNotWhitelisted", model));
@@ -553,24 +589,24 @@ export default defineFacet((host, self) => {
 					if (kind === STEWARD_KIND) throw refused(messages.message("refusedLoop"));
 					if (!supportedUpstreamKind(kind)) throw refused(messages.message("refusedUnsupported"));
 					const row = found.rows.find((r) => r.provider === upstream);
+					const same = config().upstream === upstream;
 					return save(
 						{
-							...config(),
 							upstream: upstream as ProviderId,
 							upstreamName: row?.name ?? "",
 							upstreamKind: kind,
 							providerType: providerTypeOfKind(kind),
-							whitelist: config().upstream === upstream ? config().whitelist : [],
-							order: config().upstream === upstream ? config().order : [],
+							...(same
+								? {}
+								: { whitelist: [], order: [], routerEnabled: false, routerModel: "", fallbackModel: "" }),
 						},
 						ctx,
 					);
 				},
-				setWhitelist: async ({ whitelist }, ctx) => save({ ...config(), whitelist: [...whitelist] }, ctx),
+				setWhitelist: async ({ whitelist }, ctx) => save({ whitelist: [...whitelist] }, ctx),
 				setRouter: async (router, ctx) =>
 					save(
 						{
-							...config(),
 							routerEnabled: router.routerEnabled,
 							order: [...router.order],
 							routerModel: router.routerModel,
@@ -590,12 +626,15 @@ export default defineFacet((host, self) => {
 				const entry = registry.get(thing);
 				if (!entry) return undefined;
 				const cfg = entry.config();
+				if (!supportedUpstreamKind(cfg.upstreamKind)) return undefined;
 				if (model === AUTO_MODEL_ID) {
 					if (!cfg.routerEnabled || cfg.whitelist.length === 0) return undefined;
-					const least = (cfg.order[0] ?? cfg.whitelist[0]?.model) as ModelId;
-					const def = await upstreamDefinition(cfg, least, ctx);
-					if (!def || typeof def !== "object") return undefined;
-					return { ...(def as Record<string, JsonValue>), id: AUTO_MODEL_ID, name: "Auto" };
+					for (const id of cfg.order) {
+						const def = await upstreamDefinition(cfg, id, ctx);
+						if (def && typeof def === "object")
+							return { ...(def as Record<string, JsonValue>), id: AUTO_MODEL_ID, name: "Auto" };
+					}
+					return undefined;
 				}
 				if (!isExposed(cfg, model)) return undefined;
 				return upstreamDefinition(cfg, model, ctx);

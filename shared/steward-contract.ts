@@ -49,11 +49,12 @@ export const MaskingEntry = obj({
 export type MaskingEntry = Static<typeof MaskingEntry>;
 
 /**
- * Every steward's masking on this Pi, live. Served by the Steward
- * plugin on the server. Admission: a signed-in person, an agent (read-only
- * status), or server code of another plugin. `list` answers the same entries
- * as data, optionally only those in or above `workspace`'s scope as the caller
- * sees them; `entries` state is the change-notification surface.
+ * Every steward's masking on this Pi. Served by the Steward plugin on the
+ * server. Admission: server or worker code of another plugin only (not
+ * people or agents, since entries name masked models in every place).
+ * `list` answers the same entries as data, optionally only those whose
+ * place is exactly `workspace`; `entries` state refreshes on a poll and is
+ * the change-notification surface.
  */
 export const StewardMasking = stewardPlugin.remote("masking", {
 	version: 1,

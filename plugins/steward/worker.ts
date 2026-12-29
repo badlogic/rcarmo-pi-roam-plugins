@@ -41,6 +41,11 @@ import {
 const ROUTER_TIMEOUT_MS = 8_000;
 let worker: WorkerRuntime | undefined;
 const sticky = new Map<string, { sessionKey: string; chosen: string }>();
+function boundedSet<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
+	map.delete(key);
+	map.set(key, value);
+	while (map.size > max) map.delete(map.keys().next().value as K);
+}
 const routerCounters = new Map<
 	string,
 	{ input: number; output: number; cacheRead: number; cacheWrite: number; total: number; cost: number }
@@ -84,7 +89,7 @@ async function reportRouterUsage(
 	model: string,
 	message: AssistantMessage,
 ) {
-	const key = `${meta}:${model}`;
+	const key = `${meta}:${upstream}:${model}`;
 	const prev = routerCounters.get(key) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
 	const usage = message.usage;
 	const next = {
@@ -95,7 +100,7 @@ async function reportRouterUsage(
 		total: prev.total + usage.totalTokens,
 		cost: prev.cost + usage.cost.total,
 	};
-	routerCounters.set(key, next);
+	boundedSet(routerCounters, key, next, 256);
 	await server(async (ctx) => {
 		const feed = await ctx.get(SessionUsageFeed, {}, { readyTimeout: 1_500 });
 		await feed.report(
@@ -130,41 +135,60 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 	void (async () => {
 		const env = { ...(options?.env ?? {}) };
 		const meta = env[STEWARD_THING_ENV] ?? "";
-		const providerType = env[UPSTREAM_TYPE_ENV] ?? "";
+		const envProviderType = env[UPSTREAM_TYPE_ENV] ?? "";
 		delete env[STEWARD_THING_ENV];
 		delete env[UPSTREAM_TYPE_ENV];
 		try {
 			if (!meta) throw new Error("Steward: missing routing markers; authorize through the steward first");
-			const plan = await server(async (ctx) => (await ctx.get(StewardAuth, {})).plan({ meta }, ctx));
+			const plan = await server(async (ctx) => (await ctx.get(StewardAuth, { meta })).plan({}, ctx));
 			const config = normalizeStewardConfig(plan.config);
+			const providerType = config.providerType || envProviderType;
 			let chosen: ModelId;
 			if (model.id === AUTO_MODEL_ID) {
+				if (!config.routerEnabled) throw new Error("Steward: Auto routing is not enabled here");
 				const tiers = tierOrderingForConfig(config, plan.models, { requireOffered: true });
 				if (tiers.length === 0) throw new Error("Steward: no whitelisted models are available for Auto");
 				const lastUser = [...context.messages].reverse().find((m) => m.role === "user");
+				const attachmentCount = Array.isArray(lastUser?.content)
+					? lastUser.content.filter(
+							(block) =>
+								block !== null && typeof block === "object" && "type" in block && block.type === "image",
+						).length
+					: 0;
 				const features = {
 					text: lastUser ? textOf(lastUser.content) : "",
 					messageCount: context.messages.length,
-					toolCount: 0,
+					toolCount: (context as { tools?: unknown[] }).tools?.length ?? 0,
+					attachmentCount,
+					estimatedTokens: Math.ceil(context.messages.reduce((sum, m) => sum + textOf(m.content).length, 0) / 4),
 				};
 				const assessment = assessComplexity(features);
 				let classifierReply: string | null | undefined;
 				let classifierFailed = false;
-				const uncertain = assessment.score >= 0.3 && assessment.score < 0.62;
+				const sessionKeyEarly = routeSessionKey({
+					meta,
+					session: worker?.session ?? "",
+					tiers,
+					revision: config.revision,
+				});
+				const stickyPrevious = sticky.get(sessionKeyEarly);
+				const uncertain = assessment.score >= 0.3 && !(stickyPrevious && assessment.tier !== "most");
 				if (config.routerModel && uncertain && tiers.length > 1) {
 					try {
 						const routerDef = plan.definitions[config.routerModel] as Model<never> | undefined;
 						if (!routerDef) throw new Error("router model unavailable");
 						const auth: RequestAuth = await server(async (ctx) =>
-							(await ctx.get(StewardAuth, {})).authorize(
-								{ meta, model: config.routerModel as ModelId, purpose: "router" },
+							(await ctx.get(StewardAuth, { meta })).authorize(
+								{ model: config.routerModel as ModelId, purpose: "router" },
 								ctx,
 							),
 						);
 						const provider = await upstreamProvider(providerType, routerDef.api);
 						if (!provider) throw new Error("router provider unavailable");
 						const prompt = classifierPrompt({ tiers, features, heuristic: assessment });
-						const signal = AbortSignal.timeout(ROUTER_TIMEOUT_MS);
+						const signal = options?.signal
+							? AbortSignal.any([AbortSignal.timeout(ROUTER_TIMEOUT_MS), options.signal])
+							: AbortSignal.timeout(ROUTER_TIMEOUT_MS);
 						const reply = await provider
 							.streamSimple(
 								{ ...routerDef, provider: providerType, baseUrl: auth.auth.baseUrl ?? routerDef.baseUrl },
@@ -173,8 +197,8 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 									messages: [{ role: "user", content: prompt.user, timestamp: Date.now() }],
 								}),
 								{
-									...(auth.auth.apiKey !== undefined ? { apiKey: auth.auth.apiKey } : {}),
-									...(auth.auth.headers !== undefined ? { headers: auth.auth.headers } : {}),
+									apiKey: auth.auth.apiKey,
+									headers: auth.auth.headers,
 									env: { ...env, ...(auth.env ?? {}) },
 									temperature: 0,
 									maxTokens: 8,
@@ -182,9 +206,6 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 								},
 							)
 							.result();
-						if (reply.stopReason === "error" || reply.stopReason === "aborted")
-							throw new Error(reply.errorMessage ?? "router failed");
-						classifierReply = textOf(reply.content);
 						void reportRouterUsage(
 							meta,
 							config.upstream,
@@ -193,17 +214,15 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 							config.routerModel,
 							reply,
 						);
+						if (reply.stopReason === "error" || reply.stopReason === "aborted")
+							throw new Error(reply.errorMessage ?? "router failed");
+						classifierReply = textOf(reply.content);
 					} catch {
 						classifierFailed = true;
 						classifierReply = null;
 					}
 				}
-				const sessionKey = routeSessionKey({
-					meta,
-					session: worker?.session ?? "",
-					tiers,
-					revision: config.revision,
-				});
+				const sessionKey = sessionKeyEarly;
 				const choice = decideRoute({
 					tiers,
 					features,
@@ -216,9 +235,12 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 				});
 				if (!choice.chosen) throw new Error("Steward: Auto could not choose a whitelisted model");
 				chosen = choice.chosen;
-				sticky.set(sessionKey, { sessionKey, chosen });
-				const decision = routeDecisionRecord(choice, { at: Date.now(), routerModel: config.routerModel });
-				void server(async (ctx) => (await ctx.get(StewardAuth, {})).recordDecision({ meta, decision }, ctx)).catch(
+				if (!choice.fallback) boundedSet(sticky, sessionKey, { sessionKey, chosen }, 512);
+				const decision = routeDecisionRecord(choice, {
+					at: Date.now(),
+					routerModel: classifierReply !== undefined || classifierFailed ? config.routerModel : "",
+				});
+				void server(async (ctx) => (await ctx.get(StewardAuth, { meta })).recordDecision({ decision }, ctx)).catch(
 					() => {},
 				);
 			} else {
@@ -227,7 +249,7 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 			const definition = plan.definitions[chosen] as Model<never> | undefined;
 			if (!definition) throw new Error(`Steward: model ${chosen} is not whitelisted or not offered upstream`);
 			const auth: RequestAuth = await server(async (ctx) =>
-				(await ctx.get(StewardAuth, {})).authorize({ meta, model: chosen, purpose: "request" }, ctx),
+				(await ctx.get(StewardAuth, { meta })).authorize({ model: chosen, purpose: "request" }, ctx),
 			);
 			const provider = await upstreamProvider(providerType, definition.api);
 			if (!provider) throw new Error(`Steward: no request code for upstream API ${definition.api}`);
@@ -239,18 +261,27 @@ function streamMeta(model: Model<never>, context: TranscriptContext, options?: S
 			};
 			const inner = provider.streamSimple(sent, context, {
 				...options,
-				...(auth.auth.apiKey !== undefined ? { apiKey: auth.auth.apiKey } : {}),
-				...(auth.auth.headers !== undefined ? { headers: auth.auth.headers } : {}),
+				apiKey: auth.auth.apiKey,
+				headers: auth.auth.headers,
 				env: { ...env, ...(auth.env ?? {}) },
 			});
-			for await (const event of inner) stream.push(event);
+			const secrets = [auth.auth.apiKey, ...Object.values(auth.auth.headers ?? {})].filter(
+				(value): value is string => typeof value === "string" && value.length >= 8,
+			);
+			for await (const event of inner) {
+				if (event.type === "error" && event.error.errorMessage) {
+					let message = event.error.errorMessage;
+					for (const secret of secrets) message = message.split(secret).join("[redacted]");
+					stream.push({ ...event, error: { ...event.error, errorMessage: message } });
+				} else stream.push(event);
+			}
 			stream.end();
 		} catch (error) {
 			const output: AssistantMessage = {
 				role: "assistant",
 				content: [],
 				api: model.api,
-				provider: providerType || model.provider,
+				provider: envProviderType || model.provider,
 				model: model.id,
 				usage: {
 					input: 0,

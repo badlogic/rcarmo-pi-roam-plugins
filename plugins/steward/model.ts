@@ -90,10 +90,12 @@ export function normalizeStewardConfig(input: unknown): StewardConfig {
 		: [];
 	const normalized = normalizeModelAllowlistConfig({ enabled: true, models: items });
 	const whitelist: WhitelistItem[] = upstream
-		? normalized.models.map((item: ModelAllowlistItem) => ({
-				model: item.model,
-				...(item.modelName !== undefined ? { modelName: item.modelName } : {}),
-			}))
+		? normalized.models
+				.filter((item: ModelAllowlistItem) => item.model !== AUTO_MODEL_ID)
+				.map((item: ModelAllowlistItem) => ({
+					model: item.model,
+					...(item.modelName !== undefined ? { modelName: item.modelName } : {}),
+				}))
 		: [];
 	const orderRaw = Array.isArray(rec.order) ? rec.order : [];
 	const allowed = new Set(whitelist.map((i) => i.model as string));
@@ -109,7 +111,10 @@ export function normalizeStewardConfig(input: unknown): StewardConfig {
 		whitelist,
 		routerEnabled: rec.routerEnabled === true,
 		order,
-		routerModel: typeof rec.routerModel === "string" ? rec.routerModel.trim().slice(0, 256) : "",
+		routerModel:
+			typeof rec.routerModel === "string" && rec.routerModel.trim() !== AUTO_MODEL_ID
+				? rec.routerModel.trim().slice(0, 256)
+				: "",
 		fallbackModel: typeof rec.fallbackModel === "string" && allowed.has(rec.fallbackModel) ? rec.fallbackModel : "",
 		revision:
 			typeof rec.revision === "number" && Number.isFinite(rec.revision) ? Math.max(0, Math.trunc(rec.revision)) : 0,
@@ -125,9 +130,42 @@ export function normalizeStewardConfig(input: unknown): StewardConfig {
  * wrapping one is refused rather than faked. A steward never wraps a meta
  * provider (loop prevention).
  */
+const NON_PROVIDER_TYPES = new Set([
+	"auth-failed",
+	"change-model",
+	"config-revision",
+	"device",
+	"key-switched",
+	"keys",
+	"loading",
+	"model",
+	"model-provider",
+	"model-provider-account",
+	"model-provider-models",
+	"model-provider-prompt-cache",
+	"model-providers",
+	"models-keeper",
+	"needs-model",
+	"not-offered",
+	"owners-only",
+	"provider",
+	"provider-catalog",
+	"provider-setup",
+	"provider-variables",
+	"session-model-set",
+	"session-models",
+	"sign-in-again",
+	"stale",
+	"thinking-level",
+	"worker-definitions",
+]);
+
 export function supportedUpstreamKind(kind: string): boolean {
 	if (kind === STEWARD_KIND) return false;
-	return kind.startsWith("pi.providers.") || kind === "pi.radius.models";
+	if (kind === "pi.radius.models") return true;
+	if (!kind.startsWith("pi.providers.")) return false;
+	const type = providerTypeOfKind(kind);
+	return /^[a-z][a-z0-9-]*$/.test(type) && !NON_PROVIDER_TYPES.has(type);
 }
 
 /** The pi-ai provider type a supported kind delegates to, from its kind name. */
@@ -173,9 +211,10 @@ export function maskingOf(config: StewardConfig, upstreamModels: readonly ModelI
 		return { exposed: [], masked: [], unavailable: config.whitelist.map((item) => item.model) };
 	}
 	const offered = new Set(upstreamModels.map((info) => info.model));
+	const unique = (ids: ModelId[]) => [...new Set(ids)];
 	return {
-		exposed: upstreamModels.filter((info) => allowed.has(info.model)).map((info) => info.model),
-		masked: upstreamModels.filter((info) => !allowed.has(info.model)).map((info) => info.model),
+		exposed: unique(upstreamModels.filter((info) => allowed.has(info.model)).map((info) => info.model)),
+		masked: unique(upstreamModels.filter((info) => !allowed.has(info.model)).map((info) => info.model)),
 		unavailable: config.whitelist.filter((item) => !offered.has(item.model)).map((item) => item.model),
 	};
 }

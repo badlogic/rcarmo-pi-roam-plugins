@@ -85,20 +85,21 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 	const config = useMemo(() => normalizeStewardConfig(held.data.config), [held.data.config]);
 	const configure = readOnly ? undefined : held.can.configure;
 	const action = useAction(configure);
+	const { overlap: loadCandidates, error: candidatesError } = useAction(configure);
 	const [candidates, setCandidates] = useState<
 		{ rows: ProviderRows[]; kinds: { provider: string; kind: string }[] } | undefined
 	>(undefined);
 	useEffect(() => {
 		if (!configure?.candidates) return;
 		let alive = true;
-		void action.run(async (ctx) => {
-			const result = await configure.candidates({}, ctx);
-			if (alive) setCandidates(result as never);
+		void loadCandidates((ctx) => configure.candidates({}, ctx)).then((result) => {
+			if (alive && result.kind === "done") setCandidates(result.value as never);
 		});
 		return () => {
 			alive = false;
 		};
-	}, [configure?.candidates, action.run]);
+	}, [configure?.candidates, loadCandidates]);
+	const candidatesReady = candidates !== undefined;
 
 	const upstreamRow = candidates?.rows.find((row) => row.provider === config.upstream);
 	const offered: readonly ModelInfo[] = upstreamRow?.models ?? [];
@@ -180,8 +181,10 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 			<RowList>
 				<PickRow<string>
 					label={t("upstreamLabel")}
-					onPick={(next) =>
-						configure?.setUpstream && void action.run((ctx) => configure.setUpstream({ upstream: next }, ctx))
+					onPick={
+						configure?.setUpstream
+							? (next) => void action.run((ctx) => configure.setUpstream({ upstream: next }, ctx))
+							: undefined
 					}
 					options={upstreamOptions}
 					pending={action.pending}
@@ -191,6 +194,9 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 				<ValueRow label={t("maskingHeading")} value={t("maskedCount", status.masked, status.exposed)} />
 			</RowList>
 			<RowNote>{t("hideNote")}</RowNote>
+			{configure && !candidatesReady ? (
+				<RowNote>{candidatesError ? t("candidatesFailed") : t("candidatesLoading")}</RowNote>
+			) : null}
 
 			<RowHeading>{t("whitelistHeading")}</RowHeading>
 			<RowNote>{t("whitelistNote")}</RowNote>
@@ -217,7 +223,7 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 					remove: t("removeSelected"),
 					limit: t("limitReached", MAX_MODEL_ALLOWLIST_ITEMS),
 				}}
-				pending={action.pending}
+				pending={action.pending || !configure}
 				remaining={MAX_MODEL_ALLOWLIST_ITEMS - partition.totalAllowed}
 				itemKey={(m) => m.key}
 				itemLabel={(m) => m.info.name}
@@ -237,13 +243,13 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 				/>
 				<PickRow<string>
 					label={t("routerModelLabel")}
-					onPick={(next) => saveRouter({ routerModel: next })}
+					onPick={configure ? (next) => saveRouter({ routerModel: next }) : undefined}
 					options={routerOptions}
 					pending={action.pending}
 					presentation="dropdown"
 					value={config.routerModel}
 				/>
-				{suggested ? (
+				{suggested && configure && suggested.model !== config.routerModel ? (
 					<ValueRow
 						label={t("routerSuggested", suggested.name)}
 						value={
@@ -251,14 +257,14 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 								pending={action.pending}
 								onClick={() => saveRouter({ routerModel: suggested.model as string })}
 							>
-								{t("chooseUpstream")}
+								{t("useSuggested")}
 							</Button>
 						}
 					/>
 				) : null}
 				<PickRow<string>
 					label={t("fallbackLabel")}
-					onPick={(next) => saveRouter({ fallbackModel: next })}
+					onPick={configure ? (next) => saveRouter({ fallbackModel: next }) : undefined}
 					options={fallbackOptions}
 					pending={action.pending}
 					presentation="dropdown"
@@ -274,23 +280,26 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof StewardModels, t
 						provider: config.upstreamName,
 						priceHint: priceHintFor(tier.cost),
 						capabilityHint: capabilityHintFor(infoFor),
-						badge: infoFor ? undefined : "Unavailable",
-						tierLabel: tier.tier,
-						...(config.routerModel === tier.model ? { badge: "Router" } : {}),
+						badge:
+							config.routerEnabled && config.routerModel === tier.model
+								? t("routerBadge")
+								: candidatesReady && !infoFor
+									? t("unavailableBadge")
+									: undefined,
 					};
 				})}
 				onChange={(ids) => saveRouter({ order: ids })}
 				labels={{
 					listLabel: t("orderHeading"),
-					leastPowerful: "Least powerful",
-					fallback: config.fallbackModel ? undefined : "Fallback",
-					mostPowerful: "Most powerful",
+					leastPowerful: t("leastPowerful"),
+					fallback: config.fallbackModel ? undefined : t("fallbackChip"),
+					mostPowerful: t("mostPowerful"),
 					empty: t("allowedEmpty"),
-					dragHandle: (label) => `Drag ${label} to reorder`,
-					dragInstructions: "Use arrow keys to move, Home and End for the ends.",
-					moveUp: (label) => `Move ${label} towards least powerful`,
-					moveDown: (label) => `Move ${label} towards most powerful`,
-					moved: (label, position, total) => `${label} is now ${position} of ${total}, least to most powerful.`,
+					dragHandle: (label) => t("dragHandle", label),
+					dragInstructions: t("dragInstructions"),
+					moveUp: (label) => t("moveUp", label),
+					moveDown: (label) => t("moveDown", label),
+					moved: (label, position, total) => t("moved", label, position, total),
 				}}
 				disabled={action.pending}
 				readOnly={!configure}

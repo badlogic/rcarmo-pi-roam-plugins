@@ -60,3 +60,20 @@ test("loop prevention and supported kinds", () => {
 	assert.equal(supportedUpstreamKind("rcarmo.musecode.models"), false);
 	assert.equal(providerTypeOfKind("pi.radius.models"), "radius");
 });
+
+test("auto id is reserved and non-provider kinds are unsupported", () => {
+	const reserved = normalizeStewardConfig({
+		upstream: "u",
+		whitelist: [{ model: "auto" }, { model: "a" }],
+		routerModel: "auto",
+	});
+	assert.deepEqual(
+		reserved.whitelist.map((i) => i.model),
+		["a"],
+	);
+	assert.equal(reserved.routerModel, "");
+	assert.equal(supportedUpstreamKind("pi.providers.model-provider"), false);
+	assert.equal(supportedUpstreamKind("pi.providers."), false);
+	assert.equal(supportedUpstreamKind("pi.providers.anthropic.evil"), false);
+	assert.equal(supportedUpstreamKind("pi.radius.models"), true);
+});
