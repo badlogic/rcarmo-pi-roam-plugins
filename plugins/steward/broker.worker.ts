@@ -106,12 +106,14 @@ export function serveBroker(host: FacetHost<PiRoamPrincipal>, _self: FacetSelf) 
 								stream.bytes += bytes;
 							};
 							const seen = new Set<string>();
+							let describedAuth = false;
 							const noteSecrets = (candidates: readonly string[]) => {
 								const fresh = candidates.filter((value) => !seen.has(value));
 								for (const value of fresh) seen.add(value);
 								if (seen.size > 256 || [...seen].reduce((n, value) => n + value.length, 0) > 65536)
 									throw new Error("secret limit");
-								if (fresh.length) enqueue({ secrets: fresh });
+								if (!describedAuth || fresh.length) enqueue({ secrets: fresh });
+								describedAuth = true;
 							};
 							if (!dispatch) throw new Error("provider code unavailable");
 							await dispatch(

@@ -120,7 +120,7 @@ import {
 	tierOrderingForConfig,
 } from "./router.ts";
 import { readStewardTranscript, type StewardTranscript, transcriptToolCount } from "./transcript.ts";
-import { retryWireError, type StewardWireEvent, stewardWireError } from "./wire.ts";
+import { projectUsage, retryWireError, type StewardWireEvent, stewardWireError } from "./wire.ts";
 
 // Delegation never appears in the public StewardConfig. It is committed with
 // that config in the same thing-value transaction; old configs migrate unapproved.
@@ -458,7 +458,7 @@ type ContextShape = StewardTranscript;
 async function reportRouterUsage(meta: string, message: AssistantMessage, ctx: Context) {
 	const key = `steward-router:${meta}`;
 	const prev = routerCounters.get(key) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
-	const usage = message.usage;
+	const usage = projectUsage(message.usage);
 	const next = {
 		input: prev.input + usage.input,
 		output: prev.output + usage.output,

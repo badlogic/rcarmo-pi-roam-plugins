@@ -58,6 +58,15 @@ test("real broker observes the exact rotating credential passed to a non-fetch a
 				assert.ok(credential);
 				assert.ok(text.includes("CUSTOM_NATIVE_API_EXECUTED"));
 				assert.ok(secrets.includes(credential), "the same adapter credential must be observed before projection");
+				const n = credential.slice("SYNTHETIC_ROTATING_KEY_".length);
+				for (const expected of [
+					`https://SYNTHETIC_ENDPOINT_${n}.invalid`,
+					`SYNTHETIC_HEADER_${n}`,
+					`SYNTHETIC_ENV_${n}`,
+					`SYNTHETIC_OVERRIDE_${n}`,
+					"synthetic-model-header",
+				])
+					assert.ok(secrets.includes(expected), `missing ${expected}`);
 				used.push(credential);
 			}
 			assert.notEqual(used[0], used[1]);

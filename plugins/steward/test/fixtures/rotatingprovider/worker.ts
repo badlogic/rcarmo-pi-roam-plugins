@@ -21,12 +21,42 @@ export default defineFacet((_host, self) => {
 			model.api === "broker-test-api" &&
 			options.fetch === undefined &&
 			model.headers?.["x-fixture-model"] === "synthetic-model-header" &&
-			options.headers?.["x-fixture-model"] === undefined;
+			options.headers?.["X-Fixture-Model"]?.startsWith("SYNTHETIC_OVERRIDE_") === true &&
+			options.headers?.["X-Fixture-Auth"]?.startsWith("SYNTHETIC_HEADER_") === true &&
+			options.env?.SYNTHETIC_ENV?.startsWith("SYNTHETIC_ENV_") === true &&
+			model.baseUrl.startsWith("https://SYNTHETIC_ENDPOINT_");
 		const content = passed
 			? `CUSTOM_NATIVE_API_EXECUTED${JSON.stringify(_context).includes("SYNTHETIC_ECHO_SECRET") ? ` ${options?.apiKey}` : ""}`
 			: "CUSTOM_FIXTURE_AUTH_FAILED";
 		const answer = fauxAssistantMessage(content);
 		stream.push({ type: "start", partial: answer });
+		if (passed && JSON.stringify(_context).includes("SYNTHETIC_TOOL_SECRET")) {
+			const key = options!.apiKey!;
+			const text = `safe text ${key}`;
+			const tool = {
+				type: "toolCall" as const,
+				id: "fixture-call",
+				name: "fixture_tool",
+				arguments: { secret: key },
+			};
+			answer.content = [{ type: "text", text }, tool];
+			answer.stopReason = "toolUse";
+			stream.push({ type: "text_start", contentIndex: 0, partial: answer });
+			stream.push({ type: "text_delta", contentIndex: 0, delta: key.slice(0, 8), partial: answer });
+			stream.push({ type: "text_delta", contentIndex: 0, delta: key.slice(8), partial: answer });
+			stream.push({ type: "text_end", contentIndex: 0, content: text, partial: answer });
+			stream.push({ type: "toolcall_start", contentIndex: 1, partial: answer });
+			stream.push({
+				type: "toolcall_delta",
+				contentIndex: 1,
+				delta: JSON.stringify(tool.arguments),
+				partial: answer,
+			});
+			stream.push({ type: "toolcall_end", contentIndex: 1, toolCall: tool, partial: answer });
+			stream.push({ type: "done", reason: "toolUse", message: answer });
+			stream.end();
+			return stream;
+		}
 		if (JSON.stringify(_context).includes("SYNTHETIC_HOLD_UNTIL_CANCEL")) {
 			const marker = JSON.stringify(_context).match(/\/tmp\/steward-revocation-native-[A-Za-z0-9]+\/signal/)?.[0];
 			if (marker) appendFileSync(marker, "started\n");

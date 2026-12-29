@@ -44,6 +44,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { ModelProviderRequests } from "@earendil-works/pi-roam/v1/worker/providers";
+import { authorizedSnapshot } from "./broker.snapshot.worker.ts";
 import { verifiedFetchApi } from "./fetch-observer.ts";
 import { sanitizeOptions, secretsOfAuth } from "./proxy.ts";
 
@@ -109,33 +110,43 @@ export async function effectiveDispatch(
 			throw new Error("provider unavailable");
 		const defs = await ctx.get(WorkerDefinitions, { workspace: session });
 		if (!defs.definition) throw new Error("definition unavailable");
-		const before = await defs.definition({ provider: request.provider, model: request.model }, ctx);
-		const raw = before.definition;
-		if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("definition unavailable");
-		const model = raw as unknown as Model<Api>;
-		if (
-			model.id !== request.model ||
-			typeof model.api !== "string" ||
-			typeof model.baseUrl !== "string" ||
-			("type" in model && model.type !== undefined && model.type !== "chat")
-		)
-			throw new Error("definition unavailable");
 		const codeEntry = codes.value.get(request.kind);
 		if (!codeEntry) throw new Error("provider code unavailable");
 		const adapter: Provider = await codeEntry.value.load();
-		const auth: RequestAuth = await provider.authorize(
-			before.kind === "bound" ? { model: request.model, revision: before.revision } : {},
-			ctx,
-		);
-		const after = await defs.definition({ provider: request.provider, model: request.model }, ctx);
-		if (
-			JSON.stringify(before) !== JSON.stringify(after) ||
-			codes.value.get(request.kind) !== codeEntry ||
-			held().find((value) => value.thing === request.provider && value.kind === request.kind)?.ref !== provider ||
-			!provider.granted.has("use") ||
-			!models.providers.value.includes(request.provider)
-		)
-			throw new Error("provider changed");
+		const chatModel = (raw: unknown): Model<Api> => {
+			if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("definition unavailable");
+			const model = raw as Model<Api>;
+			if (
+				model.id !== request.model ||
+				typeof model.api !== "string" ||
+				typeof model.baseUrl !== "string" ||
+				("type" in model && model.type !== undefined && model.type !== "chat")
+			)
+				throw new Error("definition unavailable");
+			return model;
+		};
+		const { definition: before, auth } = await authorizedSnapshot<RequestAuth>({
+			read: () => defs.definition!({ provider: request.provider, model: request.model }, ctx),
+			authorize: (value) => {
+				chatModel(value.definition);
+				return provider.authorize!(
+					value.kind === "bound" ? { model: request.model, revision: value.revision as never } : {},
+					ctx,
+				);
+			},
+			check: () => {
+				if (
+					codes.value.get(request.kind) !== codeEntry ||
+					held().find((value) => value.thing === request.provider && value.kind === request.kind)?.ref !==
+						provider ||
+					!provider.granted.has("use") ||
+					!models.providers.value.includes(request.provider)
+				)
+					throw new Error("provider changed");
+			},
+			signal: ctx.abortSignal,
+		});
+		const model = chatModel(before.definition);
 		ctx.abortSignal?.throwIfAborted();
 		// Native bound definitions move catalog headers to options; plain providers
 		// retain their model headers and receive only auth headers in options.

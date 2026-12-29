@@ -20,7 +20,18 @@ export default defineFacet((host, self) => {
 			models: obj.list("models", obj.get(Rows, {}).rows).value,
 			modelsRefreshedAt: constant({ kind: "never" }),
 			promptCache: constant(DEFAULT_PROMPT_CACHE),
-			authorize: async () => ({ auth: { apiKey: `${KEY}${++serial}` }, env: {}, source: "synthetic" }),
+			authorize: async () => {
+				const n = ++serial;
+				return {
+					auth: {
+						apiKey: `${KEY}${n}`,
+						baseUrl: `https://SYNTHETIC_ENDPOINT_${n}.invalid`,
+						headers: { "X-Fixture-Auth": `SYNTHETIC_HEADER_${n}`, "X-Fixture-Model": `SYNTHETIC_OVERRIDE_${n}` },
+					},
+					env: { SYNTHETIC_ENV: `SYNTHETIC_ENV_${n}` },
+					source: "synthetic",
+				};
+			},
 			refreshModels: async () => null,
 			signInAgain: async () => null,
 			setPromptCache: async () => DEFAULT_PROMPT_CACHE,

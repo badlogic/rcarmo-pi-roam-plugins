@@ -197,6 +197,7 @@ export async function openLocalBrokerStream(
 		await verify();
 		frames.write({ ...input, stream: true }, MAX_LOCAL_REQUEST_BYTES);
 		const events = (async function* () {
+			let describedAuth = false;
 			try {
 				for (;;) {
 					const frame = await frames.next(signal);
@@ -210,6 +211,7 @@ export async function openLocalBrokerStream(
 						)
 							throw new Error("invalid local secrets");
 						onSecrets?.(frame.secrets as string[]);
+						describedAuth = true;
 						continue;
 					}
 					if ("endpoint" in frame) {
@@ -218,7 +220,7 @@ export async function openLocalBrokerStream(
 						onEndpoint?.(frame.endpoint);
 						continue;
 					}
-					if (!("event" in frame)) throw new Error("invalid local stream");
+					if (!("event" in frame) || !describedAuth) throw new Error("invalid local stream");
 					await verify();
 					yield frame.event;
 				}

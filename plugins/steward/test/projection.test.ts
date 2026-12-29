@@ -346,3 +346,29 @@ test("refuses deferred, length-truncated, or mismatched native tool rounds with 
 		assert.throws(() => projection.accept(raw), /start a new turn and retry/);
 	}
 });
+
+test("refuses credential sets beyond projection bounds before releasing a block", () => {
+	const cache = new StewardContinuity();
+	const make = (secrets: string[]) =>
+		new StewardStreamProjection({
+			secrets,
+			capture: (guard) =>
+				cache.capture(
+					{
+						session: "synthetic",
+						steward: "synthetic",
+						revision: 1,
+						upstream: "synthetic",
+						requestedModel: "synthetic",
+						model: "synthetic",
+						provider: "synthetic",
+						api: "synthetic" as never,
+					},
+					guard,
+				),
+		});
+	assert.throws(() => make(Array.from({ length: 257 }, (_, i) => `SYNTHETIC_BOUND_${i}`)));
+	assert.throws(() => make(["x".repeat(65_537)]));
+	const projection = make([]);
+	assert.throws(() => projection.addSecrets(["x".repeat(65_537)]));
+});
