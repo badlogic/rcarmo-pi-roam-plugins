@@ -6,7 +6,8 @@
 
 import { posix } from "node:path";
 import { awaitWithContext, BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/pi-roam/v1";
-import type { RunProgress } from "./contract.ts";
+import type { RunKind, RunProgress, SnapshotDiff, SnapshotListing } from "./contract.ts";
+import { SnapshotOutput } from "./snapshot-output.ts";
 import {
 	type Credential,
 	type Retention,
@@ -14,14 +15,17 @@ import {
 	retentionArgs,
 	retentionKeepsSomething,
 	validateAbsolutePath,
+	validateBackupOptions,
 	validateBackupPaths,
 	validateCredential,
 	validateRepositoryUri,
+	validateRestoreSelection,
 	validateRetention,
 	validateSnapshotId,
+	validateSnapshotPath,
 } from "./validate.ts";
 
-export type RunKind = "init" | "snapshots" | "backup" | "check" | "forget" | "restore";
+export type { RunKind } from "./contract.ts";
 
 export interface SnapshotRow {
 	readonly id: string;
@@ -41,6 +45,8 @@ export interface RunOutcome {
 	readonly snapshots?: readonly SnapshotRow[];
 	readonly snapshotId?: string;
 	readonly pruneIds?: readonly string[];
+	readonly listing?: SnapshotListing;
+	readonly diff?: SnapshotDiff;
 }
 
 type Result<T> =
@@ -83,6 +89,11 @@ type ForgetMode = { readonly kind: "preview" } | { readonly kind: "apply"; reado
 type ArgInput = {
 	readonly repository: string;
 	readonly paths?: readonly string[];
+	readonly excludes?: readonly string[];
+	readonly tags?: readonly string[];
+	readonly otherSnapshotId?: string;
+	readonly directory?: string;
+	readonly selectionPaths?: readonly string[];
 	readonly retention?: Retention;
 	readonly snapshotId?: string;
 	readonly target?: string;
@@ -98,8 +109,32 @@ export function resticArgs(kind: RunKind, input: ArgInput): string[] {
 			return [...base, "init", "--json"];
 		case "snapshots":
 			return [...base, "snapshots", "--json"];
-		case "backup":
-			return [...base, "backup", "--json", "--", ...validateBackupPaths(input.paths ?? [])];
+		case "backup": {
+			const { excludes, tags } = validateBackupOptions(input.excludes, input.tags);
+			return [
+				...base,
+				"backup",
+				"--json",
+				...excludes.map((pattern) => `--exclude=${pattern}`),
+				...tags.map((tag) => `--tag=${tag}`),
+				"--",
+				...validateBackupPaths(input.paths ?? []),
+			];
+		}
+		case "browse": {
+			const snapshot = validateSnapshotId(input.snapshotId ?? "");
+			const paths =
+				input.selectionPaths !== undefined
+					? validateRestoreSelection(input.selectionPaths)
+					: [validateSnapshotPath(input.directory ?? "/", true)];
+			return [...base, "ls", "--json", "--", snapshot, ...paths];
+		}
+		case "diff": {
+			const before = validateSnapshotId(input.snapshotId ?? "");
+			const after = validateSnapshotId(input.otherSnapshotId ?? "");
+			if (before === after) throw new ResticRunError("restic: choose two different snapshots");
+			return [...base, "diff", "--json", "--metadata", "--", before, after];
+		}
 		case "check":
 			return [...base, "check"];
 		case "forget": {
@@ -124,7 +159,22 @@ export function resticArgs(kind: RunKind, input: ArgInput): string[] {
 		case "restore": {
 			const snapshotId = validateSnapshotId(input.snapshotId ?? "");
 			const target = validateAbsolutePath(input.target ?? "", "restore target");
-			return [...base, "restore", "--json", "--target", target, "--overwrite", "never", "--", snapshotId];
+			const includes =
+				input.selectionPaths === undefined
+					? []
+					: validateRestoreSelection(input.selectionPaths).map((path) => `--include=${path}`);
+			return [
+				...base,
+				"restore",
+				"--json",
+				"--target",
+				target,
+				"--overwrite",
+				"never",
+				...includes,
+				"--",
+				snapshotId,
+			];
 		}
 	}
 }
@@ -372,6 +422,7 @@ export async function runRestic(env: ResticEnv, kind: RunKind, input: RunInput, 
 			: undefined;
 	const preview = kind === "forget" && input.forgetMode?.kind === "preview";
 	const target = kind === "restore" ? await verifyRestoreTarget(env, input, repository, context) : undefined;
+	const snapshotOutput = kind === "browse" || kind === "diff" ? new SnapshotOutput() : undefined;
 	const args = resticArgs(kind, { ...input, repository, ...(paths && { paths }), ...(target && { target }) });
 	if (repository.startsWith("/")) {
 		const info = await env.fileInfo(repository, context);
@@ -447,9 +498,13 @@ export async function runRestic(env: ResticEnv, kind: RunKind, input: RunInput, 
 					RESTIC_PASSWORD_FILE: passwordFile,
 					RESTIC_PROGRESS_FPS: "1",
 				},
-				timeout: RUN_TIMEOUT_SECONDS,
+				timeout: snapshotOutput ? 120 : RUN_TIMEOUT_SECONDS,
 				onOutput: (text, _ctx, info) => {
 					if (info.stream !== "stdout") return;
+					if (snapshotOutput) {
+						snapshotOutput.add(text);
+						return;
+					}
 					if (kind === "snapshots" || preview) {
 						if (stdoutOverflow) return;
 						stdoutBytes += Buffer.byteLength(text);
@@ -501,6 +556,22 @@ export async function runRestic(env: ResticEnv, kind: RunKind, input: RunInput, 
 				throw new ResticRunError("restic: could not read the full prune preview");
 			}
 		}
+		let listing: SnapshotListing | undefined;
+		let diff: SnapshotDiff | undefined;
+		if (ok && snapshotOutput) {
+			try {
+				const snapshot = validateSnapshotId(input.snapshotId ?? "");
+				if (kind === "browse")
+					listing = snapshotOutput.listing(
+						snapshot,
+						secrets,
+						input.selectionPaths ? undefined : (input.directory ?? "/"),
+					);
+				else diff = snapshotOutput.diff(snapshot, validateSnapshotId(input.otherSnapshotId ?? ""), secrets);
+			} catch {
+				throw new ResticRunError("restic: could not verify the snapshot output");
+			}
+		}
 		const summaryLine = lastJsonLine(stdout);
 		const snapshotId =
 			kind === "backup" &&
@@ -520,6 +591,8 @@ export async function runRestic(env: ResticEnv, kind: RunKind, input: RunInput, 
 			...(pruneIds ? { pruneIds } : {}),
 			...(snapshots ? { snapshots } : {}),
 			...(snapshotId ? { snapshotId } : {}),
+			...(listing ? { listing } : {}),
+			...(diff ? { diff } : {}),
 		};
 	} finally {
 		await cleanPasswordDirectory(env, tempDir);
