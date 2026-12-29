@@ -303,7 +303,7 @@ it("opens device identity on demand and returns keyboard focus on Escape", async
 	const { page, state } = await open();
 	test.after(() => page.close(context));
 	const trigger = await page.screen.findByRole("button", { name: "Device ID" });
-	assert.equal(page.screen.queryByText(state.localID), null);
+	assert.equal(page.screen.queryByText(state.localID) === null, true);
 	trigger.focus();
 	await page.user.keyboard("{Enter}");
 	await page.screen.findByText(state.localID);
@@ -381,7 +381,7 @@ it("separates local folder status from waiting, transferring and synced recipien
 	await click("Refresh");
 	await page.screen.findByText("Up to date locally");
 	await page.screen.findByText("Studio · Waiting for acceptance");
-	assert.equal(page.screen.queryByRole("progressbar"), null);
+	assert.equal(page.screen.queryByRole("progressbar") === null, true);
 	entry.completion = [{ id: device, state: "valid", percent: 64 }];
 	await click("Refresh");
 	const meter = await page.screen.findByRole<HTMLProgressElement>("progressbar", { name: "Sync progress for Studio" });
@@ -389,7 +389,7 @@ it("separates local folder status from waiting, transferring and synced recipien
 	entry.completion = [{ id: device, state: "valid", percent: 100 }];
 	await click("Refresh");
 	await page.screen.findByText("Studio · Up to date");
-	assert.equal(page.screen.queryByRole("progressbar"), null);
+	assert.equal(page.screen.queryByRole("progressbar") === null, true);
 });
 
 it("keeps a folder draft open while honouring agent close requests in a clean area", async (test) => {
@@ -398,7 +398,7 @@ it("keeps a folder draft open while honouring agent close requests in a clean ar
 	await click("Review folder");
 	const label = await page.screen.findByRole<HTMLInputElement>("textbox", { name: "Folder label" });
 	await page.user.type(label, " 2026");
-	await waitFor(() => assert.equal(!!document.querySelector("[data-close-ready]"), true));
+	await waitFor(() => assert.equal(document.querySelector("[data-close-ready]") !== null, true));
 	requestClose(1);
 	await waitFor(() => assert.equal(cleanArea.closed.length, 1));
 	assert.equal(draftArea.closed.length, 0);
