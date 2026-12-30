@@ -48,7 +48,7 @@ import {
 } from "../contract.ts";
 import { portainerPaneRoute } from "../contract.web.ts";
 import { ContainerMachineMake } from "../machine.web.tsx";
-import { MachineDraft, type MachineMakeInput } from "../machine-contract.ts";
+import { MachineDraft, type MachineMakeInput, SandboxDraft } from "../machine-contract.ts";
 import portainerWeb, { PortainerEndpointMake, PortainerIcon, PortainerSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -1120,6 +1120,75 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	await waitFor(() => {
 		assert.equal(document.querySelector("[data-portainer-opens]")?.getAttribute("data-portainer-opens"), "open");
 	});
+	assert.deepEqual(page.errors, []);
+});
+
+it("reconciles an unavailable sandbox source using the selected replacement and environment", async (t) => {
+	const pending = Promise.withResolvers<void>();
+	let calls = 0;
+	const page = await fixturePage(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				things: [{ thing: endpointA, kind: EndpointKind.name, name: "Replacement Portainer", ticks: ["edit"] }],
+			},
+			serve: [
+				{
+					serve(host) {
+						host.serve(
+							SandboxDraft,
+							() => ({
+								review: async () => assert.fail("reconciliation must not review a new sandbox"),
+								cleanup: async () => assert.fail("reconciliation must not run destructive cleanup"),
+								reconcile: async (target) => {
+									assert.deepEqual(target, { source: endpointA, environment: 3 });
+									calls++;
+									await pending.promise;
+									return { removed: 1, kept: 0, blocked: 1, manual: 1 };
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+					},
+				},
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.portainer", facet: portainerWeb }],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	t.after(() => pending.resolve());
+	page.render(<ContainerMachineMake blocked={false} onState={NOOP} workspace={pi} />);
+	const { screen, user } = page;
+	const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Reconcile with selected source" });
+	assert.ok(button.disabled);
+	await user.click(await screen.findByRole("combobox", { name: "Source Portainer endpoint" }));
+	await user.click(await screen.findByRole("option", { name: "Replacement Portainer" }));
+	assert.ok(button.disabled);
+	const environment = screen.getByRole<HTMLInputElement>("textbox", { name: "Docker environment ID" });
+	fireEvent.change(environment, { target: { value: "3" } });
+	await waitFor(() => assert.equal(button.disabled, false));
+	environment.focus();
+	for (const [viewport, scheme] of [
+		[DESKTOP, "light"],
+		[DESKTOP, "dark"],
+		[PHONE, "light"],
+		[PHONE, "dark"],
+	] as const) {
+		await page.behavior.setViewport(viewport, scheme);
+		assert.equal(document.activeElement === environment, true);
+		assert.equal(environment.value, "3");
+		assert.equal(button.disabled, false);
+	}
+	button.focus();
+	await user.keyboard("{Enter}");
+	await waitFor(() => assert.equal(calls, 1));
+	assert.ok(button.disabled);
+	pending.resolve();
+	assert.ok(await screen.findByText("Reconciled 1 · still blocked 1"));
 	assert.deepEqual(page.errors, []);
 });
 

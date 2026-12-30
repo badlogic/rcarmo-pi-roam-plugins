@@ -252,7 +252,7 @@ export function inspectContainer(value: unknown, expected: string, profile: Cont
 		(h.GroupAdd !== undefined && !EMPTY(h.GroupAdd)) ||
 		(h.Links !== undefined && !EMPTY(h.Links)) ||
 		(profile.privileged
-			? !EMPTY(h.SecurityOpt)
+			? !(EMPTY(h.SecurityOpt) || ONE(h.SecurityOpt, "label=disable"))
 			: !ONE(h.SecurityOpt, "no-new-privileges") && !ONE(h.SecurityOpt, "no-new-privileges:true")) ||
 		(profile.readonlyRootfs !== undefined && (h.ReadonlyRootfs ?? false) !== profile.readonlyRootfs) ||
 		(profile.storageOptSize !== undefined && field(h.StorageOpt ?? {}).size !== profile.storageOptSize) ||

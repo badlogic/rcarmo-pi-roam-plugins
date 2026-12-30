@@ -445,7 +445,11 @@ function ociArchitecture(architecture: string): string {
 }
 
 /** Image and engine preflight problems, in plain English with the fix. */
-export function imageProblems(image: unknown, engineArchitecture: unknown): string[] {
+export function imageProblems(
+	image: unknown,
+	engineArchitecture: unknown,
+	tmpfs: ContainerProfile["tmpfs"] = {},
+): string[] {
 	const problems: string[] = [];
 	if (image === null || typeof image !== "object" || Array.isArray(image))
 		return ["Portainer did not return the image. Check the reference and that the API key can see this environment."];
@@ -461,6 +465,20 @@ export function imageProblems(image: unknown, engineArchitecture: unknown): stri
 		problems.push(
 			`The image is for ${record.Architecture} but the Docker host is ${engineArchitecture}. Pull or build the image for the host architecture.`,
 		);
+	const config = record.Config;
+	const volumes = config && typeof config === "object" ? (config as Record<string, unknown>).Volumes : undefined;
+	// Moby skips an image VOLUME only if a mount already covers that destination.
+	// Our only permitted mounts are the exact reviewed HostConfig.Tmpfs entries.
+	if (
+		volumes != null &&
+		(typeof volumes !== "object" ||
+			Array.isArray(volumes) ||
+			Object.keys(volumes).some((path) => !Object.hasOwn(tmpfs, path)))
+	)
+		problems.push(
+			"The image declares a Docker VOLUME outside the reviewed tmpfs mounts. Use an image with no declared volumes, or select tmpfs storage if it covers every declared destination.",
+		);
+
 	return problems;
 }
 

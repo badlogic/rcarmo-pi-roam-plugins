@@ -187,6 +187,15 @@ function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
 		});
 	};
 
+	const requestReconcile = () => {
+		if (busy || !from || !hostValid || sandboxHold.kind !== "ready") return;
+		setCleaned("");
+		void action.run(async (ctx) => {
+			const result = await sandboxHold.held.plain.reconcile({ source: from, environment: host }, ctx);
+			setCleaned(t("sandboxReconciled", result.removed, result.blocked));
+		});
+	};
+
 	return (
 		<Stack gap="medium">
 			<SegmentedControl.Root<Mode>
@@ -312,9 +321,19 @@ function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
 				{mode === "sandbox" ? t("sandboxReview") : t("machineReview")}
 			</Button>
 			{mode === "sandbox" && (
-				<Button type="button" disabled={busy || sandboxHold.kind !== "ready"} onClick={requestCleanup}>
-					{t("sandboxCleanup")}
-				</Button>
+				<Stack gap="small">
+					<Button type="button" disabled={busy || sandboxHold.kind !== "ready"} onClick={requestCleanup}>
+						{t("sandboxCleanup")}
+					</Button>
+					<RowNote>{t("sandboxReconcileLead")}</RowNote>
+					<Button
+						type="button"
+						disabled={busy || !from || !hostValid || sandboxHold.kind !== "ready"}
+						onClick={requestReconcile}
+					>
+						{t("sandboxReconcile")}
+					</Button>
+				</Stack>
 			)}
 			{cleaned && <RowNote>{cleaned}</RowNote>}
 			<ErrorLine text={action.error ?? (activeHold.kind === "failed" ? activeHold.error : undefined)} />

@@ -39,11 +39,10 @@ const OP_MS = 20000;
 /** Read-only checks before anything is created: deployment, engine and image, with fixes. */
 export async function preflightSandbox(
 	auth: PortainerAuthConfig,
-	environment: number,
-	image: string,
-	storage: "tmpfs" | "layer",
+	plan: SandboxPlan,
 	signal: AbortSignal,
 ): Promise<SandboxPreflight> {
+	const { environment, image, storage } = plan.request;
 	const route = dockerRoute(environment);
 	const problems: string[] = [];
 	const warnings: string[] = [];
@@ -98,8 +97,8 @@ export async function preflightSandbox(
 	else if (inspected.status !== 200)
 		problems.push("Portainer could not inspect the image. Check the reference and the API key's access.");
 	else {
-		problems.push(...imageProblems(inspected.value, architecture));
-		const id = field(inspected.value).Id;
+		problems.push(...imageProblems(inspected.value, architecture, plan.profile.tmpfs));
+		const id = (inspected.value as { Id?: unknown } | null)?.Id;
 		if (typeof id === "string") imageId = id;
 	}
 
@@ -318,4 +317,37 @@ export async function findSandboxCandidates(
 	});
 	await verify();
 	return candidates;
+}
+
+/**
+ * A replacement source can prove absence, never stop or delete. Portainer filters
+ * inventory for non-admin keys, so an empty result from one cannot release quota.
+ */
+export async function inspectSandboxAbsence(
+	auth: PortainerAuthConfig,
+	environment: number,
+	record: { host: SandboxHost; container: string; ownerHash: string; workload: string },
+	signal: AbortSignal,
+): Promise<string[]> {
+	const verify = () => verifySandboxHost(auth, environment, record.host, signal);
+	await verify();
+	const admin = async () => {
+		const me = await dockerRequest(auth, signal, "/users/me");
+		if (me.status !== 200 || field(me.value).Role !== 1)
+			throw refused("sandbox reconciliation requires a Portainer administrator API key");
+	};
+	await admin();
+	if (!record.container) {
+		const candidates = await findSandboxCandidates(auth, environment, record, signal);
+		await admin();
+		return candidates;
+	}
+	const id = fullId(record.container);
+	const inspected = await dockerRequest(auth, signal, `${dockerRoute(environment)}/containers/${id}/json`);
+	await verify();
+	await admin();
+	if (inspected.status === 200 && field(inspected.value).Id === id) return [id];
+	// Do not accept a generic proxy/Portainer 404 or a refusal as proof of absence.
+	if (inspected.status === 404 && field(inspected.value).message === `No such container: ${id}`) return [];
+	throw refused("Docker did not confirm that the recorded sandbox is gone");
 }

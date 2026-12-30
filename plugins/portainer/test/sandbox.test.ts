@@ -105,7 +105,7 @@ function dockerInspect(body: CreateBody, id: string, running: boolean) {
 			DeviceCgroupRules: null,
 			GroupAdd: null,
 			Links: null,
-			SecurityOpt: null,
+			SecurityOpt: privileged ? ["label=disable"] : null,
 			CapAdd: null,
 			CapDrop: null,
 			CgroupParent: "",
@@ -124,6 +124,21 @@ it("normalises Docker and OCI architecture names without accepting mismatches", 
 	assert.deepEqual(imageProblems({ Id: IMAGE_ID, Os: "linux", Architecture: "amd64" }, "x86_64"), []);
 	assert.deepEqual(imageProblems({ Id: IMAGE_ID, Os: "linux", Architecture: "arm64" }, "aarch64"), []);
 	assert.match(imageProblems({ Id: IMAGE_ID, Os: "linux", Architecture: "arm64" }, "x86_64").join(), /Pull or build/);
+});
+
+it("refuses image volumes that would create unreviewed anonymous mounts", () => {
+	const image = { Id: IMAGE_ID, Os: "linux", Architecture: "amd64", Config: { Volumes: { "/var/lib/docker": {} } } };
+	const docker = { docker: true, dockerConfirm: DOCKER_CONFIRM } as const;
+	assert.deepEqual(imageProblems(image, "x86_64", plan(docker).profile.tmpfs), []);
+	assert.match(
+		imageProblems(image, "x86_64", plan({ ...docker, storage: "layer" }).profile.tmpfs).join(),
+		/Docker VOLUME/,
+	);
+	assert.match(imageProblems(image, "x86_64", plan().profile.tmpfs).join(), /Docker VOLUME/);
+	assert.match(
+		imageProblems({ ...image, Config: { Volumes: { "/outside": {} } } }, "x86_64", plan(docker).profile.tmpfs).join(),
+		/Docker VOLUME/,
+	);
 });
 
 it("plans safe defaults: non-root, no network, capped CPU/RAM/PIDs/storage/logs, no socket or mounts", () => {
@@ -185,6 +200,27 @@ it("refuses root, bad lifetimes, unconfirmed Docker support and silent egress/st
 	assert.ok(docker.warnings.some((warning) => warning.includes("Egress is on")));
 	assert.equal(inspectContainer(inspected(docker), "a".repeat(64), docker.profile).user, "1000:1000");
 	assert.match(sandboxCompose(docker, IMAGE_ID), /privileged: true/);
+});
+
+it("accepts only Docker's generated SELinux option for an explicitly privileged sandbox", () => {
+	const id = "a".repeat(64);
+	for (const storage of ["tmpfs", "layer"] as const) {
+		const p = plan({ docker: true, dockerConfirm: DOCKER_CONFIRM, storage });
+		const inspectedContainer = inspected(p, id);
+		assert.deepEqual(inspectedContainer.HostConfig.SecurityOpt, ["label=disable"]);
+		assert.equal(inspectContainer(inspectedContainer, id, p.profile).user, p.request.user);
+		for (const opts of [["label=disable", "seccomp=unconfined"], ["seccomp=unconfined"]]) {
+			inspectedContainer.HostConfig.SecurityOpt = opts;
+			assert.throws(
+				() => inspectContainer(inspectedContainer, id, p.profile),
+				/outside the isolated execution profile/,
+			);
+		}
+	}
+	const p = plan();
+	const sandbox = inspected(p, id);
+	sandbox.HostConfig.SecurityOpt = ["label=disable"];
+	assert.throws(() => inspectContainer(sandbox, id, p.profile), /outside the isolated execution profile/);
 });
 
 it("verifies Docker tmpfs caps and flags exactly and uses the same options in Compose", () => {
@@ -373,7 +409,13 @@ async function fakePortainer(t: TestContext, dir: string) {
 		engine: "fixture-engine",
 		backend: "tcp://engine.invalid:2376",
 		containerInspects: 0,
+		containerInspectIssue: null as null | "proxy-404" | "unavailable",
+		role: 1,
+		stopCalls: 0,
+		deleteCalls: 0,
+		listReads: 0,
 		listStatus: 200,
+		volumes: {} as Record<string, object>,
 		listMalformed: false,
 		createLosesId: false,
 		stopFails: false,
@@ -393,6 +435,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 		const chunks: Buffer[] = [];
 		for await (const chunk of request) chunks.push(chunk as Buffer);
 		const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+		if (request.method === "GET" && path === "/prefix/api/users/me") return void send({ Id: 1, Role: record.role });
 		if (request.method === "GET" && path === "/prefix/api/status") return void send({ InstanceID: record.instance });
 		if (request.method === "GET" && path === `/prefix/api/endpoints/${ENV}`)
 			return void send({
@@ -413,7 +456,12 @@ async function fakePortainer(t: TestContext, dir: string) {
 			});
 		if (request.method === "GET" && path === `${ROUTE}/images/${IMAGE}/json`) {
 			if (record.imageMissing) return void send({ message: "no such image" }, 404);
-			return void send({ Id: IMAGE_ID, Os: "linux", Architecture: "amd64", Config: { User: "1000:1000" } });
+			return void send({
+				Id: IMAGE_ID,
+				Os: "linux",
+				Architecture: "amd64",
+				Config: { User: "1000:1000", Volumes: record.volumes },
+			});
 		}
 		if (request.method === "POST" && path === `${ROUTE}/containers/create`) {
 			const name = url.searchParams.get("name") ?? "";
@@ -427,9 +475,16 @@ async function fakePortainer(t: TestContext, dir: string) {
 		const containerMatch = path.match(new RegExp(`^${ROUTE}/containers/([a-f0-9]{64})/(json|start|stop|exec)$`));
 		if (containerMatch) {
 			const [, id, action] = containerMatch as unknown as [string, string, string];
-			if (request.method === "GET" && action === "json") record.containerInspects++;
+			if (request.method === "GET" && action === "json") {
+				record.containerInspects++;
+				if (record.containerInspectIssue === "proxy-404")
+					return void send({ message: "environment not found" }, 404);
+				if (record.containerInspectIssue === "unavailable") return void send({}, 503);
+			}
+			if (request.method === "POST" && action === "stop") record.stopCalls++;
 			const entry = containers.get(id);
-			if (!entry || record.engine !== "fixture-engine") return void send({ message: "no such container" }, 404);
+			if (!entry || record.engine !== "fixture-engine")
+				return void send({ message: `No such container: ${id}` }, 404);
 			if (request.method === "GET" && action === "json") {
 				const inspected = dockerInspect(entry.body, id, entry.running);
 				if (record.driftMemory) inspected.HostConfig.Memory = (inspected.HostConfig.Memory as number) / 2;
@@ -462,6 +517,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 				return void send({ ID: id, ContainerID: exec.container, Running: false, ExitCode: exec.exit });
 		}
 		if (request.method === "DELETE") {
+			record.deleteCalls++;
 			if (record.deleteFails) return void send({ message: "cannot delete" }, 500);
 			const id = path.slice(`${ROUTE}/containers/`.length);
 			if (!containers.delete(id)) return void send({ message: "no such container" }, 404);
@@ -469,6 +525,8 @@ async function fakePortainer(t: TestContext, dir: string) {
 			return void res.writeHead(204).end();
 		}
 		if (request.method === "GET" && path === `${ROUTE}/containers/json`) {
+			record.listReads++;
+			if (record.role !== 1) return void send([]); // Portainer may hide otherwise matching containers.
 			if (record.listStatus !== 200) return void send({}, record.listStatus);
 			if (record.listMalformed) return void send([{}]);
 			const { label } = JSON.parse(url.searchParams.get("filters") ?? "{}");
@@ -516,20 +574,22 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			const viewer = await person(server, { name: "Fixture viewer", in: [h.workspace], role: "viewer" }, ctx);
 			const run = <T>(principal: PiRoamPrincipal, call: Parameters<typeof server.host.root<T>>[0]) =>
 				server.host.root(call, ctx, { principal });
-			const source = await run(by, async (c) => {
-				const stage = await c.get(PortainerDraft, {});
-				const space = await c.get(Workspace, { workspace: h.workspace });
-				const { keyHandle } = await stage.stageKey({ secret: KEY }, c);
-				const { thing } = await space.makeThing!(
-					{
-						kind: EndpointKind.name,
-						name: "Fixture source",
-						input: { baseUrl: fixture.url, keyHandle, readOnly: false, allowDestructive: true },
-					},
-					c,
-				);
-				return thing as EndpointId;
-			});
+			const makeSource = (name: string) =>
+				run(by, async (c) => {
+					const stage = await c.get(PortainerDraft, {});
+					const space = await c.get(Workspace, { workspace: h.workspace });
+					const { keyHandle } = await stage.stageKey({ secret: KEY }, c);
+					const { thing } = await space.makeThing!(
+						{
+							kind: EndpointKind.name,
+							name,
+							input: { baseUrl: fixture.url, keyHandle, readOnly: false, allowDestructive: true },
+						},
+						c,
+					);
+					return thing as EndpointId;
+				});
+			const source = await makeSource("Fixture source");
 			const review = (principal: PiRoamPrincipal, patch: Record<string, unknown> = {}) =>
 				run(principal, async (c) =>
 					(await c.get(SandboxDraft, { workspace: h.workspace })).review(
@@ -576,6 +636,14 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			fixture.record.imageMissing = false;
 			assert.equal(fixture.record.containers.size, 0);
 			assert.ok(!JSON.stringify(missing).includes(KEY));
+
+			fixture.record.volumes = { "/var/lib/docker": {} };
+			const layerVolume = await review(by, { docker: true, dockerConfirm: DOCKER_CONFIRM, storage: "layer" });
+			assert.equal(layerVolume.review, "");
+			assert.match(layerVolume.problems.join(" "), /Docker VOLUME/);
+			const cappedVolume = await review(by, { docker: true, dockerConfirm: DOCKER_CONFIRM });
+			assert.ok(cappedVolume.review, "the planned tmpfs covers this declared volume");
+			fixture.record.volumes = {};
 
 			// Portainer may retarget an environment without editing the saved Pi Roam source.
 			for (const [field, other] of Object.entries({
@@ -705,8 +773,70 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 				assert.deepEqual(await cleanup(), { removed: 0, kept: 0, blocked: 1, manual: 1 });
 				assert.ok(fixture.record.containers.has(foreignId));
 				assert.equal(fixture.record.deletes, beforeDelete);
-				fixture.record.containers.delete(foreignId); // operator reconciliation on the original host
-				assert.deepEqual(await cleanup(), { removed: 1, kept: 0, blocked: 0, manual: 0 });
+			} finally {
+				mock.timers.reset();
+			}
+
+			// Simulate the original source being deleted, including its credentials. The
+			// replacement has a new Thing ID but can prove absence on the same Docker host.
+			fixture.record.createLosesId = false;
+			const last = await review(by);
+			await make(by, last.review, "Sandbox with missing source");
+			const knownId = [...fixture.record.containers.keys()].find((id) => id !== foreignId)!;
+			const replacement = await makeSource("Replacement source");
+			const reconcile = (principal: PiRoamPrincipal = by, environment = ENV, chosen = replacement) =>
+				run(principal, async (c) =>
+					(await c.get(SandboxDraft, { workspace: h.workspace })).reconcile({ source: chosen, environment }, c),
+				);
+			const noRecords = { removed: 0, kept: 0, blocked: 0, manual: 0 };
+			const blocked = { ...noRecords, blocked: 2 };
+			const calls = fixture.record.requests;
+			await assert.rejects(reconcile(viewer));
+			await assert.rejects(reconcile({ kind: "worker", session: h.session } as PiRoamPrincipal));
+			assert.deepEqual(await reconcile(), noRecords, "reconciliation cannot bypass a still-present original source");
+			assert.equal(fixture.record.requests, calls);
+			await things.remove({ thing: source, workspace: h.workspace }, ctx);
+			assert.deepEqual(await reconcile(by, ENV + 1), noRecords);
+			await assert.rejects(review(by, { source: replacement }), /already have 2 sandboxes/);
+
+			const mutations = () => ({ stop: fixture.record.stopCalls, delete: fixture.record.deleteCalls });
+			const beforeReconciliation = mutations();
+			mock.timers.enable({ apis: ["Date"], now: Date.now() });
+			try {
+				mock.timers.tick(16 * 60_000);
+				fixture.record.engine = "other-engine";
+				const reads = { containers: fixture.record.containerInspects, lists: fixture.record.listReads };
+				assert.deepEqual(await reconcile(), blocked);
+				assert.equal(fixture.record.containerInspects, reads.containers);
+				assert.equal(fixture.record.listReads, reads.lists);
+				fixture.record.engine = "fixture-engine";
+
+				fixture.record.role = 2;
+				assert.deepEqual(await reconcile(), blocked, "non-admin API access cannot prove absence");
+				assert.equal(fixture.record.containerInspects, reads.containers);
+				assert.equal(fixture.record.listReads, reads.lists, "must not trust a filtered list");
+				fixture.record.role = 1;
+
+				assert.deepEqual(await reconcile(), { ...blocked, manual: 2 });
+				assert.ok(fixture.record.containers.get(knownId)?.running);
+				assert.ok(fixture.record.containers.has(foreignId));
+				assert.deepEqual(mutations(), beforeReconciliation);
+
+				// Only an operator, outside this read-only action, removes these containers.
+				fixture.record.containers.delete(knownId);
+				fixture.record.containers.delete(foreignId);
+				fixture.record.listStatus = 503;
+				fixture.record.containerInspectIssue = "proxy-404";
+				assert.deepEqual(await reconcile(), blocked, "a proxy 404 or failed listing cannot release quota");
+				fixture.record.containerInspectIssue = "unavailable";
+				assert.deepEqual(await reconcile(), blocked);
+				await assert.rejects(review(by, { source: replacement }), /already have 2 sandboxes/);
+
+				fixture.record.listStatus = 200;
+				fixture.record.containerInspectIssue = null;
+				assert.deepEqual(await reconcile(), { ...noRecords, removed: 2 });
+				assert.deepEqual(mutations(), beforeReconciliation);
+				assert.ok((await review(by, { source: replacement })).review);
 			} finally {
 				mock.timers.reset();
 			}

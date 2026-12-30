@@ -107,6 +107,10 @@ export const SandboxDraft = portainerPlugin.remote("sandbox-draft", {
 	methods: {
 		review: method(SandboxRequest, SandboxReview),
 		cleanup: method(obj({}), SandboxCleanup),
+		reconcile: method(
+			obj({ source: str<EndpointId>({ min: 1, max: 200 }), environment: int({ min: 1, max: 2147483647 }) }),
+			SandboxCleanup,
+		),
 	},
 });
 
