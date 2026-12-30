@@ -313,3 +313,36 @@ it("uses machine-absolute Markdown paths and leaves unaffected links byte-identi
 		);
 	}
 });
+
+for (const [description, literal, line] of [
+	["a BOM-prefixed fence", "\ufeff```md\r\n[[Old]] [literal](Old.md)\r\n```\r\n", 4],
+	["multiline inline code", "\ufeff``begin [[Old]]\r\n[[Old]]\n[literal](Old.md) end`` ", 3],
+] as const) {
+	it(`protects ${description} without hiding adjacent links`, () => {
+		const plan = planLinkRewrite([{ path: "/v/S.md", content: `${literal}[[Old]] [see](Old.md)` }], {
+			vaultRoot: "/v",
+			mapPath: (path) => (path === "/v/Old.md" ? "/v/New.md" : null),
+			resolveNote: () => "/v/Old.md",
+		});
+		assert.equal(plan.changes[0]?.content, `${literal}[[New]] [see](./New.md)`);
+		assert.equal(plan.changes[0]?.samples[0], `line ${line}: [[Old]] → [[New]]`);
+		assert.equal(plan.totalReplacements, 2);
+	});
+}
+
+it("updates qualified image paths on folder moves without touching still-valid relative embeds", () => {
+	const plan = planLinkRewrite(
+		[
+			{ path: "/v/Index.md", content: "![[refs/assets/image.png]]" },
+			{ path: "/v/refs/Page.md", content: "![[assets/image.png]]" },
+		],
+		{
+			vaultRoot: "/v",
+			attachments: ["/v/refs/assets/image.png"],
+			mapPath: (path) => (path.startsWith("/v/refs/") ? path.replace("/refs/", "/archive/") : null),
+			resolveNote: () => null,
+		},
+	);
+	assert.equal(plan.totalReplacements, 1);
+	assert.equal(plan.changes[0]?.content, "![[archive/assets/image.png]]");
+});

@@ -167,7 +167,7 @@ export default defineFacet((host, self) => {
 	interface PooledIndex {
 		readonly index: VaultIndex;
 		readonly root: string;
-		attachments: Map<string, string | null>;
+		attachments: string[];
 		lastUsedMs: number;
 		dirty: boolean;
 		refreshing: Promise<void> | null;
@@ -287,7 +287,7 @@ export default defineFacet((host, self) => {
 			): Promise<void> => {
 				const { index, root } = pooled;
 				const seen = new Set<string>();
-				const attachments = new Map<string, string | null>();
+				const attachments: string[] = [];
 				let truncated = false;
 				let bytes = 0;
 				const deadline = Date.now() + 60_000;
@@ -324,14 +324,11 @@ export default defineFacet((host, self) => {
 							files.push({ path: child, size: entry.size, mtimeMs: entry.mtimeMs });
 						} else if (inferMarkdownImageMime(child) || /\.pdf$/i.test(child)) {
 							// Attachment embeds participate in renames, but never read them as text.
-							if (attachments.size >= INDEX_MAX_FILES * 2) {
+							if (attachments.length >= INDEX_MAX_FILES * 2) {
 								truncated = true;
 								continue;
 							}
-							for (const name of new Set([entry.name, child.slice(root.length + 1)])) {
-								const key = name.toLowerCase();
-								attachments.set(key, attachments.has(key) ? null : child);
-							}
+							attachments.push(child);
 						}
 					}
 				}
@@ -417,7 +414,7 @@ export default defineFacet((host, self) => {
 					pooled = {
 						index: new VaultIndex(root),
 						root,
-						attachments: new Map(),
+						attachments: [],
 						lastUsedMs: Date.now(),
 						dirty: true,
 						refreshing: null,

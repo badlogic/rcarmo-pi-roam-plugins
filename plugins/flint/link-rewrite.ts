@@ -7,7 +7,7 @@
 // never rewritten.
 
 import { parser } from "@lezer/markdown";
-import { parseMarkdownLinkTarget } from "./markdown-links.ts";
+import { parseMarkdownLinkTarget, resolveRelativeMarkdownImagePath } from "./markdown-links.ts";
 import { folderOf, relativePathFrom } from "./note-model.ts";
 
 export interface LinkRewriteFile {
@@ -48,8 +48,8 @@ export function resolveMarkdownTarget(fromPath: string, rawTarget: string): stri
 
 export interface RenameLinkOptions {
 	readonly vaultRoot: string;
-	/** Bare and vault-relative attachment names; null means ambiguous. */
-	readonly attachments?: ReadonlyMap<string, string | null>;
+	/** Absolute paths, including every duplicate basename. */
+	readonly attachments?: readonly string[];
 	/** Map an absolute vault path to its new location, or null if unmoved. */
 	readonly mapPath: (path: string) => string | null;
 	/**
@@ -63,12 +63,33 @@ export interface RenameLinkOptions {
 	readonly isAlias?: (note: string, resolvedPath: string) => boolean;
 }
 
+// Match loadImage: image embeds try the source folder first, then the
+// exact vault path. Keep qualified links exact even when the basename is unique.
+function attachmentResolver(root: string, paths: readonly string[]) {
+	const exact = new Set(paths);
+	const bare = new Map<string, string | null>();
+	for (const path of paths) {
+		const key = path.split("/").at(-1)!.toLowerCase();
+		bare.set(key, bare.has(key) ? null : path);
+	}
+	return (name: string, source: string | undefined) => {
+		const relative = source && resolveRelativeMarkdownImagePath(source, name);
+		if (relative && exact.has(relative)) return relative;
+		const key = name.replace(/^\/+/, "");
+		const absolute = `${root.replace(/\/+$/, "")}/${key}`;
+		if (exact.has(absolute)) return absolute;
+		return key.includes("/") ? undefined : bare.get(key.toLowerCase());
+	};
+}
+
 function rewriteLine(
 	line: string,
 	fromPath: string,
 	effectiveFromPath: string,
 	options: RenameLinkOptions,
 	duplicateTitles: ReadonlySet<string>,
+	before: ReturnType<typeof attachmentResolver>,
+	after: ReturnType<typeof attachmentResolver>,
 ): { text: string; replacements: number; samples: string[] } {
 	let replacements = 0;
 	const samples: string[] = [];
@@ -87,24 +108,34 @@ function rewriteLine(
 			const note = hash >= 0 ? target.slice(0, hash) : target;
 			const fragment = hash >= 0 ? target.slice(hash) : "";
 			if (!note) return whole;
-			const key = note.trim().replace(/^\//, "").toLowerCase();
-			const resolved = options.attachments?.has(key)
-				? options.attachments.get(key)
-				: options.resolveNote(note, fromPath);
-			if (!resolved) return whole;
-			if (options.isAlias?.(note, resolved)) return whole;
-			const mapped = options.mapPath(resolved);
-			if (!mapped) return whole;
-			const hadExt = MD_EXT.test(note);
-			const pathQualified = note.includes("/");
-			const newRel = vaultRelative(mapped, options.vaultRoot);
-			const basename = newRel.split("/").at(-1) ?? newRel;
-			const attachment = options.attachments?.get(basename.toLowerCase());
-			const ambiguous =
-				duplicateTitles.has(stripExt(basename).toLowerCase()) ||
-				(attachment !== undefined && attachment !== resolved);
-			let newNote = pathQualified || ambiguous ? newRel : basename;
-			if (!hadExt) newNote = stripExt(newNote);
+			const attachment = before(note, bang ? fromPath : undefined);
+			let newNote: string | undefined;
+			if (attachment !== undefined) {
+				if (!attachment) return whole;
+				const destination = options.mapPath(attachment) ?? attachment;
+				const source = bang ? effectiveFromPath : undefined;
+				if (after(note, source) === destination) return whole;
+				const vaultPath = vaultRelative(destination, options.vaultRoot);
+				const relative = relativePathFrom(folderOf(effectiveFromPath), destination);
+				const wasRelative = bang && resolveRelativeMarkdownImagePath(fromPath, note) === attachment;
+				// A vault path can itself be shadowed in the source folder. Check
+				// each spelling against the paths that will exist after the move.
+				const candidates = note.includes("/") ? [] : [destination.split("/").at(-1)!];
+				if (wasRelative) candidates.push(relative);
+				candidates.push(vaultPath);
+				if (bang && !wasRelative) candidates.push(relative);
+				newNote = candidates.find((candidate) => after(candidate, source) === destination);
+				if (!newNote) return whole;
+			} else {
+				const resolved = options.resolveNote(note, fromPath);
+				if (!resolved || options.isAlias?.(note, resolved)) return whole;
+				const mapped = options.mapPath(resolved);
+				if (!mapped) return whole;
+				const newRel = vaultRelative(mapped, options.vaultRoot);
+				const basename = newRel.split("/").at(-1) ?? newRel;
+				newNote = note.includes("/") || duplicateTitles.has(stripExt(basename).toLowerCase()) ? newRel : basename;
+				if (!MD_EXT.test(note)) newNote = stripExt(newNote);
+			}
 			const next = `${bang ?? ""}[[${newNote}${fragment}${alias !== undefined ? `|${alias}` : ""}]]`;
 			if (next !== whole) {
 				replacements++;
@@ -153,6 +184,12 @@ function rewriteLine(
  * only files that actually change are returned.
  */
 export function planLinkRewrite(files: readonly LinkRewriteFile[], options: RenameLinkOptions): LinkRewritePlan {
+	const attachments = options.attachments ?? [];
+	const before = attachmentResolver(options.vaultRoot, attachments);
+	const after = attachmentResolver(
+		options.vaultRoot,
+		attachments.map((path) => options.mapPath(path) ?? path),
+	);
 	const changes: LinkRewriteChange[] = [];
 	let totalReplacements = 0;
 	const titles = new Set<string>();
@@ -165,35 +202,47 @@ export function planLinkRewrite(files: readonly LinkRewriteFile[], options: Rena
 	for (const file of files) {
 		if (!file.content.includes("[[") && !file.content.includes("](")) continue;
 		const effectiveFromPath = options.mapPath(file.path) ?? file.path;
-		const lines = file.content.split(/(\r\n|\r|\n)/);
-		// Let the Markdown parser identify code even in nested quotes and lists.
-		// Replace lone CRs only: offsets must still address the original text.
-		const blocks: { from: number; to: number }[] = [];
-		parser.parse(file.content.replace(/\r(?!\n)/g, "\n")).iterate({
-			enter({ name, from, to }) {
-				if (name === "FencedCode" || name === "CodeBlock") {
-					blocks.push({ from, to });
-					return false;
+		const out: string[] = [];
+		let replacements = 0;
+		let lineNumber = 1;
+		const samples: string[] = [];
+		let cursor = 0;
+		// Split only prose into lines. A multiline code span can start and end
+		// mid-line, so links immediately before and after it still participate.
+		const proseUntil = (end: number) => {
+			const lines = file.content.slice(cursor, end).split(/(\r\n|\r|\n)/);
+			for (const [index, line] of lines.entries()) {
+				if (index % 2 === 1) {
+					lineNumber++;
+					out.push(line);
+					continue;
 				}
+				const result = rewriteLine(line, file.path, effectiveFromPath, options, duplicates, before, after);
+				replacements += result.replacements;
+				for (const sample of result.samples) if (samples.length < 3) samples.push(`line ${lineNumber}: ${sample}`);
+				out.push(result.text);
+			}
+		};
+		// Lezer treats a leading BOM as Markdown text. Parse without it and
+		// translate offsets back to the untouched source, including line endings.
+		const bom = file.content.startsWith("\ufeff") ? 1 : 0;
+		const source = file.content.slice(bom).replace(/\r(?!\n)/g, "\n");
+		parser.parse(source).iterate({
+			enter({ name, from, to }) {
+				if (name !== "FencedCode" && name !== "CodeBlock" && name !== "InlineCode") return;
+				const code = file.content.slice(from + bom, to + bom);
+				// A closing fence can include the CR but not the LF of a CRLF.
+				const breaks = source.slice(from, to).match(/\n/g)?.length ?? 0;
+				// Single-line spans are masked in rewriteLine to preserve link labels.
+				if (name === "InlineCode" && !breaks) return false;
+				proseUntil(from + bom);
+				out.push(code);
+				lineNumber += breaks;
+				cursor = to + bom;
+				return false;
 			},
 		});
-		let block = 0;
-		let offset = 0;
-		let replacements = 0;
-		const samples: string[] = [];
-		const out = lines.map((line, index) => {
-			const from = offset;
-			offset += line.length;
-			if (index % 2 === 1) return line;
-			while (block < blocks.length && blocks[block]!.to <= from) block++;
-			if (block < blocks.length && blocks[block]!.from < offset) return line;
-			const result = rewriteLine(line, file.path, effectiveFromPath, options, duplicates);
-			replacements += result.replacements;
-			for (const sample of result.samples) {
-				if (samples.length < 3) samples.push(`line ${index / 2 + 1}: ${sample}`);
-			}
-			return result.text;
-		});
+		proseUntil(file.content.length);
 		if (replacements > 0) {
 			changes.push({ path: file.path, original: file.content, content: out.join(""), replacements, samples });
 			totalReplacements += replacements;

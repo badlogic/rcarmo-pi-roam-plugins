@@ -14,7 +14,7 @@ import {
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
-import { FLINT_MAX_BYTES, FlintService } from "../contract.ts";
+import { FLINT_MAX_BYTES, FlintService, resolveRelativeMarkdownImagePath } from "../contract.ts";
 
 it("runs vault operations through the native machine, including missing targets, collisions and link rewrites", async () => {
 	const isolated = await mkdtemp(join(tmpdir(), "flint-isolated-"));
@@ -154,6 +154,28 @@ it("runs vault operations through the native machine, including missing targets,
 						(await flint.resolveWikilink({ ...at, note: "media/new.png" }, call)).resolvedPath,
 						join(root, "media/new.png"),
 					);
+					// Live preview tries paths relative to the source before vault paths.
+					const refs = await flint.createNote(
+						{ ...at, path: "refs/Images.md", content: "![[old.png|200]] ![[assets/inserted.png]]" },
+						call,
+					);
+					for (const path of ["pictures/old.png", "refs/assets/inserted.png"])
+						await flint.writeAsset({ ...image, path: join(root, path) }, call);
+					for (const path of ["refs/pictures/new.png", "assets/inserted.png"])
+						await flint.writeAsset({ ...image, path: join(root, path), base64: "BAUG" }, call);
+					await flint.renameEntry({ ...rename, from: "pictures/old.png", to: "pictures/new.png" }, call);
+					await flint.renameEntry(
+						{ ...rename, from: "refs/assets/inserted.png", to: "refs/assets/renamed.png" },
+						call,
+					);
+					const content = await readFile(refs.path, "utf8");
+					const targets = [...content.matchAll(/!\[\[([^|\]]+)/g)].map((match) =>
+						resolveRelativeMarkdownImagePath(refs.path, match[1]!),
+					);
+					assert.deepEqual(targets, [join(root, "pictures/new.png"), join(root, "refs/assets/renamed.png")]);
+					for (const path of targets)
+						assert.equal((await flint.readAsset({ ...at, path: path! }, call)).base64, image.base64);
+					assert.equal(content, "![[../pictures/new.png|200]] ![[assets/renamed.png]]");
 					assert.equal((await flint.setPropertyType({ ...nested, key: "cost", type: "number" }, call)).ok, true);
 					const types = join(root, ".obsidian/types.json");
 					await writeFile(types, "[]");
