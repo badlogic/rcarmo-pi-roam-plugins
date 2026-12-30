@@ -117,6 +117,9 @@ describe("sync-catalog", () => {
 
 	test("allows HTML comments, rejects custom tags, accepts autolinks and code blocks", () => {
 		expect(() => assertPureCommonMark("<!-- note -->", "ok.md")).not.toThrow();
+		expect(() => assertPureCommonMark("Keep <!-- note\nsecond line -->this.\n\n<!-- note --> Also this.", "ok.md")).not.toThrow();
+		expect(() => assertPureCommonMark("<!-- unfinished", "bad.md")).toThrow(/raw HTML/);
+		expect(() => assertPureCommonMark("<!-- first --> <img src=x> <!-- last -->", "bad.md")).toThrow(/raw HTML/);
 		expect(() => assertPureCommonMark("<!-- note --><script>alert(1)</script>", "bad.md")).toThrow(/raw HTML/);
 		expect(() => assertPureCommonMark("Inline <example-card>text</example-card> markup.", "bad.md")).toThrow(/raw HTML/);
 		expect(() => assertPureCommonMark("<https://example.test/>\n\n    <example-card>\n", "ok.md")).not.toThrow();

@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { lstat, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Marked } from "marked";
+import { withoutComments } from "./lib/markdown-comments.ts";
 
 const REPO_SOURCE = "git:github.com/rcarmo/pi-roam-plugins";
 const SITE_BASE = "https://rcarmo.github.io/pi-roam-plugins";
@@ -148,7 +149,7 @@ const commonMark = new Marked();
  */
 export function assertPureCommonMark(markdown: string, label: string): void {
 	commonMark.walkTokens(commonMark.lexer(markdown), (token) => {
-		if (token.type === "html" && !/^<!--(?:(?!-->)[\s\S])*-->$/.test(token.raw.trim())) {
+		if (token.type === "html" && withoutComments(token.raw).includes("<")) {
 			throw new Error(`${label}: raw HTML is not supported in Pi Roam plugin Markdown; use pure CommonMark`);
 		}
 	});
