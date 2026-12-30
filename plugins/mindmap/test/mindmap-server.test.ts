@@ -131,6 +131,8 @@ it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict
 				// The Mindmap picker checks the full requested and resolved suffixes, not just the final extension.
 				for (const [name, kind] of [
 					["Plan.MINDMAP.YAML", "mindmap"],
+					["preview.MyAmL", "mindmap"],
+					[".myaml", "other-file"],
 					["Plan.MindMap.YmL", "mindmap"],
 					["settings.YML", "other-file"],
 					["plain.YAML", "other-file"],
@@ -142,6 +144,12 @@ it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict
 					assert.equal(resolved.kind, kind);
 					assert.equal(resolved.resolvedPath, path);
 				}
+				const shortAlias = join(folder, "mirror.myaml");
+				await symlink(yamlPath, shortAlias);
+				await assert.rejects(
+					svc.readFile({ workspace, machine, path: shortAlias, expectedCanonicalPath: shortAlias }, call),
+					/refusing to retarget/,
+				);
 				const alias = join(folder, "ordinary.yml");
 				await symlink(yamlPath, alias);
 				assert.equal((await svc.resolveTarget({ workspace, machine, path: alias }, call)).kind, "other-file");
@@ -154,7 +162,7 @@ it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict
 				assert.equal(plainResolved.kind, "other-file");
 				await assert.rejects(
 					svc.readFile({ workspace, machine, folder, path: plainYamlPath }, call),
-					/only \.mindmap\.yaml and \.mindmap\.yml/,
+					/only \.mindmap\.yaml, \.mindmap\.yml and \.myaml/,
 				);
 
 				// Symlink changing suffix from .mindmap.yaml -> plain .yaml is caught!

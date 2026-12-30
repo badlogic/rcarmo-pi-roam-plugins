@@ -1,6 +1,8 @@
 import { contribute, defineFacet, lastName, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
+import { fileTypes } from "@earendil-works/pi-roam/v1/files";
 import { CheckRow, type Command, command, useCommand, useEvents, useHeld } from "@earendil-works/pi-roam/v1/web";
 import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
+import { fileViewer } from "@earendil-works/pi-roam/v1/web/files";
 import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
 import {
 	type SessionPart,
@@ -11,6 +13,7 @@ import {
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { unprotectedSidePaneIds } from "../../shared/pane-close/protection.ts";
 import {
+	MINDMAP_FILE_TYPES,
 	MINDMAP_TOOL_SWITCHES,
 	MindmapPaneClose,
 	type MindmapPaneCloseEvent,
@@ -19,6 +22,7 @@ import {
 	messages,
 } from "./contract.ts";
 import { MindmapPane, mindmapPaneKey, mindmapPaneRoute } from "./contract.web.ts";
+import { MindmapFilePreview } from "./file-preview.tsx";
 import { MindmapIcon } from "./icon.tsx";
 import { MindmapSidePane } from "./mindmap-view.tsx";
 import { mindmapPlugin } from "./plugin.ts";
@@ -90,6 +94,14 @@ const MINDMAP_PART: SessionPart = sidePart({
 
 export default defineFacet((host, self) => {
 	self.contribute(Translations, messages.translations);
+	fileTypes(self, MINDMAP_FILE_TYPES);
+	fileViewer(self, {
+		viewer: mindmapPlugin.id("preview"),
+		title: messages.message("preview"),
+		extensions: ["myaml"],
+		holds: "text",
+		component: MindmapFilePreview,
+	});
 	switchesPage(self, MindmapToolsKind, {
 		makeRow: CheckRow,
 		title: messages.message("toolsKindTitle"),

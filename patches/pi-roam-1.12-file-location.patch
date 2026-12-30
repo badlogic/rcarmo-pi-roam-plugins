@@ -1,0 +1,63 @@
+--- a/plugins/files/contract.web.ts
++++ b/plugins/files/contract.web.ts
+@@ -130,6 +130,8 @@
+  * mark, `[data-files-line-mark]`, into sight).
+  */
+ export type FileViewerProps = {
++	/** The requested spot of this viewer while selected. Not a grant: recheck both paths before opening another pane. */
++	readonly fileLocation?: { readonly area: string; readonly session: SessionId; readonly machine: MachineId; readonly path: string } | undefined;
+ 	readonly file: ViewedFile;
+ 	readonly onStatus: (status: ViewerStatus) => void;
+ 	readonly line?: number | undefined;
+--- a/plugins/files/file-pane.tsx
++++ b/plugins/files/file-pane.tsx
+@@ -58,7 +58,7 @@
+ 									)}
+ 								</div>
+ 							) : (
+-								<FileView entry={entry} files={held.plain} machine={spot.machine} />
++								<FileView entry={entry} files={held.plain} machine={spot.machine} area={side?.area} session={session} requestedPath={spot.path} />
+ 							)
+ 						}
+ 					</Spot>
+--- a/plugins/files/file-view.tsx
++++ b/plugins/files/file-view.tsx
+@@ -6,6 +6,7 @@
+ // (`AskedLines`, a link of `FileLinks`) is marked by its viewers and brought into sight once its viewer shows; a file
+ // shown otherwise than as text (a page, Markdown rendered) shows its text for it.
+ import { Button, IconButton, Text } from "@earendil-works/elanor-react";
++import type { SessionId } from "@earendil-works/pi-roam/v1";
+ import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+ import {
+ 	CheckIcon,
+@@ -42,10 +43,16 @@
+  * switching never empties the pane for a moment and a viewer chosen again shows at once.
+  */
+ export function FileView({
++	area,
++	session,
++	requestedPath,
+ 	files,
+ 	machine,
+ 	entry,
+ }: {
++	readonly area: string | undefined;
++	readonly session: SessionId;
++	readonly requestedPath: string;
+ 	readonly files: FilesAccess;
+ 	readonly machine: MachineId;
+ 	readonly entry: FileEntry;
+@@ -77,7 +84,12 @@
+ 				{/* Mounted while they load and after they failed: each reports both. */}
+ 				{opened.map((each) => (
+ 					<div hidden={each !== shown || status.kind !== "shown"} key={keyOf(each)}>
+-						<each.component file={showing.file} line={line} onStatus={onStatusOf(each)} />
++						<each.component
++							file={showing.file}
++							fileLocation={each === viewer && area !== undefined ? { area, session, machine, path: requestedPath } : undefined}
++							line={line}
++							onStatus={onStatusOf(each)}
++						/>
+ 					</div>
+ 				))}
+ 			</div>

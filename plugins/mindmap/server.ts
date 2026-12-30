@@ -19,6 +19,7 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { fileTypes } from "@earendil-works/pi-roam/v1/files";
 import { switchesValue } from "@earendil-works/pi-roam/v1/harness";
 import { callerOfPrincipal, Things } from "@earendil-works/pi-roam/v1/server";
 import {
@@ -46,6 +47,7 @@ import { WorkspaceSearchPool } from "../../shared/workspace-finder/file-search.t
 import {
 	applyMindmapOperations,
 	isMindmapPath,
+	MINDMAP_FILE_TYPES,
 	MINDMAP_MAX_BYTES,
 	MINDMAP_TOOL_SWITCHES,
 	type MindmapActor,
@@ -270,7 +272,8 @@ async function recheckWrite(
 	ctx.abortSignal?.throwIfAborted();
 }
 
-export default defineFacet((host) => {
+export default defineFacet((host, self) => {
+	fileTypes(self, MINDMAP_FILE_TYPES);
 	// Single shared revision guard across ALL human `saveFile` and agent `changeMap` calls in this server process.
 	const saves = createFileRevisionGuard();
 	const searchPool = new WorkspaceSearchPool();
@@ -481,7 +484,7 @@ export default defineFacet((host) => {
 							: await resolveWorkspaceRootFolder(workspace, machine, folder, machineHost, callCtx);
 					const candidatePath = expandPathAgainstRoot(path, rootFolder, machineHost.home);
 					if (!isMindmapPath(candidatePath)) {
-						throw invalid("args", "Mindmap opens only .mindmap.yaml and .mindmap.yml files.");
+						throw invalid("args", "Mindmap opens only .mindmap.yaml, .mindmap.yml and .myaml files.");
 					}
 					const resolvedPath = await resolveBoardPath(
 						machineHost,
@@ -546,7 +549,7 @@ export default defineFacet((host) => {
 						throw invalid("args", "Mindmap save requires a canonical full file path.");
 					}
 					if (!isMindmapPath(path)) {
-						throw invalid("args", "Mindmap saves only .mindmap.yaml and .mindmap.yml files.");
+						throw invalid("args", "Mindmap saves only .mindmap.yaml, .mindmap.yml and .myaml files.");
 					}
 
 					const { reach, host: machineHost } = await authorizeCallerMachine(
@@ -738,7 +741,7 @@ export default defineFacet((host) => {
 						throw invalid("args", "Mindmap change requires a canonical full file path.");
 					}
 					if (!isMindmapPath(path)) {
-						throw invalid("args", "Mindmap changes only .mindmap.yaml and .mindmap.yml files.");
+						throw invalid("args", "Mindmap changes only .mindmap.yaml, .mindmap.yml and .myaml files.");
 					}
 
 					const { reach, host: machineHost } = await authorizeCallerMachine(

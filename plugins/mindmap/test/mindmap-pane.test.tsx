@@ -16,7 +16,7 @@ import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { useHostedRoute, useMessages } from "@earendil-works/pi-roam/v1/web";
-import { FilePane } from "@earendil-works/pi-roam/v1/web/files";
+import { FilePane, type FileViewerProps } from "@earendil-works/pi-roam/v1/web/files";
 import { type SessionSide, SessionSideProvider } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { assertCloseReporters, CloseReady } from "../../../shared/pane-close/test/close-request.tsx";
@@ -41,6 +41,7 @@ import {
 	serializeMindmapYaml,
 } from "../contract.ts";
 import { MindmapPane, mindmapPaneRoute } from "../contract.web.ts";
+import { MindmapFilePreview } from "../file-preview.tsx";
 import mindmapWeb, { MindmapIcon, MindmapSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -642,7 +643,10 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		const checkSurface = (selector: string, token: string) => {
 			const el = document.querySelector<HTMLElement>(selector)!;
 			const probe = document.createElement("div");
-			probe.style.backgroundColor = `var(--semantic-color-background-${token})`;
+			probe.style.backgroundColor =
+				token === "surface"
+					? "color-mix(in srgb,var(--semantic-color-background-surface) 94%,transparent)"
+					: `var(--semantic-color-background-${token})`;
 			el.append(probe);
 			const color = getComputedStyle(probe).backgroundColor;
 			probe.remove();
@@ -671,9 +675,19 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 			});
 		await centred();
 		const wide = camera();
+		const tools = () => document.querySelector("[data-mindmap-tools]")!.getBoundingClientRect();
+		const dock = () => document.querySelector("[data-mindmap-zoom-controls]")!.getBoundingClientRect();
+		const mini = () => document.querySelector('[aria-label="Map overview"]')?.getBoundingClientRect();
+		const wideView = stage.getBoundingClientRect();
+		assert.ok(wideView.width >= 780 && tools().right < dock().left);
+		assert.equal(Math.round(wideView.right - dock().right), 14);
+		assert.equal(Math.round(wideView.bottom - dock().bottom), 16);
+		assert.equal(Math.round(mini()!.width), 188);
+		assert.equal(Math.round(mini()!.height), 116);
 		await page.behavior.setViewport(PHONE, "dark");
 		await waitFor(() => assert.notEqual(camera(), wide));
 		await centred();
+		assert.ok(!mini() && dock().bottom < tools().top);
 		await page.behavior.setViewport(DESKTOP, "light");
 		await waitFor(() => assert.equal(camera(), wide));
 		await centred();
@@ -685,25 +699,26 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		await waitFor(() => assert.equal(document.activeElement?.getAttribute("data-node-id"), "d-16"));
 		assert.equal(zoom(), "100%");
 		await page.user.keyboard("b");
-		assert.notEqual(zoom(), "100%");
+		await waitFor(() => assert.notEqual(zoom(), "100%"));
 		await page.user.keyboard("f");
 		await waitFor(() => assert.equal(camera(), wide));
 		await page.user.keyboard("0");
 		assert.equal(zoom(), "100%");
 		const beforePan = camera();
-		fireEvent.pointerDown(stage, { button: 0, pointerId: 21, clientX: 10, clientY: 20 });
-		fireEvent.pointerMove(window, { pointerId: 21, clientX: 52, clientY: 40 });
-		fireEvent.pointerUp(window, { pointerId: 21, clientX: 52, clientY: 40 });
+		fireEvent.wheel(stage, { deltaY: -100, clientX: 100, clientY: 150 });
 		await waitFor(() => assert.notEqual(camera(), beforePan));
 		assert.equal(zoom(), "100%");
-		fireEvent.wheel(stage, { deltaY: -100, clientX: 100, clientY: 150 });
-		await waitFor(() => assert.equal(zoom(), "110%"));
+		const vertical = camera();
+		fireEvent.wheel(stage, { deltaY: 10, shiftKey: true, clientX: 100, clientY: 150 });
+		await waitFor(() => assert.notEqual(camera(), vertical));
+		fireEvent.wheel(stage, { ctrlKey: true, deltaY: -100, clientX: 100, clientY: 150 });
+		await waitFor(() => assert.equal(zoom(), "182%"));
 		const overview = page.screen.getByRole("button", { name: "Map overview" });
 		const beforeOverview = camera();
 		overview.focus();
 		await page.user.keyboard("{ArrowLeft}");
 		await waitFor(() => assert.notEqual(camera(), beforeOverview));
-		assert.equal(zoom(), "110%");
+		assert.equal(zoom(), "182%");
 		await page.user.click(page.screen.getByRole("button", { name: "Fit to view" }));
 		await waitFor(() => assert.equal(camera(), wide));
 		assert.equal(
@@ -758,7 +773,7 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		assert.equal(getComputedStyle(textarea).resize, "vertical");
 		textarea.style.height = "800px";
 		const enlarged = textarea.closest('[role="treeitem"]')!.getBoundingClientRect();
-		assert.ok(enlarged.height > box.height && enlarged.top >= vp.top && enlarged.bottom <= vp.bottom);
+		assert.ok(enlarged.height > box.height && enlarged.top >= vp.top && enlarged.bottom <= dock().top);
 		assert.equal(document.querySelector('[aria-label="Zoom to 100%"]')?.textContent, zoomedLabel);
 		assert.equal(textarea.value, "Draft preserved across live scheme switch");
 		assert.equal(document.activeElement === textarea, true);
@@ -799,6 +814,7 @@ it("closes only matching, closable Mindmap tabs across areas and sessions with e
 	await assertCloseReporters<MindmapPaneCloseEvent>({
 		contract: MindmapPaneClose,
 		facet: mindmapWeb,
+		files: true,
 		part: MindmapPane.part,
 		dedup: { mock, nextId: { id: 2 } },
 		serve: (host, setEmit) => {
@@ -1034,6 +1050,7 @@ it("handles diagnostics, read-only branch expansion, delayed missing routes, non
 		const branchEl = document.querySelector<HTMLElement>('[data-node-id="locked-branch"]')!;
 		branchEl.focus();
 		fireEvent.keyDown(branchEl, { key: " " });
+		fireEvent.keyUp(branchEl, { key: " " });
 		await waitFor(() => {
 			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 2);
 		});
@@ -2098,7 +2115,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 
 		// Wait until `effectiveMachine` arrives so `ScopedPathFinder` has its stable machine-scoped key!
 		await waitFor(() => {
-			assert.ok(document.body.textContent?.includes("Open a .mindmap.yaml or .mindmap.yml file"));
+			assert.ok(document.body.textContent?.includes("Open a .mindmap.yaml, .mindmap.yml or .myaml file"));
 		});
 
 		const liveFinderInput = () => document.querySelector<HTMLInputElement>("[data-workspace-finder-input]")!;
@@ -2672,6 +2689,147 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 	} finally {
 		if (typeof holdSaveB === "function") (holdSaveB as () => void)();
 		if (typeof holdResolveA === "function") (holdResolveA as () => void)();
+		await page.close(ctx);
+	}
+});
+
+it("binds Edit to the Files area, machine and canonical snapshot, and drops late reads after a tab switch", async () => {
+	const path = "/workspace/shared.myaml";
+	const source = 'title: "<script>bad()</script>"\n';
+	const calls: { machine: string }[] = [];
+	const opened: unknown[] = [];
+	const side: SessionSide = {
+		area: "left",
+		open: (token: unknown, value?: unknown, options?: unknown) => {
+			opened.push({ token, value, options });
+		},
+	};
+	const file: FileViewerProps["file"] = {
+		name: "shared.myaml",
+		path,
+		size: source.length,
+		text: async () => source,
+		url: async () => {
+			throw new Error("no download");
+		},
+		page: async () => {
+			throw new Error("no page");
+		},
+	};
+	const location = { area: side.area, session, machine, path };
+	const status: FileViewerProps["onStatus"] = () => {};
+	let revision = 1,
+		writable = true;
+	let wait: Promise<void> | undefined;
+	const refused = async (): Promise<never> => {
+		throw forbidden("Not offered by Files");
+	};
+	const page = await fixturePage(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				children: [{ workspace: session, kind: ids.kind("pi.sessions.session"), name: "Preview" }],
+			},
+			serve: [
+				PI_KEYS,
+				{
+					serve: (host) =>
+						host.serve(
+							MindmapService,
+							() => ({
+								openTarget: refused,
+								resolveTarget: refused,
+								findFiles: refused,
+								saveFile: refused,
+								changeMap: refused,
+								readFile: async (input) => {
+									calls.push(input);
+									await wait;
+									return {
+										path,
+										machine,
+										content: source,
+										size: source.length,
+										mtimeMs: 0,
+										revision: makeRev(revision),
+										valid: true,
+										writable,
+										diagnostics: [],
+									};
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						),
+				},
+			],
+			builtIns: BUILT_INS,
+			facets: [{ name: "rcarmo.mindmap", facet: mindmapWeb }],
+		},
+		ctx,
+	);
+	const render = (spot?: typeof location, view = file) =>
+		page.render(
+			<SessionSideProvider value={side}>
+				<MindmapFilePreview file={view} onStatus={status} fileLocation={spot} />
+			</SessionSideProvider>,
+		);
+	const edit = () => document.querySelector<HTMLButtonElement>("[data-mindmap-preview] button");
+	const ready = async () => waitFor(() => assert.ok(!!edit()));
+	try {
+		render();
+		await waitFor(() => assert.ok(!!document.querySelector("[data-mindmap-preview] img")));
+		assert.equal(document.querySelectorAll("[data-mindmap-preview] script").length, 0);
+		render({ ...location, area: "right" });
+		await sleep(50);
+		assert.equal(calls.length, 0);
+		assert.ok(!edit());
+		render({ ...location, path: "/alias.myaml" });
+		await sleep(50);
+		assert.equal(calls.length, 0);
+		render({ ...location, machine: otherMachine });
+		await waitFor(() => assert.equal(calls.at(-1)?.machine, otherMachine));
+		await sleep(40);
+		assert.ok(!edit());
+		writable = false;
+		render(location);
+		await waitFor(() => assert.equal(calls.at(-1)?.machine, machine));
+		await sleep(50);
+		assert.ok(!edit());
+		writable = true;
+		render(undefined);
+		render(location, { ...file });
+		await ready();
+		assert.deepEqual({ ...calls.at(-1) }, { machine, path, workspace: session, expectedCanonicalPath: path });
+		revision++;
+		fireEvent.click(edit()!);
+		await waitFor(() => assert.ok(!edit()));
+		assert.equal(opened.length, 0);
+		render(location, { ...file });
+		await ready();
+		const gate = Promise.withResolvers<void>();
+		wait = gate.promise;
+		const before = calls.length;
+		fireEvent.click(edit()!);
+		await waitFor(() => assert.equal(calls.length, before + 1));
+		render(undefined, { ...file, path: "/workspace/different.myaml" });
+		// render schedules the switch. Resolve the RPC only after React commits the other viewer.
+		await waitFor(() => assert.ok(!edit()));
+		gate.resolve();
+		await sleep(70);
+		assert.equal(opened.length, 0);
+		render(location);
+		await ready();
+		fireEvent.click(edit()!);
+		await waitFor(() => assert.equal(opened.length, 1));
+		assert.deepEqual(opened[0], {
+			token: MindmapPane,
+			value: { machine, path },
+			options: { pending: false, focus: true },
+		});
+		assert.equal(page.errors.length, 0);
+	} finally {
 		await page.close(ctx);
 	}
 });

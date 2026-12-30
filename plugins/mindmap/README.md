@@ -1,29 +1,34 @@
 # Mindmap
 
-Open `.mindmap.yaml` and `.mindmap.yml` files in the **Mindmap** session pane to edit node trees and cross-references, or work on the same saved map with people and agents in the session.
+Open `.myaml`, `.mindmap.yaml` and `.mindmap.yml` files in the **Mindmap** session pane to edit node trees and cross-references, or work on the same saved map with people and agents in the session.
 
 [![A release plan in Mindmap with node editing tools, the overview and zoom controls.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/mindmap-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/mindmap-pane.png)
 
 ## Open a mind map
 
-Choose **Mindmap** from a session pane’s **+** menu, run **Open mind map**, or enter a `.mindmap.yaml` or `.mindmap.yml` path in the top bar. Opening a target that already has a **Mindmap** tab in the area focuses that tab instead of creating a duplicate.
+Choose **Mindmap** from a session pane’s **+** menu, run **Open mind map**, or enter the map path in the top bar. Opening a target that already has a **Mindmap** tab in the area focuses that tab instead of creating a duplicate.
 
-Pi Roam 1.12 opens files from **Files** and chat links by their last extension. This includes mind maps, which open as YAML. To see the map, use the **Mindmap** pane. It recognises both suffixes regardless of case. Selecting a non-mindmap file in the **Mindmap** path bar opens it in **Files**. At any time, choose **YAML source** to inspect the current YAML in a selectable pane or **Open in Files** to open the underlying file in **Files**.
+**Files** recognises the last extension. Use `.myaml` for a read-only diagram in Files. Choose **Source** in the viewer menu to inspect the YAML, including when a preview fails. Files opens `.mindmap.yaml` and `.mindmap.yml` as general YAML. All three names work in Mindmap regardless of case. The format is the same. No rename is required.
+
+Stock Pi Roam 1.12 does not identify a file’s machine and session to the preview. To edit, open the same path on the correct machine in **Mindmap**. Hosts with the optional [Files patch](https://github.com/rcarmo/pi-roam-plugins/blob/main/PATCHES.md) can also show **Edit in Mindmap** for a writable, canonical `.myaml` file. The button checks the saved file again before opening the editor. The preview never opens an editor automatically.
+
+In Mindmap, **YAML source** shows the current YAML. **Open in Files** opens the underlying file. Selecting an unrelated file in the Mindmap path bar also opens it in Files.
 
 ## Navigate the map
 
 The map fits the pane until you pan or zoom. At small scales, Mindmap shortens labels. Choose **Find visible nodes** to search the expanded tree, or select the node name above the map to centre it at 100%. Search does not expand folded branches.
 
-- Drag the background to pan. Scroll over the map to zoom at the pointer. The **−** and **+** controls zoom around the centre. Select the percentage for 100%.
-- Choose **Fit** for the whole map or **Fit branch** for the selected node and its visible descendants. With a node focused, press `F`, `B`, `0`, `+` or `-` for the same controls. **Keyboard shortcuts** lists the available commands.
-- **Toggle map overview** shows or hides the small map above the zoom controls. It appears automatically on larger panes when you leave the fitted view. Click or drag inside it to move. Its arrow keys pan and `Enter` or `Space` centres the map.
+- Use **Select** (`V`) to select a node or drag a box to choose the node nearest the release point. Use **Move around** (`H`) or hold `Space` to pan by dragging. Scroll to pan, or hold `Shift` to scroll sideways. On a touchscreen, drag the background or pinch with two fingers.
+- Hold `Ctrl` or `Cmd` and scroll to zoom at the pointer. The **−** and **+** controls zoom around the centre. Select the percentage for 100%. The range is 0.1% to 400% so large maps still fit.
+- Choose **Fit** (`Shift+1` or `F`) for the whole map or **Fit branch** (`Shift+2` or `B`) for the selected node and its visible descendants. With a node focused, `0`, `+` and `-` change the zoom. **Keyboard shortcuts** lists the commands.
+- **Toggle map overview** shows or hides the minimap. It appears by default for two or more visible nodes on canvases at least 780 pixels wide. Click or drag inside it to move. Its arrow keys pan and `Enter` or `Space` centres the map.
 
 ## Edit nodes, layouts and cross-references
 
 - Press `Tab` and `Shift+Tab` to move keyboard focus into and out of the tree without modifying the file. Inside the tree, press the arrow keys to move between nodes; the canvas pans to reveal keyboard focus, including when the overview covers a node.
-- Select **Add child** (`Ctrl+Enter` / `Cmd+Enter`) or **Add sibling** (`Shift+Enter`) to insert nodes, **Edit node** (`Enter`, `F2`, or double-click) to edit Markdown text (`Enter` applies, `Shift+Enter` adds a line break, `Escape` cancels), and **Delete node** (`Delete` or `Backspace`) to remove a branch and its incident cross-references.
-- Press `Alt+Left` to promote a node one level, `Alt+Up` or `Alt+Down` to reorder siblings, `Space` to collapse or expand a branch, and `Ctrl+Z` / `Ctrl+Shift+Z` (or **Undo** and **Redo**) to step through edit history. `Ctrl+X`, `Ctrl+C` and `Ctrl+V` cut, copy and paste subtrees with fresh node IDs while preserving collapsed branches and subtree cross-references.
-- Drag a node onto another node or open **Move to…** from the toolbar to reparent it with the pointer or keyboard. Reparenting refuses moves that would place a node inside its own subtree, and cancelled pointer gestures (`Escape` or `pointercancel`) leave the map unchanged. Dragging a node onto empty canvas stores manual coordinates; **Reset positions** clears manual overrides.
+- Select **+ Node** to add a child (`Ctrl+Enter` / `Cmd+Enter`) or **Add sibling** (`Shift+Enter`) to insert nodes, **Edit node** (`Enter`, `F2`, or double-click) to edit Markdown text (`Enter` applies, `Shift+Enter` adds a line break, `Escape` cancels), and **Delete node** (`Delete` or `Backspace`) to remove a branch and its incident cross-references.
+- Press `Alt+Left` to promote a node one level, `Alt+Up` or `Alt+Down` to reorder siblings, `C` or a tap on `Space` to fold or open a branch, `Shift+C` to fold or open all branches, and `Ctrl+Z` / `Ctrl+Shift+Z` (or **Undo** and **Redo**) to step through edit history. `Ctrl+X`, `Ctrl+C` and `Ctrl+V` cut, copy and paste subtrees with fresh node IDs while preserving collapsed branches and subtree cross-references.
+- Drag a node onto another node or open **Move to…** from the toolbar to reparent it with the pointer or keyboard. Reparenting refuses moves that would place a node inside its own subtree, and cancelled pointer gestures (`Escape` or `pointercancel`) leave the map unchanged. Dragging a node onto empty canvas stores manual coordinates; **Tidy up** (`Shift+T`) clears manual overrides and fits the map. This is a saved edit, as is folding a branch. **Undo** restores the previous state. With read-only access, folding is local.
 - Hold `Ctrl` (or `Cmd`) and drag between two nodes, or open **Links** in the toolbar, to add, label or remove directed cross-references drawn as dashed arcs distinct from parent-child connectors.
 - Switch between **Horizontal**, **Vertical**, **Radial** and **Force** in the layout control. The layout is saved if you have edit access. Panning, searching and zooming never change the file.
 - Node cards render Markdown formatting through Elanor’s Markdown renderer. Raw HTML tags display as plain text and Markdown images appear as labelled links without fetching external URLs.

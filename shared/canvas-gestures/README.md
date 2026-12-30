@@ -14,3 +14,9 @@ The default is wheel zoom and background drag pan. `wheel: 'trackpad'` pans on a
 Adapted from Kurowire v0.16.1 commit `869974225e197ad592db5c8f6eea120a32da1650`: `grid/gestures.ts` pan and threshold, and the wheel/pointer lifecycle in `grid/stage.ts` and `grid/pointer.ts`. Scene and editing dependencies were removed. See `../kurowire-MIT.txt`.
 
 `pointerAccepts` and `wheelAccepts` override the optional shared `accepts` predicate separately. This permits wheel zoom over node graphics while leaving node drags to the consumer. Pointer capture starts only after the screen-space threshold (or second-touch takeover), so a node click retains its target. The stage must set an appropriate `touch-action` CSS policy for two-touch navigation. The adapter listens for pointer movement and release on its owning window and removes those listeners on detach. Wheel deltas are capped at 1000 CSS pixels per event; zero and non-finite deltas do nothing.
+
+## Grid interaction
+
+Mindmap passes `wheel: "grid", allowCtrlWheel: true`. Ordinary deltas pan. Shift turns a vertical delta sideways. Ctrl or Cmd zooms at the pointer, with a 60-pixel cap and a 0.01 exponential step. The adapter also recognises WebKit gesture events and filters pinch momentum. `pinchOnly` retains the first contact on a draggable card for a second-finger takeover. Cancel the card drag in `onStart`. `onRelease` reports a recent one-finger velocity in pixels per millisecond. The consumer must stop motion on new input, blur and teardown and respect reduced motion. System Map keeps its original wheel policy.
+
+The grid option follows Kurowire 0.17.0 `grid/stage.ts` and `stores/camera.ts` under the same MIT notice. Run `bun test shared/canvas-gestures/gestures.test.ts` and the Mindmap and System Map browser suites.

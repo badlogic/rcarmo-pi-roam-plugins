@@ -125,13 +125,14 @@ const NODE_KEYS = new Set(["id", "text", "title", "children", "position", "image
 const POSITION_KEYS = new Set(["x", "y"]);
 const LINK_KEYS = new Set(["from", "to", "label"]);
 
-/** True when `nameOrPath` ends with `.mindmap.yaml` or `.mindmap.yml` (case-insensitive) with a non-empty stem. */
+/** True when `nameOrPath` ends with `.myaml`, `.mindmap.yaml` or `.mindmap.yml` (case-insensitive) with a non-empty stem. */
 export function isMindmapPath(nameOrPath: string): boolean {
 	const trimmed = nameOrPath.trim();
 	if (!trimmed) return false;
 	const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
 	const base = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
 	const lower = base.toLowerCase();
+	if (lower.endsWith(".myaml")) return base.length > ".myaml".length;
 	if (lower.endsWith(".mindmap.yaml")) {
 		return base.length > ".mindmap.yaml".length;
 	}

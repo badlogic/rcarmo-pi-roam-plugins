@@ -187,6 +187,14 @@ async function sharedMindmap(t: TestContext, starter: string) {
 		second,
 		read,
 		readRoom,
+		openFile: (file: string) =>
+			first.open(
+				targetPath([pi, workspace], { kind: "workspace", workspace }, undefined, [
+					"~side",
+					"pi.files.file",
+					...mindmapPaneRoute.format({ machine, path: file }),
+				]),
+			),
 		firstPerson: first.as.person,
 		secondPerson: peer.person,
 		path,
@@ -724,7 +732,7 @@ children:
 		await browser.wait(
 			`document.querySelector('[data-mindmap-edit-node]') && document.querySelector('[data-mindmap-editor]').clientWidth>800`,
 		);
-		await browser.click('[aria-label="Toggle map overview"]');
+		await browser.wait(`document.querySelector('[aria-label="Map overview"]')`);
 		for (const scheme of ["light", "dark"] as const) {
 			await browser.colorScheme(scheme);
 			await browser.wait(`document.querySelector('[data-mindmap-scheme="${scheme}"]')`);
@@ -792,6 +800,7 @@ it(
 		await browser.wait(
 			`document.querySelector('${stage}').clientWidth < 390 && document.querySelector('${previous}')`,
 		);
+		await browser.click('[aria-label="Move around"]');
 		await browser.click(previous);
 		const view = await box(stage);
 		await pan(view.width - 20, 0);
@@ -835,3 +844,72 @@ it(
 		assert.equal((await read()).revision, revision);
 	},
 );
+
+it(
+	"Files previews .myaml with no automatic open and checks the optional file location",
+	{ skip: BROWSER_SKIP, timeout: 160000 },
+	async (t) => {
+		const { browser, path, openFile } = await sharedMindmap(t, starter);
+		const file = path.replace(".mindmap.yaml", ".MYAML");
+		await writeFile(file, starter.replace("Plan", "Preview"));
+		await openFile(file);
+		await browser.wait(`document.querySelector('[data-mindmap-preview] img[alt="Preview"]')?.naturalWidth > 0`);
+		// openFile navigates the test browser. Start the private edit only once both splits have mounted.
+		await browser.wait(`document.querySelector('[data-mindmap-editor] [role=treeitem]')`);
+		await browser.evaluate(`document.querySelector('[data-mindmap-editor] [role=treeitem]').focus()`);
+		await press(browser, "Enter");
+		await browser.wait(`document.activeElement?.hasAttribute("data-node-editor")`);
+		await browser.call("Input.insertText", { text: "Private draft" });
+		const edit = `[data-mindmap-preview] button`;
+		assert.equal(
+			await browser.evaluate(
+				`[...document.querySelectorAll('[data-mindmap-editor]')].some(x=>x.textContent.includes("Preview"))`,
+			),
+			false,
+		);
+		if (process.env.PI_ROAM_FILE_LOCATION === "1") {
+			await browser.wait(`document.querySelector('${edit}')?.textContent.includes('Edit in Mindmap')`);
+			await browser.click(edit);
+			await browser.wait(
+				`[...document.querySelectorAll('[data-mindmap-editor] [role=treeitem]')].some(x=>x.textContent.includes("Preview"))`,
+			);
+		} else assert.ok(await browser.evaluate(`document.querySelector('${edit}')===null`));
+		assert.equal(await browser.evaluate(`document.querySelector('[data-node-editor]')?.value`), "Private draft");
+		const bad = `${file}.myaml`;
+		await writeFile(bad, "title: Bad\nunsupported: true\n");
+		await openFile(bad);
+		await browser.wait(
+			`document.querySelector('[data-files-status=failed]')?.textContent.includes('Check the YAML')`,
+		);
+		assert.ok(await browser.evaluate(`document.querySelector('${edit}')===null`));
+		assert.equal(await readFile(file, "utf8"), starter.replace("Plan", "Preview"));
+	},
+);
+
+it("uses two real touch contacts for navigation, never a node edit", browserCase, async (t) => {
+	const { browser, read } = await sharedMindmap(t, starter);
+	const before = (await read()).revision;
+	await browser.call("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 3 });
+	const { x, y } = await browser.evaluate<{ x: number; y: number }>(
+		`(()=>{const r=document.querySelector('[role=treeitem]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+	);
+	const scale = `parseFloat(document.querySelector('[aria-label="Zoom to 100%"]').textContent)`;
+	const zoom = await browser.evaluate<number>(scale);
+	const touch = (type: string, dx: number) =>
+		browser.call("Input.dispatchTouchEvent", {
+			type,
+			touchPoints: dx
+				? [
+						{ id: 1, x, y },
+						{ id: 2, x: x + dx, y: y + 8 },
+					]
+				: [],
+		});
+	await touch("touchStart", 38);
+	await touch("touchMove", 68);
+	await touch("touchMove", 84);
+	await touch("touchEnd", 0);
+	await browser.wait(`${scale}>${zoom * 1.5}`);
+	await delay(500);
+	assert.equal((await read()).revision, before);
+});

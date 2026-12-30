@@ -2,6 +2,8 @@
 
 ## [0.6.0] - 2026-12-30
 
+- Preview `.myaml` in Files without taking over other YAML. The editor and tools accept all three suffixes. On hosts with the optional Files patch, people can open a verified writable map from the preview.
+- Scroll to pan, use Ctrl or Cmd with the wheel to zoom, or pinch with two fingers. Use the floating tools to select, move around, tidy positions or fold branches.
 - Fit the map to the measured pane, separate editing and zoom controls, and follow the host palette. Keep keyboard focus in view when panning or showing the overview. Search visible nodes, centre a selection at 100% and edit at reading size even when zoomed out.
 - Edit supported YAML regardless of spacing or quoting. Saves may normalise formatting but keep mixed explicit and implicit IDs. Files with comments or unsupported fields still show diagnostics.
 

@@ -70,7 +70,10 @@ export function MindmapLiveControls({
 													density="compact"
 													hierarchy="secondary"
 													data-mindmap-follow={key}
-													onClick={() => onFollow(key === following ? null : key)}
+													onClick={() => {
+														participants.onOpenChange(false);
+														onFollow(key === following ? null : key);
+													}}
 												>
 													{key === following
 														? t("followingParticipant", one.name)

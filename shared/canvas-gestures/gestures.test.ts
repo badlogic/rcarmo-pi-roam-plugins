@@ -75,6 +75,25 @@ test("navigation is local, respects domain handlers and detaches listeners", () 
 		detach();
 		fire("wheel", { deltaMode: 0, deltaY: 10, deltaX: 0, clientX: 20, clientY: 20, metaKey: false, ctrlKey: false });
 		assert.equal(changes.length, 3);
+		const moves: string[] = [];
+		const grid = attachGestures(stage as unknown as HTMLElement, {
+			wheel: "grid",
+			allowCtrlWheel: true,
+			camera: {
+				panBy: (x, y) => moves.push(`pan:${x},${y}`),
+				zoomBy: (f, at) => moves.push(`zoom:${f.toFixed(3)},${at.x},${at.y}`),
+			},
+		});
+		const at = { clientX: 40, clientY: 50, deltaX: 0, deltaMode: 0 };
+		fire("wheel", { ...at, deltaY: 5, shiftKey: true });
+		fire("wheel", { ...at, deltaY: 100, metaKey: true });
+		fire("gesturestart", { ...at, scale: 1 });
+		fire("gesturechange", { ...at, scale: 1.5 });
+		fire("gestureend", { ...at, scale: 1.5 });
+		fire("wheel", { ...at, deltaY: 1 });
+		fire("wheel", { ...at, deltaY: -5 });
+		assert.deepEqual(moves, ["pan:-5,0", "zoom:0.549,30,30", "zoom:1.500,30,30", "pan:0,5"]);
+		grid();
 	} finally {
 		globalThis.Element = original;
 	}

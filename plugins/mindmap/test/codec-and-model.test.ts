@@ -41,12 +41,15 @@ import { isMindmapPath, MINDMAP_LAYOUTS, parseMindmapYaml, serializeMindmapYaml 
 const sampleYamlUrl = new URL("fixtures/getting-started.mindmap.yaml", import.meta.url);
 
 describe("mindmap YAML codec and suffix matching", () => {
-	it("matches .mindmap.yaml and .mindmap.yml case-insensitively while rejecting plain YAML", () => {
+	it("matches all three map suffixes case-insensitively while rejecting plain YAML", () => {
 		assert.equal(isMindmapPath("getting-started.mindmap.yaml"), true);
 		assert.equal(isMindmapPath("/workspace/notes/plan.mindmap.yml"), true);
 		assert.equal(isMindmapPath("C:\\repo\\MAP.MINDMAP.YAML"), true);
 		assert.equal(isMindmapPath(".hidden.mindmap.yml"), true);
 
+		assert.equal(isMindmapPath("map.MYamL"), true);
+		assert.equal(isMindmapPath(".myaml"), false);
+		assert.equal(isMindmapPath("map.myaml.bak"), false);
 		assert.equal(isMindmapPath("config.yaml"), false);
 		assert.equal(isMindmapPath("docker-compose.yml"), false);
 		assert.equal(isMindmapPath(".mindmap.yaml"), false);
