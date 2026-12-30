@@ -31,3 +31,5 @@ A person can share resource cards from the standalone dashboard or session pane 
 ## Native container access
 
 [Container Machines](container-machines.md) require a dedicated verified Portainer-to-Docker connection pinned to HTTP/1.1. Portainer endpoint Use, `container.exec` and raw proxy requests do not enrol a Machine or grant native Work. A person with Edit on the source and Make in the destination must select and review the exact target in Settings. There is no Code Mode enrolment, transport, or override tool. Do not retry an unsupported upgrade with a different route, an insecure connection or a console.
+
+[Sandbox Machines](sandbox-machines.md) are disposable containers Pi Roam provisions from an image already on the host, with CPU, RAM, PID and storage caps, no network by default, and a lifetime after which the container is deleted. Only a person can create one in Settings; there is no agent tool to create, destroy, or enable the privileged Docker-support option. If a task needs a sandbox, ask the person to make one and grant Work on the resulting Machine. A sandbox with Docker support is privileged: treat Work access to it as host-level trust.

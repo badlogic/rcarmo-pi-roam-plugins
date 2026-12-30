@@ -690,7 +690,7 @@
       "pluginName": "rcarmo.portainer",
       "packageName": "@rcarmo/pi-roam-plugin-portainer",
       "title": "Portainer",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Workspace-inheritable Portainer endpoint things with pi.secrets API keys, live container and stack inspection, and safe upgrade, image, network, and volume workflows.",
       "icon": "layers",
       "iconSvg": "plugins/portainer/icon.svg",
@@ -726,7 +726,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.portainer"
       },
-      "updatedAt": "2026-12-29",
+      "updatedAt": "2026-12-30",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"

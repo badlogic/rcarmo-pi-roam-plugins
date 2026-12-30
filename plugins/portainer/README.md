@@ -66,6 +66,8 @@ For other operations, see `request_help`. Use `request` for raw `/api` or Docker
 
 [Enrol a dedicated Linux container as a Machine](https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/portainer/docs/container-machines.md) to use it with Pi Roam Files and agent execution. This requires a separate Portainer deployment pinned to HTTP/1.1 for verified direct Docker connections. An endpoint Thing or a container inspection alone grants no native Machine access.
 
+Or [create a sandbox Machine](https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/portainer/docs/sandbox-machines.md): pick a source, Docker environment and an image already on the host, and Pi Roam provisions a disposable container with CPU, RAM, PID and storage caps, no network by default, and a lifetime after which it is deleted. Egress and privileged Docker-in-Docker are explicit per-sandbox opt-ins a person confirms; agents cannot create or destroy sandboxes.
+
 ## Where the API key goes
 
 The browser sends the key to Pi Roam when you enter it. The server stores it in the active vault, checks the workflow rules and authenticates requests to Portainer. It clears the temporary key buffer after each operation. Dashboard reads and session tools never receive the stored key.

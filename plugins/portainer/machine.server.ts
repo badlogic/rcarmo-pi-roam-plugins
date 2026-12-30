@@ -1,9 +1,10 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import type { Duplex } from "node:stream";
 import {
 	type AdmitSelf,
 	allow,
+	arr,
 	awaitWithContext,
 	BACKGROUND_CONTEXT,
 	bool,
@@ -14,8 +15,10 @@ import {
 	deny,
 	type FacetHost,
 	type Host,
+	int,
 	nul,
 	obj,
+	oneOf,
 	type PersonId,
 	type PiRoamPrincipal,
 	type Static,
@@ -50,12 +53,29 @@ import type { PortainerAuthConfig } from "./client.ts";
 import { type EndpointId, EndpointKind } from "./contract.ts";
 import { brokerGrant } from "./machine-broker.server.ts";
 import { CHECK_MS, createExec, inspectExec, inspectTarget, startExec } from "./machine-client.server.ts";
-import { ContainerMachine, type ContainerMachineId, MachineDraft } from "./machine-contract.ts";
+import {
+	ContainerMachine,
+	type ContainerMachineId,
+	MachineDraft,
+	SandboxDraft,
+	SandboxRecord,
+} from "./machine-contract.ts";
 import { fullId, PI_ENV, refused, sameTarget, TargetPin } from "./machine-policy.ts";
 import { watchStanding } from "./machine-standing.server.ts";
 import { MachineTargets } from "./machine-targets.ts";
 import { asTransport, DockerUpgradeGatewayError, dockerChannel } from "./machine-wire.server.ts";
 import { portainerPlugin } from "./plugin.ts";
+import { listSandboxContainers, preflightSandbox, provisionSandbox, teardownSandbox } from "./sandbox-client.server.ts";
+import {
+	checkSandboxQuota,
+	formatBytes,
+	planSandbox,
+	planSweep,
+	SANDBOX_PRESETS,
+	type SandboxPlan,
+	sandboxCompose,
+	sandboxOwnerHash,
+} from "./sandbox-policy.ts";
 
 const START_MS = 12000;
 const REVIEW_MS = 2 * 60_000;
@@ -81,6 +101,51 @@ const Enrolment = portainerPlugin.thingValue(ContainerMachine, "target", {
 	schema: union([EnrolmentSchema, nul()]),
 	empty: null,
 });
+// A separate value, so existing enrolments need no migration. Null for enrolled containers.
+const SandboxValue = portainerPlugin.thingValue(ContainerMachine, "sandbox", {
+	version: 1,
+	schema: union([SandboxRecord, nul()]),
+	empty: null,
+});
+type SandboxRecordValue = Static<typeof SandboxRecord>;
+const AuditEvent = obj({
+	at: int({ min: 0 }),
+	event: oneOf("created", "expired", "torn-down", "teardown-failed", "refused", "orphan-reported"),
+	machine: str({ max: 200 }),
+	source: str({ max: 200 }),
+	environment: int({ min: 0 }),
+	container: str({ max: 64 }),
+	preset: str({ max: 16 }),
+	docker: bool(),
+	actor: str({ max: 200 }),
+});
+// Server-only registry of provisioned sandboxes: quotas, expiry and teardown survive a
+// reload, and the audit trail records lifecycle events without keys or environment values.
+const SandboxRegistry = portainerPlugin.document("sandboxes", {
+	version: 1,
+	schema: obj({ records: arr(SandboxRecord), audit: arr(AuditEvent) }),
+	initial: () => ({ records: [], audit: [] }),
+	persist: true,
+	checkpointWhen: () => true,
+});
+
+/** Rebuilds the reviewed plan (and its exact verification profile) from a stored record. */
+function planFromRecord(record: SandboxRecordValue): SandboxPlan {
+	return planSandbox(
+		{
+			environment: record.environment,
+			image: record.image,
+			preset: record.preset,
+			ttlHours: (record.expiresAt - record.createdAt) / 3600_000,
+			network: record.network,
+			storage: record.storage,
+			docker: record.docker,
+			...(record.docker ? { dockerConfirm: "enable-privileged-docker" } : {}),
+			user: record.user,
+		},
+		{ workload: record.workload, ownerHash: record.ownerHash, createdAt: record.createdAt },
+	);
+}
 
 type SourceAccess = <T>(
 	source: EndpointId,
@@ -110,10 +175,70 @@ function liveWork(self: AdmitSelf, workspace: WorkspaceId, machine: ContainerMac
 /** An enrolment is immutable and revocable by removal; a source edit never retargets it. */
 export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSource: SourceAccess) {
 	const active = new Set<Grant>();
-	const reviews = new Map<
-		string,
-		{ person: PersonId; workspace: WorkspaceId; sourceParent: WorkspaceId; pin: TargetPin; expires: number }
-	>();
+	type Review =
+		| {
+				kind: "enrol";
+				person: PersonId;
+				workspace: WorkspaceId;
+				sourceParent: WorkspaceId;
+				pin: TargetPin;
+				expires: number;
+		  }
+		| {
+				kind: "sandbox";
+				person: PersonId;
+				workspace: WorkspaceId;
+				sourceParent: WorkspaceId;
+				source: EndpointId;
+				revision: string;
+				plan: SandboxPlan;
+				imageId: string;
+				expires: number;
+		  };
+	const reviews = new Map<string, Review>();
+	type RegistryHandle = {
+		value: { records: SandboxRecordValue[]; audit: Static<typeof AuditEvent>[] };
+		change: (
+			mutate: (draft: { records: SandboxRecordValue[]; audit: Static<typeof AuditEvent>[] }) => void,
+			ctx: Context,
+		) => Promise<unknown>;
+	};
+	let registry: RegistryHandle | undefined;
+	const records = (): SandboxRecordValue[] => registry?.value.records ?? [];
+	async function audit(
+		event: Static<typeof AuditEvent>["event"],
+		record: Partial<SandboxRecordValue> & { machine: string },
+		actor: string,
+		ctx: Context = BACKGROUND_CONTEXT,
+	) {
+		if (!registry) return;
+		await registry
+			.change((draft) => {
+				draft.audit.push({
+					at: Date.now(),
+					event,
+					machine: record.machine,
+					source: record.source ?? "",
+					environment: record.environment ?? 0,
+					container: record.container ?? "",
+					preset: record.preset ?? "",
+					docker: record.docker ?? false,
+					actor,
+				});
+				if (draft.audit.length > 200) draft.audit.splice(0, draft.audit.length - 200);
+			}, ctx)
+			.catch(() => undefined);
+	}
+	async function updateRecord(machine: string, patch: Partial<SandboxRecordValue>, ctx: Context = BACKGROUND_CONTEXT) {
+		if (!registry) return;
+		await registry.change((draft) => {
+			const record = draft.records.find((entry) => entry.machine === machine);
+			if (record) Object.assign(record, patch);
+			// Gone records stay only while recent, for orphan reporting and audit context.
+			const cutoff = Date.now() - 7 * 24 * 3600_000;
+			draft.records = draft.records.filter((entry) => entry.state !== "gone" || entry.expiresAt > cutoff);
+		}, ctx);
+	}
 	const starts: number[] = [];
 	let stopped = false;
 	let reviewing = 0;
@@ -208,9 +333,17 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		return parent;
 	}
 
-	async function verify(pin: TargetPin, auth: PortainerAuthConfig, revision: string, signal: AbortSignal) {
+	async function verify(
+		pin: TargetPin,
+		auth: PortainerAuthConfig,
+		revision: string,
+		signal: AbortSignal,
+		sandbox?: SandboxRecordValue | null,
+	) {
 		if (revision !== pin.revision) throw DRIFT();
-		if (!sameTarget(pin, await inspectTarget(auth, revision, pin.selection, signal))) throw DRIFT();
+		if (sandbox && sandbox.expiresAt <= Date.now()) throw refused("this sandbox has expired and is being deleted");
+		const profile = sandbox ? planFromRecord(sandbox).profile : undefined;
+		if (!sameTarget(pin, await inspectTarget(auth, revision, pin.selection, signal, profile))) throw DRIFT();
 	}
 
 	const load = (machine: ContainerMachineId, context: Context) =>
@@ -221,6 +354,13 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				| null
 				| undefined;
 			if (!entry) throw RESTRICT();
+			const sandboxStore = await ctx.get(SandboxValue["~owner"].Store, {});
+			const sandbox = (await sandboxStore.values.get(machine, ctx))?.value as SandboxRecordValue | null | undefined;
+			if (sandbox && sandbox.expiresAt <= Date.now()) {
+				retire((grant) => grant.machine === machine);
+				void sweepSandboxes().catch(() => undefined);
+				throw refused("this sandbox has expired and is being deleted");
+			}
 			const things = await ctx.get(Things, {});
 			const answer = await things.answerOf(
 				{ workspace: entry.workspace, thing: machine, callerKey: callerKey({ kind: "server" }) },
@@ -235,7 +375,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 			const blocks = await ctx.get(ThingBlocks, { thing: machine, kind: ContainerMachine.name });
 			const { block } = await until(blocks.judged, () => true, ctx);
 			if (block !== null && bindsServer(block)) throw RESTRICT();
-			return entry;
+			return { ...entry, sandbox: sandbox ?? null };
 		}, context);
 
 	const connect = async (
@@ -297,11 +437,11 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 									return go();
 								}),
 						};
-						await verify(pin, admitted, revision, signal);
+						await verify(pin, admitted, revision, signal, entry.sandbox);
 						const exec = await createExec(admitted, pin, token, signal);
 						await inspectExec(admitted, pin, exec, token, signal);
 						// Close the interval between create and start as far as the two HTTP operations allow.
-						await verify(pin, admitted, revision, signal);
+						await verify(pin, admitted, revision, signal, entry.sandbox);
 						socket = await startExec(admitted, pin, exec, signal);
 						check();
 					});
@@ -327,7 +467,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 							)
 								throw DRIFT();
 							await withSource(entry.pin.selection.source, ctx, ctx, (auth, revision, signal) =>
-								verify(entry.pin, auth, revision, signal),
+								verify(entry.pin, auth, revision, signal, entry.sandbox),
 							);
 						},
 						withAbortSignal(guard, BACKGROUND_CONTEXT),
@@ -361,14 +501,91 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		}
 	};
 
+	/** Stops and deletes one recorded sandbox container through its source connection. */
+	async function teardownRecord(record: SandboxRecordValue, actor: string): Promise<boolean> {
+		retire((grant) => grant.machine === record.machine);
+		void drop(record.machine as ContainerMachineId);
+		try {
+			await owner().root(
+				async (ctx) => {
+					await withSource(record.source as EndpointId, ctx, ctx, async (auth, _revision, signal) => {
+						let container = record.container;
+						if (!container) {
+							// Crashed between recording and creating: find it by its labels, if it exists.
+							const found = (
+								await listSandboxContainers(auth, record.environment, record.ownerHash, signal)
+							).find((entry) => entry.workload === record.workload);
+							if (!found) return;
+							container = found.id;
+							await updateRecord(record.machine, { container }, ctx);
+						}
+						await teardownSandbox(
+							auth,
+							record.environment,
+							{ container, workload: record.workload, ownerHash: record.ownerHash },
+							signal,
+						);
+					});
+				},
+				withAbortSignal(AbortSignal.timeout(60_000), BACKGROUND_CONTEXT),
+			);
+			await updateRecord(record.machine, { state: "gone" });
+			await audit(record.expiresAt <= Date.now() ? "expired" : "torn-down", record, actor);
+			return true;
+		} catch {
+			await updateRecord(record.machine, { state: "teardown-failed" });
+			await audit("teardown-failed", record, actor);
+			return false;
+		}
+	}
+
+	let sweeping = false;
+	/**
+	 * Deletes expired sandboxes, retries failed teardowns and clears stale provisioning
+	 * records. Unknown labelled containers are reported by cleanup, never deleted: only a
+	 * recorded immutable ID plus workload and owner labels authorise deletion.
+	 */
+	async function sweepSandboxes(
+		filter?: (record: SandboxRecordValue) => boolean,
+		actor = "server",
+	): Promise<{ removed: number; kept: number; blocked: number }> {
+		if (sweeping || stopped) return { removed: 0, kept: 0, blocked: 0 };
+		sweeping = true;
+		let removed = 0;
+		let kept = 0;
+		let blocked = 0;
+		try {
+			for (const action of planSweep(records(), Date.now())) {
+				if (filter && !filter(action.record as SandboxRecordValue)) continue;
+				if (action.kind === "keep") {
+					if (action.record.state === "active" || action.record.state === "provisioning") kept++;
+					continue;
+				}
+				if (await teardownRecord(action.record as SandboxRecordValue, actor)) removed++;
+				else blocked++;
+			}
+		} finally {
+			sweeping = false;
+		}
+		return { removed, kept, blocked };
+	}
+
 	// The runtime root owns references, while the saved endpoint guard owns dispatch.
 	contribute(host, portainerPlugin.id("container-machines"), (part) => {
 		const runtime = part.registry(ServerRuntime);
 		runtimeOwner = () => runtime.value.host;
+		registry = part.document(SandboxRegistry) as unknown as RegistryHandle;
+		let timer: ReturnType<typeof setInterval> | undefined;
 		part.open(
-			async () => null,
+			async () => {
+				timer = setInterval(() => void sweepSandboxes().catch(() => undefined), 5 * 60_000);
+				timer.unref();
+				void sweepSandboxes().catch(() => undefined);
+				return null;
+			},
 			() => {
 				stopped = true;
+				if (timer) clearInterval(timer);
 				reviews.clear();
 				retire(() => true);
 			},
@@ -535,6 +752,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 					if (stopped || reviews.size >= 32) throw RESTRICT();
 					const review = randomBytes(16).toString("hex");
 					reviews.set(review, {
+						kind: "enrol",
 						person: principal.person,
 						workspace,
 						sourceParent,
@@ -557,38 +775,258 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		{ admit: (_params, principal) => constant(principal.kind === "person" ? ON : OFF) },
 	);
 
+	// Sandbox creation is people-only: no agent tool exists, and the draft admits no worker.
+	host.serve(
+		SandboxDraft,
+		({ workspace }, principal) => ({
+			review: async (request, ctx) => {
+				if (principal.kind !== "person" || request.verifiedHttp1 !== true || reviewing >= 4) throw RESTRICT();
+				spend();
+				reviewing++;
+				try {
+					const bounded = withAbortSignal(AbortSignal.timeout(START_MS), ctx);
+					await reviewAuthority(principal.person, workspace, request.source, ctx, bounded);
+					const sourceParent = await sourceAvailable(workspace, request.source, ctx, bounded);
+					const plan = planSandbox(request, {
+						workload: randomUUID(),
+						ownerHash: sandboxOwnerHash(request.source, workspace),
+						createdAt: Date.now(),
+					});
+					checkSandboxQuota(records(), {
+						source: request.source,
+						environment: request.environment,
+						workspace,
+						createdBy: principal.person,
+						docker: request.docker,
+					});
+					let revision = "";
+					const preflight = await withSource(request.source, ctx, bounded, (auth, rev, signal) => {
+						revision = rev;
+						return preflightSandbox(auth, request.environment, request.image, request.storage, signal);
+					});
+					await reviewAuthority(principal.person, workspace, request.source, ctx, bounded);
+					const limits = SANDBOX_PRESETS[request.preset];
+					const summary =
+						`${request.preset}: ${limits.cpus} CPU · ${formatBytes(limits.memory)} RAM (swap capped at RAM) · ` +
+						`${limits.pids} PIDs · ` +
+						(request.storage === "tmpfs"
+							? `${formatBytes(limits.homeBytes)} tmpfs home on a read-only rootfs`
+							: `${formatBytes(limits.diskBytes)} writable-layer cap`) +
+						` · network ${request.network}` +
+						(request.docker ? " · privileged Docker support" : "") +
+						` · expires ${new Date(plan.expiresAt).toISOString()}. ` +
+						"Limits are verified against the created container; a mismatch deletes it.";
+					const compose = sandboxCompose(plan, preflight.imageId || request.image);
+					if (preflight.problems.length) {
+						await audit(
+							"refused",
+							{
+								machine: "",
+								source: request.source,
+								environment: request.environment,
+								preset: request.preset,
+								docker: request.docker,
+							},
+							principal.person,
+							ctx,
+						);
+						return {
+							review: "",
+							instance: preflight.instance,
+							engine: preflight.engine,
+							image: request.image,
+							imageId: preflight.imageId,
+							preset: request.preset,
+							summary,
+							expiresAt: plan.expiresAt,
+							problems: preflight.problems,
+							warnings: [...plan.warnings, ...preflight.warnings],
+							compose,
+						};
+					}
+					cleanupReviews();
+					if (stopped || reviews.size >= 32) throw RESTRICT();
+					const review = randomBytes(16).toString("hex");
+					reviews.set(review, {
+						kind: "sandbox",
+						person: principal.person,
+						workspace,
+						sourceParent,
+						source: request.source,
+						revision,
+						plan,
+						imageId: preflight.imageId,
+						expires: performance.now() + REVIEW_MS,
+					});
+					return {
+						review,
+						instance: preflight.instance,
+						engine: preflight.engine,
+						image: request.image,
+						imageId: preflight.imageId,
+						preset: request.preset,
+						summary,
+						expiresAt: plan.expiresAt,
+						problems: [],
+						warnings: [...plan.warnings, ...preflight.warnings],
+						compose,
+					};
+				} finally {
+					reviewing--;
+				}
+			},
+			cleanup: async (_input, ctx) => {
+				if (principal.kind !== "person") throw RESTRICT();
+				// Only this workspace's expired or failed sandboxes, and only where the person
+				// could have made one: source Edit plus destination Make, checked per record.
+				const mine = records().filter((record) => record.workspace === workspace);
+				const allowed = new Set<string>();
+				for (const record of mine) {
+					try {
+						await reviewAuthority(principal.person, workspace, record.source as EndpointId, ctx, ctx);
+						allowed.add(record.machine);
+					} catch {
+						// Not theirs to clean up.
+					}
+				}
+				return sweepSandboxes((record) => allowed.has(record.machine), principal.person);
+			},
+		}),
+		{ admit: (_params, principal) => constant(principal.kind === "person" ? ON : OFF) },
+	);
+
 	thingServer(host, ContainerMachine, {
 		policy: { restrict: {} },
-		values: [Enrolment],
+		values: [Enrolment, SandboxValue],
 		making: async ({ input, by, workspace, thing }, ctx) => {
 			cleanupReviews();
 			const pending = reviews.get(input.review);
 			if (stopped || by.kind !== "person" || pending?.person !== by.person || pending.workspace !== workspace)
 				throw RESTRICT();
 			reviews.delete(input.review);
-			const bounded = withAbortSignal(AbortSignal.timeout(START_MS), ctx);
-			const source = pending.pin.selection.source;
+			if (pending.kind === "enrol") {
+				const bounded = withAbortSignal(AbortSignal.timeout(START_MS), ctx);
+				const source = pending.pin.selection.source;
+				await reviewAuthority(by.person, workspace, source, ctx, bounded);
+				if ((await sourceAvailable(workspace, source, ctx, bounded)) !== pending.sourceParent) throw DRIFT();
+				await withSource(
+					source,
+					ctx,
+					bounded,
+					(auth, revision, signal) => verify(pending.pin, auth, revision, signal),
+					async () => {
+						await reviewAuthority(by.person, workspace, source, ctx, bounded);
+						if ((await sourceAvailable(workspace, source, ctx, bounded)) !== pending.sourceParent) throw DRIFT();
+						bounded.abortSignal?.throwIfAborted();
+						await Enrolment.start(
+							thing,
+							{ workspace, sourceParent: pending.sourceParent, pin: pending.pin },
+							ctx,
+						);
+					},
+				);
+				return;
+			}
+			// Provisioned sandbox: record first (quota + orphan binding), then create, verify
+			// desired against applied, and enrol the immutable container ID. Any failure after
+			// create tears the container down; the deleted hook retries from the registry.
+			const { plan, source } = pending;
+			const bounded = withAbortSignal(AbortSignal.timeout(90_000), ctx);
 			await reviewAuthority(by.person, workspace, source, ctx, bounded);
 			if ((await sourceAvailable(workspace, source, ctx, bounded)) !== pending.sourceParent) throw DRIFT();
-			await withSource(
+			if (!registry) throw RESTRICT();
+			const record: SandboxRecordValue = {
+				machine: thing,
+				workspace,
 				source,
-				ctx,
-				bounded,
-				(auth, revision, signal) => verify(pending.pin, auth, revision, signal),
-				async () => {
-					await reviewAuthority(by.person, workspace, source, ctx, bounded);
-					if ((await sourceAvailable(workspace, source, ctx, bounded)) !== pending.sourceParent) throw DRIFT();
-					bounded.abortSignal?.throwIfAborted();
-					await Enrolment.start(thing, { workspace, sourceParent: pending.sourceParent, pin: pending.pin }, ctx);
-				},
-			);
+				environment: plan.request.environment,
+				container: "",
+				workload: plan.workload,
+				ownerHash: plan.ownerHash,
+				image: plan.request.image,
+				imageId: pending.imageId,
+				preset: plan.request.preset,
+				network: plan.request.network,
+				storage: plan.request.storage,
+				docker: plan.request.docker,
+				user: plan.request.user,
+				createdBy: by.person,
+				createdAt: plan.createdAt,
+				expiresAt: plan.expiresAt,
+				state: "provisioning",
+			};
+			await registry.change((draft) => {
+				checkSandboxQuota(draft.records, {
+					source,
+					environment: plan.request.environment,
+					workspace,
+					createdBy: by.person,
+					docker: plan.request.docker,
+				});
+				draft.records = draft.records.filter((entry) => entry.machine !== thing);
+				draft.records.push(record);
+			}, ctx);
+			try {
+				await withSource(
+					source,
+					ctx,
+					bounded,
+					async (auth, revision, signal) => {
+						if (revision !== pending.revision) throw DRIFT();
+						const preflight = await preflightSandbox(
+							auth,
+							plan.request.environment,
+							plan.request.image,
+							plan.request.storage,
+							signal,
+						);
+						if (preflight.problems.length || preflight.imageId !== pending.imageId)
+							throw refused(preflight.problems[0] ?? "the reviewed image changed before the sandbox was made");
+						const made = await provisionSandbox(auth, plan, pending.imageId, signal);
+						await updateRecord(thing, { container: made.container }, ctx);
+						const selection = {
+							source,
+							environment: plan.request.environment,
+							container: made.container,
+							verifiedHttp1: true as const,
+						};
+						const pin = await inspectTarget(auth, revision, selection, signal, plan.profile);
+						return pin;
+					},
+					async (pin) => {
+						await reviewAuthority(by.person, workspace, source, ctx, bounded);
+						if ((await sourceAvailable(workspace, source, ctx, bounded)) !== pending.sourceParent) throw DRIFT();
+						bounded.abortSignal?.throwIfAborted();
+						await Enrolment.start(thing, { workspace, sourceParent: pending.sourceParent, pin }, ctx);
+						await SandboxValue.start(
+							thing,
+							{ ...record, container: pin.selection.container, state: "active" },
+							ctx,
+						);
+						await updateRecord(thing, { container: pin.selection.container, state: "active" }, ctx);
+						await audit("created", { ...record, container: pin.selection.container }, by.person, ctx);
+					},
+				);
+			} catch (error) {
+				const current = records().find((entry) => entry.machine === thing);
+				if (current?.container) await teardownRecord(current, by.person).catch(() => undefined);
+				else await updateRecord(thing, { state: "gone" }, ctx).catch(() => undefined);
+				throw error;
+			}
 		},
 		implement: ({ thing, self }) => ({ status: machineStatus(self, thing) }),
 		deleted: async (thing, ctx) => {
 			retire((entry) => entry.machine === thing);
 			await machineGone(thing, ctx);
+			// Removing a sandbox Machine destroys its container. Enrolled containers are
+			// never touched: they have no registry record.
+			const record = records().find((entry) => entry.machine === thing && entry.state !== "gone");
+			if (record) await teardownRecord(record, "server").catch(() => undefined);
 		},
 	});
 
-	return { invalidateSource: (source: EndpointId) => retire((entry) => entry.source === source) };
+	return {
+		invalidateSource: (source: EndpointId) => retire((entry) => entry.source === source),
+		sweepSandboxes,
+	};
 }

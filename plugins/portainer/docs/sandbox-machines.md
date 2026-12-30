@@ -1,0 +1,65 @@
+# Portainer sandbox Machines
+
+Create a disposable sandbox container through Portainer and use it as a Pi Roam Machine for Files and agent Work, without preparing a container by hand. Pick a source, a Docker environment and an image that is already on the host; Pi Roam creates the container to a reviewed plan, enrols it, and deletes it when the Machine is removed or its lifetime expires.
+
+This automates the preparation that [container Machines](container-machines.md) require for an enrolled container: the workload label, numeric non-root account, network, capabilities, security options and resource limits are set at creation and verified against the created container before enrolment. The deployment requirements are unchanged: a dedicated direct Docker environment (Portainer type 1, `tcp://`) with verified mutual TLS, Portainer reaching Docker over HTTP/1.1 only (`GODEBUG=http2client=0` on the dedicated Portainer deployment), and a source with **Edit**, **Read-only mode** off and **Allow destructive workflows** on. Review reports deployment problems in plain English with the fix. The Portainer Agent, Edge Agent, Kubernetes environments and Unix-socket Docker endpoints remain unsupported: none has been proven to carry the fixed exec upgrade with the same identity checks, so preflight refuses them and explains how to add the host directly instead.
+
+## The sandbox image
+
+Pi Roam never pulls or builds images for a sandbox. Pull or build an owner-reviewed image in Portainer first. The image must contain:
+
+- the upstream Linux `pi-env` executable at `/usr/local/libexec/pi-env`, root-owned and executable by the sandbox account;
+- a `sleep` command (the container's keep-alive is `sleep infinity`);
+- a writable home at `/home/sandbox` for layer storage, or nothing special for tmpfs storage, which mounts a capped tmpfs there owned by the sandbox account.
+
+A minimal image:
+
+```dockerfile
+FROM debian:bookworm-slim
+COPY pi-env /usr/local/libexec/pi-env
+RUN chmod 755 /usr/local/libexec/pi-env \
+ && useradd --uid 1000 --create-home --home-dir /home/sandbox sandbox
+USER 1000:1000
+CMD ["sleep", "infinity"]
+```
+
+Creation runs a fixed `pi-env paths` probe as the sandbox account. If the binary is missing or not executable, the container is deleted and the error says what to fix. Inspecting metadata does not attest the binary; keep the image under operator control, ideally pinned by digest.
+
+For Docker support, the image additionally needs an inner Docker daemon and an entrypoint that starts it before `sleep infinity`, for example based on the official `docker:dind` image with `pi-env` added and the sandbox account able to use the inner socket. Inner images and volumes live in the sandbox's capped storage and are deleted with it.
+
+## Create a sandbox
+
+Make **Portainer container Machine** in the destination workspace's **Settings → Things** and choose **Create sandbox**. Select the source, Docker environment ID and image, then:
+
+- **Size**: small (1 CPU, 2 GiB RAM, 512 PIDs), medium (2 CPU, 4 GiB, 1024 PIDs) or large (4 CPU, 8 GiB, 2048 PIDs). Swap is capped at RAM, so there is no extra swap. Logs rotate at 5–10 MB. The limit approach mirrors rcarmo/kintsugi (MIT): swap equal to RAM, CPU and PID ceilings, a sized managed disk, and Docker support as an explicit opt-in. Kintsugi's disk is an ext4 image file, which Portainer's API cannot create, so storage here is one of the two caps below.
+- **Lifetime**: 15 minutes to 7 days, default 24 hours. At expiry, streams are retired and the container is deleted.
+- **Network**: **None** by default. **Egress** is an explicit opt-in to Docker's default bridge: the sandbox can connect out, but no ports are published.
+- **Storage cap**: **Tmpfs home, read-only rootfs** (default) mounts a capped tmpfs home (512 MiB / 1 GiB / 2 GiB by size) and `/tmp` on an immutable root filesystem. It works on any host, but tmpfs counts toward the RAM cap. **Writable layer quota** caps the container layer (2 / 4 / 8 GiB) with `storage_opt`, which needs a quota-capable driver (overlay2 on xfs with pquota, btrfs or zfs). If the host cannot apply the cap, creation fails and nothing is left running; a sandbox is never silently unlimited.
+- **Execution account**: numeric non-root `UID:GID`, default `1000:1000`.
+- **Docker support**: off by default, people-only, per sandbox, with a separate confirm step. See below.
+
+Confirm the HTTP/1.1 deployment check and select **Review sandbox**. Review is read-only: it checks the Portainer instance, environment, engine and image, applies quotas, and shows the desired limits, warnings, any problems with fixes, and the generated Compose file as an audit copy. Provisioning itself uses the Docker create API through Portainer rather than a Portainer stack, because a stack would store the file in Portainer and bind by name, while create returns the immutable container ID the Machine pins to. The Compose rendering is never accepted back as input, and there is no way to supply arbitrary Compose, mounts, devices, capabilities, ports or environment secrets.
+
+Making the Thing creates and starts the container, verifies identity, labels, network, privileges, storage and every limit against the reviewed plan, probes `pi-env`, and enrols the container ID. Any failure after create deletes the container again. Labels identify Pi Roam sandboxes (`dev.pi-roam.sandbox`, workload UUID, owner binding, expiry, preset, Docker flag) and the name is `pi-roam-sandbox-<workload prefix>`. A same-named foreign container is never adopted or deleted.
+
+## Access, quotas and audit
+
+Only a person with **Edit** on the source and **Make** in the destination workspace can create a sandbox. Agents have no sandbox tool: they cannot create one, enable Docker support, or destroy one. Machine **Read**, **Use** and **Work** ticks work exactly as for an enrolled container, independently of endpoint **Use** and of each other. The Portainer API key stays in Pi's vault and is used only by the server; it never reaches the browser, a worker, container environment, state or logs.
+
+Quotas bound concurrent sandboxes: 4 per Docker environment (Docker support counts double, and at most 1 privileged sandbox per environment), 2 per person and 4 per workspace. Lifecycle events (created, expired, torn down, teardown failed, refused) are recorded in a server-only registry with the actor, source, environment, container ID and preset, without keys or environment values.
+
+## Docker support (privileged Docker-in-Docker)
+
+Docker support is for occasional use. It runs the sandbox container privileged so an inner Docker daemon can run, following the same opt-in shape as kintsugi's per-workspace Docker support: off by default, explicit confirm, limits kept. Be plain about the cost: **privileged largely negates container isolation**. Treat anything with **Work** access to that Machine as able to affect the Docker host, and only enable it in sandboxes you trust, for as short a lifetime as the job needs.
+
+Inner containers share the outer sandbox's CPU, RAM, PID and disk caps through its cgroup, so the quota accounting above already includes them. The host's own Docker socket is never mounted; the inner daemon is the image's own. With tmpfs storage the inner store is a capped tmpfs at `/var/lib/docker` (plus `/run`), which counts toward RAM; layer storage caps it with the writable layer instead. Disabling Docker support means deleting the sandbox and making a new one without it; nothing is kept.
+
+## Teardown and expiry
+
+Remove the Machine to destroy its sandbox: streams retire, then the container is stopped and deleted, but only when the inspected container is exactly the recorded one (immutable ID plus workload and owner labels). A foreign container with copied labels or the same name is refused and left alone. Expiry does the same automatically; a sweep every five minutes also retries failed teardowns and clears stale provisioning records, and **Clean up expired sandboxes** in the Make form runs it on demand for your workspace. Unknown labelled containers are reported, never deleted.
+
+There is no stop-and-resume: restarting a container changes its identity, so a stopped sandbox cannot be re-enrolled. Delete it and make a new one. If teardown is blocked because the source was made read-only, its key changed, or Portainer is unreachable, the record stays as teardown-failed and the sweep keeps retrying; restore the source guardrails or delete the labelled container in Portainer. Everything in the sandbox, including inner Docker images and volumes, is lost on teardown.
+
+## Live validation still needed
+
+The lifecycle is covered against a fake Portainer API. Before relying on it, validate on a disposable real host: the tested Portainer/Docker combination from the container Machine guide, tmpfs and layer storage (including whether the host's `storage_opt` size survives inspect verbatim), egress through the bridge, privileged Docker support with the chosen DinD image (inner daemon start, cgroup behaviour, image pull inside the sandbox), expiry deletion while Work is running, and teardown after a source guardrail change.
