@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.0] - 2026-12-30
+
+- Compare a short task reorder with the saved plan. Keep the draft order or restore the saved order in one undoable edit. Neither choice saves or sends the plan.
+
 ## [1.0.1] - 2026-12-30
 
 - Keep the in-progress step visible in the six-step chat preview. Counts above and below the list show how many steps are out of view. If no step is in progress, the preview still shows the last six steps.

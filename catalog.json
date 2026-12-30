@@ -47,7 +47,7 @@
       "pluginName": "rcarmo.daisy",
       "packageName": "@rcarmo/pi-roam-plugin-daisy",
       "title": "Daisy",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Storage sunburst for This device and every machine Pi Roam can connect to: scan a folder with du or a bounded walk and see what is using the space.",
       "icon": "folder_open",
       "iconSvg": "plugins/daisy/icon.svg",
@@ -645,7 +645,7 @@
       "pluginName": "rcarmo.plan",
       "packageName": "@rcarmo/pi-roam-plugin-plan",
       "title": "Plan",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "description": "Session Plan checklist side-pane, 3-state read/write/edit/patch/update agent tools, and prefix-preserving context snapshots.",
       "icon": "view_agenda",
       "iconSvg": "plugins/plan/icon.svg",
@@ -739,7 +739,7 @@
       "pluginName": "rcarmo.powertoys",
       "packageName": "@rcarmo/pi-roam-plugin-powertoys",
       "title": "PowerToys",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Choose which remote links and local images to preview in the timeline. Filter the model picker, monitor system resources, inspect session timing, dictate into drafts and customise panes, terminals, the compose box and browser titles.",
       "icon": "build",
       "iconSvg": "plugins/powertoys/icon.svg",
@@ -783,7 +783,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.powertoys"
       },
-      "updatedAt": "2026-12-29",
+      "updatedAt": "2026-12-30",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
