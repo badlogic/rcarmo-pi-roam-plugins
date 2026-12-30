@@ -64,8 +64,7 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 - [Sparkline](sparkline/README.md): draw compact histories with gaps in PowerToys, Proxmox, Hydra, GitHub Tracker and Gitea Tracker.
 - [Sunburst](sunburst/README.md): partition chart for a weighted tree, with zoom and a breadcrumb, used by Daisy.
 - [System Map](system-map/README.md): display service maps and named paths for the System Map plugin.
-- [Transfer picker](transfer-picker/README.md): move items between two searchable lists in GitHub Tracker, Gitea Tracker and PowerToys.
-- [Transfer picker](transfer-picker/README.md): move items between two searchable grouped lists in GitHub Tracker, PowerToys preferences and Steward Settings.
+- [Transfer picker](transfer-picker/README.md): move items between two searchable grouped lists.
 - [Worker write target](write-target/README.md): `resolveWriteTarget` prepares new or replacement files in Draw.io, Office, Images and CRM. CRM also previews the target without creating folders.
 
 ### Publish a component
