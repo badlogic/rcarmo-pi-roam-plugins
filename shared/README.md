@@ -39,7 +39,7 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 [Browse component previews and entry points](https://rcarmo.github.io/pi-roam-plugins/components/) or [read the generated index as JSON](https://rcarmo.github.io/pi-roam-plugins/components/index.json). The catalogue build finds each component in this directory. The plugin owns permissions, navigation and actions. Import shared source without enabling another plugin.
 
 - [Viewport](viewport/README.md): convert world coordinates and fit or reveal content in an independent view.
-- [Canvas gestures](canvas-gestures/README.md): Mindmap uses swipe ownership, hold-to-drag or release for a menu, middle-button pan, wheel zoom, second-finger takeover and Escape cancellation across focus changes; System Map keeps wheel zoom and drag.
+- [Canvas gestures](canvas-gestures/README.md): Mindmap uses swipe ownership, hold-to-drag or release for a menu, middle-button pan, wheel zoom, second-finger takeover and Escape cancellation across focus changes and key repeats; System Map keeps wheel zoom and drag.
 - [Navigation controls](navigation-controls/README.md): Mindmap, System Map and Office share zoom controls and hints. The two maps also share the minimap.
 - [Guided navigation](guided-navigation/README.md): offer a target and let the reader follow, dismiss or return.
 - [Draft keys](draft-keys/README.md): protect edits, searches and popup drafts when another pane consumes Escape. Mindmap, Dream, Daisy, Kanban, Editor, Plan and Send to Agent use these checks.

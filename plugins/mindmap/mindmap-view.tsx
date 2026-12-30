@@ -3037,16 +3037,6 @@ function MindmapValidCanvas({
 			cancelActiveDrag();
 			stopMotion();
 		};
-		// A held pointer still owns its drop after Tab moves focus to a control or out of the pane.
-		// Disarm it before the target handles Escape. Let Pi see the prevented key to clear any chord.
-		const cancelOnEscape = (e: KeyboardEvent) => {
-			if (e.key !== "Escape" || !dragRef.current) return;
-			cancelActiveDrag();
-			ignoreDragClick.current = true;
-			tapSpace.current = null;
-			setGroup(undefined);
-			if (!e.isComposing && e.keyCode !== 229) e.preventDefault();
-		};
 		const up = (e: KeyboardEvent) => {
 			if (e.code === "Space" || e.key === " ") {
 				setSpace(false);
@@ -3054,12 +3044,19 @@ function MindmapValidCanvas({
 				tapSpace.current = null;
 			}
 		};
-		window.addEventListener("keydown", cancelOnEscape, true);
 		window.addEventListener("keyup", up);
 		window.addEventListener("blur", clear);
 		const detach = attachGestures(el, {
 			wheel: "grid",
 			allowCtrlWheel: true,
+			cancelDrag() {
+				if (!dragRef.current) return false;
+				cancelActiveDrag();
+				ignoreDragClick.current = true;
+				tapSpace.current = null;
+				setGroup(undefined);
+				return true;
+			},
 			pointerAccepts: (e) =>
 				!navigation.current.reloading && (e.pointerType === "touch" || e.button === 1 || navigation.current.moving),
 			touchDrag(event) {
@@ -3157,7 +3154,6 @@ function MindmapValidCanvas({
 		});
 		return () => {
 			detach();
-			window.removeEventListener("keydown", cancelOnEscape, true);
 			window.removeEventListener("keyup", up);
 			window.removeEventListener("blur", clear);
 		};

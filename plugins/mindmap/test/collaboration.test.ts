@@ -60,6 +60,17 @@ async function press(browser: Browser, key: keyof typeof keyCodes, modifiers = 0
 		});
 }
 
+// Keep the physical Escape down across focus changes and pointer release.
+function escapeKey(browser: Browser, phase: "down" | "repeat" | "up") {
+	return browser.call("Input.dispatchKeyEvent", {
+		type: phase === "up" ? "keyUp" : "keyDown",
+		key: "Escape",
+		code: "Escape",
+		windowsVirtualKeyCode: 27,
+		autoRepeat: phase === "repeat",
+	});
+}
+
 async function sharedMindmap(t: TestContext, starter: string, keys?: JsonValue) {
 	const staging = await stageMindmap();
 	let closePage: (() => Promise<void>) | undefined;
@@ -1070,9 +1081,10 @@ it("takes a second touch over a collapse button away from a held drag without wr
 	await browser.wait(`document.querySelector('[data-node-collapse]')?.getAttribute('aria-label')==='Expand branch'`);
 });
 
-for (const pending of [true, false]) {
+for (const binding of ["chord", "fit", "zoom-in"] as const) {
+	const pending = binding === "chord";
 	it(
-		`Escape cancels a group drag before ${pending ? "a pending G H chord" : "a direct Fit binding"}`,
+		`Escape cancels a group drag before ${pending ? "a pending G H chord" : binding === "fit" ? "a direct Fit binding" : "a repeating Zoom in binding"}`,
 		browserCase,
 		async (t) => {
 			const { browser, read, path, second } = await sharedMindmap(
@@ -1080,7 +1092,7 @@ for (const pending of [true, false]) {
 				starter,
 				pending
 					? { [mindmapPlugin.id("hand")]: { remove: ["h"], add: ["g h"] } }
-					: { [mindmapPlugin.id("fit")]: { add: ["escape"] } },
+					: { [mindmapPlugin.id(binding)]: { add: ["escape"] } },
 			);
 			await browser.size({ width: 2640, height: 840, phone: false });
 			await browser.wait(`document.querySelector('[data-mindmap-viewport]').clientWidth>780`);
@@ -1094,7 +1106,7 @@ for (const pending of [true, false]) {
 			await browser.click(plan);
 			await press(browser, "a", 2);
 			await browser.wait(`document.querySelectorAll('[role=treeitem][aria-selected=true]').length===3`);
-			// Make Fit observable. It must not also run on the cancelling press.
+			// Make Fit and Zoom in observable. It must not also run on the cancelling press.
 			const fit = await browser.evaluate(camera);
 			await press(browser, "-");
 			await browser.wait(`${camera}!==${JSON.stringify(fit)}`);
@@ -1118,12 +1130,15 @@ for (const pending of [true, false]) {
 			await browser.wait(`document.querySelector('[data-moving-group="3"]')`);
 			assert.notDeepEqual(await browser.evaluate(paths), original);
 			if (pending) await press(browser, "g");
-			await press(browser, "Escape");
+			await escapeKey(browser, "down");
 			// Check before pointer-up: a release always clears the preview, even on a bad save.
 			const cleared = await browser.evaluate(`!${overlay}`);
 			const restored = await browser.evaluate(paths);
 			if (pending) await press(browser, "h");
+			await escapeKey(browser, "repeat");
 			await mouse("mouseReleased", to);
+			await escapeKey(browser, "repeat");
+			await escapeKey(browser, "up");
 			await delay(600);
 			assert.equal((await read()).revision, before.revision, "release after Escape must not save");
 			assert.equal(await readFile(path, "utf8"), starter);
@@ -1132,7 +1147,11 @@ for (const pending of [true, false]) {
 			assert.equal(after.ino, stamp.ino);
 			assert.ok(cleared, "Escape clears the preview before release");
 			assert.deepEqual(restored, original, "Escape restores connectors before release");
-			assert.equal(await browser.evaluate(camera), zoomed);
+			assert.equal(
+				await browser.evaluate(camera),
+				zoomed,
+				"neither the cancelling Escape nor its repeats may move the camera",
+			);
 			assert.equal(await browser.evaluate(hand), false, "H cannot complete the cancelled chord");
 			assert.ok(await second.evaluate(`!${overlay}`));
 			// The remap still works when no drag is active.
@@ -1143,8 +1162,14 @@ for (const pending of [true, false]) {
 				await press(browser, "v");
 				await browser.wait(`!${hand}`);
 			} else {
-				await press(browser, "Escape");
+				await escapeKey(browser, "down");
 				await browser.wait(`${camera}!==${JSON.stringify(zoomed)}`);
+				if (binding === "zoom-in") {
+					const once = await browser.evaluate(camera);
+					await escapeKey(browser, "repeat");
+					await browser.wait(`${camera}!==${JSON.stringify(once)}`);
+				}
+				await escapeKey(browser, "up");
 			}
 			await press(browser, "Enter");
 			await browser.wait(`document.activeElement?.matches('[data-node-editor]')`);
@@ -1224,17 +1249,32 @@ it("Escape cancels a held move in one split without discarding the other splitâ€
 		return () => (touch ? finger("touchEnd") : mouse("mouseReleased", 44));
 	};
 	const cancel = async () => {
-		// Even a portal must allow the prevented key to reach Pi's window dispatcher.
-		await browser.evaluate(`document.body.removeAttribute('data-escape-bubbled'); window.addEventListener('keydown', e => {
- if(e.key==='Escape' && e.defaultPrevented)document.body.setAttribute('data-escape-bubbled','');
- }, {once:true})`);
-		await press(browser, "Escape");
+		// Even a portal must let every prevented key reach Pi's window dispatcher.
+		await browser.evaluate(`(()=>{
+ document.body.dataset.escapeKeys='';
+ const observe=e=>{if(e.key==='Escape' && e.isTrusted && e.defaultPrevented)document.body.dataset.escapeKeys+=e.repeat?'R':'D'};
+ window.addEventListener('keydown',observe);
+ window.addEventListener('keyup',()=>window.removeEventListener('keydown',observe),{capture:true,once:true});
+ })()`);
+		await escapeKey(browser, "down");
 		assert.ok(
-			await browser.evaluate(`document.body.hasAttribute('data-escape-bubbled') && !${overlay}`),
+			await browser.evaluate(`document.body.dataset.escapeKeys==='D' && !${overlay}`),
 			"only the drag consumes Escape before release",
 		);
 	};
-	// Reverse the roles so both orders of the two panesâ€™ capture listeners are exercised.
+	const finish = async (release: () => Promise<unknown>) => {
+		await escapeKey(browser, "repeat");
+		await release();
+		await escapeKey(browser, "repeat");
+		await escapeKey(browser, "up");
+		await delay(400);
+		assert.equal(
+			await browser.evaluate("document.body.dataset.escapeKeys"),
+			"DRR",
+			"both trusted repeats are prevented and reach Pi",
+		);
+	};
+	// Reverse the roles so both orders of the two panesâ€™ cancellation callbacks are exercised.
 	for (const [draft, moving, touch] of [
 		["Plan", "Other", false],
 		["Other", "Plan", false],
@@ -1251,16 +1291,8 @@ it("Escape cancels a held move in one split without discarding the other splitâ€
 		assert.ok(await browser.evaluate(intact));
 		await cancel();
 		assert.ok(await browser.evaluate(intact), "the cancelling Escape leaves the focused draft and selection intact");
-		await browser.call("Input.dispatchKeyEvent", {
-			type: "keyDown",
-			key: "Escape",
-			code: "Escape",
-			windowsVirtualKeyCode: 27,
-			autoRepeat: true,
-		});
-		await release();
+		await finish(release);
 		if (touch) await browser.call("Emulation.setTouchEmulationEnabled", { enabled: false });
-		await delay(500);
 		assert.ok(await browser.evaluate(intact), "release cannot retarget focus or commit the draft");
 		assert.deepEqual(await files(), before);
 		await press(browser, "Escape");
@@ -1268,6 +1300,28 @@ it("Escape cancels a held move in one split without discarding the other splitâ€
 		assert.ok(await browser.evaluate(`document.activeElement===${root(draft)}`));
 		assert.deepEqual(await files(), before);
 	}
+	// Chromium clears a native search on an unprevented repeat, even if React ignores it.
+	const endSearchDrag = await begin("Other");
+	const finder = `${root("Plan")}.closest('[data-mindmap-editor]').querySelector('[aria-label="Find visible nodes"]')`;
+	await browser.evaluate(`${finder}.focus();${finder}.click()`);
+	const search = `document.querySelector('input[type="search"][aria-label="Find visible nodes"]')`;
+	await browser.wait(`${search}`);
+	await browser.evaluate(`${search}.focus()`);
+	await browser.call("Input.insertText", { text: "Alpha" });
+	await browser.evaluate(`${search}.setSelectionRange(1,4)`);
+	await cancel();
+	await finish(endSearchDrag);
+	assert.ok(
+		await browser.evaluate(
+			`document.activeElement===${search}&&${search}?.value==='Alpha'&&${search}.selectionStart===1&&${search}.selectionEnd===4`,
+		),
+		"native search and selection survive held Escape",
+	);
+	await press(browser, "Escape");
+	await browser.wait(`${search}?.value===''`);
+	await press(browser, "Escape");
+	await browser.wait(`!${search}`);
+	assert.deepEqual(await files(), before);
 	// Activate the portal without an outside pointer press, which would dismiss it.
 	const release = await begin("Other");
 	const send = `${root("Plan")}.closest('[data-mindmap-editor]').querySelector('[aria-label="Send to Agent"]')`;
@@ -1277,8 +1331,7 @@ it("Escape cancels a held move in one split without discarding the other splitâ€
 	await browser.evaluate(`${note}.focus()`);
 	await browser.call("Input.insertText", { text: "Unsent" });
 	await cancel();
-	await release();
-	await delay(400);
+	await finish(release);
 	assert.ok(
 		await browser.evaluate(`!${overlay}&&${note}?.value==='Unsent'&&document.activeElement===${note}`),
 		"the cancelling Escape leaves the review note alone",
@@ -1326,7 +1379,7 @@ it("Escape disarms held edits after Tab to a branch button or outside the canvas
 		// A separate input models a sibling pane that handles its own Escape events.
 		if (focus === "field")
 			await browser.evaluate(
-				`(()=>{const input=document.createElement('input'); input.id='outside-draft';input.value='draft'; input.addEventListener('keydown',e=>{input.dataset.prevented=String(e.defaultPrevented);e.stopPropagation()});document.body.append(input);input.focus()})()`,
+				`(()=>{const input=document.createElement('input'); input.id='outside-draft';input.type='search';input.value='draft'; input.addEventListener('keydown',e=>{input.dataset.prevented=String(e.defaultPrevented);e.stopPropagation()});document.body.append(input);input.focus()})()`,
 			);
 		else await press(browser, "Tab", focus === "toolbar" ? 8 : 0);
 		const focused =
@@ -1336,11 +1389,13 @@ it("Escape disarms held edits after Tab to a branch button or outside the canvas
 					? `document.activeElement!==document.body&&!document.activeElement.closest('[data-mindmap-viewport]')`
 					: `document.activeElement.matches('[data-node-collapse][aria-label="Collapse branch"]')`;
 		assert.ok(await browser.evaluate(focused), `focus reaches the ${focus} during the drag`);
-		await press(browser, "Escape");
+		await escapeKey(browser, "down");
 		const cleared = await browser.evaluate(`!${preview}`);
 		// The button is still down. A later move must not restart the cancelled drop.
 		await mouse("mouseMoved", { ...to, y: to.y + 2 });
 		await mouse("mouseReleased", to);
+		await escapeKey(browser, "repeat");
+		await escapeKey(browser, "up");
 		await delay(600);
 		assert.equal((await read()).revision, start.revision, "release after moving focus must not save");
 		assert.equal(await readFile(path, "utf8"), raw);

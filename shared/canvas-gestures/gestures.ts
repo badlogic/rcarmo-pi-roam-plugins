@@ -26,6 +26,8 @@ export interface GestureOptions {
 	/** Defer a possible item drag until the finger has held for 350 ms and moved over 8 px.
 	 * Return a claim function or a TouchHold with feedback and a release menu. Recheck the target before claiming. */
 	touchDrag?(event: PointerEvent): TouchClaim | undefined;
+	/** Grid only. Disarm a separate domain drag on Escape and report whether it was active. */
+	cancelDrag?(): boolean;
 	onRelease?(velocity: Point): void;
 	onStart?(): void;
 	onEnd?(cancelled: boolean): void;
@@ -50,7 +52,52 @@ function scrollOwner(path: EventTarget[], stage: HTMLElement, horizontal: boolea
 	}
 	return undefined;
 }
-/** Attach only to the stage; dispose on unmount. No content edit callbacks are owned here. */
+// A physical key belongs to a window, not the pane with focus. Keep the claim if the
+// cancelling grid unmounts while a sibling is still listening, but never retain a detached grid.
+const gridEscapes = new WeakMap<Window, ReturnType<typeof installGridEscape>>();
+function installGridEscape(win: Window) {
+	const stages = new Set<() => boolean>();
+	let held = false;
+	const release = () => {
+		held = false;
+	};
+	const down = (event: KeyboardEvent) => {
+		if (event.key !== "Escape") return;
+		// A fresh press also recovers from a lost keyup. Never let a repeat run a second action.
+		if (!event.repeat) release();
+		if (!held) {
+			for (const disarm of stages) if (disarm()) held = true;
+		}
+		// Let composition handle its own key and let Pi see prevented events to clear pending chords.
+		if (held && !event.isComposing && event.keyCode !== 229) event.preventDefault();
+	};
+	const up = (event: KeyboardEvent) => {
+		if (event.key === "Escape" || event.code === "Escape") release();
+	};
+	win.addEventListener("keydown", down, true);
+	win.addEventListener("keyup", up, true);
+	win.addEventListener("blur", release);
+	return {
+		stages,
+		dispose() {
+			win.removeEventListener("keydown", down, true);
+			win.removeEventListener("keyup", up, true);
+			win.removeEventListener("blur", release);
+			gridEscapes.delete(win);
+		},
+	};
+}
+function listenGridEscape(win: Window, cancel: () => boolean) {
+	const keys = gridEscapes.get(win) ?? installGridEscape(win);
+	gridEscapes.set(win, keys);
+	keys.stages.add(cancel);
+	return () => {
+		keys.stages.delete(cancel);
+		if (!keys.stages.size) keys.dispose();
+	};
+}
+
+/** Attach only to the stage; dispose on unmount. The caller owns all document edits. */
 export function attachGestures(element: HTMLElement, options: GestureOptions): () => void {
 	const points = new Map<number, Point>();
 	let started = false,
@@ -287,11 +334,17 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	};
 	const key = (e: KeyboardEvent) => {
 		if (e.key === "Escape" && points.size) {
-			// A cancelled hold must not become a tap or open the release menu.
-			if (grid && touching) suppressMouse = true;
 			finish(true);
-			if (!grid || (!e.isComposing && e.keyCode !== 229)) e.preventDefault();
+			e.preventDefault();
 		}
+	};
+	const cancelGrid = () => {
+		const dragged = options.cancelDrag?.() ?? false;
+		if (!points.size) return dragged;
+		// A cancelled hold must not become a tap or open the release menu.
+		if (touching) suppressMouse = true;
+		finish(true);
+		return true;
 	};
 	// A trackpad can send the end of a pinch as an ordinary wheel swipe. Keep
 	// swallowing the decaying tail, but release a fresh or reversed swipe immediately.
@@ -414,8 +467,8 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	if (options.wheel === "grid") element.addEventListener("wheel", passing, { capture: true, passive: false });
 	element.addEventListener("wheel", wheel, { passive: false });
 	// A grid can still own a held contact after focus leaves the stage.
-	if (grid) win?.addEventListener("keydown", key, true);
-	else element.addEventListener("keydown", key);
+	const detachEscape = grid && win ? listenGridEscape(win, cancelGrid) : undefined;
+	if (!grid) element.addEventListener("keydown", key);
 	element.ownerDocument.defaultView?.addEventListener("blur", blur);
 	return () => {
 		if (disposed) return;
@@ -431,8 +484,8 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		element.removeEventListener("wheel", passing, true);
 		element.removeEventListener("wheel", wheel);
 		for (const name of pinchEvents) element.removeEventListener(name, nativePinch);
-		if (grid) win?.removeEventListener("keydown", key, true);
-		else element.removeEventListener("keydown", key);
+		detachEscape?.();
+		if (!grid) element.removeEventListener("keydown", key);
 		element.ownerDocument.defaultView?.removeEventListener("blur", blur);
 	};
 }

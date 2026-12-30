@@ -169,9 +169,9 @@ it("cancels a held grid drag before a focused control handles Escape, but leaves
 		Object.defineProperty(e, "timeStamp", { value: ms });
 		stage.dispatchEvent(e);
 	};
-	const pressEscape = (isComposing = false) =>
+	const pressEscape = (isComposing = false, repeat = false) =>
 		field.dispatchEvent(
-			new KeyboardEvent("keydown", { key: "Escape", isComposing, bubbles: true, cancelable: true }),
+			new KeyboardEvent("keydown", { key: "Escape", isComposing, repeat, bubbles: true, cancelable: true }),
 		);
 	field.addEventListener("keydown", (e) => {
 		trace.push(e.defaultPrevented ? "handled" : "native");
@@ -185,7 +185,9 @@ it("cancels a held grid drag before a focused control handles Escape, but leaves
 		contact("move", 400, 40);
 		assert.equal(pressEscape(), false);
 		contact("up", 500, 40);
-		assert.deepEqual(trace.splice(0), ["drag", "cancel", "handled"]);
+		assert.equal(pressEscape(false, true), false);
+		field.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", bubbles: true }));
+		assert.deepEqual(trace.splice(0), ["drag", "cancel", "handled", "handled"]);
 		assert.equal(stage.dispatchEvent(new Event("touchend", { bubbles: true, cancelable: true })), false);
 		assert.ok(pressEscape());
 		contact("down", 600, 0);
@@ -198,4 +200,68 @@ it("cancels a held grid drag before a focused control handles Escape, but leaves
 		detach();
 	}
 	assert.ok(pressEscape());
+});
+
+it("owns just the cancelling Escape across grids until keyup, window blur or the last detach", async () => {
+	const page = await componentPage({ builtIns: [] });
+	page.render(
+		<>
+			<div>Left</div>
+			<div>Right</div>
+			<input aria-label="Search" type="search" />
+		</>,
+	);
+	const left = await page.screen.findByText("Left"),
+		right = await page.screen.findByText("Right"),
+		field = await page.screen.findByLabelText("Search");
+	const active = new Set<Element>();
+	const attach = (stage: HTMLElement) =>
+		attachGestures(stage, {
+			wheel: "grid",
+			camera: { panBy() {}, zoomBy() {} },
+			cancelDrag: () => active.delete(stage),
+		});
+	const down = (repeat = false, props: KeyboardEventInit = {}) =>
+		field.dispatchEvent(
+			new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape", repeat, ...props }),
+		);
+	const up = (key: string) => field.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true }));
+	field.addEventListener("keyup", (event) => event.stopPropagation());
+	const detachLeft = attach(left),
+		detachRight = attach(right);
+	try {
+		active.add(left);
+		assert.equal(down(), false);
+		assert.ok(!active.has(left));
+		field.focus();
+		up("Shift");
+		assert.ok(down(true, { isComposing: true }));
+		assert.ok(down(true, { keyCode: 229 }));
+		assert.equal(down(true), false, "focus changes, unrelated keyup and IME events do not release Escape");
+		detachLeft();
+		active.add(left);
+		assert.equal(down(true), false, "the sibling is still protected");
+		up("Escape");
+		assert.ok(down(true), "capture sees keyup even if the input stops it");
+		assert.ok(active.has(left), "the detached listener never ran");
+		active.add(right);
+		assert.equal(down(), false);
+		window.dispatchEvent(new Event("blur"));
+		assert.ok(down(true), "a missed keyup on window blur must not leave the key claimed");
+		active.add(right);
+		assert.equal(down(), false);
+		assert.ok(down(), "a fresh non-repeat starts a new press even without keyup");
+		active.add(right);
+		assert.equal(down(), false);
+	} finally {
+		detachLeft();
+		detachRight();
+	}
+	assert.ok(down(true), "no listener after the final detach");
+	const detach = attach(right);
+	try {
+		assert.ok(down(true), "a new stage cannot inherit a stale press");
+	} finally {
+		detach();
+	}
 });

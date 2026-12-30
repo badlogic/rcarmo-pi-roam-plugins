@@ -13,7 +13,7 @@ onKeyDown={(event) => {
 }}
 ```
 
-The check covers prevented keys, input method composition, key code 229 and repeated Escape. It does not consume the event. Pi needs the prevented key to clear a pending shortcut.
+The check covers prevented keys, input method composition, key code 229 and repeated Escape. It does not prevent native defaults. The [grid gesture handler](../canvas-gestures/README.md) prevents the cancelling press and its repeats before a search field can clear itself. Pi needs the prevented key to clear a pending shortcut.
 
 ## Protect a popup or search
 
