@@ -30,16 +30,18 @@ import {
 	summarisePlan,
 } from "./contract.ts";
 import { PlanPane } from "./contract.web.ts";
-import { reviewableOrder } from "./markdown.ts";
+import { proposedOrder, reviewableOrder } from "./markdown.ts";
 import { messages } from "./messages.ts";
 import { OrderReview } from "./order-review.tsx";
 import styles from "./plan.module.css";
 import { PlanSource } from "./plan-source.tsx";
+import { type Offer, usePlanOffer } from "./proposal.web.tsx";
 
 const PLAN_STATE_READ = ["plan"] as const;
 
 type Draft = {
 	readonly base: StructuredSessionPlan;
+	readonly origin?: ConversationKey;
 	readonly markdown: string;
 };
 
@@ -50,6 +52,7 @@ type Confirmation = {
 
 // A replacement can reuse a revision. Only unchanged base text or an already saved draft is safe.
 function hasDraftConflict(draft: Draft, current: StructuredSessionPlan, markdown = draft.markdown): boolean {
+	if (draft.origin && current.revision !== draft.base.revision) return true;
 	return current.markdown !== draft.base.markdown && current.markdown !== markdown;
 }
 
@@ -115,7 +118,7 @@ export function PlanChecklistView({
 	const editor = useRef<EditorView | null>(null);
 	const reviewButton = useRef<HTMLButtonElement>(null);
 	const cancelButton = useRef<HTMLButtonElement>(null);
-	const [review, setReview] = useState<Draft | null>(null);
+	const [review, setReview] = useState<{ draft: Draft; agent?: Offer } | null>(null);
 	const [responsePlan, setResponsePlan] = useState<StructuredSessionPlan | null>(null);
 	const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
 	const [confirmPending, setConfirmPending] = useState(false);
@@ -136,7 +139,25 @@ export function PlanChecklistView({
 	);
 	const draftConflict = draft !== null && hasDraftConflict(draft, currentPlan);
 	const activeMarkdown = draft?.markdown ?? currentPlan.markdown;
-	const canSendPlan = !busy && !draftConflict && activeMarkdown.trim() !== "";
+	const canSendPlan =
+		!busy && !draftConflict && activeMarkdown.trim() !== "" && (!draft?.origin || draft.origin === conversation);
+	const blocked = editing || busy || !!confirmation || !canWrite;
+	const { slot, offer } = usePlanOffer(currentPlan, conversation, blocked);
+	useLayoutEffect(() => {
+		if (!offer || review?.agent === offer) return;
+		if (blocked || editor.current || slot.get().offer !== offer) {
+			slot.close(offer);
+			return;
+		}
+		const fresh = { base: currentPlan, markdown: currentPlan.markdown, origin: conversation };
+		setDraft(fresh);
+		setReview({ draft: fresh, agent: offer });
+		setFeedback(undefined);
+	}, [offer, slot, blocked, review, currentPlan, conversation]);
+	useLayoutEffect(() => {
+		const agent = review?.agent;
+		if (agent) return () => slot.close(agent);
+	}, [review, slot]);
 	const parsed = useMemo(() => parsePlanMarkdown(activeMarkdown), [activeMarkdown]);
 	const summary = useMemo(() => summarisePlan(parsed.plan), [parsed.plan]);
 
@@ -152,9 +173,13 @@ export function PlanChecklistView({
 			draft.base.markdown !== currentPlan.markdown
 		)
 			return;
+		if (review?.agent) {
+			if (offer !== review.agent) return;
+			return proposedOrder(currentPlan.markdown, offer.proposal.order);
+		}
 		return reviewableOrder(currentPlan.markdown, draft.markdown);
-	}, [canWrite, busy, confirmation, draft, currentPlan.revision, currentPlan.markdown]);
-	const reviewing = !!order && review === draft;
+	}, [canWrite, busy, confirmation, draft, currentPlan.revision, currentPlan.markdown, review, offer]);
+	const reviewing = !!order && review?.draft === draft;
 	useLayoutEffect(() => {
 		if (review && !reviewing) {
 			setReview(null);
@@ -173,14 +198,16 @@ export function PlanChecklistView({
 			!order ||
 			!view ||
 			view.state.readOnly ||
-			view.state.doc.toString() !== review.markdown
+			(review.agent && slot.get().offer !== review.agent) ||
+			view.state.doc.toString() !== review.draft.markdown
 		)
 			return;
 		setReview(null);
-		if (choice === "saved") {
+		if (choice === (review.agent ? "draft" : "saved")) {
 			const { from, to } = order;
+			const insert = review.agent ? order.proposed.join("\n") : review.draft.base.markdown.slice(from, to);
 			view.dispatch({
-				changes: { from, to, insert: review.base.markdown.slice(from, to) },
+				changes: { from, to, insert },
 				annotations: isolateHistory.of("full"),
 			});
 		}
@@ -331,12 +358,12 @@ export function PlanChecklistView({
 								</span>
 								{canWrite ? (
 									<>
-										{order ? (
+										{order && !review?.agent ? (
 											<Button
 												aria-expanded={reviewing}
 												density="compact"
 												hierarchy="secondary"
-												onClick={() => setReview(reviewing ? null : draft)}
+												onClick={() => setReview(reviewing ? null : { draft })}
 												ref={reviewButton}
 												type="button"
 											>
@@ -427,11 +454,13 @@ export function PlanChecklistView({
 			{reviewing && order && review ? (
 				<OrderReview
 					order={order}
-					revision={review.base.revision}
+					agent={!!review.agent}
+					revision={review.draft.base.revision}
 					onApply={applyOrder}
 					onClose={() => {
 						setReview(null);
-						reviewButton.current?.focus();
+						if (review.agent) editor.current?.focus();
+						else reviewButton.current?.focus();
 					}}
 				/>
 			) : null}

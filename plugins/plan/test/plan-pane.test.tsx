@@ -9,7 +9,7 @@ import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { useHeld, useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
-import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
+import { SessionParts, SessionSideProvider } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, getByRole, waitFor, within } from "@testing-library/dom";
 import { useEffect, useState } from "react";
 import {
@@ -18,6 +18,7 @@ import {
 	TestSessionTabsProvider,
 	tabArea,
 } from "../../../shared/pane-close/test/tabs.tsx";
+import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { type FixturePage, fixturePage } from "../../../shared/test/component.ts";
 import {
 	buildPlanSubmissionPrompt,
@@ -32,6 +33,8 @@ import {
 	toggleChecklistItemStatus,
 } from "../contract.ts";
 import { PlanPane, planPaneRoute } from "../contract.web.ts";
+import { ProposalCard } from "../proposal.web.tsx";
+import { proposalBasis } from "../result-subject.ts";
 import planWeb, { PlanChecklistView, PlanIcon, PlanSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -196,6 +199,7 @@ async function openWritablePlan(
 			},
 			preferences: [[PlanPanePreference, true]],
 			serve: [
+				sendStandIn(testSession, () => assert.fail("proposal must not send")),
 				{
 					session: testSession,
 					serve: (host) => {
@@ -341,6 +345,116 @@ async function openWritablePlan(
 		planId,
 	};
 }
+
+it("reviews one agent proposal independently per area and never replaces an open editor", async (t) => {
+	const { page, plan, writes, submittedRequests, pushPlanUpdate } = await openWritablePlan(t);
+	const original = plan();
+	const order = [2, 1];
+	const proposal = {
+		revision: original.revision,
+		conversation: ROOT_CONVERSATION,
+		order,
+		basis: await proposalBasis(original, ROOT_CONVERSATION, order),
+	};
+	const planId = sidePaneId(PlanPane.part);
+	const areas = [tabArea(planId, []), tabArea(planId, [])];
+	const opened: number[] = [];
+	const render = (writable: boolean) =>
+		page.render(
+			<div>
+				{areas.map(({ tabs }, i) => (
+					<TestSessionTabsProvider key={i === 0 ? "first" : "second"} value={tabs}>
+						<SessionSideProvider
+							value={{
+								area: String(i),
+								open: () => {
+									opened.push(i);
+								},
+							}}
+						>
+							<div data-area={i}>
+								<ProposalCard proposal={proposal} session={testSession} />
+								<AccessFixture writable={writable || i === 1} />
+							</div>
+						</SessionSideProvider>
+					</TestSessionTabsProvider>
+				))}
+			</div>,
+		);
+	await render(true);
+	const review = { name: "Review in Plan" };
+	const apply = { name: "Use in draft" };
+	await waitFor(() => assert.equal(page.screen.queryAllByRole("button", review).length, 2));
+	const area = (n: number) => within(document.querySelector<HTMLElement>(`[data-area="${n}"]`)!);
+	const first = area(0);
+	const second = area(1);
+	const trigger = (n: number) => area(n).getByRole<HTMLButtonElement>("button", review);
+	const source = (n: number) =>
+		document
+			.querySelector<HTMLElement>(`[data-area="${n}"] [data-plan-source]`)
+			?.shadowRoot?.querySelector<HTMLElement>(".cm-content");
+	await page.user.click(first.getByRole("button", { name: "Edit" }));
+	await waitFor(() => assert.ok(trigger(0).disabled && source(0)));
+	const existing = EditorView.findFromDOM(source(0)!)!;
+	existing.dispatch({ changes: { from: 0, insert: "My notes\n" }, selection: { anchor: 4 } });
+	assert.ok(trigger(0).disabled);
+	await page.user.click(trigger(1));
+	const choice = await second.findByRole<HTMLInputElement>("radio", { name: "Proposed order" });
+	assert.deepEqual(opened, [1]);
+	assert.equal(choice.closest("label")?.querySelector("code")?.textContent, "contracts");
+	await page.user.click(choice);
+	for (const viewport of [DESKTOP, PHONE]) {
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(viewport, scheme);
+			assert.ok(document.activeElement === choice && choice.checked);
+			const region = second.getByRole("region", { name: "Review order" });
+			assert.ok(region.scrollWidth <= region.clientWidth);
+		}
+	}
+	await page.user.click(second.getByRole("button", apply));
+	const other = EditorView.findFromDOM(source(1)!)!;
+	const proposed = original.markdown.replace(
+		"- [x] Audit `contracts`\n- [-] Build worker tools",
+		"- [-] Build worker tools\n- [x] Audit `contracts`",
+	);
+	assert.equal(other.state.doc.toString(), proposed);
+	assert.equal(existing.state.doc.toString(), `My notes\n${original.markdown}`);
+	assert.equal(existing.state.selection.main.head, 4);
+	assert.equal(plan().revision, original.revision);
+	fireEvent.keyDown(source(1)!, { key: "z", ctrlKey: true, composed: true });
+	assert.equal(other.state.doc.toString(), original.markdown);
+	await page.user.click(first.getByRole("button", { name: "Cancel" }));
+	await page.user.click(trigger(0));
+	await first.findByRole("button", apply);
+	await render(false);
+	await waitFor(() => assert.ok(!first.queryByRole("button", apply)));
+	assert.ok(trigger(0).disabled);
+	await render(true);
+	await first.findByRole("button", { name: "Done" });
+	await page.user.click(first.getByRole("button", { name: "Cancel" }));
+	await page.user.click(trigger(0));
+	await first.findByRole("button", apply);
+	pushPlanUpdate(structuredPlanDetails({ ...original, markdown: original.markdown.replace("Audit", "Check") }));
+	await waitFor(() => assert.equal(page.screen.queryAllByRole("button", review).length, 0));
+	assert.ok(!first.queryByRole("button", apply));
+	assert.deepEqual([writes, submittedRequests, page.errors], [[], [], []]);
+
+	// Replay of the original source makes the card eligible again, but cannot reopen a review.
+	pushPlanUpdate(original);
+	await waitFor(() => assert.ok(trigger(1).disabled));
+	assert.ok(!second.queryByRole("button", apply));
+	await page.user.click(second.getByRole("button", { name: "Cancel" }));
+	await page.user.click(trigger(1));
+	await page.user.click(await second.findByRole("radio", { name: "Proposed order" }));
+	await page.user.click(second.getByRole("button", apply));
+	assert.deepEqual([writes, submittedRequests], [[], []]);
+	await page.user.click(second.getByRole("button", { name: "Save and send" }));
+	await waitFor(() => assert.equal(plan().revision, original.revision + 1));
+	assert.deepEqual(submittedRequests, [
+		{ conversation: ROOT_CONVERSATION, expectedRevision: original.revision, markdown: proposed },
+	]);
+	assert.deepEqual([writes, page.errors], [[], []]);
+});
 
 it("reviews draft order locally and disarms on edits, lost access or a new revision", async (t) => {
 	const saving = Promise.withResolvers<void>();

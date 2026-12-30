@@ -179,6 +179,10 @@ it(
 				`),
 						"Grouped plan saved.",
 						scriptCall(
+							`return tools.rcarmo__plan__plan({ action: "propose", order: [9,8], expectedRevision: 2 });`,
+						),
+						"Suggested order.",
+						scriptCall(
 							`return tools.rcarmo__plan__update({ plan: [{ step: 'Start a flat plan', status: 'pending' }] });`,
 						),
 						"Flat plan saved.",
@@ -290,9 +294,27 @@ it(
 			);
 			await browser.size(DESKTOP);
 
+			// The settled Code Mode call, not its raw arguments, offers a private review in this area only.
+			const offer = "[data-plan-proposal] button";
+			await ask("Suggest moving a task");
+			await sawAnswer("Suggested order.");
+			await browser.wait(`!!${find(offer)} && !${find(offer)}.disabled`);
+			await browser.click(offer);
+			await browser.wait(`!!${find("[data-choice='Proposed order']")} && !!${find(source)}`);
+			await browser.click("[data-choice='Proposed order']");
+			await browser.click("[data-kurowire-send]");
+			await browser.wait(`(() => {
+				const text = ${find(source)}?.shadowRoot?.querySelector('.cm-content')?.textContent;
+				return text && text.includes('Check assumptions') && text.indexOf('Check assumptions') < text.indexOf('Report back');
+			})()`);
+			assert.equal(await browser.evaluate(`${find(offer)}.disabled`), true);
+			await browser.click("[data-plan-cancel] button");
+			await browser.wait(`!${find(source)} && !!${find(offer)}`);
+
 			// An existing tab can point to a different conversation. Opening from the result should focus it in place.
 			await page.open(address(["~side", "rcarmo.plan.pane", other]));
 			await browser.wait(`!!${find(planPane)} && !!${find(openButton)}`);
+			await browser.wait(`!!${find(offer)}?.disabled`);
 			await browser.click("[data-plan-edit] button");
 			const editor = `${find(source)}?.shadowRoot?.querySelector('.cm-content')`;
 			await browser.wait(`!!${editor}`);

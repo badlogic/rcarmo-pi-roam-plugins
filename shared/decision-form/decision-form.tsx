@@ -22,6 +22,7 @@ import {
 	saidAt,
 	withSuggested,
 } from "./decisions.ts";
+import { InlineLabel } from "./inline-label.tsx";
 import { focusOn, onKey, questionActions } from "./upstream/forms.ts";
 import { Words as UpstreamWords } from "./upstream/words.tsx";
 
@@ -75,6 +76,8 @@ export interface DecisionFormProps {
 	readonly autoFocus?: boolean;
 	/** For decisions with predefined choices only. Never display or submit free text. */
 	readonly choicesOnly?: boolean;
+	/** Optional display only. Picks, validation and identity always use the exact original choice. */
+	readonly choiceMarkdown?: (id: string, choice: string) => { title: string; lines?: readonly string[] };
 	readonly labels: DecisionLabels;
 }
 
@@ -92,6 +95,7 @@ export function DecisionForm({
 	mode = "full",
 	autoFocus = false,
 	choicesOnly = false,
+	choiceMarkdown,
 	labels,
 }: DecisionFormProps) {
 	const { questions } = decision;
@@ -186,6 +190,7 @@ export function DecisionForm({
 						<Row
 							at={at}
 							choicesOnly={choicesOnly}
+							choiceMarkdown={choiceMarkdown}
 							disabled={disabled}
 							key={one.id}
 							labels={labels}
@@ -279,6 +284,7 @@ function statusNote(status: FormStatus, labels: DecisionLabels): string {
 
 function Row({
 	at,
+	choiceMarkdown,
 	choicesOnly,
 	one: { id: questionId, question, because, choices, several = false, suggested = [] },
 	said,
@@ -290,6 +296,7 @@ function Row({
 }: {
 	readonly at: number;
 	readonly choicesOnly: boolean;
+	readonly choiceMarkdown: DecisionFormProps["choiceMarkdown"];
 	readonly one: DecisionQuestion;
 	readonly said: Said;
 	readonly many: boolean;
@@ -311,29 +318,68 @@ function Row({
 				{because === undefined || because === "" ? null : <p className={styles.because}>{because}</p>}
 				{several ? <p className={styles.because}>{labels.pickSeveral}</p> : null}
 				<div className={styles.choices}>
-					{choices?.map((choice, n) => (
-						<label className={styles.choice} data-choice={choice} key={choice}>
-							<input
-								checked={said.picks.includes(choice)}
-								disabled={disabled}
-								name={id}
-								onChange={() => pick(choice)}
-								// A picked one can be let go again.
-								onClick={() => (!several && said.picks.includes(choice) ? pick(choice) : undefined)}
-								type={several ? "checkbox" : "radio"}
-							/>
-							<span aria-hidden="true" className={styles.mark}>
-								{n + 1}
-							</span>
-							<span>{choice}</span>
-							{suggested.includes(choice) ? (
-								<span className={styles.hint} data-decision-hint="" title={labels.suggested}>
-									<span aria-hidden="true">★</span>
-									<span className={styles.unseen}>, {labels.suggested}</span>
+					{choices?.map((choice, n) => {
+						const markdown = choiceMarkdown?.(questionId, choice);
+						const details = markdown?.lines;
+						const description = `${id}-option-${n}`;
+						return (
+							<label
+								className={styles.choice}
+								data-choice={choice}
+								data-rich={details ? "" : undefined}
+								key={choice}
+							>
+								<input
+									aria-labelledby={
+										details
+											? `${description}-title${suggested.includes(choice) ? ` ${description}-hint` : ""}`
+											: undefined
+									}
+									aria-describedby={details ? description : undefined}
+									checked={said.picks.includes(choice)}
+									disabled={disabled}
+									name={id}
+									onChange={() => pick(choice)}
+									// A picked one can be let go again.
+									onClick={() => (!several && said.picks.includes(choice) ? pick(choice) : undefined)}
+									type={several ? "checkbox" : "radio"}
+								/>
+								<span aria-hidden="true" className={styles.mark}>
+									{n + 1}
 								</span>
-							) : null}
-						</label>
-					))}
+								<span>
+									{markdown ? (
+										<span id={`${description}-title`}>
+											<InlineLabel text={markdown.title} />
+										</span>
+									) : (
+										choice
+									)}
+									{details ? (
+										<span id={description} className={styles.detail}>
+											{details.slice(0, 6).map((text, line) => (
+												// biome-ignore lint/suspicious/noArrayIndexKey: fixed display slots, duplicate lines allowed; no interactive state.
+												<span key={`${description}-${line}`}>
+													<InlineLabel text={text} />
+												</span>
+											))}
+										</span>
+									) : null}
+								</span>
+								{suggested.includes(choice) ? (
+									<span
+										className={styles.hint}
+										id={details ? `${description}-hint` : undefined}
+										data-decision-hint=""
+										title={labels.suggested}
+									>
+										<span aria-hidden="true">★</span>
+										<span className={styles.unseen}>, {labels.suggested}</span>
+									</span>
+								) : null}
+							</label>
+						);
+					})}
 					{choicesOnly ? null : writing || choices === undefined || !many || said.words !== "" ? (
 						<Words
 							disabled={disabled}

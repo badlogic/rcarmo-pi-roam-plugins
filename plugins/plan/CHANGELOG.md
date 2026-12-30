@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.0] - 2026-12-30
+
+- An agent can propose a short task reorder without editing the shared plan. Choose **Review in Plan** in the conversation to compare the two orders. The options show inline Markdown without opening links or loading images.
+- **Use in draft** stages the order locally. Each reader reviews independently. Only the usual save or submission actions publish changes.
+
 ## [1.1.1] - 2026-12-30
 
 - Keep embedded code fences inside submitted checklists. When the pane receives different text at the same revision, show the replacement, protect conflicting drafts and refuse stale overwrite or reset confirmations.

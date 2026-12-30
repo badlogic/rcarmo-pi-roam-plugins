@@ -8,7 +8,8 @@ import { SessionPlan } from "./contract.ts";
 import { PlanPane } from "./contract.web.ts";
 import { previewPlanMarkdown } from "./markdown.ts";
 import { messages } from "./messages.ts";
-import { planResultRevision } from "./result-subject.ts";
+import { ProposalCard } from "./proposal.web.tsx";
+import { PLAN_NAMESPACE, planResultRevision, proposalSubject } from "./result-subject.ts";
 
 const PLAN_READ = ["plan"] as const;
 
@@ -16,9 +17,15 @@ function settledPlanRevision(call: ToolCall): number | undefined {
 	return call.status === "done" ? planResultRevision(call.subject) : undefined;
 }
 
+function settledProposal(call: ToolCall) {
+	return call.status === "done" && call.name === `${PLAN_NAMESPACE}__plan` ? proposalSubject(call.subject) : undefined;
+}
+
 export const planResultCard: ToolCard = {
-	hasResult: (call) => settledPlanRevision(call) !== undefined,
+	hasResult: (call) => settledPlanRevision(call) !== undefined || settledProposal(call) !== undefined,
 	result: ({ call, inline }) => {
+		const proposal = settledProposal(call);
+		if (inline && proposal) return <ProposalCard proposal={proposal} session={call.session} />;
 		const revision = settledPlanRevision(call);
 		return inline && revision !== undefined ? <PlanResult revision={revision} session={call.session} /> : null;
 	},

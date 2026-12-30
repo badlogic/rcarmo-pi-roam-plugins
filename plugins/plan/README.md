@@ -39,6 +39,14 @@ Choose **Open Plan** to see the full checklist. This focuses an existing Plan ta
 
 ## Review a change of order
 
+Ask the agent to propose a new order without changing the saved checklist. Choose **Review in Plan** on the proposal in the conversation. Compare **Proposed order** and **Saved order**, select one and choose **Use in draft**. The options show emphasis, strikethrough and inline code. Links and pictures are text only.
+
+Each person reviews privately. The proposal stays in the conversation, but its button requires a matching saved plan, access to the conversation, Send access to Plan and **Enable plan pane**. Finish any open edit first, even if the buffer is unchanged. An existing Plan tab must point to the same conversation.
+
+Choosing an order does not save it, tell the agent your choice or start a turn. Use **Done** to save or **Save and send** to save and ask the agent to continue. If two people edit at once, check the shared revision before replacing anyone’s changes.
+
+### Compare your own changes
+
 In **Edit**, move two to six consecutive top-level task lines into a different order. **Review order** appears only if you move complete `- [ ]`, `- [-]` or `- [x]` lines with distinct titles of up to 120 characters. Leave all other text, spacing and markers unchanged. Tasks with attached notes or children are not eligible.
 
 Compare **Current** with **Proposed**, select **Draft order** or **Saved order**, then choose **Use in draft**. Restoring the saved order is one undoable edit. Neither choice saves or sends anything. Use **Done** or **Save and send** separately.
@@ -74,7 +82,7 @@ New or missing checklist`"]
 
 Use `rcarmo__plan__read` to inspect the checklist, `rcarmo__plan__patch` to add, change or remove several steps and `rcarmo__plan__edit` for exact text replacements. To replace the whole plan, use `rcarmo__plan__update` for structured items or `rcarmo__plan__write` for Markdown. `rcarmo__plan__reset` restores the starter items. Patch and edit batches accept up to 256 operations. Patches target actual checklist items, not code or quoted examples. Adding after a task puts the new item after its notes and children. To remove a task with attached content, use an exact Markdown edit so you can choose what to keep.
 
-`rcarmo__plan__plan` accepts the same actions, including `get` for `read` and `set` for `write`. Pass `expectedRevision` from your read to guard a change against concurrent edits. `rcarmo__plan__pane__open` opens the pane (`~side/rcarmo.plan.pane`); `rcarmo__plan__pane__close` requests a close in current viewers’ panes. Its `closed: true` result acknowledges the request, even if a pane keeps an unsaved draft open.
+`rcarmo__plan__plan` also accepts `action: "propose"` with the saved `expectedRevision` and `order` (for example, `[3, 2]` to swap tasks 2 and 3). The same task limits apply as for **Review order**. It accepts the ordinary Plan actions, including `get` for `read` and `set` for `write`. Pass `expectedRevision` from your read to guard a change against concurrent edits. `rcarmo__plan__pane__open` opens the pane (`~side/rcarmo.plan.pane`); `rcarmo__plan__pane__close` requests a close in current viewers’ panes. Its `closed: true` result acknowledges the request, even if a pane keeps an unsaved draft open.
 
 Other plugins can inspect progress through `./contract.server`, which exports `SessionPlan`, `readActiveSessionPlan`, `hasIncompletePlanWork` and `nextActivePlanItem`.
 

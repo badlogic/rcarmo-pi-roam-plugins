@@ -19,9 +19,10 @@ import {
 	opt,
 	type PiRoamPrincipal,
 	str,
+	union,
 	until,
 } from "@earendil-works/pi-roam/v1";
-import { ConversationKey, conversationId, inputDraft } from "@earendil-works/pi-roam/v1/harness";
+import { ConversationKey, conversationId, conversationKey, inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import {
 	admitBySessionAccess,
 	chord,
@@ -73,8 +74,16 @@ import {
 	updatePlanArgsToMarkdown,
 	utf8ByteLength,
 } from "./contract.ts";
+import { proposedOrder } from "./markdown.ts";
 import { planPlugin } from "./plugin.ts";
-import { isPlanResultRevision, PLAN_NAMESPACE } from "./result-subject.ts";
+import {
+	isPlanResultRevision,
+	OrderIndices,
+	PLAN_NAMESPACE,
+	ProposalSchema,
+	proposalBasis,
+	proposalSubject,
+} from "./result-subject.ts";
 
 export type StoredSessionPlan = {
 	adopted: boolean;
@@ -108,6 +117,7 @@ const MAX_PLAN_CONTEXT_COMMIT_ATTEMPTS = 8;
 const PLAN_NAMESPACE_INSTRUCTIONS = [
 	"Tools operate on the active session's 3-state Plan checklist (`[ ]` pending, `[-]` in_progress, `[x]` completed; <= 64 KiB; at most one `in_progress` item).",
 	'Prefer `rcarmo__plan__patch` for multi-item `add | update | remove` by 1-based `index` or unique `match`, `rcarmo__plan__update` for full structured replacement, `rcarmo__plan__edit` for exact Markdown edits, or `rcarmo__plan__plan` with `action: "read" | "patch" | "update" | "edit" | "write" | "reset"`.',
+	'For review without writing, call rcarmo__plan__plan with action: "propose", expectedRevision and order (2–6 consecutive 1-based task indices in proposed order). No answer is sent.',
 	"Pass `expectedRevision` from your read when editing from a snapshot. On conflict, read the current plan before retrying.",
 ].join(" ");
 
@@ -235,7 +245,10 @@ function mutationSubject(_args: object, outcome?: ToolOutcome): JsonObject {
 }
 
 function unifiedSubject(args: object, outcome?: ToolOutcome): JsonObject {
-	if (!outcome || preparePlanArguments(args).action === "read") return {};
+	if (!outcome) return {};
+	const { action } = preparePlanArguments(args);
+	if (action === "read") return {};
+	if (action === "propose") return proposalSubject(outcome.structuredOutput) ?? {};
 	return mutationSubject(args, outcome);
 }
 
@@ -347,9 +360,10 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			name: `${PLAN_NAMESPACE}__plan`,
 			subject: unifiedSubject,
 			description:
-				"Read or mutate the current session's 3-state Plan checklist (`action`: `read`/`get`, `patch`, `update`, `edit`, `write`/`set`, or `reset`). Normalizes at most one `in_progress` (`[-]`) item.",
+				"Read or mutate the current session's 3-state Plan checklist (`action`: `read`/`get`, `propose`, `patch`, `update`, `edit`, `write`/`set`, or `reset`). Normalizes at most one `in_progress` (`[-]`) item. propose: offer an order for private review only, no write or reply. Pass only expectedRevision and order, e.g. [3,2] to swap tasks 2 and 3. Use 2–6 consecutive unique top-level dash tasks without notes, each title up to 120 characters.",
 			parameters: obj({
-				action: opt(oneOf("read", "get", "patch", "update", "edit", "write", "set", "reset")),
+				order: opt(OrderIndices),
+				action: opt(oneOf("read", "get", "propose", "patch", "update", "edit", "write", "set", "reset")),
 				explanation: opt(str({ max: MAX_PLAN_BYTES })),
 				plan: opt(arr(PlanItemSchema, { max: MAX_PLAN_ITEMS })),
 				markdown: opt(str({ max: MAX_PLAN_BYTES })),
@@ -359,9 +373,28 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				patches: opt(arr(PlanPatchBlockSchema, { min: 1, max: MAX_PLAN_PATCHES })),
 				expectedRevision: opt(int({ min: 0 })),
 			}),
-			structuredOutputSchema: StructuredSessionPlanSchema,
-			execute: async (args, _api, context) =>
-				answered(await executeUnifiedAction(args as Record<string, unknown>, context)),
+			structuredOutputSchema: union([StructuredSessionPlanSchema, ProposalSchema]),
+			execute: async (args, api, context) => {
+				if (args.action !== "propose") {
+					if (args.order !== undefined) throw invalid("args", "order requires action=propose.");
+					return answered(await executeUnifiedAction(args as Record<string, unknown>, context));
+				}
+				const { expectedRevision, order } = args;
+				if (!isPlanResultRevision(expectedRevision) || !order || Object.keys(args).length !== 3)
+					throw invalid("args", "Pass only action=propose, expectedRevision and order.");
+				const plan = await coordinator.read(await requireOpen(context), session, context);
+				if (!plan.adopted || plan.revision !== expectedRevision)
+					throw invalid("args", "The saved plan changed. Read it again before proposing an order.");
+				if (!proposedOrder(plan.markdown, order))
+					throw invalid("args", "Provide a permutation of 2–6 consecutive, distinct, single-line dash tasks.");
+				const conversation = conversationKey(api.conversationId);
+				return answered({
+					revision: expectedRevision,
+					conversation,
+					order,
+					basis: await proposalBasis(plan, conversation, order),
+				});
+			},
 		});
 
 		const readTool = defineTool({
