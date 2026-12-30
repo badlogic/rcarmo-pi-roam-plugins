@@ -1,4 +1,5 @@
 // catalogue-test: preferences
+// roam-test: server shared/test/scheme.node.ts
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { redo, undo } from "@codemirror/commands";
@@ -6,18 +7,20 @@ import { EditorView } from "@codemirror/view";
 import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
-import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
+import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { FilePane, FileViewers, type ViewerStatus } from "@earendil-works/pi-roam/v1/web/files";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type SessionSide, SessionSideProvider } from "@earendil-works/pi-roam/v1/web/transcript";
+import { getCM } from "@replit/codemirror-vim";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { assertSourceStyle } from "../../../shared/markdown-source/test/source-style.ts";
 import { sidePaneId, TestSessionTabsProvider, tabArea } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { fixturePage } from "../../../shared/test/component.ts";
 import {
+	EditorCopilotPreference,
 	EditorFontSizePreference,
 	EditorPaneClose,
 	EditorPanePreference,
@@ -28,6 +31,7 @@ import {
 	EditorWhitespacePreference,
 } from "../contract.ts";
 import { EditorPane, editorPaneKey, editorPaneRoute, encodeShowPartSpot } from "../contract.web.ts";
+import { Copilot } from "../copilot.ts";
 import editorWeb, { EditorFileViewer, EditorIcon, EditorPaneCloseWatcher, EditorSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -496,7 +500,10 @@ it("falls back to Read-only mode when machine Use tick is absent and renders Edi
 				name: "Root",
 				children: [{ workspace: testSession, kind: ids.kind("pi.sessions.session"), name: "Readonly demo" }],
 			},
-			preferences: [[EditorVimPreference, false]],
+			preferences: [
+				[EditorVimPreference, false],
+				[EditorCopilotPreference, true],
+			],
 			serve: [
 				{
 					serve: (host) => {
@@ -572,6 +579,7 @@ it("falls back to Read-only mode when machine Use tick is absent and renders Edi
 	await waitFor(() => {
 		assert.equal(status.kind, "shown");
 		assert.equal(document.querySelector("[data-editor-status]")?.getAttribute("data-editor-status"), "readonly");
+		assert.ok(!document.querySelector("[data-editor-copilot]"));
 		assert.ok(document.querySelector("[data-editor-save]") === null, "hides Save button for Read-only viewer");
 		const settings = document.querySelector<HTMLElement>("[data-editor-settings]");
 		assert.ok(settings, "renders Editor preferences section");
@@ -1793,3 +1801,180 @@ it("keeps tables read-only without Use and ignores fenced examples", async () =>
 	assert.ok(!shadow.querySelector("[data-table-editor] :is(button,input)"));
 	assert.deepEqual(page.errors, []);
 });
+
+for (const surface of ["Files", "Editor"])
+	it(`offers Copilot only in the active writable ${surface} source and preserves undo`, async () => {
+		const path = "/workspace/feature.ts";
+		const events: string[] = [];
+		const late = Promise.withResolvers<void>();
+		const page = await fixturePage(
+			{
+				tree: {
+					workspace: pi,
+					kind: ids.kind("pi.things.pi"),
+					name: "Root",
+					children: [{ workspace: testSession, kind: ids.kind("pi.sessions.session"), name: "Synthetic" }],
+				},
+				preferences: [[EditorCopilotPreference, true]],
+				serve: [
+					sendStandIn(testSession),
+					{
+						serve(host) {
+							const unused = async () => {
+								throw new Error("unexpected operation");
+							};
+							host.serve(
+								EditorService,
+								() => ({
+									findFiles: async () => ({
+										machine: testMachine,
+										rootFolder: "/workspace",
+										items: [],
+										truncated: false,
+									}),
+									resolveMarkdownTarget: async () => ({
+										machine: testMachine,
+										resolvedPath: path,
+										kind: "file" as const,
+									}),
+									readMarkdownAsset: unused,
+									saveFile: unused,
+									readFile: async () => ({
+										machine: testMachine,
+										path,
+										content: "foo",
+										size: 3,
+										mtimeMs: 123,
+										sha256: "sha256_fixture_01234",
+										writable: true,
+									}),
+								}),
+								{ admit: () => constant(allow({})) },
+							);
+							host.serve(
+								Copilot,
+								(params) => {
+									assert.equal(params.machine, testMachine);
+									assert.equal(params.workspace, testSession);
+									assert.equal(params.path, path);
+									return {
+										status: constant({ kind: "ready" as const }),
+										notice: constant(""),
+										control: async () => null,
+										suggest: async ({ source, cursor }) => {
+											events.push("asked");
+											if (source.endsWith("?")) await late.promise;
+											return {
+												id: 1,
+												from: cursor,
+												to: cursor,
+												text: source.endsWith("!") ? "ignored" : "ar\nnext",
+											};
+										},
+										feedback: async ({ event }) => {
+											events.push(event);
+											return null;
+										},
+									};
+								},
+								{ admit: () => constant(allow({ person: ids.person("reader") })) },
+							);
+						},
+					},
+				],
+				builtIns: [
+					"things",
+					"chrome",
+					"commands",
+					"preferences",
+					"sessions",
+					"transcript",
+					"mentions",
+					"layout",
+					"coding",
+					"files",
+				],
+				facets: [{ name: "rcarmo.editor", facet: editorWeb }],
+				address: "/",
+			},
+			context,
+		);
+		page.render(
+			surface === "Files" ? (
+				<ViewerTestHarness path={path} name="feature.ts" onStatus={NOOP} />
+			) : (
+				<StandaloneEditorSidePane piece={editorPaneRoute.format({ machine: testMachine, path })} />
+			),
+		);
+		await waitFor(() => assert.ok(document.querySelector("[data-editor-copilot]"), "Copilot toolbar"), {
+			timeout: 4000,
+		});
+		const cm = await waitFor(() => {
+			const content = document
+				.querySelector("[data-editor-cm]")
+				?.shadowRoot?.querySelector<HTMLElement>(".cm-content");
+			assert.ok(content);
+			const view = EditorView.findFromDOM(content);
+			assert.ok(view);
+			return view;
+		});
+		const ghost = () => cm.dom.querySelector(".cm-copilot")?.textContent;
+		const type = (insert: string) => {
+			cm.focus();
+			const from = cm.state.doc.length;
+			cm.dispatch({
+				changes: { from, insert },
+				selection: { anchor: from + insert.length },
+				userEvent: "input.type",
+			});
+		};
+		type("b");
+		await waitFor(() => assert.equal(ghost(), "ar\nnext"), { timeout: 3000 });
+		assert.equal(cm.state.doc.toString(), "foob");
+		const bar = document.querySelector<HTMLElement>("[data-editor-bar]")!;
+		for (const width of [320, 540])
+			for (const scheme of ["dark", "light"] as const) {
+				bar.parentElement!.style.width = `${width}px`;
+				bar.parentElement!.style.flex = "none";
+				await page.behavior.setViewport(width === 320 ? PHONE : DESKTOP, scheme);
+				assert.equal(cm.hasFocus, true);
+				assert.equal(ghost(), "ar\nnext");
+				assert.ok(bar.scrollWidth <= bar.clientWidth + 1);
+			}
+		fireEvent.keyDown(cm.contentDOM, { key: "Tab", code: "Tab", keyCode: 9 });
+		await waitFor(() => assert.deepEqual(events, ["asked", "shown", "accepted"]));
+		assert.equal(cm.state.doc.toString(), "foobar\nnext");
+		assert.ok(undo(cm));
+		assert.equal(cm.state.doc.toString(), "foob");
+		type("!");
+		await waitFor(() => assert.equal(ghost(), "ignored"));
+		fireEvent.keyDown(cm.contentDOM, { key: "Escape", code: "Escape", keyCode: 27 });
+		assert.equal(ghost(), undefined);
+		type("x");
+		cm.dispatch({ selection: { anchor: 0 } });
+		await new Promise((r) => setTimeout(r, 400));
+		assert.equal(ghost(), undefined);
+		assert.equal(events.filter((x) => x === "asked").length, 2);
+		type("?");
+		await waitFor(() => assert.equal(events.filter((x) => x === "asked").length, 3));
+		cm.dispatch({ selection: { anchor: 0 } });
+		late.resolve();
+		await new Promise((r) => setTimeout(r, 80));
+		assert.equal(ghost(), undefined);
+		if (surface === "Files") {
+			await page.behavior.setPreference(EditorVimPreference, true);
+			await waitFor(() => assert.ok(getCM(cm)?.state.vim));
+			type("n");
+			await new Promise((r) => setTimeout(r, 360));
+			assert.equal(ghost(), undefined);
+			fireEvent.keyDown(cm.contentDOM, { key: "i", code: "KeyI", keyCode: 73 });
+			await waitFor(() => assert.ok(getCM(cm)?.state.vim?.insertMode));
+			type("b");
+			await waitFor(() => assert.equal(ghost(), "ar\nnext"));
+			fireEvent.keyDown(cm.contentDOM, { key: "Tab", code: "Tab", keyCode: 9 });
+			assert.ok(cm.state.doc.toString().endsWith("bar\nnext"));
+		}
+		await page.behavior.setPreference(EditorCopilotPreference, false);
+		await waitFor(() => assert.ok(!document.querySelector("[data-editor-copilot]")));
+		assert.deepEqual(page.errors, []);
+	});

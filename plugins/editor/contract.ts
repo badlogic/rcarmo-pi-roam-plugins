@@ -190,6 +190,12 @@ export const EditorPanePreference = editorPlugin.preference<boolean>("pane", {
 	default: true,
 });
 
+export const EditorCopilotPreference = editorPlugin.preference<boolean>("copilot", {
+	version: 1,
+	schema: bool(),
+	default: false,
+});
+
 /** Personal preference enabling `@replit/codemirror-vim` modal editing (`:w` to save). */
 export const EditorVimPreference = editorPlugin.preference<boolean>("vim-mode", {
 	version: 1,
@@ -378,6 +384,7 @@ export function encodeShowPartSpot(spot: EditorSpot): string {
  * or `rcarmo.editor.pane/<machine>/<path…>` matching `targetPath` (if provided).
  */
 export function extractMachineFromAddress(address: string, targetPath?: string): MachineId | undefined {
+	let fallback: MachineId | undefined;
 	const decodedParts = address.split(/[/?#&~]+/).filter((s) => s.length > 0);
 
 	for (let i = 0; i < decodedParts.length - 1; i += 1) {
@@ -402,7 +409,8 @@ export function extractMachineFromAddress(address: string, targetPath?: string):
 				return candidateMachine as MachineId;
 			}
 		}
-		return candidateMachine as MachineId;
+		// Other panes can precede this file. Keep the original fallback for resolved symlink paths.
+		fallback ??= candidateMachine as MachineId;
 	}
-	return undefined;
+	return fallback;
 }

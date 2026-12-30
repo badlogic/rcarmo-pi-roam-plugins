@@ -1,0 +1,315 @@
+import { PassThrough, Writable } from "node:stream";
+import { CancellationTokenSource, createMessageConnection, type MessageConnection } from "vscode-jsonrpc/node";
+import type { Status, Suggestion } from "./copilot.ts";
+
+export interface Pipe {
+	write(data: Uint8Array): void;
+	close(): void;
+	readonly exited: Promise<number>;
+}
+type Position = { line: number; character: number };
+type Command = { command: string; arguments?: unknown[] };
+type Item = { range?: { start: Position; end: Position }; insertText: string; command?: Command };
+
+// JS offsets and LSP's default characters are UTF-16. CodeMirror keeps CR in CRLF files.
+function position(text: string, offset: number): Position {
+	const before = text.slice(0, offset);
+	return { line: before.split("\n").length - 1, character: offset - before.lastIndexOf("\n") - 1 };
+}
+function offset(text: string, point: Position) {
+	if (
+		!Number.isSafeInteger(point?.line) ||
+		!Number.isSafeInteger(point?.character) ||
+		point.line < 0 ||
+		point.character < 0
+	)
+		return -1;
+	let start = 0;
+	for (let i = 0; i < point.line; i++) {
+		start = text.indexOf("\n", start) + 1;
+		if (!start) return -1;
+	}
+	let end = text.indexOf("\n", start);
+	if (end > start && text[end - 1] === "\r") end--;
+	return start + point.character <= (end < 0 ? text.length : end) ? start + point.character : -1;
+}
+// Even a small document must use incremental sync. Send one ranged change for a batch of edits.
+export function change(before: string, after: string) {
+	let from = 0,
+		tail = 0;
+	while (from < before.length && before[from] === after[from]) from++;
+	if (from && /[\uD800-\uDBFF\r]/.test(before[from - 1]!)) from--;
+	while (tail < Math.min(before.length, after.length) - from && before.at(-1 - tail) === after.at(-1 - tail)) tail++;
+	if (tail && /[\uDC00-\uDFFF\n]/.test(before.at(-tail)!)) tail--;
+	return {
+		range: { start: position(before, from), end: position(before, before.length - tail) },
+		text: after.slice(from, after.length - tail),
+	};
+}
+export function suggestion(item: Item, source: string, cursor: number, id: number): Suggestion | null {
+	if (
+		typeof item?.insertText !== "string" ||
+		item.insertText.length > 16384 ||
+		/\r(?!\n)|\0|[\u202A-\u202E\u2066-\u2069]/.test(item.insertText)
+	)
+		return null;
+	const from = item.range ? offset(source, item.range.start) : cursor;
+	const to = item.range ? offset(source, item.range.end) : cursor;
+	if (from < 0 || from > cursor || to < cursor) return null;
+	const text = item.insertText.replace(/\r?\n/g, source.includes("\r\n") ? "\r\n" : "\n");
+	// Only offer edits fully representable by ghost text. Never accept a hidden deletion.
+	if (
+		!text.startsWith(source.slice(from, cursor)) ||
+		!text.endsWith(source.slice(cursor, to)) ||
+		text.length <= to - from ||
+		text.length > 16384
+	)
+		return null;
+	return { id, from, to, text };
+}
+export class CopilotLsp {
+	private rpc: MessageConnection;
+	private initialized = false;
+	private closed = false;
+	private doc: string | undefined;
+	private version = 0;
+	private active: CancellationTokenSource | undefined;
+	private current: { id: number; item: Item; shown: boolean } | undefined;
+	private command: Command | undefined;
+	private sequence = 0;
+	private status: Status = { kind: "starting" };
+	private pipe: Pipe | undefined;
+	private input = new PassThrough();
+	private output = new Writable({
+		write: (chunk, _encoding, done) => {
+			try {
+				this.pipe?.write(chunk);
+				done();
+			} catch {
+				done(new Error("Copilot pipe closed"));
+			}
+		},
+	});
+	private uri: string;
+	private update: (status: Status) => void;
+	constructor(uri: string, update: (status: Status) => void, notice: (message: string) => void) {
+		this.uri = uri;
+		this.update = update;
+		this.rpc = createMessageConnection(this.input, this.output);
+		this.rpc.onNotification("didChangeStatus", ({ kind, busy }: { kind: string; busy: boolean }) => {
+			if (busy) return;
+			if (kind === "Normal") this.set({ kind: "ready" });
+			else if (kind === "Inactive") this.set({ kind: "inactive" });
+			else if (kind === "Error" && !this.status.code) this.set({ kind: "login" });
+			else if (kind === "Warning" && !this.status.code) this.set({ kind: "error" });
+		});
+		this.rpc.onRequest("window/showDocument", ({ uri }: { uri: string }) => ({
+			success: this.status.kind === "waiting" && uri === "https://github.com/login/device",
+		}));
+		this.rpc.onRequest("window/showMessageRequest", ({ message }: { message: string }) => {
+			if (!this.closed && typeof message === "string") notice(message.slice(0, 500));
+			return null;
+		});
+		this.rpc.onRequest("workspace/configuration", ({ items }: { items: unknown[] }) => items.map(() => null));
+		this.output.on("error", () => this.fail());
+		this.rpc.onError(() => this.fail());
+	}
+	private set(status: Status) {
+		if (!this.closed) {
+			this.status = status;
+			this.update(status);
+		}
+	}
+	private fail() {
+		if (!this.closed) {
+			this.set({ kind: "error" });
+			this.close();
+		}
+	}
+	get stopped() {
+		return this.closed;
+	}
+	private async request<T>(
+		method: string,
+		params: unknown,
+		ms = 12000,
+		token = new CancellationTokenSource(),
+	): Promise<T> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await Promise.race([
+				this.rpc.sendRequest<T>(method, params, token.token),
+				new Promise<never>((_, reject) => {
+					timer = setTimeout(() => {
+						token.cancel();
+						this.fail();
+						reject(new Error("Copilot timeout"));
+					}, ms);
+				}),
+			]);
+		} finally {
+			clearTimeout(timer);
+			token.dispose();
+		}
+	}
+	async start(open: (stdout: (bytes: Uint8Array) => void) => Promise<Pipe>) {
+		this.pipe = await open((bytes) => {
+			if (!this.input.destroyed) this.input.write(bytes);
+		});
+		void this.pipe.exited.then(
+			() => this.fail(),
+			() => this.fail(),
+		);
+		if (this.closed) {
+			this.pipe.close();
+			return;
+		}
+		this.rpc.listen();
+		await this.request("initialize", {
+			processId: null,
+			rootUri: null,
+			capabilities: { window: { showDocument: { support: true } }, textDocument: { inlineCompletion: {} } },
+			initializationOptions: {
+				editorInfo: { name: "Pi Roam", version: "1.12.0" },
+				editorPluginInfo: { name: "rcarmo.editor", version: "1.1.0" },
+			},
+		});
+		await this.rpc.sendNotification("initialized", {});
+		this.initialized = true;
+		await this.rpc.sendNotification("workspace/didChangeConfiguration", {
+			settings: { telemetry: { telemetryLevel: "off" } },
+		});
+		if (this.status.kind === "starting") this.set({ kind: "login" });
+	}
+	async auth(action: "signIn" | "confirm" | "signOut") {
+		if (action === "signOut") {
+			this.active?.cancel();
+			await this.request("signOut", {});
+			this.set({ kind: "login" });
+			return;
+		}
+		if (action === "signIn") {
+			if (this.status.kind !== "login") return;
+			this.set({ kind: "starting" });
+			const result = await this.request<{ userCode?: string; command?: Command }>("signIn", {});
+			if (
+				result?.userCode &&
+				/^[A-Z0-9-]{4,32}$/.test(result.userCode) &&
+				result.command?.command === "github.copilot.finishDeviceFlow"
+			) {
+				this.command = result.command;
+				this.set({ kind: "device", code: result.userCode });
+			} else this.set({ kind: "error" });
+			return;
+		}
+		if (!this.command || this.status.kind !== "device") return;
+		const command = this.command;
+		this.command = undefined;
+		this.set({ ...this.status, kind: "waiting" });
+		await this.request("workspace/executeCommand", command, 900000);
+	}
+	async complete(source: string, cursor: number, language: string, tabSize: number, signal?: AbortSignal) {
+		if (
+			this.closed ||
+			!this.initialized ||
+			signal?.aborted ||
+			cursor > source.length ||
+			!["ready", "inactive"].includes(this.status.kind)
+		)
+			return null;
+		this.active?.cancel();
+		this.current = undefined;
+		const token = new CancellationTokenSource();
+		this.active = token;
+		const cancel = () => token.cancel();
+		signal?.addEventListener("abort", cancel, { once: true });
+		try {
+			const textDocument = { uri: this.uri, version: ++this.version };
+			const previous = this.doc;
+			this.doc = source;
+			if (previous === undefined) {
+				const aliases: Record<string, string> = {
+					ts: "typescript",
+					tsx: "typescriptreact",
+					js: "javascript",
+					jsx: "javascriptreact",
+					py: "python",
+					rs: "rust",
+					md: "markdown",
+					sh: "shellscript",
+					cs: "csharp",
+				};
+				const languageId = Object.hasOwn(aliases, language) ? aliases[language] : language || "plaintext";
+				await this.rpc.sendNotification("textDocument/didOpen", {
+					textDocument: { ...textDocument, languageId, text: source },
+				});
+				await this.rpc.sendNotification("textDocument/didFocus", { textDocument: { uri: this.uri } });
+			} else {
+				await this.rpc.sendNotification("textDocument/didChange", {
+					textDocument,
+					contentChanges: [change(previous, source)],
+				});
+			}
+			if (signal?.aborted || this.active !== token || this.closed) return null;
+			const result = await this.request<{ items: Item[] }>(
+				"textDocument/inlineCompletion",
+				{
+					textDocument,
+					position: position(source, cursor),
+					context: { triggerKind: 2 },
+					formattingOptions: { tabSize, insertSpaces: true },
+				},
+				10000,
+				token,
+			);
+			if (signal?.aborted || this.closed || this.active !== token || this.status.kind !== "ready") return null;
+			const item = result?.items?.[0];
+			if (!item) return null;
+			const offer = suggestion(item, source, cursor, ++this.sequence);
+			if (offer) this.current = { item, id: offer.id, shown: false };
+			return offer;
+		} catch {
+			return null;
+		} finally {
+			signal?.removeEventListener("abort", cancel);
+			if (this.active === token) this.active = undefined;
+			token.dispose();
+		}
+	}
+	async feedback(id: number, event: "shown" | "accepted") {
+		const current = this.current;
+		if (!current || current.id !== id || this.closed) return;
+		if (event === "shown" && !current.shown) {
+			current.shown = true;
+			await this.rpc.sendNotification("textDocument/didShowCompletion", { item: current.item });
+		} else if (event === "accepted" && current.shown) {
+			this.current = undefined;
+			const command = current.item.command;
+			if (command?.command === "github.copilot.didAcceptCompletionItem")
+				await this.request("workspace/executeCommand", command);
+		}
+	}
+	close() {
+		if (this.closed) return;
+		this.closed = true;
+		this.active?.cancel();
+		this.current = undefined;
+		this.command = undefined;
+		const shutdown = async () => {
+			if (this.initialized) {
+				if (this.doc !== undefined)
+					await this.rpc.sendNotification("textDocument/didClose", { textDocument: { uri: this.uri } });
+				await this.request("shutdown", null, 1000);
+				await this.rpc.sendNotification("exit");
+			}
+		};
+		void shutdown()
+			.catch(() => {})
+			.finally(() => {
+				this.rpc.dispose();
+				this.input.destroy();
+				this.output.destroy();
+				this.pipe?.close();
+			});
+	}
+}

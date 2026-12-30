@@ -187,6 +187,14 @@ it("validates UTF-8 text, maps Shiki tokens to CM6 decorations, and parses FileP
 		"/home/pi/app.ts",
 	);
 	assert.equal(found, mach);
+	const other = ids.thing("other-host", Machine);
+	assert.equal(
+		extractMachineFromAddress(
+			`https://roam.local/s/123~side/pi.files.file/${other}/tmp/file.ts~side/pi.files.file/${mach}/home/pi/app.ts`,
+			"/home/pi/app.ts",
+		),
+		mach,
+	);
 
 	// Round-trips `Shows.showPart` spot encoding
 	const encoded = encodeShowPartSpot({ machine: mach, path: "/home/pi/Makefile", line: 18 });
@@ -252,7 +260,7 @@ it("validates UTF-8 text, maps Shiki tokens to CM6 decorations, and parses FileP
 
 it("exposes rcarmo__editor__open in Code Mode and opens workspace files cleanly", async () => {
 	const isolated = await mkdtemp(join(tmpdir(), "editor-isolated-"));
-	const pluginDir = await stagePlugin(isolated, "editor");
+	const pluginDir = await stagePlugin(isolated, "editor", ["vscode-jsonrpc"]);
 	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 	try {
 		const admin = await server.client(await owner(server, context), context);

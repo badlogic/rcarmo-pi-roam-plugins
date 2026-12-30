@@ -60,6 +60,7 @@ import {
 	resolveRelativeMarkdownImagePath,
 } from "./contract.ts";
 import { EditorPane, editorPaneKey, editorPaneRoute } from "./contract.web.ts";
+import { useCopilot } from "./copilot.web.tsx";
 import styles from "./editor.module.css";
 import { applyFrontmatterEdit, type FrontmatterEdit } from "./frontmatter-edit.ts";
 import { EditableFrontmatterProperties, type PropertyInput } from "./frontmatter-properties.tsx";
@@ -179,6 +180,7 @@ export function EditorFileViewer({
 	const svcHold = useHeld(EditorService, {}, EMPTY_READ);
 	const client = svcHold.kind === "ready" ? svcHold.held.plain : undefined;
 
+	const [fileWorkspace, setFileWorkspace] = useState<WorkspaceId>();
 	const [loaded, setLoaded] = useState<EditorFileSnapshot | null>(null);
 	const [draft, setDraft] = useState("");
 	const [loadedTarget, setLoadedTarget] = useState<string>();
@@ -396,6 +398,7 @@ export function EditorFileViewer({
 					);
 					if (!canLoad()) return;
 					setLoadedTarget(target);
+					setFileWorkspace(sendTarget?.session ?? workspace);
 					setLoaded(snap);
 					setDraft(snap.content);
 					setConflict(null);
@@ -462,7 +465,17 @@ export function EditorFileViewer({
 		return () => {
 			cancelled = true;
 		};
-	}, [client, explicitFolder, explicitMachine, file, onStatus, svcHold.kind, target, blockedTarget]);
+	}, [
+		client,
+		explicitFolder,
+		explicitMachine,
+		file,
+		onStatus,
+		svcHold.kind,
+		target,
+		blockedTarget,
+		sendTarget?.session,
+	]);
 
 	const dirty = loaded !== null && draft !== loaded.content;
 	const shown = usePaneShown();
@@ -599,6 +612,12 @@ export function EditorFileViewer({
 	const language = normalizeEditorLanguage(file.name, codeLanguage(file.name));
 	const isMd = isMarkdownLanguage(language);
 	const live = isMd && mode === "live";
+	const copilot = useCopilot(
+		loaded,
+		fileWorkspace,
+		language,
+		Boolean(client) && shown && !live && loadedTarget === target,
+	);
 	const hasFence = isMd && /^\s*(?:---|\+\+\+|%(?:YAML|TAG))/.test(draft);
 	const parsedFrontmatter = useMemo(
 		() => (hasFence && live ? parseMarkdownFrontmatter(draft) : null),
@@ -743,6 +762,7 @@ export function EditorFileViewer({
 							</SegmentedControl.Root>
 						)}
 						{!isMd && statusBar}
+						{copilot.controls}
 						<Stack direction="row" gap="xSmall" align="center" wrap="wrap" className={styles.headTools}>
 							{sendTarget && (
 								<SendToAgent
@@ -843,6 +863,7 @@ export function EditorFileViewer({
 					)}
 					<div className={styles.buffer}>
 						<CodeMirrorShikiSurface
+							copilot={copilot.extension}
 							askedLine={line}
 							className={styles.cmHost}
 							fontSize={prefs.fontSize}

@@ -52,6 +52,7 @@ import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { unprotectedSidePaneIds } from "../../shared/pane-close/protection.ts";
 import {
 	EDITOR_FILE_EXTENSIONS,
+	EditorCopilotPreference,
 	type EditorFontSize,
 	EditorFontSizePreference,
 	EditorLineWrapPreference,
@@ -524,6 +525,7 @@ function EditorPreferenceSection() {
 	const { t } = useMessages(messages);
 	const [paneEnabled, setPaneEnabled] = usePreference(EditorPanePreference);
 	const [livePreview, setLivePreview] = usePreference(EditorLivePreviewPreference);
+	const [copilot, setCopilot] = usePreference(EditorCopilotPreference);
 	const [vimEnabled, setVimEnabled] = usePreference(EditorVimPreference);
 	const [fontSize, setFontSize] = usePreference(EditorFontSizePreference);
 	const [proseFont, setProseFont] = usePreference(EditorProseFontPreference);
@@ -564,6 +566,14 @@ function EditorPreferenceSection() {
 					disabled={action.pending}
 					label={t("livePreviewLabel")}
 					onChange={(next) => void action.run((ctx) => setLivePreview(next, ctx))}
+				/>
+				<CheckRow
+					checked={copilot}
+					data={{ "data-editor-copilot-checkbox": "" }}
+					description={t("copilotDescription")}
+					disabled={action.pending}
+					label={t("copilotLabel")}
+					onChange={(next) => void action.run((ctx) => setCopilot(next, ctx))}
 				/>
 				<CheckRow
 					checked={vimEnabled}

@@ -1,0 +1,285 @@
+import assert from "node:assert/strict";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+	BACKGROUND_CONTEXT as ctx,
+	type FolderPath,
+	idOf,
+	PI_WORKSPACE,
+	type ThingId,
+	ThingsList,
+} from "@earendil-works/pi-roam/v1";
+import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
+import {
+	Connection,
+	makeWorkspace,
+	NodeExecutionEnv,
+	piEnvDaemons,
+	RemoteExecutionEnv,
+	Things,
+} from "@earendil-works/pi-roam/v1/server";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	owner,
+	person,
+	TEST_MODEL_PROVIDER,
+	TEST_PLACES,
+	testServer,
+	thingsStore,
+} from "@earendil-works/pi-roam/v1/testing";
+import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { EditorCopilotPreference } from "../contract.ts";
+import { launch } from "../copilot.server.ts";
+import { Copilot, canSuggest } from "../copilot.ts";
+import { CopilotLsp, change, suggestion } from "../copilot-lsp.ts";
+import { editorPlugin } from "../plugin.ts";
+
+it("bounds private source and preserves UTF-16 ranges, CRLF and suffixes", () => {
+	assert.equal(EditorCopilotPreference.default, false);
+	assert.equal(canSuggest("/project/.env.local", "foo"), false);
+	assert.equal(canSuggest("/users/demo/.config/github-copilot/apps.json", "{}"), false);
+	assert.equal(canSuggest(String.raw`C:\Users\demo\.local\share\rcarmo-editor\copilot\test\hosts.json`, "{}"), false);
+	assert.equal(canSuggest("/project/file.ts", 'const password = "fake"'), false);
+	assert.equal(canSuggest("/project/file.ts", "a".repeat(262145)), false);
+	assert.deepEqual(change("a🚦\r\nb", "a🚨\r\nb"), {
+		range: { start: { line: 0, character: 1 }, end: { line: 0, character: 3 } },
+		text: "🚨",
+	});
+	const source = "🚲\r\nfoo()";
+	const range = { start: { line: 1, character: 0 }, end: { line: 1, character: 5 } };
+	assert.deepEqual(suggestion({ insertText: "foobar()", range }, source, 7, 9), {
+		id: 9,
+		from: 4,
+		to: 9,
+		text: "foobar()",
+	});
+	assert.equal(suggestion({ insertText: "oops", range }, source, 7, 9), null);
+	assert.equal(suggestion({ insertText: "foobar", range }, source, 7, 9), null);
+	assert.equal(suggestion({ insertText: "a\nb" }, source, 7, 1)?.text, "a\r\nb");
+});
+
+// A real native pi-env process, not a local in-memory transport. No credentials or external requests.
+const fake = `#!${process.execPath}
+const assert = require('node:assert/strict');
+assert.deepEqual(process.argv.slice(2),['--stdio']);
+assert.ok(process.env.HOME.includes('rcarmo-editor'));
+require('node:fs').writeFileSync('started',String(process.pid));
+let data=Buffer.alloc(0), shown=false, accepted=false, opened=false, changed=false;
+function send(frame){const json=JSON.stringify({jsonrpc:'2.0',...frame});process.stdout.write('Content-Length: '+Buffer.byteLength(json)+'\\r\\n\\r\\n'+json);}
+process.stdin.on('data',bytes=>{
+ data=Buffer.concat([data,bytes]);
+ for(;;){
+  const end=data.indexOf('\\r\\n\\r\\n');if(end<0)return;
+  const len=Number(/Content-Length: (\\d+)/i.exec(data.subarray(0,end).toString())[1]);if(data.length<end+4+len)return;
+  const {id,method,params,result}=JSON.parse(data.subarray(end+4,end+4+len));data=data.subarray(end+4+len);
+  if(id==='open'){
+   assert.equal(result.success,true);send({method:'didChangeStatus',params:{kind:'Normal',busy:false}});
+  }
+  if(method==='initialize')send({id,result:{capabilities:{textDocumentSync:2,inlineCompletionProvider:{}}}});
+  if(method==='signIn')send({id,result:{userCode:'A123-B456',command:{command:'github.copilot.finishDeviceFlow',arguments:[]}}});
+  if(method==='workspace/executeCommand'){
+   if(params.command==='github.copilot.finishDeviceFlow')send({id:'open',method:'window/showDocument',params:{uri:'https://github.com/login/device',external:true}});
+   else{assert.ok(shown);assert.equal(params.command,'github.copilot.didAcceptCompletionItem');accepted=true;}
+   send({id,result:null});
+  }
+  if(method==='textDocument/didOpen'){assert.equal(params.textDocument.text,'a🚴');opened=true;}
+  if(method==='textDocument/didChange'){assert.equal(params.contentChanges[0].range.start.character,3);changed=true;}
+  if(method==='$/cancelRequest'){
+   send({id:params.id,result:{items:[{insertText:'late'}]}});continue;
+  }
+  if(method==='textDocument/inlineCompletion'){
+   if(params.formattingOptions.tabSize===8){
+    send({id:'notice',method:'window/showMessageRequest',params:{message:'Waiting'}});continue;
+   }
+   assert.ok(opened);assert.equal(params.position.character,changed?4:3);assert.equal(params.textDocument.version,changed?2:1);
+   send({id,result:{items:[{insertText:changed&&accepted?'second':'first',command:{command:'github.copilot.didAcceptCompletionItem',arguments:['fixture']}}]}});
+  }
+  if(method==='textDocument/didShowCompletion')shown=true;
+  if(method==='shutdown')require('node:fs').writeFileSync('closed-'+process.pid,'done');
+  if(method==='signOut'||method==='shutdown')send({id,result:null});
+  if(method==='exit')process.exit(0);
+ }
+});`;
+
+it(
+	"gates the machine process, signs in, synchronises drafts and reports acceptance over stdio",
+	{ skip: process.platform === "win32" },
+	async (test) => {
+		const dir = await mkdtemp(join(tmpdir(), "editor-copilot-"));
+		test.after(() => rm(dir, { recursive: true, force: true }));
+		await stagePlugin(dir, "editor", ["vscode-jsonrpc"]);
+		const server = await testServer({ plugins: [dir, TEST_MODEL_PROVIDER, TEST_PLACES] }, ctx);
+		try {
+			const as = await owner(server, ctx);
+			const admin = await server.client(as, ctx);
+			const workspace = await server.host.root(async (call) => (await call.get(Things, {})).pi({}, call), ctx);
+			const bin = join(server.home, ".local", "bin");
+			await mkdir(bin, { recursive: true });
+			await writeFile(join(bin, "copilot-language-server"), fake, { mode: 0o700 });
+			const path = join(server.home, "file.ts");
+			await writeFile(path, "file");
+			await admin.root(async (call) => {
+				const things = await call.get(ThingsList, { workspace: PI_WORKSPACE, kind: Machine.name, from: "" });
+				const list = await things.list.watch(call);
+				const machine = list.value.rows.map((row) => idOf(Machine, row)).find(Boolean);
+				await list.stop();
+				assert.ok(machine);
+				const shared = await server.host.root(
+					async (c) =>
+						(
+							await makeWorkspace(
+								await c.get(Things, {}),
+								SessionWorkspace,
+								{
+									workspace,
+									name: "Copilot fixture",
+									input: { shared: true, location: null, model: null },
+									by: { kind: "person", person: as.person },
+								},
+								c,
+							)
+						).workspace,
+					ctx,
+				);
+				const store = await thingsStore(server.host, ctx);
+				await store.setSwitch(
+					{ workspace: shared, item: { kind: "thing", thing: machine as ThingId }, shown: true },
+					ctx,
+				);
+				const user = await person(server, { name: "Editor", in: [shared], role: "editor" }, ctx);
+				const who = await server.client(user, ctx);
+				const by = { kind: "plugin", plugin: editorPlugin.name } as const;
+				const role = (role: "editor" | "viewer") =>
+					store.setRole(
+						{ workspace: shared, party: { kind: "person", person: user.person }, role, source: by, by },
+						ctx,
+					);
+				await role("editor");
+				await who.root(async (c) => {
+					const service = await c.get(Copilot, { workspace: shared, machine, path, buffer: "revoked" });
+					const watch = await service.status.watch(c);
+					try {
+						const prefs = await c.get(MyPreferences, { key: EditorCopilotPreference.name });
+						await prefs.set({ version: 1, value: true }, c);
+						await service.control({ action: "start" }, c);
+						assert.equal(service.status.value.kind, "login");
+						const pid = await readFile(join(server.home, "started"), "utf8");
+						await role("viewer");
+						const closed = join(server.home, `closed-${pid}`);
+						for (let t = 0; t < 100; t++) {
+							if (
+								await access(closed).then(
+									() => true,
+									() => false,
+								)
+							)
+								break;
+							await delay(25);
+						}
+						await access(closed);
+						await assert.rejects(service.control({ action: "start" }, c));
+					} finally {
+						await watch.stop();
+					}
+				}, ctx);
+				const service = await call.get(Copilot, { workspace, machine, path, buffer: "test" });
+				const status = await service.status.watch(call);
+				try {
+					const settings = await call.get(MyPreferences, { key: EditorCopilotPreference.name });
+					const ask = (source: string) =>
+						service.suggest({ source, cursor: source.length, tabSize: 2, language: "ts" }, call);
+					await assert.rejects(ask("a🚴"), /opt-in/);
+					await settings.set({ version: 1, value: true }, call);
+					await service.control({ action: "start" }, call);
+					assert.equal(service.status.value.kind, "login");
+					await service.control({ action: "signIn" }, call);
+					assert.equal(service.status.value.code, "A123-B456");
+					assert.equal(await ask("a🚴"), null);
+					await service.control({ action: "confirm" }, call);
+					for (let i = 0; i < 30 && String(service.status.value.kind) !== "ready"; i++) await delay(20);
+					assert.equal(service.status.value.kind, "ready");
+					const item = await ask("a🚴");
+					assert.equal(item?.text, "first");
+					assert.ok(item);
+					await service.feedback({ id: item.id, event: "shown" }, call);
+					await service.feedback({ id: item.id, event: "accepted" }, call);
+					assert.equal((await ask("a🚴b"))?.text, "second");
+					await service.control({ action: "signOut" }, call);
+					await service.control({ action: "start" }, call);
+					assert.equal(service.status.value.kind, "login");
+					await settings.set({ version: 1, value: false }, call);
+					for (let i = 0; i < 50 && String(service.status.value.kind) !== "idle"; i++) await delay(20);
+					assert.equal(service.status.value.kind, "idle");
+					await assert.rejects(ask("a🚴b"), /opt-in/);
+				} finally {
+					await status.stop();
+				}
+			}, ctx);
+		} finally {
+			await server.close(ctx);
+		}
+	},
+);
+
+it(
+	"cancels a stale request over borrowed remote pipes without closing the machine or falling back to local execution",
+	{ skip: process.platform === "win32" },
+	async () => {
+		const daemon = piEnvDaemons().local;
+		assert.ok(daemon);
+		const dir = await mkdtemp(join(tmpdir(), "editor-machine-"));
+		const connection = new Connection({ command: [daemon] });
+		try {
+			const env = new RemoteExecutionEnv({ connection, id: "test", cwd: dir });
+			const at = { env, home: dir as FolderPath, platform: "posix" as const };
+			const file = join(dir, "draft.ts");
+			const bin = join(dir, ".local", "bin");
+			await mkdir(bin, { recursive: true });
+			await writeFile(join(bin, "copilot-language-server"), fake, { mode: 0o700 });
+			await assert.rejects(
+				launch({ ...at, env: new NodeExecutionEnv({ cwd: dir }) }, false, file, "test", () => {}, ctx),
+				/No machine process transport/,
+			);
+			const ready = Promise.withResolvers<void>();
+			const asked = Promise.withResolvers<void>();
+			const lsp = new CopilotLsp(
+				"file:///draft.ts",
+				(state) => {
+					if (state.kind === "ready") ready.resolve();
+				},
+				(message) => {
+					if (message === "Waiting") asked.resolve();
+				},
+			);
+			let exit: Promise<number> | undefined;
+			try {
+				await lsp.start(async (out) => {
+					const pipe = await launch(at, false, file, "test", out, ctx);
+					exit = pipe.exited;
+					return pipe;
+				});
+				await lsp.auth("signIn");
+				await lsp.auth("confirm");
+				await ready.promise;
+				const cancel = new AbortController();
+				const pending = lsp.complete("a🚴", 3, "ts", 8, cancel.signal);
+				await asked.promise;
+				cancel.abort();
+				assert.equal(await pending, null);
+				assert.equal(lsp.stopped, false);
+			} finally {
+				lsp.close();
+			}
+			assert.ok(exit);
+			await exit.catch(() => {});
+			assert.equal((await env.fileInfo(bin, ctx)).ok, true);
+		} finally {
+			await connection.close();
+			await rm(dir, { recursive: true, force: true });
+		}
+	},
+);
