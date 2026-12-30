@@ -69,6 +69,6 @@ The excerpts retain the MIT notice and their original function bodies. The adapt
 
 ## Plan and Goals integration
 
-[Plan](../../plugins/plan/order-review.tsx) compares the person’s unsaved order or an agent’s revision-bound proposal with the saved task order. **Use in draft** keeps the draft order or restores the saved order locally. Only the existing save and submission actions publish changes. The review closes on a draft or revision change, loss of write access or a pending save.
+[Plan](../../plugins/plan/order-review.tsx) compares the person’s unsaved order or an agent’s revision-bound proposal with the saved task order. **Use in draft** applies the selected order locally, including an agent’s proposal or the saved order. Only the existing save and submission actions publish changes. The review closes on a draft or revision change, loss of write access or a pending save.
 
 The two catalogue examples use synthetic data. Goals does not use this form. Its blocker has no structured choices or answer delivery path.
