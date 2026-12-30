@@ -13,6 +13,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 		"DreamSynthesizerPreference",
 	],
 	editor: [
+		"EditorCopilotPreference",
 		"EditorPanePreference",
 		"EditorVimPreference",
 		"EditorLivePreviewPreference",
