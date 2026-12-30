@@ -5,20 +5,19 @@
 // Provenance: traversal and ignore ideas adapted from rcarmo/daisy (MIT,
 // © Rui Carmo) at 011ae038cccc00defc0875079e435082452267f1 (`src/scanner.ts`).
 
+import { setImmediate } from "node:timers/promises";
 import { awaitWithContext, BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import { type GitignoreRule, gitignoreEntryIgnored, parseGitignore } from "./gitignore.ts";
 import {
 	type Capacity,
 	capFlatNodes,
 	DEFAULT_IGNORES,
 	type FlatNode,
-	type GitignoreRule,
-	gitignoreIgnored,
 	isUnder,
 	MAX_NODES,
 	MAX_OUTPUT_BYTES,
 	parseDfOutput,
 	parseDuOutput,
-	parseGitignore,
 	parseWindowsCapacity,
 	retainFlatSubtree,
 	SCAN_TIMEOUT_MS,
@@ -112,6 +111,8 @@ const PROGRESS_STEP = 250;
 const MAX_GITIGNORE_BYTES = 128 * 1024;
 /** Rules kept across a whole scan; matching is per entry, so this bounds the work. */
 const MAX_GITIGNORE_RULES = 4096;
+/** Bound retained pattern data even if each file contains a single long rule. */
+const MAX_GITIGNORE_TOTAL_BYTES = 1024 * 1024;
 
 export interface ScanOutcome {
 	readonly method: "du" | "walk";
@@ -125,30 +126,35 @@ export interface ScanOutcome {
 
 const isHidden = (host: ScanHost, path: string) => host.hidden.some((hidden) => isUnder(path, hidden, host.platform));
 
-/** Checks an expanded root on its machine. Watchers must also refuse `containsHidden` roots. */
+/** `containsHidden` also covers roots inside managed data. Opting into scans never opts into recursive watches. */
 export async function admitScanRoot(
 	host: ScanHost,
 	root: string,
 	ctx: Context,
 	includePiFiles = false,
 ): Promise<{ readonly root: string; readonly containsHidden: boolean }> {
-	const refuseHidden = (path: string) => {
-		if (!includePiFiles && isHidden(host, path))
+	const checkHidden = (path: string) => {
+		const hidden = isHidden(host, path);
+		if (hidden && !includePiFiles)
 			throw new Error("Daisy does not scan Pi-managed folders. Turn on ‘Include Pi files’ to scan them.");
+		return hidden;
 	};
 	ctx.abortSignal?.throwIfAborted();
-	refuseHidden(root);
+	const requestedHidden = checkHidden(root);
 	const placed = await host.env.canonicalPath(root, ctx);
 	ctx.abortSignal?.throwIfAborted();
 	if (!placed.ok) throw new Error(placed.error.message);
-	refuseHidden(placed.value);
+	const resolvedHidden = checkHidden(placed.value);
 	const info = await host.env.fileInfo(placed.value, ctx);
 	ctx.abortSignal?.throwIfAborted();
 	if (!info.ok) throw new Error(info.error.message);
 	if (info.value.kind !== "directory") throw new Error("Choose a folder to scan.");
 	return {
 		root: placed.value,
-		containsHidden: host.hidden.some((hidden) => isUnder(hidden, placed.value, host.platform)),
+		containsHidden:
+			requestedHidden ||
+			resolvedHidden ||
+			host.hidden.some((hidden) => isUnder(hidden, placed.value, host.platform)),
 	};
 }
 
@@ -177,7 +183,7 @@ async function capture(
 	const result = await env.exec(
 		argv,
 		{
-			timeout: timeoutMs,
+			timeout: timeoutMs / 1000, // Machine exec takes seconds; scan deadlines use milliseconds.
 			onOutput: (text, _context, info) => {
 				if (ctx.abortSignal?.aborted || outputTruncated) return;
 				const bytes = Buffer.byteLength(text);
@@ -233,14 +239,16 @@ async function probeWindowsCapacity(host: ScanHost, root: string, ctx: Context):
 		"if ($null -eq $d.Used -or $null -eq $d.Free) { exit 1 }; " +
 		'[Console]::Out.Write("$($d.Used) $($d.Free)")';
 	for (const shell of ["powershell.exe", "pwsh.exe"]) {
-		const run = await capture(host.env, [shell, "-NoProfile", "-NonInteractive", "-Command", script], 15_000, ctx);
+		const argv = [shell, "-NoProfile", "-NonInteractive", "-Command", script];
+		const run = await capture(host.env, argv, 15_000, ctx).catch(() => undefined);
+		// Only cancellation of the scan itself should discard the completed walk.
 		ctx.abortSignal?.throwIfAborted();
+		if (!run) return undefined;
 		if ("errorCode" in run) {
-			if (run.errorCode === "aborted" || run.errorCode === "timeout") throw new Error(run.message);
-			continue; // The shell itself could not start; try the other one.
+			if (run.errorCode === "spawn_error" || run.errorCode === "shell_unavailable") continue;
+			return undefined;
 		}
-		if (run.exitCode === 0) return parseWindowsCapacity(run.stdout);
-		return undefined; // The probe ran and could not answer for this drive.
+		return run.exitCode === 0 ? parseWindowsCapacity(run.stdout) : undefined;
 	}
 	return undefined;
 }
@@ -301,7 +309,7 @@ async function readGitignore(
 	path: string,
 	rel: readonly string[],
 	ctx: Context,
-	state: { rules: number; unreadable: boolean },
+	state: { rules: number; bytes: number; unreadable: boolean },
 ): Promise<GitignoreRule[] | undefined> {
 	const opened = await host.env.openBinaryReader(path, { noFollow: true }, ctx);
 	ctx.abortSignal?.throwIfAborted();
@@ -313,7 +321,12 @@ async function readGitignore(
 	try {
 		const info = await reader.info(ctx);
 		ctx.abortSignal?.throwIfAborted();
-		if (!info.ok || info.value.kind !== "file" || info.value.size > MAX_GITIGNORE_BYTES) {
+		if (
+			!info.ok ||
+			info.value.kind !== "file" ||
+			info.value.size > MAX_GITIGNORE_BYTES ||
+			state.bytes + info.value.size > MAX_GITIGNORE_TOTAL_BYTES
+		) {
 			state.unreadable = true;
 			return undefined;
 		}
@@ -332,10 +345,14 @@ async function readGitignore(
 		const parsed = parseGitignore(new TextDecoder().decode(bytes), rel, {
 			caseInsensitive: host.platform === "windows",
 		});
-		const kept = parsed.slice(0, Math.max(0, MAX_GITIGNORE_RULES - state.rules));
-		if (kept.length < parsed.length) state.unreadable = true;
-		state.rules += kept.length;
-		return kept.length > 0 ? kept : undefined;
+		// A later negation can undo an earlier match. Never apply or charge a prefix.
+		if (state.rules + parsed.length > MAX_GITIGNORE_RULES) {
+			state.unreadable = true;
+			return undefined;
+		}
+		if (parsed.length > 0) state.bytes += bytes.length;
+		state.rules += parsed.length;
+		return parsed.length > 0 ? parsed : undefined;
 	} finally {
 		const cleanup = withAbortSignal(AbortSignal.timeout(2_000), BACKGROUND_CONTEXT);
 		await reader.close(cleanup).catch(() => undefined);
@@ -380,7 +397,8 @@ async function scanWithWalk(
 	};
 	const nodes: WalkNode[] = [root];
 	const foldedParents = new Set<number>();
-	const gitignoreState = { rules: 0, unreadable: false };
+	const gitignoreState = { rules: 0, bytes: 0, unreadable: false };
+	let yieldAt = performance.now() + 8;
 	interface QueueEntry {
 		readonly path: string;
 		readonly depth: number;
@@ -446,8 +464,13 @@ async function scanWithWalk(
 				if (page.value.entries.length > max) owner.partial = truncated = true;
 				for (let i = 0; i < Math.min(max, page.value.entries.length); i++) {
 					seen++;
-					// Rule matching is synchronous; stay responsive to cancellation.
-					if (seen % 1024 === 0) check();
+					// Matching is synchronous. Give timers and cancellation a turn
+					// between bounded matches, even on an already-buffered page.
+					if (rules.length > 0 && performance.now() >= yieldAt) {
+						await setImmediate();
+						check();
+						yieldAt = performance.now() + 8;
+					}
 					const entry = page.value.entries[i]!;
 					if (
 						!entry.name ||
@@ -466,7 +489,7 @@ async function scanWithWalk(
 						shouldIgnore(entry.name, ignores) ||
 						(options.gitignore &&
 							rules.length > 0 &&
-							gitignoreIgnored(rules, [...directory.rel, entry.name], entry.kind === "directory"))
+							gitignoreEntryIgnored(rules, [...directory.rel, entry.name], entry.kind === "directory"))
 					) {
 						skipped++;
 						continue;
