@@ -28,7 +28,7 @@ const [reply, setReply] = useState(EMPTY_REPLY);          // private to this vie
 - **Option Markdown.** Set `choiceMarkdown(id, choice)` to return a display-only `title` and optional `lines` (up to six). Keep each string within 160 characters. Elanor parses one paragraph. Only emphasis, strong text, strikethrough and inline code render as formatting. Links and images have no interactive element. Unsupported syntax stays literal. The choice string still identifies the pick and is submitted unchanged.
 - **Suggestions** fill only questions nothing was said to, and only open ones. They never overwrite an answer and never send.
 - **Defer and decline.** Each button appears only if its callback is given. Defer leaves the item open. Decline is an explicit, separate choice. `declineText` says that it is neither a yes nor a no. Neither counts as consent.
-- **Keys.** A number picks, Enter goes on, a letter begins one's own words, Ctrl/⌘+Enter sends and Escape gives the keys back. Keys the form handles don't reach a parent such as a composer.
+- **Keys.** A number picks, Enter goes on, a letter begins one's own words, Ctrl/⌘+Enter sends and Escape gives the keys back. Keys the form handles don't reach a parent such as a composer. [Keys already handled elsewhere](../draft-keys/README.md) pass through without moving focus or submitting the reply.
 - **Bounds.** `MAX` and `MOST` limit text and counts. `checkDecision` validates the question set, `prepareSubmission` filters and validates visible answers, and `clampReply` bounds a restored draft.
 - **Stable ids.** A reply is keyed by question id, so a reordered checklist doesn't misplace an answer.
 

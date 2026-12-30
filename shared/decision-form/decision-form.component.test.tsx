@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { useState } from "react";
+import { handledKey } from "../test/handled-key.ts";
 import { DecisionForm } from "./decision-form.tsx";
 import type { Reply, SubmittedReply } from "./decisions.ts";
 import { CHECKLIST } from "./fixtures.ts";
@@ -92,7 +93,9 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 		name: labels.wordsFor(CHECKLIST.questions[0]!.question),
 	});
 	assert.equal(document.activeElement === words, true);
-	assert.deepEqual(parentKeys, []);
+	handledKey(words);
+	assert.equal(document.activeElement === words, true);
+	assert.deepEqual(parentKeys.splice(0), ["Escape"]);
 	assert.deepEqual(outgoing, []);
 
 	await page.user.click(change);

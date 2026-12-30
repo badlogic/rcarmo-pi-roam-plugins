@@ -2,6 +2,7 @@ import { useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useState } from "react";
 import { DecisionForm } from "../../shared/decision-form/decision-form.tsx";
 import { EMPTY_REPLY } from "../../shared/decision-form/decisions.ts";
+import { keepDraft } from "../../shared/draft-keys/draft-keys.ts";
 import type { OrderChange } from "./markdown.ts";
 import { messages } from "./messages.ts";
 import styles from "./plan.module.css";
@@ -39,7 +40,7 @@ export function OrderReview({
 			aria-label={t("reviewOrder")}
 			className={styles.review}
 			onKeyDownCapture={(event) => {
-				if (event.key === "Escape") {
+				if (event.key === "Escape" && !keepDraft(event.nativeEvent)) {
 					event.preventDefault();
 					event.stopPropagation();
 					onClose();

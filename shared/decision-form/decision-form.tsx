@@ -5,6 +5,7 @@
 
 import { Button } from "@earendil-works/elanor-react";
 import { type ComponentProps, type FocusEvent, useEffect, useId, useRef, useState } from "react";
+import { keepDraft } from "../draft-keys/draft-keys.ts";
 import styles from "./decision-form.module.css";
 import {
 	type Decision,
@@ -173,6 +174,7 @@ export function DecisionForm({
 				}
 			}}
 			onKeyDown={(event) => {
+				if (keepDraft(event.nativeEvent)) return;
 				onKey(event, send);
 				if (event.defaultPrevented) event.stopPropagation();
 			}}
@@ -310,7 +312,16 @@ function Row({
 	const { pick, key } = questionActions(said, choices, several, onSay, onNext, () => setWriting(!choicesOnly));
 	return (
 		<li className={styles.question} data-question={at} data-question-id={questionId}>
-			<fieldset aria-labelledby={id} onKeyDown={disabled ? undefined : key}>
+			<fieldset
+				aria-labelledby={id}
+				onKeyDown={
+					disabled
+						? undefined
+						: (event) => {
+								if (!keepDraft(event.nativeEvent)) key(event);
+							}
+				}
+			>
 				<p className={styles.words} id={id}>
 					{many ? <span className={styles.number}>{at + 1}</span> : null}
 					<span>{question}</span>

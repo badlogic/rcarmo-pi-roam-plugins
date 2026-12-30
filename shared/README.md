@@ -22,7 +22,7 @@ Import Pi Roam controls from `@earendil-works/pi-roam/v1/web` and Elanor control
 
 ### Search and path completion
 
-`SearchField` limits query length. [Office](../plugins/office/office-controls.tsx) uses Elanor `Search` for long document queries. [Dream](../plugins/dream/dream-pane.tsx) uses it to submit a search explicitly. [Webterm](../plugins/webterm/webterm-view.tsx) handles Enter and Shift+Enter to step through matches and Escape to return to the terminal. Use Pi Roam’s `FolderPicker` from `@earendil-works/pi-roam/v1/web/files` to browse folders on a selected machine. Use [WorkspacePathFinder](workspace-finder/README.md) for inline workspace path completion.
+`SearchField` limits query length. [Office](../plugins/office/office-controls.tsx) uses Elanor `Search` for long document queries. [Dream](../plugins/dream/dream-pane.tsx) and [Mindmap](../plugins/mindmap/mindmap-view.tsx) use [DraftSearch](draft-keys/README.md) to keep a query when another pane consumes Escape. [Webterm](../plugins/webterm/webterm-view.tsx) handles Enter and Shift+Enter to step through matches and Escape to return to the terminal. Use Pi Roam’s `FolderPicker` from `@earendil-works/pi-roam/v1/web/files` to browse folders on a selected machine. Use [WorkspacePathFinder](workspace-finder/README.md) for inline workspace path completion.
 
 ### Menus, popovers and focus
 
@@ -39,9 +39,10 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 [Browse component previews and entry points](https://rcarmo.github.io/pi-roam-plugins/components/) or [read the generated index as JSON](https://rcarmo.github.io/pi-roam-plugins/components/index.json). The catalogue build finds each component in this directory. The plugin owns permissions, navigation and actions. Import shared source without enabling another plugin.
 
 - [Viewport](viewport/README.md): convert world coordinates and fit or reveal content in an independent view.
-- [Canvas gestures](canvas-gestures/README.md): attach wheel and pointer navigation to a stage without owning edits.
-- [Navigation controls](navigation-controls/README.md): fit, step the zoom or recenter from a minimap.
+- [Canvas gestures](canvas-gestures/README.md): Mindmap uses swipe ownership, hold-to-drag or release for a menu, middle-button pan, wheel zoom, second-finger takeover and Escape cancellation across focus changes and key repeats; System Map keeps wheel zoom and drag.
+- [Navigation controls](navigation-controls/README.md): Mindmap, System Map and Office share zoom controls and hints. The two maps also share the minimap.
 - [Guided navigation](guided-navigation/README.md): offer a target and let the reader follow, dismiss or return.
+- [Draft keys](draft-keys/README.md): protect edits, searches and popup drafts when another pane consumes Escape. Mindmap, Dream, Daisy, Kanban, Editor, Plan and Send to Agent use these checks.
 - [Decision form](decision-form/README.md): collect a reviewed reply with controlled, private drafts. [Plan](../plugins/plan/) uses it to review local and agent-proposed task orders.
 - [Personal dashboard layout](resource-dashboard/README.md#save-a-persons-layout): section disclosure and pinned-first cards in Proxmox and Portainer.
 - [Dashboard byte readings](resource-dashboard/README.md#format-byte-readings): choose a unit for each RAM, storage or transfer reading in Proxmox and Portainer.

@@ -8,6 +8,7 @@ import { markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, Prec, type Range, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, WidgetType } from "@codemirror/view";
+import { keepDraft } from "../../shared/draft-keys/draft-keys.ts";
 import { classifyLivePreviewLinkHref } from "./markdown-links.ts";
 import {
 	deleteTableColumn,
@@ -293,7 +294,7 @@ class EditableTableWidget extends WidgetType {
 		}
 		drawTable();
 		wrapper.addEventListener("keydown", (event) => {
-			if (event.key !== "Escape" || event.isComposing) return;
+			if (event.key !== "Escape" || keepDraft(event)) return;
 			event.preventDefault();
 			event.stopPropagation();
 			if (bar.contains(event.target as Node)) {

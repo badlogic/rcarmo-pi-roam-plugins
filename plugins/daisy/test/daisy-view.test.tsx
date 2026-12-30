@@ -32,6 +32,7 @@ import {
 } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { fixturePage, type StandIn, standInValue } from "../../../shared/test/component.ts";
+import { handledKey } from "../../../shared/test/handled-key.ts";
 import type { FindFilesInput, FindFilesResult } from "../../../shared/workspace-finder/schema.ts";
 import {
 	DaisyAdmin,
@@ -853,6 +854,10 @@ it("checks the exact segment at submit, cancels a late guard and safely retries"
 	await user.type(await screen.findByLabelText("Optional note"), "Cancelled draft");
 	await user.click(screen.getByRole("button", { name: "Send" }));
 	await waitFor(() => assert.equal(guards.length, 1));
+	const pendingSend = screen.getByRole("button", { name: "Send" });
+	assert.ok(document.activeElement === pendingSend);
+	handledKey(pendingSend);
+	assert.ok(screen.queryByRole("dialog") && document.activeElement === pendingSend);
 	await user.keyboard("{Escape}");
 	await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
 	allow.resolve(true);
@@ -1083,8 +1088,12 @@ it("does not close a Daisy pane with unapplied options on an agent request", asy
 	assert.deepEqual(closed, []);
 	assert.equal(folder.value, "/fixture/private-draft");
 	folder.focus();
+	handledKey(folder);
+	assert.equal(folder.getAttribute("aria-expanded"), "true");
 	await user.keyboard("{Escape}");
 	await waitFor(() => assert.equal(folder.getAttribute("aria-expanded"), "false"));
+	handledKey(folder);
+	assert.ok(document.activeElement === folder && folder.value === "/fixture/private-draft");
 	await user.keyboard("{Escape}");
 	await waitFor(() => assert.equal(folder.value, "~"));
 	requestClose();

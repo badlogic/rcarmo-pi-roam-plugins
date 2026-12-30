@@ -19,6 +19,7 @@ import { assertSourceStyle } from "../../../shared/markdown-source/test/source-s
 import { sidePaneId, TestSessionTabsProvider, tabArea } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { fixturePage } from "../../../shared/test/component.ts";
+import { handledKey } from "../../../shared/test/handled-key.ts";
 import {
 	EditorCopilotPreference,
 	EditorFontSizePreference,
@@ -1772,6 +1773,8 @@ it("edits PiClaw tables in Live preview and preserves the source and undo histor
 	const changed = tableNote.replace("**Tea**", "A\\|B");
 	assert.equal(view.state.doc.toString(), changed);
 	assert.ok(input.isConnected && shadow.activeElement === input, "typing keeps the same focused input");
+	handledKey(input);
+	assert.ok(shadow.activeElement === input, "a handled Escape cannot move focus out of the cell");
 	fireEvent.keyDown(input, { key: "Tab" });
 	assert.ok(shadow.activeElement === cell(1, 1));
 	fireEvent.keyDown(cell(1, 1), { key: "Tab", shiftKey: true });
