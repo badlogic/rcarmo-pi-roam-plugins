@@ -24,6 +24,7 @@ import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { type EndpointId, EndpointKind, PortainerDraft } from "../contract.ts";
 import { ContainerMachine, type ContainerMachineId, SandboxDraft } from "../machine-contract.ts";
 import { endpointProblems, inspectContainer, WORKLOAD_LABEL } from "../machine-policy.ts";
+import { teardownSandbox } from "../sandbox-client.server.ts";
 import {
 	checkSandboxQuota,
 	DOCKER_CONFIRM,
@@ -591,6 +592,28 @@ async function fakePortainer(t: TestContext, dir: string) {
 	return { url: `https://127.0.0.1:${at.port}/prefix/api`, record };
 }
 
+it("requires administrator authority to confirm a recorded sandbox was removed outside Pi Roam", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pm-sandbox-absence-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const fixture = await fakePortainer(t, dir);
+	const p = plan();
+	const record = {
+		container: "a".repeat(64),
+		workload: p.workload,
+		ownerHash: p.ownerHash,
+		host: { instance: fixture.record.instance, engine: fixture.record.engine, backend: fixture.record.backend },
+	};
+	const auth = { baseUrl: fixture.url, apiKey: KEY, allowInsecureTls: false, readOnly: false, allowDestructive: true };
+	// The recorded ID is already absent. The loopback Engine replies with a Docker-style 404.
+	const verifyGone = () => teardownSandbox(auth, ENV, record, AbortSignal.timeout(10_000));
+	fixture.record.role = 2;
+	await assert.rejects(verifyGone(), /requires a Portainer administrator API key/);
+	fixture.record.role = 1;
+	assert.equal(await verifyGone(), "gone");
+	assert.equal(fixture.record.stopCalls, 0);
+	assert.equal(fixture.record.deleteCalls, 0);
+});
+
 it("provisions, quotas, tears down and expires sandboxes through a fake Portainer", { timeout: 90000 }, async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pm-sandbox-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));
@@ -758,13 +781,10 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			);
 			assert.ok(fixture.record.containers.has(failedId));
 			fixture.record.deleteProxy404 = false;
-			// Simulate external removal of the failed container. Even the Engine's exact
-			// not-found result needs administrator authority before it releases quota.
-			fixture.record.containers.delete(failedId);
-			fixture.record.role = 2;
-			assert.deepEqual(await cleanup(), { ...idle, kept: 1, blocked: 1 });
-			fixture.record.role = 1;
+			const beforeRetry = fixture.record.deletes;
 			assert.deepEqual(await cleanup(), { ...idle, removed: 1, kept: 1 });
+			assert.equal(fixture.record.deletes, beforeRetry + 1);
+			assert.equal(fixture.record.containers.has(failedId), false);
 
 			// Docker support needs the confirm step, then provisions privileged with egress.
 			await assert.rejects(review(by, { docker: true }), /privileged/);
