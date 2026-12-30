@@ -1166,8 +1166,12 @@ it("reconciles an unavailable sandbox source using the selected replacement and 
 	const { screen, user } = page;
 	const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Reconcile with selected source" });
 	assert.ok(button.disabled);
-	await user.click(await screen.findByRole("combobox", { name: "Source Portainer endpoint" }));
-	await user.click(await screen.findByRole("option", { name: "Replacement Portainer" }));
+	const picker = await screen.findByRole("combobox", { name: "Source Portainer endpoint" });
+	picker.focus();
+	await user.keyboard("{Enter}");
+	await screen.findByRole("option", { name: "Replacement Portainer" });
+	await user.keyboard("{ArrowDown}{Enter}");
+	await waitFor(() => assert.match(picker.textContent ?? "", /Replacement Portainer/));
 	assert.ok(button.disabled);
 	const environment = screen.getByRole<HTMLInputElement>("textbox", { name: "Docker environment ID" });
 	fireEvent.change(environment, { target: { value: "3" } });
