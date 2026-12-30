@@ -41,6 +41,7 @@ import {
 	parseMindmapYaml,
 } from "../contract.ts";
 import { MindmapPane, mindmapPaneRoute } from "../contract.web.ts";
+import { persistedNodeIds } from "../mindmap-diff.ts";
 import { stageMindmap } from "./stage.ts";
 
 async function press(browser: Browser, key: "ArrowUp" | "Enter" | "Escape" | "Tab" | "Space", modifiers = 0) {
@@ -169,7 +170,7 @@ async function sharedMindmap(t: TestContext, starter: string) {
 	await first.open(uri);
 	await second.open(first.origin + uri);
 	for (const pane of [browser, second])
-		await pane.wait(`document.querySelector('[aria-label="Beta"][role="treeitem"]')`);
+		await pane.wait(`document.querySelector('[data-mindmap-viewport] [role="treeitem"][aria-level="1"]')`);
 	const spot = { workspace, machine, path };
 	const worker = <T>(fn: (c: Ctx<PiRoamPrincipal>) => Promise<T>) =>
 		server.host.root(fn, ctx, { principal: { kind: "worker", session } });
@@ -361,7 +362,7 @@ async function whenFile(path: string, check: (yaml: string) => boolean) {
 		if (check(yaml)) return yaml;
 		await delay(120);
 	}
-	assert.fail(`File did not reach expected state: ${await readFile(path, "utf8")}`);
+	assert.fail("Timed out waiting for the saved map to reach the expected state.");
 }
 
 const card = (label: string) => `[role="treeitem"][aria-label=${JSON.stringify(label)}]`;
@@ -618,7 +619,7 @@ it(
 );
 
 it(
-	"saves just the edited quoted text on a mixed-ID map and refuses non-round-tripping YAML",
+	"edits mixed-ID YAML and accepts formatting changes on live reload without rewriting until save",
 	browserCase,
 	async (t) => {
 		const raw = `version: 1
@@ -635,30 +636,63 @@ links:
     to: alpha
     label: "Next"
 `;
-		const { browser, second, read, path } = await sharedMindmap(t, raw);
+		const initial = raw.replace("id: alpha", "id:   'alpha'").trimEnd();
+		const { browser, second, read, path } = await sharedMindmap(t, initial);
 		assert.equal((await read()).writable, true);
-		assert.equal(await readFile(path, "utf8"), raw);
+		assert.equal(await readFile(path, "utf8"), initial);
 		await second.evaluate(`document.querySelector('[aria-label="Beta"][role="treeitem"]').focus()`);
 		await press(second, "Enter");
 		await second.wait(`document.activeElement?.hasAttribute('data-node-editor')`);
 		await second.call("Input.insertText", { text: "Revised" });
 		await press(second, "Enter");
-		assert.equal(await whenFile(path, (s) => s !== raw), raw.replace('"Beta"', '"Revised"'));
+		assert.equal(await whenFile(path, (s) => s !== initial), raw.replace('"Beta"', '"Revised"'));
 		await browser.wait(`document.querySelector('[aria-label="Revised"][role="treeitem"]')`);
-		const noncanonical = `${raw}\n`;
+		const noncanonical = `\n${raw.replace('text: "Beta"', 'text:   "New leaf"')}\n`;
 		await writeFile(path, noncanonical);
 		for (const pane of [browser, second]) {
 			await pane.wait(
-				`document.querySelector('[data-mindmap-readonly-reason="format"]') && !document.querySelector('[data-mindmap-edit-node]')`,
+				`document.querySelector('[aria-label="New leaf"][role="treeitem"]') && document.querySelector('[data-mindmap-edit-node]')`,
 			);
-			await pane.evaluate(`document.querySelector('[aria-label="Beta"][role="treeitem"]').focus()`);
-			await press(pane, "Enter");
-			assert.equal(await pane.evaluate(`document.querySelector('[data-node-editor]') !== null`), false);
+			assert.equal(await pane.evaluate(`document.querySelector('[data-mindmap-readonly-reason]') === null`), true);
 		}
-		assert.equal((await read()).writable, false);
+		assert.equal((await read()).writable, true);
+		await second.click("[data-mindmap-source-toggle]");
+		await second.wait(`document.querySelector('[data-mindmap-source]')`);
+		assert.equal(await second.evaluate(`document.querySelector('[data-mindmap-source]').textContent`), noncanonical);
 		assert.equal(await readFile(path, "utf8"), noncanonical);
+		await second.evaluate(`document.querySelector('[aria-label="New leaf"][role="treeitem"]').focus()`);
+		await press(second, "Enter");
+		await second.wait(`document.activeElement?.hasAttribute('data-node-editor')`);
+		await second.call("Input.insertText", { text: "Saved leaf" });
+		await press(second, "Enter");
+		assert.equal(await whenFile(path, (s) => s !== noncanonical), raw.replace('"Beta"', '"Saved leaf"'));
+		await browser.wait(`document.querySelector('[aria-label="Saved leaf"][role="treeitem"]')`);
 	},
 );
+
+// Optional local regression: seed the isolated server with a copy. Never write to the supplied path.
+const localFixture = process.env.PI_ROAM_MINDMAP_FIXTURE;
+if (localFixture)
+	it("edits a copy of the supplied map and reopens it without losing node or link data", browserCase, async (t) => {
+		const raw = await readFile(localFixture, "utf8");
+		const before = parseMindmapYaml(raw);
+		assert.ok(before.ok);
+		const { browser, read, path } = await sharedMindmap(t, raw);
+		assert.ok((await read()).writable);
+		await browser.evaluate(
+			`document.querySelector('[data-mindmap-viewport] [role="treeitem"][aria-level="1"]').focus()`,
+		);
+		await press(browser, "Enter");
+		await browser.wait(`document.activeElement?.hasAttribute('data-node-editor')`);
+		assert.ok((await readFile(path, "utf8")) === raw);
+		const text = "Edited root in isolated test";
+		await browser.call("Input.insertText", { text });
+		await press(browser, "Enter");
+		const after = parseMindmapYaml(await whenFile(path, (s) => s !== raw));
+		assert.ok(after.ok);
+		persistedNodeIds({ ...before.document, root: { ...before.document.root, text } }, after.document);
+		assert.ok((await readFile(localFixture, "utf8")) === raw);
+	});
 
 // PI_ROAM_BROWSER_TESTS=1 PI_ROAM_SHOTS=/tmp/shots node --import @earendil-works/pi-roam/v1/testing/register --test --test-name-pattern='catalogue pair' plugins/mindmap/test/collaboration.test.ts
 if (process.env.PI_ROAM_SHOTS)

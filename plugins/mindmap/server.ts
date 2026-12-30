@@ -141,15 +141,6 @@ async function resolveBoardPath(
 	return canonical;
 }
 
-function byteStable(content: string, parsed: ReturnType<typeof parseMindmapYaml>) {
-	if (!parsed.ok) return false;
-	try {
-		return serializeMindmapYaml(parsed.document) === content;
-	} catch {
-		return false;
-	}
-}
-
 async function authorizeCallerMachine(
 	things: Reference<typeof Things>,
 	keep: MachineKeep,
@@ -538,7 +529,7 @@ export default defineFacet((host) => {
 						size: snapshot.size,
 						mtimeMs: snapshot.mtimeMs,
 						revision: snapshot.revision,
-						writable: writable && byteStable(snapshot.content, parsed),
+						writable: writable && parsed.ok,
 						valid: parsed.ok,
 						diagnostics: parsed.ok ? [] : [...parsed.diagnostics],
 					};
@@ -642,11 +633,6 @@ export default defineFacet((host) => {
 								);
 							}
 
-							if (!byteStable(currentText, currentParsed))
-								throw invalid(
-									"args",
-									"Mind map formatting cannot be preserved. Edit it in Files; no bytes were written.",
-								);
 							await recheckWrite(things, workspace, machine, liveAuth.caller, resolvedPath, callCtx);
 							const endWrite = coordinator.beginWrite(machine, resolvedPath);
 							try {
@@ -730,7 +716,7 @@ export default defineFacet((host) => {
 					let remoteValid = false;
 					try {
 						remoteContent = decodeStrictUtf8(guarded.current.bytes, MINDMAP_MAX_BYTES);
-						remoteValid = byteStable(remoteContent, parseMindmapYaml(remoteContent));
+						remoteValid = parseMindmapYaml(remoteContent).ok;
 					} catch {
 						remoteContent = undefined;
 						remoteValid = false;
@@ -830,13 +816,6 @@ export default defineFacet((host) => {
 
 							let appliedResult: ReturnType<typeof applyMindmapOperations>;
 							try {
-								// Do not reformat untouched YAML. The semantic editor only accepts a source that
-								// is byte-stable through the codec before applying any operations.
-								if (serializeMindmapYaml(currentParsed.document) !== currentText) {
-									throw new Error(
-										"This mind map uses YAML formatting that structured changes cannot preserve. Edit it in Files; no bytes were written.",
-									);
-								}
 								appliedResult = applyMindmapOperations(currentParsed.document, operations);
 							} catch (opErr) {
 								throw invalid("args", opErr instanceof Error ? opErr.message : String(opErr));
@@ -848,7 +827,8 @@ export default defineFacet((host) => {
 							}
 
 							await recheckWrite(things, workspace, machine, liveAuth.caller, resolvedPath, callCtx);
-							if (appliedResult.yaml === currentText)
+							// A semantic no-op must not rewrite a differently formatted source.
+							if (appliedResult.yaml === serializeMindmapYaml(currentParsed.document))
 								return {
 									revision: current.revision,
 									createdIds: [],

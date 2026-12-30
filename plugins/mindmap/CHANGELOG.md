@@ -3,7 +3,7 @@
 ## [0.6.0] - 2026-12-30
 
 - Fit the map to the measured pane, separate editing and zoom controls, and follow the host palette. Search visible nodes, centre a selection at 100% and edit at reading size even when zoomed out.
-- Preserve quoted node text, quoted link labels and omitted IDs in mixed document maps. Distinguish unsupported formatting from read-only access.
+- Edit supported YAML regardless of spacing or quoting. Saves may normalise formatting but keep mixed explicit and implicit IDs. Files with comments or unsupported fields still show diagnostics.
 
 ## [0.5.1] - 2026-12-29
 

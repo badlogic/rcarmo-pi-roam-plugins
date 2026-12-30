@@ -231,10 +231,33 @@ it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict
 				}
 				assert.equal(await readFile(ymlBomPath, "utf8"), updatedBom);
 
+				// Formatting alone does not invalidate a conflict target. The original revision still matters.
+				const prettyPath = join(folder, "pretty.mindmap.yaml");
+				const prettySpot = { workspace, machine, path: prettyPath };
+				await writeFile(prettyPath, sampleYaml);
+				const prior = await svc.readFile(prettySpot, call);
+				const pretty = "{title:   'Map', children: [ {text: Leaf} ]}\n\n";
+				await writeFile(prettyPath, pretty);
+				const remote = await svc.readFile(prettySpot, call);
+				assert.equal(remote.writable, true);
+				const replace = {
+					...prettySpot,
+					content: "title: Map\nchildren:\n  - text: Edited\n",
+					expectedRevision: prior.revision,
+				};
+				const conflict = await svc.saveFile(replace, call);
+				assert.ok(!conflict.ok && conflict.remoteValid && conflict.remoteRevision === remote.revision);
+				assert.equal(await readFile(prettyPath, "utf8"), pretty);
+				assert.ok((await svc.saveFile({ ...replace, expectedRevision: remote.revision }, call)).ok);
+				assert.equal(await readFile(prettyPath, "utf8"), replace.content);
+
 				// External write corrupting a valid file (both syntax error and lossy comment) produces remoteValid: false on stale save and refuses overwrite with remoteRevision
 				for (const externalInvalid of [
 					"title: [broken-syntax\n",
 					"# comment added externally\ntitle: External\n",
+					"title: External\nmetadata: Important\n",
+					"title: &name External\nchildren: [{title: *name}]\n",
+					"title: External\nposition: {x: 1.0000000000000000001, y: 0}\n",
 				]) {
 					const corruptiblePath = join(folder, "corrupted-later.mindmap.yaml");
 					await writeFile(corruptiblePath, sampleYaml);

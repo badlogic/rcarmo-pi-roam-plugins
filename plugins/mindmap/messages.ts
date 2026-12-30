@@ -140,7 +140,6 @@ export const messages = mindmapPlugin.messages({
 		shareRevision: (revision: string) => `Revision: ${revision}`,
 		shareNode: (id: string, title: string) => `Selected node (${id}): ${title}`,
 		accessReadonly: "Viewing only. Editing requires machine Use access.",
-		sourceFormattingReadonly: "Saving would change the YAML formatting. Edit in Files.",
 		liveSavedChange: (actor: string, summary: string) => `${actor}: ${summary}`,
 		baseRestored: "The original revision is back. Retry save to apply your retained draft.",
 		liveRefreshed: "Mind map refreshed from disk.",

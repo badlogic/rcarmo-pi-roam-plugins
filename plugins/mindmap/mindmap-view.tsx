@@ -1231,7 +1231,6 @@ function MindmapValidCanvas({
 	const committedIds = useRef(new WeakSet<symbol>());
 	const latestDocument = useRef(initialDoc);
 	const [ids, setIds] = useState(() => wireIdentity(initialDoc, initialDoc));
-	const [stableSource, setStableSource] = useState(initialSerializedYaml === snapshot.content);
 	const latestYamlRef = useRef(initialSerializedYaml);
 	const conflictRef = useRef<ConflictRecord | null>(null);
 	const saveErrorRef = useRef<string | undefined>(undefined);
@@ -1300,10 +1299,7 @@ function MindmapValidCanvas({
 	const fileUnavailable =
 		hasSeenRoomFile.current && (room.roomSnapshot === null || room.roomSnapshot?.valid === false);
 	const writable =
-		stableSource &&
-		!liveReadError &&
-		!fileUnavailable &&
-		(room.canEdit ?? (!previouslyAdmitted.current && snapshotWritable));
+		!liveReadError && !fileUnavailable && (room.canEdit ?? (!previouslyAdmitted.current && snapshotWritable));
 	const writableRef = useRef(writable);
 	writableRef.current = writable;
 	const displayDoc = useMemo(
@@ -1580,6 +1576,11 @@ function MindmapValidCanvas({
 					const expectedRevision = pendingOverride ?? baseRevisionRef.current;
 					pendingOverride = undefined;
 
+					// Check semantic identity before writing: whitespace and quoting may change, node data may not.
+					const persisted = parseMindmapYaml(yamlToSave);
+					if (!persisted.ok)
+						throw new Error(`Mind map cannot be saved: ${persisted.diagnostics[0]?.message ?? "invalid YAML"}`);
+					const remaps = wireIdentity(docToSave, persisted.document);
 					const result = await client.saveFile(
 						{
 							workspace: frozen.workspace,
@@ -1609,9 +1610,6 @@ function MindmapValidCanvas({
 						return;
 					}
 
-					const persisted = parseMindmapYaml(yamlToSave);
-					if (!persisted.ok) throw new Error("Saved mind map could not be reopened.");
-					const remaps = wireIdentity(docToSave, persisted.document);
 					const wireExplicit = new Set(
 						flattenAllNodes(persisted.document.root)
 							.map((entry) => entry.node)
@@ -1878,7 +1876,6 @@ function MindmapValidCanvas({
 					setPreviewLayout(undefined);
 					setPreviewBranches(new Map());
 					setIds(wireIdentity(current, current));
-					setStableSource(serialized.yaml === next.content);
 					setActiveChange(null);
 					setRemoteAnnouncement({
 						revision: next.revision,
@@ -2589,11 +2586,8 @@ function MindmapValidCanvas({
 		}
 	}, [availableLinkTargets, linkTargetChoice]);
 
-	const serializedYaml = useMemo(() => {
-		if (!stableSource) return rawSavedYaml.current;
-		const res = trySerializeValidDocument(doc);
-		return res.ok ? res.yaml : savedYamlRef.current;
-	}, [doc, stableSource]);
+	// Keep the exact disk source visible until an edit changes the normalised document.
+	const serializedYaml = latestYamlRef.current === savedYamlRef.current ? rawSavedYaml.current : latestYamlRef.current;
 	const hasAnyManualPos = useMemo(() => hasManualPositions(doc.root), [doc.root]);
 
 	const sourceNodeForLinkDrag =
@@ -3510,8 +3504,8 @@ function MindmapValidCanvas({
 				) : null}
 			</div>
 			{!writable && !liveReadError && !fileUnavailable ? (
-				<div className={styles.notice} data-mindmap-readonly-reason={stableSource ? "access" : "format"}>
-					{stableSource ? t("accessReadonly") : t("sourceFormattingReadonly")}
+				<div className={styles.notice} data-mindmap-readonly-reason="access">
+					{t("accessReadonly")}
 				</div>
 			) : null}
 			<ErrorLine text={mutationError ?? exportError} />
