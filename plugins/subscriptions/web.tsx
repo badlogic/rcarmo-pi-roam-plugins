@@ -741,7 +741,8 @@ export function selectFeaturedAccount(
 	const matches = accounts.filter(
 		(account) =>
 			account.accountName === pickerProviderLabel ||
-			(account.viaSteward?.some((label) => label.stewardName === pickerProviderLabel) ?? false),
+			(account.viaSteward?.some((label) => label.stewardName === pickerProviderLabel) ?? false) ||
+			account.additionalStewards?.some((steward) => steward.stewardName === pickerProviderLabel),
 	);
 	return matches.length === 1 ? matches[0] : undefined;
 }

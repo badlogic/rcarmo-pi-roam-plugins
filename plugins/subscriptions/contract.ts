@@ -128,7 +128,7 @@ export const StewardMaskingLabelSchema = obj({
 
 export type StewardMaskingLabel = Static<typeof StewardMaskingLabelSchema>;
 
-export const SubscriptionAccountSchema = obj({
+const accountFields = {
 	providerId: ProviderId,
 	thingKind: opt(KindName),
 	accountName: str(),
@@ -144,15 +144,22 @@ export const SubscriptionAccountSchema = obj({
 	 * the upstream account whose usage this is.
 	 */
 	viaSteward: opt(arr(StewardMaskingLabelSchema, { max: MAX_STEWARD_MASKING_LABELS })),
+};
+export const SubscriptionAccountSchema = obj(accountFields);
+// Owner UI only: match the active provider beyond the 32 visible labels.
+// These identities come from the same usable roster as the picker.
+const OwnerAccountSchema = obj({
+	...accountFields,
+	additionalStewards: opt(arr(obj({ stewardId: ProviderId, stewardName: str() }))),
 });
-
-export type SubscriptionAccount = Static<typeof SubscriptionAccountSchema>;
+export type SubscriptionAccount = Static<typeof OwnerAccountSchema>;
 
 /** Whether an account row serves a usable provider: itself, or a Steward masking its upstream. */
 export function accountServesProvider(account: SubscriptionAccount, providerId: ProviderId): boolean {
 	return (
 		account.providerId === providerId ||
-		(account.viaSteward?.some((label) => label.stewardId === providerId) ?? false)
+		(account.viaSteward?.some((label) => label.stewardId === providerId) ?? false) ||
+		(account.additionalStewards?.some((steward) => steward.stewardId === providerId) ?? false)
 	);
 }
 
@@ -181,7 +188,7 @@ export const Subscriptions = subscriptionsPlugin.remote("subscriptions", {
 				refresh: opt(bool()),
 				providerId: opt(ProviderId),
 			}),
-			obj({ accounts: arr(SubscriptionAccountSchema) }),
+			obj({ accounts: arr(OwnerAccountSchema) }),
 		),
 	},
 });

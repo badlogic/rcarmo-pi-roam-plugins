@@ -26,6 +26,7 @@ function entry(overrides: Partial<MaskingEntry> = {}): VerifiedMaskingEntry {
 	return {
 		meta: steward,
 		upstreamHome: "provider-home" as MaskingEntry["workspace"],
+		recheck: async () => true,
 		workspace: "place" as MaskingEntry["workspace"],
 		upstream,
 		upstreamName: "Upstream Account",
@@ -212,11 +213,29 @@ it("selects a Steward beyond the display limit without publishing extra labels",
 	const service = createSubscriptionService({
 		fetcher: async () => Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } }),
 	});
-	const result = await service(last, false, async () => [
-		{ ...groupedCredential(plan!.labels), providerId: plan!.representativeId, aliases: plan!.aliases },
-	]);
+	const list = async () => [
+		{
+			...groupedCredential(plan!.labels),
+			providerId: plan!.representativeId,
+			aliases: plan!.aliases,
+			additionalStewards: plan!.additionalStewards,
+		},
+	];
+	const result = await service(last, false, list);
 	assert.equal(result.length, 1);
 	assert.ok(!JSON.stringify(result).includes(last));
+	const owner = createSubscriptionService({
+		includeStewardSelectors: true,
+		fetcher: async () => Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } }),
+	});
+	const [row] = await owner(undefined, false, list);
+	assert.ok(accountServesProvider(row!, last));
+	assert.equal(row!.viaSteward?.length, 32);
+	assert.deepEqual(
+		row!.additionalStewards,
+		rows.slice(32).map((item) => ({ stewardId: item.provider, stewardName: item.name })),
+	);
+	assert.ok(!JSON.stringify(row).includes(upstream));
 });
 
 it("shares a pending reading but publishes only each caller's latest allowed labels", async () => {

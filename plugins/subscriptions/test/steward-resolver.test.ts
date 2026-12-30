@@ -52,6 +52,7 @@ function fakeServer(options: {
 	entries?: MaskingEntry[];
 	maskingFails?: boolean;
 	delegated?: () => boolean;
+	upstreamHome?: () => string;
 	missingVerifier?: boolean;
 }) {
 	const calls: string[] = [];
@@ -84,7 +85,9 @@ function fakeServer(options: {
 					verify: async (request: unknown) => {
 						calls.push("verify");
 						assert.deepEqual(request, { meta: steward, workspace: "place", upstream, revision: 1 });
-						return options.delegated?.() === false ? {} : { upstreamHome: "provider-home" };
+						return options.delegated?.() === false
+							? {}
+							: { upstreamHome: options.upstreamHome?.() ?? "provider-home" };
 					},
 				};
 			}
@@ -257,6 +260,31 @@ function workerReader(server: Ctx<PiRoamPrincipal>) {
 	);
 	return () => reader.list({ refresh: true }, BACKGROUND_CONTEXT);
 }
+
+it("requires fresh discovery when the provider home changes before a vault read", async () => {
+	const { server, calls } = fakeServer({
+		grants: [steward],
+		upstreamHome: () => (calls.includes(`records:${upstream}`) ? "new-home" : "provider-home"),
+	});
+	assert.deepEqual(await resolve(server), []);
+	assert.ok(!calls.includes(`vault:${upstream}`));
+	assert.equal((await resolve(server))[0]?.providerId, steward);
+	assert.ok(calls.includes("workspace:new-home"));
+	assert.ok(calls.includes(`vault:${upstream}`));
+});
+
+it("checks the exact binding at each masked credential and quota boundary", async (t) => {
+	const { server, calls } = fakeServer({ grants: [steward] });
+	t.mock.method(globalThis, "fetch", async () => {
+		calls.push("usage");
+		return Response.json({ data: { usage: 1, limit: 4, limit_remaining: 3 } });
+	});
+	assert.equal((await workerReader(server)()).accounts.length, 1);
+	for (const [index, call] of calls.entries()) {
+		if (call.startsWith("vault:") || call === "usage") assert.equal(calls[index - 1], "verify", call);
+	}
+	assert.ok(calls.includes("usage"));
+});
 
 it("rechecks live delegation after a usage read despite an unchanged ready snapshot", async (t) => {
 	let delegated = true;

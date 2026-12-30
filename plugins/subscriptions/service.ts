@@ -28,6 +28,9 @@ interface AccountIdentity {
 	readonly viaSteward?: readonly StewardMaskingLabel[] | undefined;
 	/** Other usable provider ids (Stewards) selecting this account. Server-side only, never on the wire. */
 	readonly aliases?: readonly ProviderId[] | undefined;
+	readonly additionalStewards?: readonly Pick<StewardMaskingLabel, "stewardId" | "stewardName">[];
+	/** Request-scoped guard for hidden upstreams, never cached or published. */
+	readonly verifyDelegation?: (() => Promise<boolean>) | undefined;
 }
 
 interface ResolvedSubscriptionCredential extends AccountIdentity {
@@ -49,6 +52,7 @@ export interface SubscriptionServiceOptions {
 	readonly now?: (() => number) | undefined;
 	/** Extra billing reads and fields belong to the owner UI service only. */
 	readonly billingDetails?: boolean;
+	readonly includeStewardSelectors?: boolean;
 	readonly redact?: ((text: string, secret: string) => string) | undefined;
 }
 
@@ -60,12 +64,20 @@ function defaultRedact(text: string, secret: string): string {
 
 // Copy only public account fields. A resolved credential can also contain a bearer token,
 // and its aliases are a server-side selection detail that must not reach the wire.
-function accountIdentity(cred: ResolvedSubscriptionAccount) {
+function accountIdentity(cred: ResolvedSubscriptionAccount, includeSelectors = false) {
 	return {
 		providerId: cred.providerId,
 		...(cred.thingKind !== undefined ? { thingKind: cred.thingKind } : {}),
 		accountName: cred.accountName,
 		provider: cred.provider,
+		...(includeSelectors && cred.additionalStewards?.length
+			? {
+					additionalStewards: cred.additionalStewards.map(({ stewardId, stewardName }) => ({
+						stewardId,
+						stewardName,
+					})),
+				}
+			: {}),
 		...(cred.viaSteward !== undefined ? { viaSteward: cred.viaSteward.map((label) => ({ ...label })) } : {}),
 	};
 }
@@ -150,16 +162,25 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 		cached: CachedReading | undefined,
 		access: UsageAccess | undefined,
 	): Promise<CachedReading | null> {
+		let denied = false;
 		let reading: Reading;
 		let retryMs = 0;
 		try {
-			const scopedFetch: Fetcher = access
-				? (url, init) => {
-						if (!access.allows(cred.providerId)) throw new Error("Provider no longer available in this scope");
-						const signals = [init.signal, access.signal].filter((s): s is AbortSignal => s != null);
-						return fetchUsage(url, signals.length ? { ...init, signal: AbortSignal.any(signals) } : init);
-					}
-				: fetchUsage;
+			const scopedFetch: Fetcher =
+				access || cred.verifyDelegation
+					? async (url, init) => {
+							if (
+								(cred.verifyDelegation && !(await cred.verifyDelegation().catch(() => false))) ||
+								denied ||
+								(access && !access.allows(cred.providerId))
+							) {
+								denied = true;
+								throw new Error("Provider no longer available in this scope");
+							}
+							const signals = [init.signal, access?.signal].filter((s): s is AbortSignal => s != null);
+							return fetchUsage(url, signals.length ? { ...init, signal: AbortSignal.any(signals) } : init);
+						}
+					: fetchUsage;
 			const usage = await queryProvider(cred, scopedFetch, options.billingDetails === true, now);
 			reading = {
 				usage,
@@ -182,7 +203,8 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 			};
 		}
 
-		if (access && !access.allows(cred.providerId)) return null;
+		// Optional requests may be caught inside an adapter. Refuse the whole reading.
+		if (denied || (access && !access.allows(cred.providerId))) return null;
 
 		const cooldown = Math.max(cred.provider === "anthropic" ? 60_000 : 15_000, retryMs);
 		const at = now();
@@ -250,7 +272,7 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 				if (!cred || cred.provider !== original.provider || (access && !access.allows(cred.providerId))) continue;
 				if (cred.provider === "openai") {
 					accounts.push({
-						...accountIdentity(cred),
+						...accountIdentity(cred, options.includeStewardSelectors),
 						usage: null,
 						stale: false,
 						error: cred.status === "signInAgain" ? "Sign in to OpenAI again with ChatGPT." : null,
@@ -260,7 +282,7 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 				const result = settled[index];
 				if (!result || result.key !== credentialDigest(cred)) continue;
 				if (readings[index] instanceof Promise) cache.set(cred.providerId, result);
-				accounts.push({ ...accountIdentity(cred), ...result.reading });
+				accounts.push({ ...accountIdentity(cred, options.includeStewardSelectors), ...result.reading });
 			}
 			return accounts;
 		} finally {

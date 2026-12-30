@@ -17,7 +17,10 @@ import { MAX_STEWARD_MASKING_LABELS, type StewardMaskingLabel } from "./contract
 /** The steward provider kind (`rcarmo.steward.models`). */
 export const STEWARD_KIND = "rcarmo.steward.models" as KindName;
 
-export type VerifiedMaskingEntry = MaskingEntry & { readonly upstreamHome: WorkspaceId };
+export type VerifiedMaskingEntry = MaskingEntry & {
+	readonly upstreamHome: WorkspaceId;
+	readonly recheck: () => Promise<boolean>;
+};
 
 /** One provider row the scope lists and may Use, in listed order. */
 export interface ListedProvider {
@@ -46,6 +49,9 @@ export interface StewardAccountPlan {
 	readonly labels: readonly StewardMaskingLabel[];
 	/** Steward ids that also select this account for a targeted read. Never sent on the wire. */
 	readonly aliases: readonly ProviderId[];
+	readonly additionalStewards: readonly Pick<StewardMaskingLabel, "stewardId" | "stewardName">[];
+	/** Recheck every binding at the original revision and both original homes. */
+	readonly verifyDelegation: () => Promise<boolean>;
 	/** Listed index of the representative, for stable row order. */
 	readonly order: number;
 }
@@ -107,6 +113,7 @@ export function planStewardAccounts(
 	for (const [upstream, group] of byUpstream) {
 		group.sort((a, b) => a.firstOrder - b.firstOrder);
 		const labels = group.map((item) => item.label);
+		const checks = group.map(({ entry }) => entry.recheck);
 		const direct = usableById.get(upstream as ProviderId);
 		const representativeId = direct ? (upstream as ProviderId) : labels[0]!.stewardId;
 		plans.push({
@@ -117,6 +124,10 @@ export function planStewardAccounts(
 			upstreamName: group[0]!.entry.upstreamName,
 			providerType: group[0]!.entry.providerType,
 			labels: labels.slice(0, MAX_STEWARD_MASKING_LABELS),
+			additionalStewards: labels
+				.slice(MAX_STEWARD_MASKING_LABELS)
+				.map(({ stewardId, stewardName }) => ({ stewardId, stewardName })),
+			verifyDelegation: async () => (await Promise.all(checks.map((check) => check()))).every(Boolean),
 			aliases: labels.map((label) => label.stewardId).filter((id) => id !== representativeId),
 			order: direct ? direct.index : group[0]!.firstOrder,
 		});
