@@ -11,6 +11,7 @@ import {
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
 	deny,
+	invalid,
 	type Static,
 } from "@earendil-works/pi-roam/v1";
 import { Machine, type MachineRow, Machines } from "@earendil-works/pi-roam/v1/environments";
@@ -43,6 +44,7 @@ import {
 	DaisySession,
 	type DaisyShared,
 	type DaisyView,
+	messages,
 	type ScanArgs,
 	type ScanResult,
 	type SegmentDetailQueryArgs,
@@ -1261,6 +1263,35 @@ it("posts the current segment reference to chat and gives a grouped segment its 
 		await waitFor(() => assert.ok(!document.querySelector("[data-sunburst-up]")));
 	}
 	assert.equal(sent.length, 2);
+});
+
+it("explains a refused folder completion and clears it on edit without scanning", async (t) => {
+	const { screen, user, behavior, scans } = await mountDaisy(t, {
+		matches: (input) => {
+			if (input.query === "/fixture/alias/")
+				throw invalid("args", "daisy: ambiguous folder", { message: messages.message("ambiguousFolder") });
+			return { machine: input.machine!, rootFolder: "/fixture", truncated: false, items: [] };
+		},
+	});
+	await openSetup({ screen, user });
+	const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Folder to scan" });
+	await user.click(input);
+	for (const width of [390, 760]) {
+		await behavior.setViewport({ width, height: 800, phone: width === 390 }, "light");
+		fireEvent.change(input, { target: { value: "/fixture/alias/" } });
+		await screen.findByText(/cannot safely identify paths containing U\+FFFD/);
+		for (const theme of ["light", "dark"] as const) {
+			await behavior.setViewport({ width, height: 800, phone: width === 390 }, theme);
+			assert.equal(document.activeElement === input, true);
+			const list = screen.getByRole("listbox", { name: "Folder to scan" });
+			assert.ok(list.scrollWidth <= list.clientWidth + 1);
+			assert.ok(!screen.queryByRole("option"));
+		}
+		fireEvent.change(input, { target: { value: "/fixture/safe/" } });
+		await screen.findByText("No matching folders");
+		assert.ok(!screen.queryByText(/U\+FFFD/));
+	}
+	assert.equal(scans.length, 0);
 });
 
 it("uses WorkspacePathFinder to complete folders on the chosen machine, and only scans on submit", async (t) => {

@@ -83,6 +83,11 @@ export function shouldIgnore(name: string, patterns: readonly string[]): boolean
 
 export type RootPlatform = "posix" | "windows";
 
+/** POSIX decoding can map invalid bytes to a different, literal U+FFFD sibling. */
+export function ambiguousPath(path: string, platform: RootPlatform): boolean {
+	return platform === "posix" && path.includes("\uFFFD");
+}
+
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are refused, not trimmed out.
 const ROOT_CONTROL = /[\u0000-\u001f\u007f]/;
 
@@ -195,7 +200,7 @@ export function parseDuOutput(
 		const relative = path === normalizedRoot ? "" : path.slice(prefix.length);
 		// The host supplies decoded strings, not the original bytes. Even one
 		// replacement character could target a *different* path on a later stat.
-		if (relative.includes("\uFFFD")) {
+		if (ambiguousPath(relative, "posix")) {
 			ambiguous = true;
 			continue;
 		}

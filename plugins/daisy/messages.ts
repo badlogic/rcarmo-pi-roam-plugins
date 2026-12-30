@@ -63,6 +63,7 @@ export const messages = daisyPlugin.messages({
 		rootPlaceholder: "Type a folder name or path",
 		folderMatch: "Folder",
 		noFolderMatches: "No matching folders",
+		ambiguousFolder: "Daisy cannot safely identify paths containing U+FFFD. Choose another path.",
 		scanSetup: "Scan setup",
 		scanSetupDraft: "Scan setup (unapplied changes)",
 		scanFolder: "Scan folder",

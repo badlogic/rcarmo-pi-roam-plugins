@@ -8,6 +8,7 @@ import { setTimeout } from "node:timers/promises";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 import {
+	ambiguousPath,
 	capFlatNodes,
 	DEFAULT_IGNORES,
 	expandRoot,
@@ -42,6 +43,11 @@ describe("ignore matching", () => {
 });
 
 describe("root validation", () => {
+	it("treats U+FFFD as ambiguous only on POSIX, not Windows drives or shares", () => {
+		assert.ok(ambiguousPath("/folder/\uFFFD", "posix"));
+		assert.ok(!ambiguousPath("C:\\folder\\\uFFFD", "windows"));
+		assert.ok(!ambiguousPath("\\\\host\\share\\\uFFFD", "windows"));
+	});
 	it("accepts absolute paths and ~, refuses relative and control characters", () => {
 		assert.equal(validateRoot("/home/rui", "posix"), undefined);
 		assert.equal(validateRoot("~", "posix"), undefined);

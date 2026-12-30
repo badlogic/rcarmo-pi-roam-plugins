@@ -9,6 +9,7 @@ import { setImmediate } from "node:timers/promises";
 import { awaitWithContext, BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { type GitignoreRule, gitignoreEntryIgnored, parseGitignore } from "./gitignore.ts";
 import {
+	ambiguousPath,
 	type Capacity,
 	capFlatNodes,
 	DEFAULT_IGNORES,
@@ -138,7 +139,7 @@ export async function admitScanRoot(
 	const checkRoot = (path: string) => {
 		// A POSIX realpath can decode an invalid byte sequence as U+FFFD and
 		// accidentally redirect all later I/O to a literal U+FFFD sibling.
-		if (host.platform === "posix" && path.includes("\uFFFD"))
+		if (ambiguousPath(path, host.platform))
 			throw new Error("Daisy cannot safely identify a POSIX folder whose path contains U+FFFD.");
 		const hidden = isHidden(host, path);
 		if (hidden && !includePiFiles)
@@ -602,7 +603,7 @@ async function scanWithWalk(
 						skipped++;
 						continue;
 					}
-					if (!windows && entry.name.includes("\uFFFD")) {
+					if (ambiguousPath(entry.name, host.platform)) {
 						// A POSIX reader may already have looked up the decoded sibling.
 						owner.partial = ambiguous = true;
 						skipped++;

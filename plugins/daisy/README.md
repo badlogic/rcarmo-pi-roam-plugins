@@ -38,7 +38,7 @@ Scans report up to 12 levels and retain at most 20,000 entries. At the depth lim
 
 If the `du --all` output exceeds 8 MiB, or if GNU `stat` fails or takes more than 15 seconds, Daisy tries a directory-only `du` scan with the same exclusions and filesystem setting. If the first scan completed, Daisy keeps its totals and uses the retry only to identify folders. A failed or partial retry cannot replace those totals. Check **Scan details** for omissions and partial totals.
 
-On POSIX, different names can decode to the same text. Daisy refuses a scan if the requested or resolved root contains the Unicode replacement character (U+FFFD). It omits child names with this character, even when intentional. Their space remains in `du` totals.
+On POSIX, different names can decode to the same text. Daisy refuses a scan or folder lookup if the requested or resolved path contains the Unicode replacement character (U+FFFD). This includes aliases to such folders. Daisy omits child names with this character from suggestions and scans, even when intentional. Their space remains in `du` totals.
 
 A walk skips these names and marks the total as partial when it sees them. The machine can also drop names that are not valid UTF-8 before Daisy sees them. Their sizes can be missing even when the skipped count is zero.
 
