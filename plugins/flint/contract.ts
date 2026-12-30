@@ -376,6 +376,8 @@ export const FlintService = flintPlugin.remote("service", {
 				workspace: WorkspaceId,
 				machine: opt(MachineId),
 				folder: opt(str({ max: 4096 })),
+				// Check for a nested Obsidian vault before falling back to the conversation folder.
+				notePath: opt(str({ min: 1, max: 4096 })),
 			}),
 			obj({
 				machine: MachineId,

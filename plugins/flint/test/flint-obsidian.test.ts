@@ -175,10 +175,10 @@ it("never rewrites ambiguous bare titles", () => {
 });
 
 it("resolves Markdown targets and rejects schemes/anchors", () => {
-	assert.equal(resolveMarkdownTarget("/vault/a/B.md", "../C.md", "/vault"), "/vault/C.md");
-	assert.equal(resolveMarkdownTarget("/vault/a/B.md", "/C.md", "/vault"), "/vault/C.md");
-	assert.equal(resolveMarkdownTarget("/vault/a/B.md", "https://x.test/C.md", "/vault"), null);
-	assert.equal(resolveMarkdownTarget("/vault/a/B.md", "#anchor", "/vault"), null);
+	assert.equal(resolveMarkdownTarget("/vault/a/B.md", "../C.md"), "/vault/C.md");
+	assert.equal(resolveMarkdownTarget("/vault/a/B.md", "/C.md"), "/C.md");
+	assert.equal(resolveMarkdownTarget("/vault/a/B.md", "https://x.test/C.md"), null);
+	assert.equal(resolveMarkdownTarget("/vault/a/B.md", "#anchor"), null);
 });
 
 it("index serves backlinks, aliases, tags and completions without rescanning", () => {
@@ -273,4 +273,43 @@ it("keeps spacing, mixed endings, long fences and code intact while updating URL
 		},
 	);
 	assert.equal(plan.changes[0]?.content, `${prefix}[[New (2)]]\r\n[see](./New%20%282%29.md?q=1#title)${suffix}`);
+});
+
+it("excludes indented and quoted code from link updates but rewrites adjacent prose", () => {
+	const literals = [
+		"    [[Old]] [literal](Old.md)",
+		"\t![[Old]]",
+		"",
+		"> ```md",
+		"> [[Old]]",
+		"> ```",
+		"",
+		"> > ~~~",
+		"> > [literal](Old.md)",
+		"> > ~~~",
+		"",
+	].join("\r\n");
+	const plan = planLinkRewrite([{ path: "/v/S.md", content: `${literals}\r\n> [[Old]]\n[see](Old.md)` }], {
+		vaultRoot: "/v",
+		mapPath: (path) => (path === "/v/Old.md" ? "/v/New.md" : null),
+		resolveNote: () => "/v/Old.md",
+	});
+	assert.equal(plan.changes[0]?.content, `${literals}\r\n> [[New]]\n[see](./New.md)`);
+	assert.equal(plan.totalReplacements, 2);
+});
+
+it("uses machine-absolute Markdown paths and leaves unaffected links byte-identical", () => {
+	const content = "[absolute](/home/me/reference.md#frag) [local](Other.md) [self](/v/Old.md?q=1#h)";
+	for (const destination of ["/v/New.md", "/v/sub/New.md"]) {
+		const plan = planLinkRewrite([{ path: "/v/Old.md", content }], {
+			vaultRoot: "/v",
+			mapPath: (path) => (path === "/v/Old.md" ? destination : null),
+			resolveNote: () => null,
+		});
+		const other = destination.includes("sub/") ? "../Other.md" : "Other.md";
+		assert.equal(
+			plan.changes[0]?.content,
+			`[absolute](/home/me/reference.md#frag) [local](${other}) [self](${destination}?q=1#h)`,
+		);
+	}
 });

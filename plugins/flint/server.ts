@@ -283,6 +283,7 @@ export default defineFacet((host, self) => {
 				pooled: PooledIndex,
 				machineHost: MachineHost,
 				callCtx: Ctx<PiRoamPrincipal>,
+				freshText: boolean,
 			): Promise<void> => {
 				const { index, root } = pooled;
 				const seen = new Set<string>();
@@ -334,12 +335,12 @@ export default defineFacet((host, self) => {
 						}
 					}
 				}
-				// Bounded-parallel reads; unchanged notes (size+mtime) are not re-read.
+				// Rename previews and applies require fresh text even when size and mtime match.
 				let cursor = 0;
 				const worker = async () => {
 					while (cursor < files.length) {
 						const file = files[cursor++]!;
-						if (index.isCurrent(file.path, file.size, file.mtimeMs)) {
+						if (!freshText && index.isCurrent(file.path, file.size, file.mtimeMs)) {
 							seen.add(file.path);
 							continue;
 						}
@@ -375,6 +376,7 @@ export default defineFacet((host, self) => {
 				folder: string | undefined,
 				caller: Caller,
 				callCtx: Ctx<PiRoamPrincipal>,
+				notePath?: string,
 			) => {
 				const { machine, reach, machineHost } = await resolveMachineAndReach(
 					workspace,
@@ -384,8 +386,14 @@ export default defineFacet((host, self) => {
 				);
 				const startFolder = await resolveWorkspaceRootFolder(workspace, machine, folder, machineHost, callCtx);
 				const start = await reachablePath(machineHost, reach, workspace, startFolder, callCtx);
-				const { root, hasObsidian } = await detectVaultRoot(workspace, reach, machineHost, start, callCtx);
-				return { machine, reach, machineHost, root, hasObsidian };
+				// Walk from the active note to find the nearest marker. A plain Markdown
+				// folder keeps its siblings in scope, even when the note is nested.
+				const parent = notePath && parentPath(notePath);
+				const probe =
+					parent && parent !== start ? await reachablePath(machineHost, reach, workspace, parent, callCtx) : start;
+				const detected = await detectVaultRoot(workspace, reach, machineHost, probe, callCtx);
+				const root = !detected.hasObsidian && pathBelow(start, probe) !== undefined ? start : detected.root;
+				return { machine, reach, machineHost, root, hasObsidian: detected.hasObsidian };
 			};
 			const getIndex = async (
 				workspace: WorkspaceId,
@@ -393,7 +401,7 @@ export default defineFacet((host, self) => {
 				folder: string | undefined,
 				caller: Caller,
 				callCtx: Ctx<PiRoamPrincipal>,
-				refresh = false,
+				{ refresh = false, notePath }: { refresh?: boolean; notePath?: string | undefined } = {},
 			) => {
 				const { machine, reach, machineHost, root, hasObsidian } = await getVault(
 					workspace,
@@ -401,6 +409,7 @@ export default defineFacet((host, self) => {
 					folder,
 					caller,
 					callCtx,
+					notePath,
 				);
 				const key = `${machineHost.env.id}\0${workspace}\0${reach.kind}\0${root}`;
 				let pooled = indexPool.get(key);
@@ -446,7 +455,7 @@ export default defineFacet((host, self) => {
 					(refresh || pooled.dirty || Date.now() - pooled.index.builtAtMs > INDEX_REFRESH_MS)
 				) {
 					pooled.dirty = false;
-					pooled.refreshing = refreshIndex(pooled, machineHost, callCtx)
+					pooled.refreshing = refreshIndex(pooled, machineHost, callCtx, refresh)
 						.catch((error) => {
 							pooled.dirty = true;
 							throw error;
@@ -915,7 +924,7 @@ export default defineFacet((host, self) => {
 					return { machine, hits, truncated };
 				},
 
-				vaultIndex: async ({ workspace, machine: explicitMachine, folder }, callCtx) => {
+				vaultIndex: async ({ workspace, machine: explicitMachine, folder, notePath }, callCtx) => {
 					if (!callCtx.principal) throw forbidden("rcarmo.flint: authentication required");
 					const caller = callerOfPrincipal(callCtx.principal);
 					const { machine, machineHost, pooled, root, hasObsidian } = await getIndex(
@@ -924,6 +933,7 @@ export default defineFacet((host, self) => {
 						folder,
 						caller,
 						callCtx,
+						{ notePath },
 					);
 					const typesText = hasObsidian
 						? await readVaultConfigText(machineHost, root, "types.json", callCtx)
@@ -1054,7 +1064,7 @@ export default defineFacet((host, self) => {
 						folder,
 						caller,
 						callCtx,
-						updateLinks,
+						{ refresh: updateLinks },
 					);
 					requireUse(reach);
 					const { env } = machineHost;
@@ -1093,12 +1103,8 @@ export default defineFacet((host, self) => {
 						? planLinkRewrite(files, {
 								vaultRoot: root,
 								mapPath,
-								resolveNote: (note) => {
-									const key = note.trim().replace(/^\//, "").toLowerCase();
-									return pooled.attachments.has(key)
-										? (pooled.attachments.get(key) ?? null)
-										: pooled.index.resolveNoteStrict(note);
-								},
+								attachments: pooled.attachments,
+								resolveNote: (note) => pooled.index.resolveNoteStrict(note),
 								isAlias: (note, path) => pooled.index.isAliasFor(note, path),
 							})
 						: { changes: [], totalReplacements: 0 };

@@ -16,6 +16,7 @@ it("keeps the rename draft across themes and applies only a current preview", as
 	const root = "/vault";
 	const path = `${root}/sub/Old.md`;
 	const requests: boolean[] = [];
+	const indexFolders: (string | undefined)[] = [];
 	const unused = async (): Promise<never> => {
 		throw new Error("Unexpected request");
 	};
@@ -43,22 +44,26 @@ it("keeps the rename draft across themes and applies only a current preview", as
 									sha256: "a".repeat(64),
 									writable: true,
 								}),
-								vaultIndex: async () => ({
-									machine,
-									root,
-									hasObsidian: true,
-									entries: [],
-									tags: [],
-									propertyTypes: [],
-									inferredTypes: [],
-									templateFolder: "",
-									dailyFolder: "",
-									dailyFormat: "",
-									dailyTemplate: "",
-									fileCount: 1,
-									truncated: false,
-									builtAtMs: 1,
-								}),
+								vaultIndex: async ({ folder, notePath }) => {
+									assert.equal(notePath, path);
+									indexFolders.push(folder);
+									return {
+										machine,
+										root,
+										hasObsidian: false,
+										entries: [],
+										tags: [],
+										propertyTypes: [],
+										inferredTypes: [],
+										templateFolder: "",
+										dailyFolder: "",
+										dailyFormat: "",
+										dailyTemplate: "",
+										fileCount: 1,
+										truncated: false,
+										builtAtMs: 1,
+									};
+								},
 								listFolder: async () => ({
 									machine,
 									path: root,
@@ -121,6 +126,7 @@ it("keeps the rename draft across themes and applies only a current preview", as
 		<div data-coding-session={session} style={{ display: "flex", height: "90vh", width: "95vw" }}>
 			<FlintFileViewer
 				explicitMachine={machine}
+				explicitFolder={root}
 				file={{ path, name: "Old.md", size: 6, text: async () => "", url: async () => "", page: async () => "" }}
 				onStatus={() => {}}
 			/>
@@ -142,6 +148,7 @@ it("keeps the rename draft across themes and applies only a current preview", as
 	await waitFor(() => assert.ok(Boolean(shadow.querySelector(".cm-md-diagram img"))), { timeout: 8000 });
 	await page.user.click(page.screen.getByRole("button", { name: "Files" }));
 	await page.user.click(await page.screen.findByRole("button", { name: "Rename" }));
+	assert.equal(indexFolders.at(-1), root);
 	const dialog = within(document.querySelector<HTMLElement>("[data-flint-rename]")!);
 	const input = dialog.getByRole("textbox") as HTMLInputElement;
 	const apply = () => dialog.getByRole("button", { name: "Rename and update links" }) as HTMLButtonElement;

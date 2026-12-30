@@ -175,7 +175,7 @@ export class VaultIndex {
 				hits.push({ path: entry.path, line: link.line, snippet: link.snippet });
 			}
 			for (const link of entry.markdownLinks) {
-				if (resolveMarkdownTarget(entry.path, link.note, this.root) !== targetPath) continue;
+				if (resolveMarkdownTarget(entry.path, link.note) !== targetPath) continue;
 				if (hits.length >= limit) {
 					truncated = true;
 					break;

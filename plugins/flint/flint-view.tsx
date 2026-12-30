@@ -10,6 +10,7 @@ import {
 	type Context,
 	lastName,
 	PI_WORKSPACE,
+	pathBelow,
 	type SessionId,
 	type WorkspaceId,
 	withAbortSignal,
@@ -218,6 +219,12 @@ function fileToBase64(file: Blob): Promise<string> {
 	});
 }
 
+// Standalone Files and other machines may open notes outside this conversation.
+function indexFolderFor(path: string | undefined, conversationFolder: string | undefined) {
+	if (!path || (conversationFolder && pathBelow(conversationFolder, path) !== undefined)) return conversationFolder;
+	return folderOf(path) || undefined;
+}
+
 export function FlintFileViewer({
 	file,
 	onStatus,
@@ -249,8 +256,7 @@ export function FlintFileViewer({
 	const [dirtyImmediate, setDirtyImmediate] = useState(false);
 	const [loadedTarget, setLoadedTarget] = useState<string>();
 	const target = JSON.stringify([file.path, explicitMachine, requestedFolder]);
-	// Files may open a vault outside the conversation folder. Scope vault actions to the opened note.
-	const explicitFolder = loaded ? folderOf(loaded.path) || requestedFolder : requestedFolder;
+	const indexFolder = indexFolderFor(loaded?.path, requestedFolder);
 	const [pending, setPending] = useState<PendingProperty | null>(null);
 	const [propertyError, setPropertyError] = useState<string>();
 	const [propertyBoundary, setPropertyBoundary] = useState<string>();
@@ -274,6 +280,7 @@ export function FlintFileViewer({
 	const notesRef = useRef<string[]>([]);
 	const tagsRef = useRef<string[]>([]);
 	const [vault, setVault] = useState<Awaited<ReturnType<NonNullable<typeof client>["vaultIndex"]>> | null>(null);
+	const explicitFolder = vault?.root ?? indexFolder;
 	const [backlinksTruncated, setBacklinksTruncated] = useState(false);
 	const draftRef = useRef("");
 	draftRef.current = draft;
@@ -650,7 +657,7 @@ export function FlintFileViewer({
 
 	// Vault index (#353): completion notes/aliases, tags, property registry.
 	useEffect(() => {
-		void effectiveFilePath;
+		setVault(null);
 		if (!client || !loaded?.machine) return;
 		let cancelled = false;
 		void client
@@ -658,7 +665,8 @@ export function FlintFileViewer({
 				{
 					workspace: workspace(),
 					machine: loaded.machine,
-					...(explicitFolder !== undefined ? { folder: explicitFolder } : {}),
+					...(indexFolder !== undefined ? { folder: indexFolder } : {}),
+					notePath: effectiveFilePath,
 				},
 				BACKGROUND_CONTEXT,
 			)
@@ -680,7 +688,7 @@ export function FlintFileViewer({
 		return () => {
 			cancelled = true;
 		};
-	}, [client, loaded?.machine, explicitFolder, workspace, effectiveFilePath]);
+	}, [client, loaded?.machine, indexFolder, workspace, effectiveFilePath]);
 
 	const dirty = loaded !== null && (draft !== loaded.content || dirtyImmediate);
 	const shown = usePaneShown();
@@ -861,7 +869,7 @@ export function FlintFileViewer({
 							workspace: workspace(),
 							machine: loaded.machine,
 							path,
-							folder: noteFolder,
+							folder: explicitFolder ?? noteFolder,
 							base64: await fileToBase64(file),
 						},
 						BACKGROUND_CONTEXT,
@@ -877,7 +885,17 @@ export function FlintFileViewer({
 				setError(inserted > 0 ? `${inserted} image(s) inserted; then: ${message}` : message);
 			}
 		},
-		[client, loaded, effectiveFilePath, prefs.attachmentFolder, prefs.wikilinks, workspace, mode, pending],
+		[
+			client,
+			loaded,
+			effectiveFilePath,
+			explicitFolder,
+			prefs.attachmentFolder,
+			prefs.wikilinks,
+			workspace,
+			mode,
+			pending,
+		],
 	);
 
 	const createMissingNote = useCallback(async () => {
@@ -1633,7 +1651,7 @@ export function FlintFileViewer({
 							{
 								workspace: workspace(),
 								machine: loaded.machine,
-								folder: folderOf(effectiveFilePath),
+								folder: explicitFolder ?? folderOf(effectiveFilePath),
 								path,
 								base64,
 								overwrite,
@@ -2504,8 +2522,10 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 	}, []);
 	const active = localSpot ?? route.value;
 	const effectiveMachine = active?.machine ?? sessionMachine;
-	const effectiveFolder =
-		(active?.path && folderOf(active.path)) || (effectiveMachine === sessionMachine ? sessionFolder : undefined);
+	const effectiveFolder = indexFolderFor(
+		active?.path,
+		effectiveMachine === sessionMachine ? sessionFolder : undefined,
+	);
 
 	useEffect(() => {
 		setPathInput(routePath ?? "");
@@ -2612,6 +2632,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 			.vaultIndex(
 				{
 					workspace: session,
+					...(active?.path ? { notePath: active.path } : {}),
 					...(effectiveMachine !== undefined ? { machine: effectiveMachine } : {}),
 					...(effectiveFolder !== undefined ? { folder: effectiveFolder } : {}),
 				},
@@ -2624,7 +2645,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 		return () => {
 			cancelled = true;
 		};
-	}, [client, session, effectiveMachine, effectiveFolder]);
+	}, [client, session, effectiveMachine, effectiveFolder, active?.path]);
 
 	const vaultFolder = vaultInfo?.root ?? effectiveFolder;
 	const createNote = async (name: string, content?: string) => {
@@ -2779,7 +2800,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 					client={client}
 					currentPath={activePath}
 					refuseMutation={() => guard.current?.() ?? false}
-					folder={effectiveFolder}
+					folder={vaultInfo.root}
 					machine={effectiveMachine}
 					onChanged={(from, to) => {
 						if (activePath === from || activePath?.startsWith(`${from}/`)) {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -19,7 +19,7 @@ import { FLINT_MAX_BYTES, FlintService } from "../contract.ts";
 it("runs vault operations through the native machine, including missing targets, collisions and link rewrites", async () => {
 	const isolated = await mkdtemp(join(tmpdir(), "flint-isolated-"));
 	try {
-		const pluginDir = await stagePlugin(isolated, "flint");
+		const pluginDir = await stagePlugin(isolated, "flint", ["@lezer/markdown", "@lezer/common", "@lezer/highlight"]);
 		const server = await testServer({ plugins: [isolated, TEST_PLACES, TEST_MODEL_PROVIDER] }, ctx);
 		try {
 			const admin = await server.client(await owner(server, ctx), ctx);
@@ -49,6 +49,21 @@ it("runs vault operations through the native machine, including missing targets,
 					const at = { workspace: harness.workspace, machine, folder: root };
 					const nested = { ...at, folder: join(root, "sub") };
 					assert.equal((await flint.vaultIndex(nested, call)).root, root);
+					const plain = join(server.home, "plain");
+					const sub = join(plain, "chapter");
+					await mkdir(sub, { recursive: true });
+					const notePath = join(sub, "Page.md");
+					await writeFile(notePath, "[[Sibling]]");
+					await writeFile(join(plain, "Sibling.md"), "sibling");
+					const scope = { ...at, folder: plain, notePath };
+					const plainIndex = await flint.vaultIndex(scope, call);
+					assert.equal(plainIndex.root, plain);
+					assert.equal(plainIndex.fileCount, 2);
+					await mkdir(join(sub, ".obsidian"));
+					const marked = await flint.vaultIndex(scope, call);
+					assert.equal(marked.root, sub);
+					assert.equal(marked.hasObsidian, true);
+					assert.equal(marked.fileCount, 1);
 					assert.equal((await flint.resolveWikilink({ ...at, note: "Old" }, call)).kind, "missing");
 					await flint.createFolder({ ...at, path: "Notes" }, call);
 					const old = await flint.createNote(
@@ -64,17 +79,28 @@ it("runs vault operations through the native machine, including missing targets,
 						updateLinks: true,
 						planOnly: false,
 					};
+					const third = join(root, "Third.md");
+					const fixedTime = new Date("2026-01-01T00:00:00Z");
+					// Preserve size and timestamps across both the preview and the checked apply.
+					await writeFile(third, "[[Old]]");
+					await utimes(third, fixedTime, fixedTime);
+					assert.equal((await flint.renameEntry({ ...rename, planOnly: true }, call)).totalReplacements, 4);
+					await writeFile(third, "[[Xxx]]");
+					await utimes(third, fixedTime, fixedTime);
 					const preview = await flint.renameEntry({ ...rename, planOnly: true }, call);
 					assert.equal(preview.totalReplacements, 3);
 					await assert.rejects(readFile(join(root, "Archive")), { code: "ENOENT" });
-					await flint.createNote({ ...at, path: "Third.md", content: "[[Old]]" }, call);
+					await writeFile(third, "[[Old]]");
+					await utimes(third, fixedTime, fixedTime);
 					await assert.rejects(
 						flint.renameEntry({ ...rename, expectedRevision: preview.revision }, call),
 						/preview changed/,
 					);
 					const refreshed = await flint.renameEntry({ ...rename, planOnly: true }, call);
+					assert.equal(refreshed.totalReplacements, 4);
 					const applied = await flint.renameEntry({ ...rename, expectedRevision: refreshed.revision }, call);
 					assert.deepEqual(applied.skipped, []);
+					assert.equal(await readFile(third, "utf8"), "[[New Name]]");
 					assert.equal(await readFile(applied.to, "utf8"), "[out](../../Other.md)\r\n");
 					assert.equal(
 						await readFile(join(root, "Other.md"), "utf8"),
@@ -121,6 +147,13 @@ it("runs vault operations through the native machine, including missing targets,
 					);
 					await flint.renameEntry({ ...rename, from: image.path, to: "media/two.png" }, call);
 					assert.equal(await readFile(embeds.path, "utf8"), "![[two.png|200]] ![[media/two.png]]");
+					await flint.writeAsset({ ...image, path: join(root, "new.png") }, call);
+					await flint.renameEntry({ ...rename, from: "media/two.png", to: "media/new.png" }, call);
+					assert.equal(await readFile(embeds.path, "utf8"), "![[media/new.png|200]] ![[media/new.png]]");
+					assert.equal(
+						(await flint.resolveWikilink({ ...at, note: "media/new.png" }, call)).resolvedPath,
+						join(root, "media/new.png"),
+					);
 					assert.equal((await flint.setPropertyType({ ...nested, key: "cost", type: "number" }, call)).ok, true);
 					const types = join(root, ".obsidian/types.json");
 					await writeFile(types, "[]");
