@@ -26,7 +26,7 @@ export const messages = editorPlugin.messages({
 			"Show Editor in session + menus and the command palette so extensionless files (Makefile, Dockerfile, .env) can be opened directly.",
 		copilotLabel: "GitHub Copilot inline suggestions",
 		copilotDescription:
-			"Off by default. In writable source files, typing sends the open draft, including unsaved edits, to the Copilot language server on the file’s machine. It sends context to GitHub. Use only a trusted, private machine account. Install the native server in ~/.local/bin, then choose Copilot in the editor to sign in. Tab accepts, Escape dismisses.",
+			"Off by default, In writable source files and Markdown source view, typing sends the open draft, to the Copilot language server on the file’s machine (and thus to GitHub). Install the native server in ~/.local/bin, then choose Copilot in the editor to sign in. Tab accepts, Escape dismisses.",
 		copilotAvailable: "Copilot suggestion available. Press Tab to accept or Escape to dismiss.",
 		copilotStart: "Copilot",
 		copilotReady: "Copilot: sign out",
