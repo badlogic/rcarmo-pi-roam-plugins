@@ -6,11 +6,15 @@ Write Markdown vault notes in an Obsidian-style editor. Open a note from **Files
 
 Flint edits the Markdown source directly. Live preview conceals syntax away from the cursor, Source shows every character, and Reading renders the note. Opening and saving an untouched note does not rewrite its frontmatter, comments, quoting, wikilinks, callouts, footnotes, math, HTML or line endings.
 
+Choose the gear (**Flint preferences**) or **Your preferences → Flint**. Under **Default vault**, select a machine and choose the vault folder. Flint uses that exact folder on the selected machine. It is the starting location of new Flint panes and the destination of daily notes, even when you are editing a file in a different repository. Without a default, Flint uses the open note’s vault or the conversation folder. The setting does not move files or grant access.
+
 ## Write in three modes
+
+Open **Note actions** (**…**) to switch modes, search the vault, view backlinks, insert an image, save or revert. **Find** in the status bar searches the open note. In Reading, **Find in source** (`Mod+F`) switches to Source and opens Find.
 
 - **Live preview** formats headings, emphasis, highlights, links, wikilinks, tags, tasks, quotes, callouts, tables, code and images around the cursor. Move onto a line to reveal and edit its Markdown.
 - **Source** shows line numbers and the complete YAML or TOML header.
-- **Reading** renders the note, including clickable wikilinks and tags. Press `Mod+Shift+E` to switch between Reading and Live preview. `Mod` means `Cmd` on macOS and `Ctrl` elsewhere.
+- **Reading** renders the note, including clickable wikilinks and tags. Press `Mod+Shift+E` to switch between Reading and your last editing mode. The draft, selection, scroll position and undo history stay in the editor. `Mod` means `Cmd` on macOS and `Ctrl` elsewhere.
 
 Autosave is on by default and waits until you stop typing. Before each write, Flint checks the file hash. If another program changed the note, Flint keeps your draft and offers **Reload disk** or **Overwrite remote** instead of silently replacing the newer file. A deleted note is not recreated. Turn autosave off in **Your preferences → Flint** if you prefer **Save** (`Mod+S`) and **Revert**.
 
@@ -22,15 +26,15 @@ Embeds use `![[Note]]`, `![[Note#Heading]]`, `![[Note#^block]]` and `![[image.pn
 
 Inline math (`$x^2$`), block math (`$$…$$` and ` ```math ` fences) and Mermaid diagrams (` ```mermaid ` fences) render locally in Live preview and Reading. In Live preview, move the cursor into a formula or fence to edit the source, even if it fails to render.
 
-Use **Files** for the vault explorer, **Outline** to jump between headings, **Backlinks** to find notes linking to the current note (including through aliases and Markdown links), and **Find** to search note text across the vault. Completion, tags and backlinks come from an incremental vault index; if the vault is too large to index completely, Flint says so instead of silently truncating. The status bar shows the cursor position and word and character counts.
+Use **Open in Files** to browse the vault in Pi Roam, **Outline** to jump between headings, **Backlinks** to find notes linking to the current note (including through aliases and Markdown links), and **Search vault** to search note text across the vault. Completion, tags and backlinks come from an incremental vault index; if the vault is too large to index completely, Flint says so instead of silently truncating. The status bar shows the cursor position and word and character counts.
 
 ## Edit properties
 
-In Live preview and Reading, supported YAML frontmatter appears as typed properties above the note. Edit text, numbers, checkboxes, dates, datetimes, lists, tags, aliases and links in place. Add, rename, remove and reorder properties, or switch a property between text, number, checkbox, date, datetime, tags and list.
+Choose **… → Properties** to reach the metadata editor from any mode. In Live preview and Reading, **Properties** above the note uses the same controls as Editor. Select **+** to add a property. Select a name, value or tag to edit it. Press `Enter` to apply the edit to the draft or `Escape` to cancel. Use **…** on the row to move it or change its type. Edit text, numbers, checkboxes, dates, datetimes, lists, tags, aliases and links in place. Add, rename, remove and reorder properties, or switch a property between text, number, checkbox, date, datetime, tags and list.
 
 Property edits change only the affected YAML lines, preserving comments, quoting, order and line endings elsewhere. Nested maps, multiline values, anchors, duplicate keys and TOML remain available in Source rather than being rewritten by the property editor.
 
-Property types are vault-wide: switching a property's type writes `.obsidian/types.json` (the same registry Obsidian uses), and every note then shows that property with the registered type. `aliases` make a note linkable and completable by its alias names, and `cssclasses` are applied to the note in Live preview and Reading for your own styling hooks.
+Property types are vault-wide when the vault contains an `.obsidian` directory: switching a property's type writes `.obsidian/types.json` (the same registry Obsidian uses), and every note then shows that property with the registered type. `aliases` make a note linkable and completable by its alias names, and `cssclasses` are applied to the note in Live preview and Reading for your own styling hooks.
 
 ## Edit tables and code
 
@@ -42,9 +46,9 @@ Fenced code keeps its language and info string. Live preview shows the language 
 
 ## Insert, resize and crop images
 
-Choose **Insert image**, paste an image, or drag one into the note. By default the file is written beside the note; set an attachment folder in preferences to use a subfolder instead. Existing files are not overwritten.
+Choose **Insert image**, paste an image, or drag one into the note. By default the file is written beside the note; set an attachment folder in preferences to use a subfolder instead. Existing files are not overwritten. If you edit the note or change the selection during an upload, Flint reports whether it saved the image without inserting an embed. Wait for the upload to finish before adding another image.
 
-Obsidian sizes are supported in both forms: `![[image.png|300]]`, `![[image.png|300x200]]` and `![alt|300](image.png)`. Drag the image corner in Live preview to update the size in the source. Use the crop control to adjust the crop rectangle, alt text and display width, then save a cropped copy or replace the original file. Cropping writes real image bytes through the same checked file service; if the write fails, Flint reports the error and leaves the source unchanged.
+Obsidian sizes are supported in both forms: `![[image.png|300]]`, `![[image.png|300x200]]` and `![alt|300](image.png)`. Drag the image corner in Live preview to update the size in the source. Use the crop control to adjust the crop rectangle, alt text and display width, then save a cropped copy or replace the original file. After you select **Save cropped image**, wait for the write to finish; it cannot be cancelled. After a successful write, Flint updates the embed if the note and embed are still current.
 
 Remote image URLs are not fetched directly. Local and vault images up to 16 MiB are loaded through checked file access and shown with temporary browser URLs.
 
@@ -56,7 +60,7 @@ Remote image URLs are not fetched directly. Local and vault images up to 16 MiB 
 - `Mod+Shift+8`, `Mod+Shift+7` and `Mod+Shift+9`: bullet list, numbered list and quote.
 - `Mod+Enter`: toggle a task checkbox.
 - `Mod+Shift+I`: insert an image.
-- Type `/` for the insert menu, `[[` for note completion, `#` for tag completion and `> [!` for callout types.
+- Type `/` for the insert menu, `[[` for notes and aliases, `[[Note#` for headings, `![[` for embeds and `> [!` for callout types. Type `#` and the first letter of a tag at the start of a line. A lone `#` leaves room for a heading. Use the arrow keys to select a suggestion, `Enter` or `Tab` to insert it and `Escape` to dismiss it.
 - Pasting a URL over selected text turns the selection into a link. Brackets and quotes auto-pair, and lists continue on Enter.
 
 Vim keybindings are optional. Enable **Vim** in the status bar or preferences; `:w` saves.
@@ -65,9 +69,9 @@ Vim keybindings are optional. Enable **Vim** in the status bar or preferences; `
 
 In the Flint pane, choose **New note** for a timestamped note or **Open today's daily note** for a daily note. Daily notes honour the vault's Obsidian daily-notes folder, date format and template settings. Existing daily notes open instead of being replaced.
 
-**Templates** lists the template folder (your preference, else the Obsidian templates setting, else `Templates`) and creates a note from a template, substituting `{{title}}`, `{{date}}`, `{{time}}` and `{{date:FORMAT}}` variables.
+**… → Templates** lists the template folder (your preference, else the Obsidian templates setting, else `Templates`) and creates a note from a template, substituting `{{title}}`, `{{date}}`, `{{time}}` and `{{date:FORMAT}}` variables.
 
-The **Files** explorer browses the vault tree. Create notes and folders, drag a file onto a folder to move it, or use **Rename** and **Delete** on any entry. Choose **Preview link updates** before **Rename and update links**. Check the sample wikilinks, embeds and Markdown links. If the plan changes, preview it again. Flint leaves ambiguous titles alone and reports notes it could not update. If the index is incomplete, only **Rename only** is available. Deleting moves the file to the vault `.trash` folder by default; choose permanent deletion in preferences if you prefer.
+Use **… → Manage notes and folders** for vault operations. The current note starts selected. Use **Choose file…** or **Choose folder…** to pick another entry in the native Files picker. Create a named note or folder, delete the selection or choose **Move or rename** and enter a vault-relative path. Choose **Preview link updates** before **Rename and update links**. Check the sample wikilinks, embeds and Markdown links. If the plan changes, preview it again. Flint leaves ambiguous titles alone and reports notes it could not update. If the index is incomplete, only **Rename only** is available. Deleting moves the file to the vault `.trash` folder by default; choose permanent deletion in preferences if you prefer.
 
 ## Send a reference to the agent
 
