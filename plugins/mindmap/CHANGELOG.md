@@ -3,8 +3,9 @@
 ## [0.6.0] - 2026-12-30
 
 - Preview `.myaml` up to 1 MiB in Files without taking over other YAML. The editor and tools accept all three suffixes. On hosts with the optional Files patch, people can open a verified writable map from the preview, including UTF-8 files with a byte order mark.
-- Swipe across nodes to pan. Hold before dragging a node to move it. A second finger cancels the drag and takes over for pinch, including over a button. Drag with the middle mouse button to pan.
-- Select several nodes to fit or move them together. Undo a group move in one step. Run canvas commands in Pi Roam, including remapped two-step shortcuts.
+- Swipe across nodes to pan. Hold to lift a node, then drag to move it or release to open its menu. Right-click opens the same menu. A second finger cancels the drag and takes over for pinch, including over a button. Drag with the middle mouse button to pan.
+- Select several nodes to fit or move them together. Keep the primary node, focus and selection after a group move. Preview connectors and alignment guides while dragging. Hold Alt to move freely. Undo a group move in one step.
+- Remap navigation and node editing in Pi Roam. Active bindings, including two-step shortcuts, take precedence over tree arrows.
 - Scroll to pan, use Ctrl or Cmd with the wheel to zoom, or pinch with two fingers. Use the floating tools to select, move around, tidy positions or fold branches.
 - Fit the map above or beside the measured controls and overview, including on phones. Follow the host palette. Keep keyboard focus in view when panning or showing the overview. Search visible nodes, centre a selection at 100% and edit at reading size even when zoomed out.
 - Edit supported YAML regardless of spacing or quoting. Saves may normalise formatting but keep mixed explicit and implicit IDs. Files with comments or unsupported fields still show diagnostics.

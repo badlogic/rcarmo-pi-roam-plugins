@@ -100,6 +100,16 @@ function makeRev(seed: number): string {
 	return seed.toString(16).padStart(64, "a");
 }
 
+// The page driver has no F2 spelling. Dispatch it at the actual focus after Pi has mounted
+// the command handlers for the newly focused card (a separate browser input task).
+async function pressEditKey() {
+	await sleep(0);
+	const card = document.activeElement;
+	assert.ok(card);
+	assert.ok(card.matches('[role=treeitem][tabindex="0"]'));
+	fireEvent.keyDown(card, { key: "F2", code: "F2" });
+}
+
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
@@ -264,7 +274,7 @@ it("edits nodes and cross-links safely, preserves Tab navigation, aborts pointer
 
 		// Ctrl+Enter creates child node -> F2 edits -> double-click inside textarea does NOT reset draft!
 		rootCard.focus();
-		fireEvent.keyDown(rootCard, { key: "Enter", ctrlKey: true });
+		await page.user.keyboard("{Control>}{Enter}{/Control}");
 		await waitFor(() => {
 			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 5);
 		});
@@ -273,7 +283,7 @@ it("edits nodes and cross-links safely, preserves Tab navigation, aborts pointer
 		assert.equal(activeCreated?.getAttribute("role"), "treeitem");
 		const createdId = activeCreated.getAttribute("data-node-id")!;
 
-		fireEvent.keyDown(activeCreated, { key: "F2" });
+		await pressEditKey();
 		const editor = await waitFor(() => {
 			const el = document.querySelector<HTMLTextAreaElement>(`[data-node-editor="${createdId}"]`);
 			assert.ok(el);
@@ -293,12 +303,12 @@ it("edits nodes and cross-links safely, preserves Tab navigation, aborts pointer
 		// While an inline rename is open, competing toolbar & collapse actions are disabled, AND oversized edits keep the draft open!
 		const tempSiblingParent = document.querySelector<HTMLElement>(`[data-node-id="${createdId}"]`)!;
 		tempSiblingParent.focus();
-		fireEvent.keyDown(tempSiblingParent, { key: "Enter", shiftKey: true });
+		await page.user.keyboard("{Shift>}{Enter}{/Shift}");
 		await waitFor(() => {
 			assert.equal(document.querySelectorAll('[role="treeitem"]').length, 6);
 		});
 		const tempId = (document.activeElement as HTMLElement).getAttribute("data-node-id")!;
-		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "F2" });
+		await pressEditKey();
 		const tempTextarea = await waitFor(() => {
 			const el = document.querySelector<HTMLTextAreaElement>(`[data-node-editor="${tempId}"]`);
 			assert.ok(el);
@@ -685,16 +695,39 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		await waitFor(() => assert.ok(!stage.hasAttribute("data-moving")));
 		await writePreference({ person: page.person, name: page.name }, "pi.commands.keys", {
 			version: 1,
-			value: { [navigationCommands.hand.id]: { remove: ["h"], add: ["alt+q", "g h"] } },
+			value: {
+				[navigationCommands.hand.id]: { remove: ["h"], add: ["alt+q", "g h", "down", "g right"] },
+				[navigationCommands.edit.id]: { remove: ["f2"], add: ["g e"] },
+			},
 		});
 		await waitFor(() => {
 			fireEvent.keyDown(first, { key: "q", code: "KeyQ", altKey: true });
 			assert.ok(stage.hasAttribute("data-moving"));
 		});
+		await page.user.keyboard("v{ArrowDown}");
+		assert.ok(stage.hasAttribute("data-moving"), "Pi remap takes precedence over default tree navigation");
+		assert.equal(document.activeElement === first, true);
 		await page.user.keyboard("vh");
 		assert.ok(!stage.hasAttribute("data-moving"));
 		await page.user.keyboard("gh");
 		assert.ok(stage.hasAttribute("data-moving"), "Pi dispatches a two-step remapping");
+		await page.user.keyboard("vg{ArrowRight}");
+		assert.ok(
+			stage.hasAttribute("data-moving") && document.activeElement === first,
+			"a chord ending in an arrow wins over tree navigation",
+		);
+		await page.user.keyboard("v");
+		await pressEditKey();
+		assert.ok(!document.querySelector("[data-node-editor]"), "removing the default key removes its action");
+		await page.user.keyboard("ge");
+		await waitFor(() => assert.ok(document.activeElement?.matches('[data-node-editor="root"]')));
+		await page.user.keyboard("{ArrowDown}");
+		assert.ok(
+			!stage.hasAttribute("data-moving") && document.activeElement?.matches('[data-node-editor="root"]'),
+			"the editor keeps its own arrows",
+		);
+		await page.user.keyboard("{Escape}");
+		await waitFor(() => assert.equal(document.activeElement === first, true));
 		await page.user.keyboard("v");
 		const picked = () => stage.querySelectorAll("[role=treeitem][aria-selected=true]").length;
 		const second = stage.querySelectorAll<HTMLElement>("[role=treeitem]")[1];
@@ -782,7 +815,7 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		});
 
 		branch.focus();
-		fireEvent.keyDown(branch, { key: "F2" });
+		await page.user.keyboard("ge");
 		const textarea = await waitFor(() => {
 			const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="d-1"]');
 			assert.ok(el);
@@ -1549,7 +1582,7 @@ it("does not reload, reset unsaved drafts, or retarget saves when live conversat
 		assert.ok(initialResolves >= 1);
 
 		childNode.focus();
-		fireEvent.keyDown(childNode, { key: "F2" });
+		await pressEditKey();
 		const editor = await waitFor(() => {
 			const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="node-1"]');
 			assert.ok(el);
@@ -1839,7 +1872,7 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 
 		const originNode = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
 		originNode.focus();
-		fireEvent.keyDown(originNode, { key: "F2" });
+		await pressEditKey();
 		const activeTextarea = await waitFor(() => {
 			const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="root"]');
 			assert.ok(el);
@@ -2189,7 +2222,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		// AND active IME composition (`isComposing: true` / `compositionStart`) ignores premature Enter & Escape!
 		const rootCard = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
 		rootCard.focus();
-		fireEvent.keyDown(rootCard, { key: "F2" });
+		await pressEditKey();
 		const rootEditor = await waitFor(() => {
 			const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="root"]');
 			assert.ok(el);
@@ -2414,7 +2447,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		// 3. Tree-initiated Ctrl+Enter -> Ctrl+Z rehomes focus to surviving visible node so immediate Ctrl+Shift+Z redoes!
 		const nodeACard = document.querySelector<HTMLElement>('[data-node-id="a"]')!;
 		nodeACard.focus();
-		fireEvent.keyDown(nodeACard, { key: "Enter", ctrlKey: true });
+		await page.user.keyboard("{Control>}{Enter}{/Control}");
 		const createdChildCard = await waitFor(() => {
 			const cards = [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')];
 			const found = cards.find((c) => !["root", "a", "a->a"].includes(c.getAttribute("data-node-id") ?? ""));
@@ -2459,7 +2492,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 			return el;
 		});
 		nodeACard.focus();
-		fireEvent.keyDown(nodeACard, { key: "F2" });
+		await pressEditKey();
 		const nodeAEditor = await waitFor(() => {
 			const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="a"]');
 			assert.ok(el);
@@ -2580,7 +2613,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 			{ timeout: 3000 },
 		);
 		standaloneCardA.focus();
-		fireEvent.keyDown(standaloneCardA, { key: "F2" });
+		await pressEditKey();
 		const standaloneEditor = await waitFor(
 			() => {
 				const el = document.querySelector<HTMLTextAreaElement>('[data-standalone-stage] [data-node-editor="a"]');
@@ -2657,7 +2690,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 			// Edit & Escape on standalone `localSpot = pathA` -> stays on `pathA`!
 			const cardRootA = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
 			cardRootA.focus();
-			fireEvent.keyDown(cardRootA, { key: "F2" });
+			await pressEditKey();
 			const editorRootA = await waitFor(() => {
 				const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="root"]');
 				assert.ok(el);
@@ -2672,7 +2705,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 			const nextTitle = `Standalone Saved A (${stageName})`;
 			const cardRootA2 = document.querySelector<HTMLElement>('[data-node-id="root"]')!;
 			cardRootA2.focus();
-			fireEvent.keyDown(cardRootA2, { key: "F2" });
+			await pressEditKey();
 			const editorRootA2 = await waitFor(() => {
 				const el = document.querySelector<HTMLTextAreaElement>('[data-node-editor="root"]');
 				assert.ok(el);

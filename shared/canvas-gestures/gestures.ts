@@ -5,6 +5,14 @@ export interface Navigation {
 	panBy(dx: number, dy: number): void;
 	zoomBy(factor: number, at: Point): void;
 }
+/** Optional feedback for a stationary press. Only a stationary release requests the menu. */
+export interface TouchHold {
+	claim(): boolean;
+	lift(): void;
+	drop(): void;
+	menu(release: PointerEvent): void;
+}
+type TouchClaim = (() => boolean) | TouchHold;
 export interface GestureOptions {
 	camera: Navigation;
 	/** Domain handlers have precedence: return false for nodes, tools, controls and nested scrollers. */
@@ -16,8 +24,8 @@ export interface GestureOptions {
 	/** Opt in to intercepting Ctrl-wheel, which may otherwise be browser zoom. */
 	allowCtrlWheel?: boolean;
 	/** Defer a possible item drag until the finger has held for 350 ms and moved over 8 px.
-	 * Return a function at contact time; it must recheck the target before claiming the drag. */
-	touchDrag?(event: PointerEvent): (() => boolean) | undefined;
+	 * Return a claim function or a TouchHold with feedback and a release menu. Recheck the target before claiming. */
+	touchDrag?(event: PointerEvent): TouchClaim | undefined;
 	onRelease?(velocity: Point): void;
 	onStart?(): void;
 	onEnd?(cancelled: boolean): void;
@@ -52,14 +60,24 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		return { x: x - r.left, y: y - r.top };
 	};
 	let origin: Point | undefined;
-	let contact: { at: number; path: EventTarget[]; claim: (() => boolean) | undefined } | undefined;
+	let contact: { at: number; path: EventTarget[]; claim: TouchClaim | undefined } | undefined;
 	let touching = false;
 	let dragging = false;
+	let suppressMouse = false;
 	let scrolling: HTMLElement | undefined;
 	let swipe: { owner: EventTarget; time: number } | undefined;
 	let sample: { x: number; y: number; at: number } | undefined;
 	let velocity: Point | undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let lifted: TouchHold | undefined;
+	const drop = () => {
+		clearTimeout(timer);
+		timer = undefined;
+		lifted?.drop();
+		lifted = undefined;
+	};
 	const finish = (cancelled: boolean) => {
+		drop();
 		const had = started || (cancelled && dragging);
 		started = false;
 		touching = false;
@@ -93,6 +111,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		}
 		if (points.size === 2) return true;
 		points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		drop();
 		contact = undefined;
 		scrolling = undefined;
 		dragging = false;
@@ -115,6 +134,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		return true;
 	};
 	const down = (e: PointerEvent) => {
+		suppressMouse = false;
 		if (
 			disposed ||
 			(grid && takeover(e)) ||
@@ -135,7 +155,22 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		origin = { x: e.clientX, y: e.clientY };
 		points.set(e.pointerId, origin);
 		if (touching) {
-			if (grid) contact = { at: e.timeStamp, path: e.composedPath(), claim: options.touchDrag?.(e) };
+			if (grid) {
+				const claim = options.touchDrag?.(e);
+				contact = { at: e.timeStamp, path: e.composedPath(), claim };
+				if (typeof claim === "object")
+					timer = setTimeout(() => {
+						if (disposed || contact?.claim !== claim || dragging) return;
+						try {
+							element.setPointerCapture(e.pointerId);
+						} catch {
+							finish(true);
+							return;
+						}
+						lifted = claim;
+						claim.lift();
+					}, HOLD_MS);
+			}
 			sample = { ...origin, at: e.timeStamp };
 		}
 		if (middle) {
@@ -173,10 +208,17 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 				dy = e.clientY - origin.y;
 			if (Math.hypot(dx, dy) <= TOUCH_SLOP) return;
 			// Classify by input timestamps, not timer delivery: queued moves can predate a long main-thread pause.
-			if (e.timeStamp - contact.at >= HOLD_MS && contact.claim?.()) {
+			const claim = contact.claim;
+			if (e.timeStamp - contact.at >= HOLD_MS && (typeof claim === "function" ? claim() : claim?.claim())) {
+				clearTimeout(timer);
+				if (typeof claim === "object" && !lifted) {
+					lifted = claim;
+					claim.lift();
+				}
 				dragging = true;
 				return;
 			}
+			drop();
 			scrolling = scrollOwner(contact.path, element, Math.abs(dx) > Math.abs(dy));
 			contact = undefined;
 		}
@@ -208,10 +250,31 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		} else if (started) options.camera.panBy(e.clientX - before.x, e.clientY - before.y);
 		if (started) e.preventDefault();
 	};
+	// Touchend follows pointerup. Cancel the compatibility mouse press that would dismiss
+	// a just-opened menu, but leave taps and native controls to the browser.
+	const touchEnd = (event: TouchEvent) => {
+		if (suppressMouse) event.preventDefault();
+		suppressMouse = false;
+	};
 	const up = (e: PointerEvent) => {
 		if (!points.has(e.pointerId)) return;
 		const release = started && sample && e.timeStamp - sample.at < 80 ? velocity : undefined;
+		const menu =
+			contact &&
+			origin &&
+			!dragging &&
+			!started &&
+			typeof contact.claim === "object" &&
+			e.timeStamp - contact.at >= HOLD_MS &&
+			Math.hypot(e.clientX - origin.x, e.clientY - origin.y) <= TOUCH_SLOP
+				? contact.claim
+				: undefined;
+		suppressMouse = !!menu || dragging;
 		finish(false);
+		if (menu) {
+			e.preventDefault();
+			menu.menu(e);
+		}
 		if (release) options.onRelease?.(release);
 	};
 	const cancel = (e: PointerEvent) => {
@@ -325,6 +388,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		e.preventDefault();
 	};
 	element.addEventListener("pointerdown", down);
+	if (grid) element.addEventListener("touchend", touchEnd, { passive: false, capture: true });
 	const win = element.ownerDocument.defaultView;
 	if (grid) win?.addEventListener("pointerdown", takeover, true);
 	// Resolve hold vs pan before the consumer handles the first drag move on window bubble.
@@ -354,6 +418,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		disposed = true;
 		finish(true);
 		element.removeEventListener("pointerdown", down);
+		if (grid) element.removeEventListener("touchend", touchEnd, true);
 		if (grid) win?.removeEventListener("pointerdown", takeover, true);
 		win?.removeEventListener("pointermove", move, options.wheel === "grid");
 		win?.removeEventListener("pointerup", up, grid);

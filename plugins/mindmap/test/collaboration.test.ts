@@ -451,8 +451,15 @@ it("keeps an ID materialised by a link through removal and older undo/redo snaps
 it("keeps read-only layouts and branch previews out of saves after granting Use again", browserCase, async (t) => {
 	const raw = starter.replace("  - title: Alpha", "  - title: Alpha\n    children:\n      - title: Child");
 	const { second, personRole, path } = await sharedMindmap(t, raw);
+	const contextRequest = `document.querySelector(${JSON.stringify(card("Alpha"))}).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:240,clientY:240}))`;
+	await second.evaluate(contextRequest);
+	await second.wait(`document.querySelector('[data-mindmap-context-menu]')`);
 	await personRole("none");
-	await second.wait(`!document.querySelector('[data-mindmap-add-child]')`);
+	await second.wait(`!document.querySelector('[data-mindmap-add-child],[data-mindmap-context-menu]')`);
+	assert.ok(await second.evaluate(contextRequest), "read-only context requests stay with the browser");
+	await second.evaluate(`document.querySelector(${JSON.stringify(card("Alpha"))}).focus()`);
+	await press(second, "Enter");
+	assert.ok(await second.evaluate(`!document.querySelector('[data-node-editor],[data-mindmap-context-menu]')`));
 	await second.click('[aria-label="Layout"][role="combobox"]');
 	await second.wait(`Array.from(document.querySelectorAll('[role="option"]')).some(el=>el.textContent==='Radial')`);
 	await second.evaluate(
@@ -1026,6 +1033,7 @@ it("takes a second touch over a collapse button away from a held drag without wr
 	await hold();
 	const other = await centre("[data-node-collapse]", 2);
 	await touch("touchStart", moved, other);
+	assert.ok(await browser.evaluate(`!document.querySelector('[data-held],[data-mindmap-context-menu]')`));
 	await touch("touchMove", { ...moved, y: moved.y - 55 }, { ...other, y: other.y + 60 });
 	await touch("touchEnd");
 	await delay(650);
@@ -1105,14 +1113,26 @@ it("pans by middle button and moves only a deliberate selection in one undoable 
 		await mouse("mouseMoved", to, "left");
 		await browser.wait(`document.querySelector('[data-moving-group="2"]')`);
 	};
-	await drag();
+	const paths = () =>
+		browser.evaluate<string[]>(`Array.from(document.querySelectorAll('[data-tree-edge]'),e=>e.getAttribute('d'))`);
+	const original = await paths();
+	await mouse("mousePressed", from, "left");
+	await mouse("mouseMoved", { x: to.x, y: from.y + 3 }, "left");
+	await browser.wait(`document.querySelector('[data-snap-guide="y"]')`);
+	assert.ok(Math.abs((await centre("Plan")).y - from.y) < 1);
+	assert.notDeepEqual(await paths(), original);
 	await press(browser, "Escape");
 	await mouse("mouseReleased", to, "left");
 	await delay(400);
 	assert.equal((await read()).revision, start.revision);
+	assert.deepEqual(await paths(), original);
+	assert.ok(await browser.evaluate(`!document.querySelector('[data-snap-guide]')`));
 	await choose();
 	await drag();
-	assert.ok(Math.abs((await centre("Plan")).y - to.y) < 2);
+	// The preview snaps as one rectangle (Alt bypasses alignment in the endpoint test).
+	const preview = await centre("Plan");
+	assert.ok(Math.abs(preview.y - to.y) <= 11);
+	assert.equal(Math.round((await centre("Alpha")).y), Math.round(preview.y));
 	assert.equal((await read()).revision, start.revision);
 	await mouse("mouseReleased", to, "left");
 	await browser.wait(`document.querySelector('[data-mindmap-status="saved"]')`);
@@ -1142,4 +1162,144 @@ it("pans by middle button and moves only a deliberate selection in one undoable 
 	await mouse("mouseReleased", to, "left");
 	await delay(450);
 	assert.equal(await readFile(path, "utf8"), newer);
+});
+
+it(
+	"retains the focused primary when dragging a different group member and previews both connector ends",
+	browserCase,
+	async (t) => {
+		const { browser, read } = await sharedMindmap(t, starter);
+		await browser.size({ width: 2640, height: 840, phone: false });
+		await browser.wait(`document.querySelector('[data-mindmap-viewport]').clientWidth>780`);
+		await delay(400);
+		const start = await read();
+		const plan = '[role=treeitem][aria-label="Plan"]';
+		await browser.click(plan);
+		for (const type of ["keyDown", "keyUp"])
+			await browser.call("Input.dispatchKeyEvent", {
+				type,
+				key: "a",
+				code: "KeyA",
+				windowsVirtualKeyCode: 65,
+				modifiers: 2,
+			});
+		const selected = `document.querySelectorAll('[role=treeitem][aria-selected=true]').length`;
+		await browser.wait(`${selected}===3`);
+		const position = () =>
+			browser.evaluate<{ x: number; y: number }>(
+				`(()=>{const r=document.querySelector('[role=treeitem][aria-label="Alpha"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+			);
+		const from = await position(),
+			to = { x: from.x + 34, y: from.y + 47 };
+		const mouse = (type: string, p: typeof from) =>
+			browser.call("Input.dispatchMouseEvent", {
+				type,
+				...p,
+				button: "left",
+				buttons: type === "mouseReleased" ? 0 : 1,
+				modifiers: 1,
+				clickCount: 1,
+			});
+		const drag = async () => {
+			await mouse("mousePressed", from);
+			await mouse("mouseMoved", to);
+			await browser.wait(`document.querySelector('[data-moving-group="3"]')`);
+		};
+		const ends = () =>
+			browser.evaluate<number[]>(
+				`[...document.querySelectorAll('[data-tree-edge]')].flatMap(p=>[0,p.getTotalLength()].flatMap(l=>{const pt=p.getPointAtLength(l).matrixTransform(p.getScreenCTM());return [pt.x,pt.y]}))`,
+			);
+		const before = await ends();
+		assert.equal(before.length, 8);
+		await drag();
+		const preview = await ends();
+		await mouse("mouseReleased", to);
+		await browser.wait(`document.querySelector('[data-mindmap-status="saved"]')`);
+		const focused = `document.activeElement===document.querySelector('${plan}')&&document.activeElement.tabIndex===0`;
+		assert.ok(await browser.evaluate(focused), "focused Plan remains the primary card");
+		assert.equal(await browser.evaluate(selected), 3);
+		await press(browser, "Enter");
+		await browser.wait(`document.activeElement?.matches('[data-node-editor]')`);
+		assert.equal(await browser.evaluate("document.activeElement.value"), "Plan");
+		await press(browser, "Escape");
+		for (const [i, n] of preview.entries())
+			assert.ok(Math.abs(n - before[i]! - (i % 2 ? 47 : 34)) < 0.7, "every connector endpoint moves with the cards");
+		assert.notEqual((await read()).revision, start.revision);
+	},
+);
+
+it("lifts on a stationary hold, opens the card menu only on release and never saves", browserCase, async (t) => {
+	const { browser, read, path } = await sharedMindmap(t, starter);
+	const start = await read();
+	const stamp = await stat(path, { bigint: true });
+	await browser.size({ width: 390, height: 840, phone: true });
+	await browser.call("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 3 });
+	await delay(400);
+	const centre = async (title: string, id: number) =>
+		browser.evaluate<{ x: number; y: number; id: number }>(
+			`(()=>{const e=document.querySelector('[role=treeitem][aria-label="${title}"]');const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,id:${id}}})()`,
+		);
+	const touch = (type: string, ...touchPoints: { x: number; y: number; id: number }[]) =>
+		browser.call("Input.dispatchTouchEvent", { type, touchPoints });
+	const menu = `document.querySelector('[data-mindmap-context-menu]')`;
+	const held = `document.querySelector('[data-held]')`;
+	const hold = async () => {
+		const p = await centre("Alpha", 1);
+		await touch("touchStart", p);
+		await delay(620);
+		assert.ok(
+			await browser.evaluate(`${held}?.getAttribute('aria-label')==='Alpha'&&!${menu}`),
+			"lift on hold, without opening",
+		);
+		return p;
+	};
+	await hold();
+	await touch("touchCancel");
+	await delay(250);
+	assert.ok(await browser.evaluate(`!${held}&&!${menu}`));
+	const first = await hold();
+	const second = await centre("Beta", 2);
+	await touch("touchStart", first, second);
+	await touch("touchMove", { ...first, y: first.y - 40 }, { ...second, y: second.y + 35 });
+	await touch("touchEnd");
+	await delay(300);
+	assert.ok(await browser.evaluate(`!${held}&&!${menu}`));
+	await browser.click('[aria-label="Fit to view"]');
+	await delay(400);
+	await hold();
+	await touch("touchEnd");
+	await browser.wait(`${menu}?.textContent.includes('Centre Alpha')&&!${held}`);
+	await browser.colorScheme("dark");
+	await browser.wait(`document.querySelector('[data-mindmap-scheme="dark"]')&&${menu}`);
+	await press(browser, "Escape");
+	await browser.wait(`!${menu}`);
+	await browser.size({ width: 2640, height: 840, phone: false });
+	await browser.call("Emulation.setTouchEmulationEnabled", { enabled: false });
+	await delay(400);
+	const beta = await centre("Beta", 1);
+	for (const type of ["mousePressed", "mouseReleased"])
+		await browser.call("Input.dispatchMouseEvent", {
+			type,
+			x: beta.x,
+			y: beta.y,
+			button: "right",
+			buttons: type === "mousePressed" ? 2 : 0,
+			clickCount: 1,
+		});
+	await browser.wait(`${menu}?.textContent.includes('Centre Beta')`);
+	await browser.click("[data-mindmap-context-menu] [role=menuitem]");
+	await browser.wait(`document.activeElement?.matches('[data-node-editor]')`);
+	assert.equal(await browser.evaluate("document.activeElement.value"), "Beta");
+	assert.ok(
+		await browser.evaluate(
+			`document.activeElement.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))`,
+		),
+	);
+	await press(browser, "Escape");
+	await delay(450);
+	assert.ok(await browser.evaluate(`!${held}&&!${menu}`));
+	assert.equal((await read()).revision, start.revision);
+	const after = await stat(path, { bigint: true });
+	assert.equal(after.mtimeNs, stamp.mtimeNs);
+	assert.equal(after.ino, stamp.ino);
 });

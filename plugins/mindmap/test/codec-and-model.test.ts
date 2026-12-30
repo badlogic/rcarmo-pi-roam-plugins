@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Resvg } from "@resvg/resvg-js";
+import { dragTranslation, previewDrag } from "../drag-layout.ts";
 import {
 	computeFitTransform,
 	computeMindmapLayout,
@@ -508,6 +509,46 @@ describe("mindmap YAML codec and suffix matching", () => {
 });
 
 describe("mindmap editing model, cycle-safe reparenting, history, layouts, and SVG export", () => {
+	it("projects both ends of tree and labelled cross-links without changing layout or hit targets", () => {
+		const parsed = parseMindmapYaml(
+			"title: Plan\nchildren:\n  - title: Branch\n    children:\n      - title: Leaf\n",
+		);
+		assert.ok(parsed.ok);
+		const { root } = parsed.document;
+		const child = root.children[0]!,
+			leaf = child.children[0]!;
+		for (const layout of ["horizontal-tree", "vertical-tree", "radial", "force-directed"] as const) {
+			const base = computeMindmapLayout({
+				...parsed.document,
+				layout,
+				links: [
+					{ from: root.id, to: child.id, label: "Joined" },
+					{ from: child.id, to: leaf.id, label: "Partial" },
+				],
+			});
+			const snapshot = JSON.stringify(base);
+			const ids = new Set([root.id, child.id]);
+			const move = dragTranslation(
+				base.nodes,
+				ids,
+				{ x: 51, y: 34 },
+				{ x: -500, y: -500, w: 1000, h: 1000 },
+				1,
+				true,
+			);
+			assert.deepEqual(move.guides, []);
+			const preview = previewDrag(base, move);
+			const [both, one] = preview.crossLinks;
+			assert.ok(Math.abs(both!.labelX - base.crossLinks[0]!.labelX - 51) < 1e-8);
+			assert.ok(Math.abs(both!.labelY - base.crossLinks[0]!.labelY - 34) < 1e-8);
+			assert.notEqual(one!.path, base.crossLinks[1]!.path);
+			assert.notEqual(preview.treeEdges[0]!.path, base.treeEdges[0]!.path);
+			assert.notEqual(preview.treeEdges[1]!.path, base.treeEdges[1]!.path);
+			assert.equal(preview.nodes.find((n) => n.id === leaf.id) === base.nodeById.get(leaf.id), true);
+			assert.equal(previewDrag(base, undefined) === base, true);
+			assert.equal(JSON.stringify(base), snapshot);
+		}
+	});
 	it("translates a group atomically without flipping, reparenting or pinning unselected nodes", () => {
 		const parsed = parseMindmapYaml(
 			"title: Plan\nchildren:\n  - title: Branch\n    children:\n      - title: Leaf\n",

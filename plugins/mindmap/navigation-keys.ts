@@ -12,6 +12,18 @@ function binding(id: string, title: Parameters<typeof messages.message>[0], ...k
 	};
 }
 export const navigationCommands = {
+	paste: binding("paste", "pasteNode", "mod+v"),
+	cut: binding("cut", "cutNode", "mod+x"),
+	copy: binding("copy", "copyNode", "mod+c"),
+	promote: binding("promote", "promoteNode", "alt+left"),
+	down: binding("move-down", "moveDown", "alt+down"),
+	up: binding("move-up", "moveUp", "alt+up"),
+	redo: binding("redo", "redo", "mod+shift+z", "mod+y"),
+	undo: binding("undo", "undo", "mod+z"),
+	remove: binding("delete-node", "deleteNode", "delete", "backspace"),
+	sibling: binding("add-sibling", "addSibling", "shift+enter"),
+	child: binding("add-child", "addChild", "mod+enter"),
+	edit: binding("edit-node", "editNode", "enter", "f2"),
 	select: binding("select", "select", "v"),
 	hand: binding("hand", "hand", "h"),
 	all: binding("select-all", "selectAll", "mod+a"),
@@ -33,6 +45,18 @@ type Actions = { [K in keyof typeof navigationCommands]: (() => void) | undefine
 export function useNavigationKeys(actions: Actions | undefined) {
 	const c = navigationCommands;
 	return {
+		edit: useBinding(c.edit, actions?.edit),
+		child: useBinding(c.child, actions?.child),
+		sibling: useBinding(c.sibling, actions?.sibling),
+		remove: useBinding(c.remove, actions?.remove),
+		undo: useBinding(c.undo, actions?.undo),
+		redo: useBinding(c.redo, actions?.redo),
+		up: useBinding(c.up, actions?.up),
+		down: useBinding(c.down, actions?.down),
+		promote: useBinding(c.promote, actions?.promote),
+		copy: useBinding(c.copy, actions?.copy),
+		cut: useBinding(c.cut, actions?.cut),
+		paste: useBinding(c.paste, actions?.paste),
 		select: useBinding(c.select, actions?.select),
 		hand: useBinding(c.hand, actions?.hand),
 		all: useBinding(c.all, actions?.all),

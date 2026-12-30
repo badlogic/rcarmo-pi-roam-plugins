@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { attachGestures } from "./gestures.ts";
 
 // Synthetic stage: no browser or host session; real capture is checked during consumer integration.
-test("navigation is local, respects domain handlers and detaches listeners", () => {
+test("navigation is local, respects domain handlers and detaches listeners", async () => {
 	class FakeElement extends EventTarget {
 		clientHeight = 400;
 		captured = new Set<number>();
@@ -122,7 +122,7 @@ test("navigation is local, respects domain handlers and detaches listeners", () 
 		assert.deepEqual(trace.splice(0), ["navigation", "pan:-28", "pan:-30", "end"]);
 		contact("down", 600, 0);
 		contact("move", 950, 8);
-		assert.deepEqual(trace, []);
+		assert.equal(trace.length, 0);
 		contact("move", 951, 9);
 		contact("cancel", 969, 9);
 		assert.deepEqual(trace.splice(0), ["hold", "cancel"]);
@@ -134,6 +134,50 @@ test("navigation is local, respects domain handlers and detaches listeners", () 
 		contact("up", 1450, 18);
 		assert.deepEqual(trace, ["hold", "navigation", "pan:14", "pinch", "end"]);
 		stop();
+		trace.length = 0;
+		const release = attachGestures(stage as unknown as HTMLElement, {
+			wheel: "grid",
+			camera: { panBy() {}, zoomBy() {} },
+			touchDrag: () => ({
+				lift() {
+					trace.push("lift");
+				},
+				drop() {
+					trace.push("drop");
+				},
+				menu() {
+					trace.push("menu");
+				},
+				claim() {
+					trace.push("drag");
+					return true;
+				},
+			}),
+		});
+		contact("down", 2000, 0);
+		await new Promise((resolve) => setTimeout(resolve, 380));
+		assert.deepEqual(trace, ["lift"]);
+		contact("up", 2420, 5);
+		assert.deepEqual(trace.splice(0), ["lift", "drop", "menu"]);
+		assert.equal(fire("touchend", {}).defaultPrevented, true);
+		contact("down", 3000, 0);
+		contact("up", 3080, 0);
+		assert.equal(fire("touchend", {}).defaultPrevented, false);
+		contact("down", 4000, 0);
+		contact("move", 4490, 12);
+		contact("up", 4510, 13);
+		assert.deepEqual(trace.splice(0), ["drag", "lift", "drop"]);
+		contact("down", 5000, 0);
+		await new Promise((resolve) => setTimeout(resolve, 380));
+		// The timer fired first, but the input was queued before hold recognition.
+		contact("move", 5020, 12);
+		contact("up", 5040, 12);
+		assert.deepEqual(trace.splice(0), ["lift", "drop"]);
+		contact("down", 6000, 0);
+		release();
+		await new Promise((resolve) => setTimeout(resolve, 380));
+		assert.equal(trace.length, 0);
+		assert.equal(stage.captured.size, 0);
 	} finally {
 		globalThis.Element = original;
 	}

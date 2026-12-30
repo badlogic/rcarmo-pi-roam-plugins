@@ -759,3 +759,19 @@
 	max-inline-size: 100%;
 	block-size: auto;
 }
+.snapGuide {
+	stroke: var(--mm-cross-edge);
+	stroke-width: 1.5px;
+	stroke-dasharray: 4 3;
+	vector-effect: non-scaling-stroke;
+}
+.nodeCard[data-held] {
+	z-index: 5;
+	outline: calc(6px * var(--mm-inverse, 1)) solid color-mix(in srgb, var(--mm-cross-edge) 45%, transparent);
+	outline-offset: calc(1px * var(--mm-inverse, 1));
+}
+
+/* The context trigger disables callouts on the stage. Preserve the native text/link menu. */
+.canvasViewport :is(a, input, textarea, button, select, [contenteditable]) {
+	-webkit-touch-callout: default;
+}
