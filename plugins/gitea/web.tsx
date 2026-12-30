@@ -38,6 +38,7 @@ import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { type SendTarget, usePaneSend } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { usePaneSendDeadline } from "../../shared/send-to-agent/use-deadline.ts";
 import { TransferPicker } from "../../shared/transfer-picker/transfer-picker.tsx";
+import { BrowseOlder } from "./browse.tsx";
 import {
 	DAY,
 	type Feed,
@@ -279,6 +280,15 @@ export function Dashboard({ client, state, target }: Props & { target?: SendTarg
 							rateLimited={rateLimited}
 						/>
 					))}
+				{origin && selected && (
+					<BrowseOlder
+						client={client}
+						binding={state.binding}
+						origin={origin}
+						repos={state.settings.repos}
+						rateLimited={rateLimited}
+					/>
+				)}
 			</div>
 		</div>
 	);

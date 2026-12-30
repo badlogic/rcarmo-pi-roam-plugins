@@ -8,6 +8,10 @@ import { Readable } from "node:stream";
 import { checkServerIdentity, connect as tlsConnect } from "node:tls";
 import {
 	ACTIVITY_LIMIT,
+	BROWSE_MAX_PAGE,
+	BROWSE_PAGE_SIZE,
+	type BrowsePage,
+	type BrowseQuery,
 	type CodeActivity,
 	type Commits,
 	DAY,
@@ -851,6 +855,92 @@ export class GiteaApi {
 			...(releases && { releases }),
 			...(commitTimes && { commitTimes }),
 		};
+	}
+
+	// One explicit page of older issues/pull requests plus repository metadata.
+	// The caller (owner-only store) scopes this to a tracked repository; the
+	// token stays in this client and only the projected page leaves it.
+	async browse(
+		name: string,
+		query: Pick<BrowseQuery, "kind" | "state" | "page">,
+		signal?: AbortSignal,
+	): Promise<BrowsePage> {
+		const path = `/repos/${fullName(name)}`;
+		if (
+			!["all", "issues", "pulls"].includes(query.kind) ||
+			!["all", "open", "closed"].includes(query.state) ||
+			!Number.isSafeInteger(query.page) ||
+			query.page < 1 ||
+			query.page > BROWSE_MAX_PAGE
+		)
+			throw new ApiError("invalid");
+		const { data } = await this.#send(path, signal);
+		const { row, name: canonical } = repoRecord(data, name);
+		const summary = repoSummary(row, canonical);
+		const repo: BrowsePage["repo"] = {
+			name: canonical,
+			visibility: row.private === true ? "private" : row.internal === true ? "internal" : "public",
+			archived: row.archived === true,
+			description: clip(this.#project(summary.description), 1000),
+			website: summary.website,
+			defaultBranch: gitRef(row.default_branch),
+			openIssues: nonNegative(row.open_issues_count),
+			stars: nonNegative(row.stars_count),
+		};
+		const unitDisabled =
+			(query.kind === "issues" && row.has_issues === false) ||
+			(query.kind === "pulls" && row.has_pull_requests === false) ||
+			(row.has_issues === false && row.has_pull_requests === false);
+		if (unitDisabled) return this.#project({ repo, items: [], page: query.page, hasNext: false, total: 0 });
+		const params = new URLSearchParams({
+			state: query.state,
+			page: String(query.page),
+			limit: String(BROWSE_PAGE_SIZE),
+			...(query.kind !== "all" && { type: query.kind }),
+		});
+		const { data: result, total } = await this.#send(`${path}/issues?${params}`, signal);
+		if (!Array.isArray(result) || result.length > BROWSE_PAGE_SIZE) throw new ApiError("invalid");
+		const offset = (query.page - 1) * BROWSE_PAGE_SIZE;
+		if (total !== undefined && result.length > 0 && total < offset + result.length) throw new ApiError("invalid");
+		const seen = new Set<number>();
+		const items: Item[] = [];
+		for (const raw of result) {
+			const item = object(raw);
+			issueRepository(item, canonical);
+			const number = itemNumber(item.number);
+			const pr = issueKind(item);
+			// A server that ignores the type/state filters must not relabel rows.
+			if (
+				seen.has(number) ||
+				(query.kind === "issues" && pr) ||
+				(query.kind === "pulls" && !pr) ||
+				(query.state !== "all" && item.state !== query.state)
+			)
+				throw new ApiError("invalid");
+			seen.add(number);
+			const state = rowState(item, pr);
+			const comments = nonNegative(item.comments);
+			items.push({
+				number,
+				pr,
+				title: text(item.title, 4096),
+				created: timestamp(item.created_at),
+				updated: timestamp(item.updated_at),
+				...(state && { state }),
+				...(comments !== undefined && { comments }),
+			});
+		}
+		const hasNext =
+			query.page < BROWSE_MAX_PAGE &&
+			(total !== undefined ? offset + result.length < total : result.length === BROWSE_PAGE_SIZE);
+		const checked = this.#project({
+			repo,
+			items,
+			page: query.page,
+			hasNext,
+			total: positiveTotal(total, offset + items.length),
+		});
+		return { ...checked, items: checked.items.map((item) => ({ ...item, title: clip(item.title, 280) })) };
 	}
 
 	async details(name: string, number: number, pr: boolean, signal?: AbortSignal): Promise<ItemDetails> {

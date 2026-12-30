@@ -37,6 +37,28 @@ function fixture() {
 		collect: async (_name: string, at: number) => seen(at),
 		write: async () => "team/demo",
 		publicItem: async () => true,
+		browse: async (_name: string, _query: unknown, _signal?: AbortSignal) => ({
+			repo: {
+				name: "team/demo",
+				visibility: "private" as const,
+				archived: false,
+				description: "Fixture",
+				website: "",
+			},
+			items: [
+				{
+					number: 3,
+					pr: true,
+					title: "Older PR",
+					created: now - 90 * DAY,
+					updated: now - 80 * DAY,
+					state: "merged" as const,
+				},
+			],
+			page: 1,
+			hasNext: false,
+			total: 1,
+		}),
 		details: async (_name: string, _number: number, _pr: boolean, _signal?: AbortSignal) => ({
 			description: "Fixture",
 		}),
@@ -456,4 +478,77 @@ it("keeps selected feed history on retryable failures and drops it when the feed
 	assert.equal(denied.pushes, undefined);
 	assert.deepEqual(denied.items, good.items);
 	assert.equal(denied.days.at(-1)?.issues, good.days.at(-1)?.issues);
+});
+
+it("browses older items only in tracked repositories and inspects only items actually browsed", async () => {
+	const f = fixture();
+	try {
+		const store = f.make();
+		await store.connect(origin, "token", f.vault, "");
+		await store.discover(f.vault);
+		const { binding } = store.state;
+		store.configure(config, binding, store.state.settingsRevision);
+		await store.refresh(true, f.vault, undefined, f.now);
+		const older = { binding, repo: "team/demo", number: 3, pr: true };
+		// Neither details nor a pull diff opens for an arbitrary older number,
+		// and browsing an untracked repository is refused before any request.
+		await assert.rejects(store.details(older, f.vault), /current item/);
+		await assert.rejects(store.diff({ binding, repo: "team/demo", pull: 3 }, f.vault), /current item/);
+		await assert.rejects(
+			store.browse({ binding, repo: "team/other", kind: "all", state: "all", page: 1 }, f.vault),
+			/tracked repository to browse/,
+		);
+		await assert.rejects(
+			store.browse({ binding: "stale", repo: "team/demo", kind: "all", state: "all", page: 1 }, f.vault),
+			/connection changed/,
+		);
+		const page = await store.browse({ binding, repo: "TEAM/demo", kind: "pulls", state: "all", page: 1 }, f.vault);
+		assert.equal(page.items[0]?.number, 3);
+		// Browsing writes nothing to the tracker cache and grants no sharing:
+		// the public check still only covers fresh, recent observations.
+		assert.doesNotMatch(readFileSync(store.file, "utf8"), /Older PR/);
+		assert.equal(await store.checkPublic(binding, "team/demo", 3, true), false);
+		assert.deepEqual(await store.details(older, f.vault), { description: "Fixture" });
+		assert.equal(await store.diff({ binding, repo: "team/demo", pull: 3 }, f.vault), "diff --git a/a b/a\n");
+		// A wrong kind was never browsed, and untracking revokes inspection.
+		await assert.rejects(store.details({ ...older, pr: false }, f.vault), /current item/);
+		store.configure({ ...config, repos: [] }, binding, store.state.settingsRevision);
+		await assert.rejects(store.details(older, f.vault), /current item/);
+		await assert.rejects(
+			store.browse({ binding, repo: "team/demo", kind: "all", state: "all", page: 1 }, f.vault),
+			/tracked repository to browse/,
+		);
+	} finally {
+		f.clean();
+	}
+});
+
+it("discards a browse page that lands after the selection changes", async () => {
+	const f = fixture();
+	const result = Promise.withResolvers<Awaited<ReturnType<typeof f.remote.browse>>>();
+	try {
+		const store = f.make();
+		await store.connect(origin, "token", f.vault, "");
+		await store.discover(f.vault);
+		const { binding } = store.state;
+		store.configure(config, binding, store.state.settingsRevision);
+		f.remote.browse = async () => result.promise;
+		const pending = assert.rejects(
+			store.browse({ binding, repo: "team/demo", kind: "all", state: "all", page: 1 }, f.vault),
+			/Could not browse/,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		store.configure({ ...config, repos: [] }, binding, store.state.settingsRevision);
+		result.resolve({
+			repo: { name: "team/demo", visibility: "private", archived: false, description: "Late", website: "" },
+			items: [{ number: 3, pr: true, title: "Late page", created: f.now, updated: f.now, state: "merged" as const }],
+			page: 1,
+			hasNext: false,
+			total: 1,
+		});
+		await pending;
+		assert.doesNotMatch(JSON.stringify(store.state) + readFileSync(store.file, "utf8"), /Late page/);
+	} finally {
+		f.clean();
+	}
 });

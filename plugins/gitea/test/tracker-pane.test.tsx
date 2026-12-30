@@ -11,6 +11,8 @@ import { sidePaneId, TabNameReporters, tabArea } from "../../../shared/pane-clos
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { fixturePage } from "../../../shared/test/component.ts";
 import {
+	type BrowsePage,
+	type BrowseQuery,
 	DAY,
 	type DiffTarget,
 	GiteaCommitChartPreference,
@@ -95,6 +97,7 @@ async function mount(
 		closeRequests?: boolean;
 		readDetails?: (args: Selection) => Promise<ItemDetails>;
 		readDiff?: (args: DiffTarget) => Promise<string>;
+		readBrowse?: (args: BrowseQuery) => Promise<BrowsePage>;
 		shot?: boolean;
 		withDisplay?: boolean;
 		longCommit?: boolean;
@@ -221,6 +224,7 @@ async function mount(
 	const sends: unknown[] = [];
 	const reads: Selection[] = [];
 	const diffs: DiffTarget[] = [];
+	const browses: BrowseQuery[] = [];
 	let change: ((value: Snapshot) => void) | undefined;
 	let attemptClose: (() => void) | undefined;
 	const id = sidePaneId(GiteaPane.part);
@@ -292,6 +296,37 @@ async function mount(
 										writes.push(args);
 										await options.beforeWrite?.();
 										return `${args.owner}/${args.name}`;
+									},
+									browse: async (args) => {
+										browses.push(args);
+										return (
+											options.readBrowse?.(args) ?? {
+												repo: {
+													name: args.repo,
+													visibility: "private" as const,
+													archived: false,
+													description: "Browsed repository",
+													website: "",
+													defaultBranch: "main",
+													openIssues: 2,
+													stars: 5,
+												},
+												items: [
+													{
+														number: 3,
+														pr: false,
+														title: "An older private issue",
+														created: now - 90 * DAY,
+														updated: now - 80 * DAY,
+														state: "closed" as const,
+														comments: 1,
+													},
+												],
+												page: args.page,
+												hasNext: args.page < 2,
+												total: 26,
+											}
+										);
 									},
 									details: async (args) => {
 										reads.push(args);
@@ -368,6 +403,7 @@ async function mount(
 		connections,
 		reads,
 		diffs,
+		browses,
 		snapshot,
 		closed,
 		id,
@@ -1330,3 +1366,32 @@ for (const viewport of [DESKTOP, PHONE]) {
 		);
 	});
 }
+
+it("browses older items only on request, pages explicitly and offers no sharing for browsed rows", async (test) => {
+	const { screen, user, browses, reads, sends } = await mount(test);
+	const section = within(await screen.findByRole("region", { name: "Browse older items" }));
+	const browsePages = () => browses.map((query) => query.page);
+	// Nothing is fetched or polled until the owner asks for a page.
+	assert.equal(browses.length, 0);
+	await user.click(section.getByRole("button", { name: "Browse" }));
+	const title = await section.findByRole("link", { name: "An older private issue" });
+	assert.equal(title.getAttribute("href"), `${origin}/team/public/issues/3`);
+	assert.deepEqual(browses, [{ binding: "initial-binding", repo: "team/public", kind: "all", state: "all", page: 1 }]);
+	section.getByText(/Private · Default branch main · 2 open issues · 5 stars/);
+	section.getByText("Page 1 · 26 items");
+	assert.equal(Boolean(section.queryByRole("button", { name: /^Send to Agent:/ })), false);
+	assert.deepEqual(sends, []);
+	// The browsed item can be inspected in place.
+	await user.click(section.getByRole("button", { name: "Details: team/public · Issue #3" }));
+	const inspector = await section.findByRole("region", { name: "Details: team/public · Issue #3" });
+	await within(inspector).findByText("Private PR fixture");
+	assert.deepEqual(reads, [{ binding: "initial-binding", repo: "team/public", number: 3, pr: false }]);
+	// Paging is one explicit request per page; the last page disables Next.
+	await user.click(section.getByRole("button", { name: "Next page" }));
+	await section.findByText("Page 2 · 26 items");
+	assert.deepEqual(browsePages(), [1, 2]);
+	assert.equal(section.getByRole<HTMLButtonElement>("button", { name: "Next page" }).disabled, true);
+	await user.click(section.getByRole("button", { name: "Previous page" }));
+	await section.findByText("Page 1 · 26 items");
+	assert.equal(browses.length, 3);
+});

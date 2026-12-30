@@ -915,3 +915,124 @@ test("reads at most ten pages of default-branch commit times for the chart and d
 	assert.equal(unread.commits?.rows.length, 1);
 	assert.doesNotMatch(JSON.stringify(unread), /fixture_secret_token/);
 });
+
+test("browses one bounded older page with repository metadata and no recent-window filter", async () => {
+	const older = { ...issue(3, 90), state: "closed", comments: 2 };
+	const { api, requests } = fixture(
+		() =>
+			result(
+				repo("Team/Project", {
+					private: true,
+					archived: true,
+					default_branch: "main",
+					open_issues_count: 4,
+					description: "x".repeat(1500),
+				}),
+			),
+		() => result([older], 200, 26),
+	);
+	const page = await api.browse("team/project", { kind: "issues", state: "closed", page: 2 });
+	assert.equal(page.page, 2);
+	assert.equal(page.total, 26);
+	assert.equal(page.hasNext, false);
+	assert.deepEqual(page.repo, {
+		name: "Team/Project",
+		visibility: "private",
+		archived: true,
+		description: `${"x".repeat(999)}…`,
+		website: "https://project.example",
+		defaultBranch: "main",
+		openIssues: 4,
+		stars: 7,
+	});
+	assert.deepEqual(page.items, [
+		{
+			number: 3,
+			pr: false,
+			title: "Item 3",
+			created: Date.parse("2026-11-27T11:00:00Z"),
+			updated: now - 90 * 86_400_000,
+			state: "closed",
+			comments: 2,
+		},
+	]);
+	assert.deepEqual(
+		requests.map(({ url }) => url.pathname + url.search),
+		["/api/v1/repos/team/project", "/api/v1/repos/team/project/issues?state=closed&page=2&limit=25&type=issues"],
+	);
+	for (const { init } of requests) checkTransport(init, true);
+	assert.doesNotMatch(JSON.stringify(page), /fixture_secret_token/);
+});
+
+test("browse bounds the page, reports a next page without a total, and refuses relabelled rows", async () => {
+	const full = Array.from({ length: 25 }, (_, index) => ({ ...issue(index + 1, 60, true), state: "open" }));
+	const { api } = fixture(
+		() => result(repo()),
+		() => result(full),
+	);
+	const page = await api.browse("Team/Project", { kind: "pulls", state: "open", page: 100 });
+	assert.equal(page.items.length, 25);
+	// The explicit page cap ends browsing even when Gitea has more rows.
+	assert.equal(page.hasNext, false);
+	assert.equal(page.total, undefined);
+
+	for (const query of [
+		{ kind: "all", state: "all", page: 0 },
+		{ kind: "all", state: "all", page: 101 },
+		{ kind: "all", state: "all", page: 1.5 },
+	] as const) {
+		const refused = fixture(() => result(repo()));
+		await assert.rejects(refused.api.browse("Team/Project", query), error("invalid"));
+		assert.equal(refused.requests.length, 0);
+	}
+
+	// A server ignoring type/state filters, repeating a row, echoing the token
+	// or reporting an impossible total fails closed instead of relabelling.
+	const badPages: unknown[][] = [
+		[{ ...issue(1, 60, true), state: "closed" }],
+		[{ ...issue(1, 60), state: "open" }],
+		[
+			{ ...issue(1, 60), state: "closed" },
+			{ ...issue(1, 61), state: "closed" },
+		],
+		[{ ...issue(1, 60), state: "closed", title: token }],
+		[{ ...issue(1, 60), state: "closed", repository: { full_name: "Team/Other" } }],
+	];
+	for (const rows of badPages) {
+		const bad = fixture(
+			() => result(repo()),
+			() => result(rows, 200, 1),
+		);
+		await assert.rejects(
+			bad.api.browse("Team/Project", { kind: "issues", state: "closed", page: 1 }),
+			error("invalid"),
+		);
+	}
+	const impossible = fixture(
+		() => result(repo()),
+		() => result([{ ...issue(1, 60), state: "closed" }], 200, 0),
+	);
+	await assert.rejects(
+		impossible.api.browse("Team/Project", { kind: "issues", state: "closed", page: 1 }),
+		error("invalid"),
+	);
+
+	const disabled = fixture(() => result(repo("Team/Project", { has_issues: false, has_pull_requests: true })));
+	assert.deepEqual(await disabled.api.browse("Team/Project", { kind: "issues", state: "all", page: 1 }), {
+		repo: {
+			name: "Team/Project",
+			visibility: "public",
+			archived: false,
+			description: "Tracked repository",
+			website: "https://project.example",
+			defaultBranch: undefined,
+			openIssues: undefined,
+			stars: 7,
+		},
+		items: [],
+		page: 1,
+		hasNext: false,
+		total: 0,
+	});
+	assert.equal(disabled.requests.length, 1);
+});

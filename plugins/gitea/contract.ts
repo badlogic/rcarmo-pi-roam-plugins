@@ -75,6 +75,36 @@ export type Commits = Static<typeof commits>;
 export type Releases = Static<typeof releases>;
 const selection = obj({ binding, repo: str({ max: 201 }), number: int({ min: 1 }), pr: bool() });
 export type Selection = Static<typeof selection>;
+// Owner browsing beyond the recent window: one bounded page per explicit
+// request, never polled. The page cap keeps a single browse session finite.
+export const BROWSE_PAGE_SIZE = 25;
+export const BROWSE_MAX_PAGE = 100;
+const browseQuery = obj({
+	binding,
+	repo: str({ max: 201 }),
+	kind: union([lit("all"), lit("issues"), lit("pulls")]),
+	state: union([lit("all"), lit("open"), lit("closed")]),
+	page: int({ min: 1, max: BROWSE_MAX_PAGE }),
+});
+export type BrowseQuery = Static<typeof browseQuery>;
+const browsePage = obj({
+	repo: obj({
+		name: str({ max: 201 }),
+		// Authenticated visibility only; never a public-sharing decision.
+		visibility: union([lit("public"), lit("internal"), lit("private")]),
+		archived: bool(),
+		description: str({ max: 1000 }),
+		website: str({ max: 2048 }),
+		defaultBranch: opt(str({ max: 1024 })),
+		openIssues: opt(count),
+		stars: opt(count),
+	}),
+	items: arr(item, { max: BROWSE_PAGE_SIZE }),
+	page: int({ min: 1, max: BROWSE_MAX_PAGE }),
+	hasNext: bool(),
+	total: opt(count),
+});
+export type BrowsePage = Static<typeof browsePage>;
 const diffTarget = union([
 	obj({ binding, repo: str({ max: 201 }), pull: int({ min: 1 }) }),
 	obj({ binding, repo: str({ max: 201 }), commit: str({ min: 40, max: 64 }) }),
@@ -196,6 +226,7 @@ export const Tracker = giteaPlugin.remote("tracker", {
 			str(),
 		),
 		checkPublic: method(selection, bool()),
+		browse: method(browseQuery, browsePage),
 		details: method(selection, details),
 		diff: method(diffTarget, str({ max: DIFF_BYTES })),
 		discover: method(obj({ force: bool() }), arr(str())),

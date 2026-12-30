@@ -89,6 +89,7 @@ export default defineFacet((host, self) => {
 				discover: ({ force }, ctx) => service.discover(vault, ctx.abortSignal, force),
 				configure: async ({ binding, revision, ...settings }) => service.configure(settings, binding, revision),
 				refresh: (_, ctx) => service.refresh(true, vault, ctx.abortSignal),
+				browse: (query, ctx) => service.browse(query, vault, ctx.abortSignal),
 				details: (selection, ctx) => service.details(selection, vault, ctx.abortSignal),
 				diff: (target, ctx) => service.diff(target, vault, ctx.abortSignal),
 				write: ({ binding, ...change }, ctx) => service.write(binding, change, vault, ctx.abortSignal),
