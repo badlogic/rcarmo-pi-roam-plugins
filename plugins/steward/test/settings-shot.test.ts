@@ -12,29 +12,44 @@ import { StewardModels } from "../contract.ts";
 import { MODELS, Showcase } from "./fixtures/showcaseprovider/contract.ts";
 
 // The catalogue's Steward screenshots come from this case. To regenerate them:
-// PI_ROAM_BROWSER_TESTS=1 PI_ROAM_SHOTS=assets/screenshots node --import @earendil-works/pi-roam/v1/testing/register \
-//   --test plugins/steward/test/settings-shot.test.ts
+// See .pi/skills/plugin-docs/references/catalogue-screenshots.md for the capture and review commands.
 // The page is tall enough to show every section without scrolling; the shot stops below the last routing decision.
 // It is captured at 2x, which the site shows at half size and swaps for the dark file in a dark scheme.
 const VIEWPORT = { width: 960, height: 3000, phone: false };
 const WHITELISTED = ["atlas-mini", "atlas", "atlas-code", "atlas-pro"];
 const ROUTED = ["atlas-mini", "atlas", "atlas-research"];
 const PAINTED = "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))";
+const SETTLED = `(async () => {
+	await document.fonts.ready;
+	await ${PAINTED};
+	// The media query changes before row backgrounds and borders finish transitioning.
+	const finite = document.getAnimations().filter((animation) =>
+		animation.playState === "running" && Number.isFinite(animation.effect?.getComputedTiming().endTime),
+	);
+	await Promise.allSettled(finite.map((animation) => animation.finished));
+	await ${PAINTED};
+})()`;
 
 test(
 	"Steward Settings render the upstream, whitelist, Auto routing and model order in both schemes",
 	{ skip: BROWSER_SKIP, timeout: 240_000 },
 	async (t) => {
 		const dir = await mkdtemp(join(tmpdir(), "steward-settings-shot-"));
-		t.after(() => rm(dir, { recursive: true, force: true }));
+		let page: Awaited<ReturnType<typeof openPage>> | undefined;
+		t.after(async () => {
+			try {
+				await page?.close(context);
+			} finally {
+				await rm(dir, { recursive: true, force: true });
+			}
+		});
 		const staged = join(dir, "catalogue");
 		await stagePlugin(staged, "steward");
 		const fixture = resolve("plugins/steward/test/fixtures/showcaseprovider");
-		const page = await openPage(
+		page = await openPage(
 			{ plugins: [staged, fixture], as: owner, viewport: VIEWPORT, ownServer: "makes a provider and a Steward" },
 			context,
 		);
-		t.after(() => page.close(context));
 		const { server, browser, as } = page;
 		const pi = await server.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
 		const upstream = await server.host.root(
@@ -119,7 +134,7 @@ test(
 		for (const scheme of ["light", "dark"] as const) {
 			await browser.colorScheme(scheme);
 			await browser.wait(`matchMedia('(prefers-color-scheme: ${scheme})').matches`);
-			await browser.evaluate(`document.fonts.ready.then(() => ${PAINTED})`);
+			await browser.evaluate(SETTLED);
 			if (!directory) continue;
 			const shot = (await browser.call("Page.captureScreenshot", {
 				format: "png",

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { routeHydra, shouldTestHydra } from "../../scripts/route-hydra-checks.ts";
 import {
 	cargoNotice,
 	daemonPin,
@@ -23,6 +24,20 @@ const versionInputs = () => [
 		{ name: "pi-roam-hydra", version },
 	],
 ];
+
+test("runs native checks for Hydra, its smoke inputs and uncertain lock changes only", () => {
+	assert.equal(shouldTestHydra(["plugins/turnstile/service.ts", "bun.lock"], ["turnstile"]), false);
+	assert.equal(shouldTestHydra(["bun.lock"], ["hydra", "turnstile"]), true);
+	assert.equal(shouldTestHydra(["bun.lock"], undefined), true);
+	assert.equal(shouldTestHydra(["shared/model-order/model-order.ts"], undefined), false);
+	assert.equal(shouldTestHydra(["shared/resource-dashboard/refresh.ts"], undefined), true);
+	assert.equal(shouldTestHydra(["tools/hydra/Cargo.lock"], undefined), true);
+	assert.equal(shouldTestHydra(["plugins/hydra/README.md"], undefined), false);
+	assert.equal(shouldTestHydra(["plugins/hydra/skills/hydra-provision/SKILL.md"], undefined), true);
+	assert.equal(shouldTestHydra(["NODE_VERSION"], undefined), true);
+	assert.equal(routeHydra(".", "workflow_dispatch", "", ""), true);
+	assert.equal(routeHydra(".", "push", "unavailable", ""), true);
+});
 
 test("a release tag must match the plugin manifests, Rust manifest and locked package", () => {
 	assert.equal(validateVersion(...versionInputs()), version);
