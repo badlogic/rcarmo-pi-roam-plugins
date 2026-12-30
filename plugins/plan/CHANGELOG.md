@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.1] - 2026-12-30
+
+- Keep the in-progress step visible in the six-step chat preview. Counts above and below the list show how many steps are out of view. If no step is in progress, the preview still shows the last six steps.
+
 ## [1.0.0] - 2026-12-29
 
 - Mark the shared session checklist and conversation preview as the 1.0 release.
