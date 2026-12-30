@@ -580,16 +580,37 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			);
 
 			// A delayed snapshot read must not undo an update already published by a commit.
+			// A same-revision snapshot with different content (a recreated document) still wins.
 			const publishPlan = (next: StructuredSessionPlan) => {
-				if (next.revision > planCell.value.revision) planCell.set(next);
+				const current = planCell.value;
+				if (
+					next.revision > current.revision ||
+					(next.revision === current.revision &&
+						(next.markdown !== current.markdown ||
+							next.adopted !== current.adopted ||
+							next.updatedAt !== current.updatedAt))
+				) {
+					planCell.set(next);
+				}
+			};
+			const refreshPlan = async (open: OpenHarness, ctx: Context) => {
+				const before = planCell.value;
+				const snap = await coordinator.read(open, session, ctx);
+				// Don't overwrite a replacement published while this snapshot was in flight.
+				if (
+					harness.value === open &&
+					!open.closing &&
+					(planCell.value === before || snap.revision > planCell.value.revision)
+				)
+					publishPlan(snap);
+				return snap;
 			};
 			self.onLive(async (ctx) => {
 				const unsub = coordinator.subscribe(publishPlan);
 				const syncFromOpen = async (open: OpenHarness | undefined) => {
 					if (!open || open.closing) return;
 					try {
-						const snap = await coordinator.read(open, session, BACKGROUND_CONTEXT);
-						publishPlan(snap);
+						await refreshPlan(open, BACKGROUND_CONTEXT);
 					} catch {
 						// Ignore transient close races.
 					}
@@ -622,9 +643,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				plan: () => self.derive([planCell], ([current]) => current),
 				readPlan: async (_args, ctx) => {
 					const open = await requireOpen(ctx);
-					const snap = await coordinator.read(open, session, ctx);
-					publishPlan(snap);
-					return snap;
+					return refreshPlan(open, ctx);
 				},
 				write: async ({ markdown, expectedRevision }, ctx) => {
 					const open = await requireOpen(ctx);
