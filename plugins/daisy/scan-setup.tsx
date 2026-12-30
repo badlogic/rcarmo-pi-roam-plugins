@@ -17,6 +17,7 @@ import {
 	type usePopup,
 } from "@earendil-works/pi-roam/v1/web";
 import { type KeyboardEvent, useState } from "react";
+import { draftPopup } from "../../shared/draft-keys/draft-keys.ts";
 import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
 import { DaisyFolderFinder } from "./contract.ts";
 import styles from "./daisy.module.css";
@@ -81,7 +82,7 @@ export function DaisyScanSetup({
 	const [refusal, setRefusal] = useState<{ machine: MachineId; query: string; error: unknown }>();
 	const refused = refusal && refusal.machine === machine && refusal.query === fields.root.trimStart();
 	return (
-		<Popover.Root popup={popup}>
+		<Popover.Root popup={draftPopup(popup)}>
 			<Popover.Trigger
 				render={
 					<IconButton

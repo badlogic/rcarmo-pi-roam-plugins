@@ -62,6 +62,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { keepDraft } from "../../shared/draft-keys/draft-keys.ts";
 import { FolderTerminalAction } from "../../shared/folder-terminal.web.ts";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
@@ -672,7 +673,7 @@ export function DaisyPaneView({
 		});
 	};
 	const onTargetKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-		if (event.nativeEvent.isComposing || event.repeat) return;
+		if (keepDraft(event.nativeEvent) || event.repeat) return;
 		if (event.key === "Enter") {
 			event.preventDefault();
 			commitTarget();

@@ -3,6 +3,7 @@ import {
 	BACKGROUND_CONTEXT,
 	type Context,
 	lastName,
+	QUERY_MAX,
 	uuidv7,
 	type WorkspaceId,
 	withAbortSignal,
@@ -30,13 +31,13 @@ import {
 	RedoIcon,
 	RefreshIcon,
 	RowNote,
-	SearchField,
 	SearchIcon,
 	SubdirectoryArrowRightIcon,
 	UndoIcon,
 	useCommandTakes,
 	useHeld,
 	useMessages,
+	useNarrowViewport,
 	usePopup,
 	useRegistry,
 	VisibilityIcon,
@@ -60,6 +61,8 @@ import {
 } from "react";
 import { attachGestures } from "../../shared/canvas-gestures/gestures.ts";
 import { CompactMarkdown } from "../../shared/compact-markdown/compact-markdown.tsx";
+import { draftPopup, keepDraft } from "../../shared/draft-keys/draft-keys.ts";
+import { DraftSearch } from "../../shared/draft-keys/draft-search.tsx";
 import { useGuidedNavigation } from "../../shared/guided-navigation/guide-bar.tsx";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { OverviewMap } from "../../shared/navigation-controls/overview-map.tsx";
@@ -332,22 +335,27 @@ function NodeFinder({
 }) {
 	const { t } = useMessages(messages);
 	const popup = usePopup();
+	const narrow = useNarrowViewport();
 	const [query, setQuery] = useState("");
 	const matches = useMemo(() => {
 		const term = query.trim().toLowerCase();
 		return nodes.filter((item) => item.node.text.toLowerCase().includes(term));
 	}, [nodes, query]);
 	return (
-		<Popover.Root popup={popup}>
+		<Popover.Root popup={draftPopup(popup)}>
 			<Popover.Trigger render={<IconButton aria-label={t("findNode")} title={t("findNode")} disabled={disabled} />}>
 				<SearchIcon />
 			</Popover.Trigger>
 			<Popover.Portal>
 				<Popover.Positioner align="start" side="bottom" sideOffset={4}>
 					<Popover.Popup className={styles.popoverBody} aria-label={t("findNode")}>
-						<SearchField
+						<DraftSearch
+							aria-label={t("findNode")}
+							autoFocus={!narrow}
+							maxLength={QUERY_MAX}
 							value={query}
-							onChange={setQuery}
+							onValueChange={setQuery}
+							onClear={query ? () => setQuery("") : undefined}
 							placeholder={t("findNode")}
 							clearLabel={t("clearSearch")}
 						/>
@@ -2793,8 +2801,8 @@ function MindmapValidCanvas({
 		return () => rootEl.removeEventListener("keydown", onRootKeyDown);
 	}, [handleRedo, handleUndo]);
 
-	const handleLinksPopupOpenChange = useCallback(
-		(nextOpen: boolean) => {
+	const handleLinksPopupOpenChange = useCallback<typeof linksPopup.onOpenChange>(
+		(nextOpen, details) => {
 			if (reloading && nextOpen) return;
 			if (!nextOpen) {
 				let baseDoc = doc;
@@ -2811,7 +2819,7 @@ function MindmapValidCanvas({
 					setEditingLinkLabels({});
 				}
 			}
-			linksPopup.onOpenChange(nextOpen);
+			linksPopup.onOpenChange(nextOpen, details);
 		},
 		[applyMutation, doc, editingLinkLabels, linksPopup, reloading],
 	);
@@ -3433,7 +3441,7 @@ function MindmapValidCanvas({
 				/>
 
 				<div className={styles.toolbarGroup}>
-					<Popover.Root popup={{ ...linksPopup, onOpenChange: handleLinksPopupOpenChange }}>
+					<Popover.Root popup={draftPopup({ ...linksPopup, onOpenChange: handleLinksPopupOpenChange })}>
 						<Popover.Trigger
 							render={
 								<IconButton
@@ -3503,11 +3511,7 @@ function MindmapValidCanvas({
 															data-mindmap-existing-link-label={edgeKey}
 															onBlur={() => commitPendingLinkLabel(link.from, link.to)}
 															onKeyDown={(e) => {
-																if (
-																	e.key === "Enter" &&
-																	!e.nativeEvent.isComposing &&
-																	e.keyCode !== 229
-																) {
+																if (e.key === "Enter" && !keepDraft(e.nativeEvent)) {
 																	e.preventDefault();
 																	commitPendingLinkLabel(link.from, link.to);
 																}
@@ -4267,14 +4271,8 @@ function MindmapValidCanvas({
 															isComposingRef.current = true;
 														}}
 														onKeyDown={(e) => {
-															if (reloading) return;
-															if (
-																e.nativeEvent.isComposing ||
-																e.keyCode === 229 ||
-																isComposingRef.current
-															) {
+															if (reloading || isComposingRef.current || keepDraft(e.nativeEvent))
 																return;
-															}
 															if (e.key === "Escape") {
 																e.preventDefault();
 																e.stopPropagation();

@@ -19,6 +19,7 @@ import {
 	tabArea,
 } from "../../../shared/pane-close/test/tabs.tsx";
 import { type FixturePage, fixturePage } from "../../../shared/test/component.ts";
+import { handledKey } from "../../../shared/test/handled-key.ts";
 import {
 	buildPlanSubmissionPrompt,
 	DEFAULT_PLAN,
@@ -393,6 +394,8 @@ it("reviews draft order locally and disarms on edits, lost access or a new revis
 			assert.ok(region.getBoundingClientRect().right <= window.innerWidth);
 		}
 	}
+	handledKey(saved);
+	assert.ok(document.activeElement === saved && saved.checked);
 	await page.user.keyboard("{Escape}");
 	assert.ok(document.activeElement === trigger);
 	assert.equal(view.state.selection.main.head, 12);

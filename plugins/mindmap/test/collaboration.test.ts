@@ -202,11 +202,11 @@ async function sharedMindmap(t: TestContext, starter: string, keys?: JsonValue) 
 		second,
 		read,
 		readRoom,
-		openFile: (file: string) =>
+		openFile: (file: string, part: string = "pi.files.file") =>
 			first.open(
 				targetPath([pi, workspace], { kind: "workspace", workspace }, undefined, [
 					"~side",
-					"pi.files.file",
+					part,
 					...mindmapPaneRoute.format({ machine, path: file }),
 				]),
 			),
@@ -753,6 +753,8 @@ children:
 			`document.querySelector('[data-mindmap-edit-node]') && document.querySelector('[data-mindmap-editor]').clientWidth>800`,
 		);
 		await browser.wait(`document.querySelector('[aria-label="Map overview"]')`);
+		// The permission check can finish after the map paints. Capture the complete toolbar in both schemes.
+		await browser.wait(`document.querySelector('[data-mindmap-editor] [aria-label="Send to Agent"]')`);
 		for (const scheme of ["light", "dark"] as const) {
 			await browser.colorScheme(scheme);
 			await browser.wait(`document.querySelector('[data-mindmap-scheme="${scheme}"]')`);
@@ -1153,6 +1155,138 @@ for (const pending of [true, false]) {
 		},
 	);
 }
+
+it("Escape cancels a held move in one split without discarding the other split’s draft", browserCase, async (t) => {
+	const { browser, openFile, path, spot, worker } = await sharedMindmap(t, starter);
+	const other = path.replace("shared.mindmap.yaml", "other.mindmap.yaml");
+	await writeFile(other, starter.replace("Plan", "Other"));
+	await browser.size({ width: 3200, height: 940, phone: false });
+	await openFile(other, MindmapPane.part);
+	const root = (title: string) => `document.querySelector('${card(title)}')`;
+	await browser.wait(`${root("Other")}?.getBoundingClientRect().width>0`);
+	const both = `['Plan','Other'].every(label=>document.querySelector('[role=treeitem][aria-label="'+label+'"]')?.getBoundingClientRect().width>0)`;
+	if (!(await browser.evaluate(both))) {
+		await select(browser, "Other");
+		for (const [key, code, windowsVirtualKeyCode, modifiers] of [
+			[";", "Semicolon", 186, 2],
+			["\\", "Backslash", 220, 0],
+		] as const)
+			for (const type of ["keyDown", "keyUp"])
+				await browser.call("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode, modifiers });
+	}
+	await browser.wait(both);
+	await delay(400);
+	const files = () =>
+		Promise.all(
+			[path, other].map(async (file) => {
+				const snap = await worker(async (c) =>
+					(await c.get(MindmapService, {})).readFile({ ...spot, path: file }, c),
+				);
+				const { mtimeNs, ino } = await stat(file, { bigint: true });
+				return { revision: snap.revision, bytes: await readFile(file, "utf8"), mtimeNs, ino };
+			}),
+		);
+	const before = await files();
+	const field = `document.querySelector('[data-node-editor]')`;
+	const overlay = `document.querySelector('[data-moving-group]')`;
+	const begin = async (moving: string, touch = false) => {
+		await select(browser, moving);
+		await press(browser, "a", 2);
+		await browser.wait(
+			`${root(moving)}.closest('[data-mindmap-viewport]').querySelectorAll('[role=treeitem][aria-selected=true]').length===3`,
+		);
+		const from = await browser.evaluate<{ x: number; y: number }>(
+			`(()=>{const r=${root(moving)}.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+		);
+		const mouse = (type: string, dx: number) =>
+			browser.call("Input.dispatchMouseEvent", {
+				type,
+				x: from.x + dx,
+				y: from.y + dx,
+				button: "left",
+				buttons: type === "mouseReleased" ? 0 : 1,
+				clickCount: 1,
+			});
+		const finger = (type: string, dx = 0) =>
+			browser.call("Input.dispatchTouchEvent", {
+				type,
+				touchPoints: type === "touchEnd" ? [] : [{ ...from, id: 1, x: from.x + dx, y: from.y + dx }],
+			});
+		if (touch) {
+			await finger("touchStart");
+			await browser.wait(`document.querySelector('[data-held]')`);
+			await finger("touchMove", 44);
+		} else {
+			await mouse("mousePressed", 0);
+			await mouse("mouseMoved", 44);
+		}
+		await browser.wait(`${overlay}?.dataset.movingGroup==='3'`);
+		return () => (touch ? finger("touchEnd") : mouse("mouseReleased", 44));
+	};
+	const cancel = async () => {
+		// Even a portal must allow the prevented key to reach Pi's window dispatcher.
+		await browser.evaluate(`document.body.removeAttribute('data-escape-bubbled'); window.addEventListener('keydown', e => {
+ if(e.key==='Escape' && e.defaultPrevented)document.body.setAttribute('data-escape-bubbled','');
+ }, {once:true})`);
+		await press(browser, "Escape");
+		assert.ok(
+			await browser.evaluate(`document.body.hasAttribute('data-escape-bubbled') && !${overlay}`),
+			"only the drag consumes Escape before release",
+		);
+	};
+	// Reverse the roles so both orders of the two panes’ capture listeners are exercised.
+	for (const [draft, moving, touch] of [
+		["Plan", "Other", false],
+		["Other", "Plan", false],
+		["Plan", "Other", true],
+	] as const) {
+		await select(browser, draft);
+		await press(browser, "Enter");
+		await browser.wait(`document.activeElement===${field}`);
+		await browser.call("Input.insertText", { text: "Private draft" });
+		if (touch) await browser.call("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 3 });
+		const release = await begin(moving, touch);
+		await browser.evaluate(`${field}.focus();${field}.setSelectionRange(2,7)`);
+		const intact = `document.activeElement===${field}&&${field}.value==='Private draft'&&${field}.selectionStart===2&&${field}.selectionEnd===7`;
+		assert.ok(await browser.evaluate(intact));
+		await cancel();
+		assert.ok(await browser.evaluate(intact), "the cancelling Escape leaves the focused draft and selection intact");
+		await browser.call("Input.dispatchKeyEvent", {
+			type: "keyDown",
+			key: "Escape",
+			code: "Escape",
+			windowsVirtualKeyCode: 27,
+			autoRepeat: true,
+		});
+		await release();
+		if (touch) await browser.call("Emulation.setTouchEmulationEnabled", { enabled: false });
+		await delay(500);
+		assert.ok(await browser.evaluate(intact), "release cannot retarget focus or commit the draft");
+		assert.deepEqual(await files(), before);
+		await press(browser, "Escape");
+		await browser.wait(`!${field}`);
+		assert.ok(await browser.evaluate(`document.activeElement===${root(draft)}`));
+		assert.deepEqual(await files(), before);
+	}
+	// Activate the portal without an outside pointer press, which would dismiss it.
+	const release = await begin("Other");
+	const send = `${root("Plan")}.closest('[data-mindmap-editor]').querySelector('[aria-label="Send to Agent"]')`;
+	await browser.evaluate(`${send}.focus();${send}.click()`);
+	const note = `document.querySelector('[aria-label="Optional note"]')`;
+	await browser.wait(`${note}`);
+	await browser.evaluate(`${note}.focus()`);
+	await browser.call("Input.insertText", { text: "Unsent" });
+	await cancel();
+	await release();
+	await delay(400);
+	assert.ok(
+		await browser.evaluate(`!${overlay}&&${note}?.value==='Unsent'&&document.activeElement===${note}`),
+		"the cancelling Escape leaves the review note alone",
+	);
+	await press(browser, "Escape");
+	await browser.wait(`!${note}`);
+	assert.deepEqual(await files(), before);
+});
 
 it("Escape disarms held edits after Tab to a branch button or outside the canvas", browserCase, async (t) => {
 	const raw = "title: Plan\nchildren:\n  - title: Branch\n    children:\n      - title: Leaf\n  - title: Beta\n";

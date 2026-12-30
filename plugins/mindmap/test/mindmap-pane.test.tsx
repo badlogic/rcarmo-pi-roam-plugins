@@ -27,6 +27,7 @@ import {
 	tabArea,
 } from "../../../shared/pane-close/test/tabs.tsx";
 import { fixturePage, type StandIn, standIn, standInValue } from "../../../shared/test/component.ts";
+import { handledKey } from "../../../shared/test/handled-key.ts";
 import { writePreference } from "../../../shared/test/preferences.node.ts";
 import {
 	MINDMAP_MAX_DEPTH,
@@ -757,7 +758,13 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		await waitFor(() => assert.equal(camera(), wide));
 		await centred();
 		await page.user.click(page.screen.getByRole("button", { name: "Find visible nodes" }));
-		await page.user.type(await page.screen.findByPlaceholderText("Find visible nodes"), "Step 16");
+		const search = await page.screen.findByPlaceholderText<HTMLInputElement>("Find visible nodes");
+		await page.user.type(search, "Step 16");
+		handledKey(search);
+		assert.ok(document.activeElement === search && search.value === "Step 16");
+		await page.user.keyboard("{Escape}");
+		assert.equal(search.value, "");
+		await page.user.type(search, "Step 16");
 		const result = await page.screen.findByRole("button", { name: "Step 16" });
 		result.focus();
 		await page.user.keyboard("{Enter}");
@@ -2243,6 +2250,10 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		);
 		assert.equal(savedB.length, 0);
 		fireEvent.compositionEnd(rootEditor);
+		handledKey(rootEditor);
+		handledKey(rootEditor, "Enter");
+		assert.ok(document.activeElement === rootEditor, "a handled key keeps focus in the editor");
+		assert.equal(rootEditor.value, "にほん");
 		// Restore `""` and press non-composing Enter -> untouched empty title remains a pure no-op!
 		fireEvent.change(rootEditor, { target: { value: "" } });
 		fireEvent.keyDown(rootEditor, { key: "Enter" });
@@ -2437,6 +2448,12 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 		assert.ok(fwdInput && revInput);
 		fireEvent.change(fwdInput, { target: { value: "forward-updated" } });
 		fireEvent.change(revInput, { target: { value: "reverse-updated" } });
+		revInput.focus();
+		handledKey(revInput, "Enter");
+		handledKey(revInput);
+		await sleep(450);
+		assert.ok(document.activeElement === revInput && revInput.value === "reverse-updated");
+		assert.doesNotMatch(yamlB, /forward-updated|reverse-updated/);
 		// Close Popover -> commits both reciprocal arrow-ID labels cleanly without `"->"` split corruption!
 		await page.user.click(document.querySelector<HTMLElement>("[data-mindmap-links-trigger]")!);
 		await waitFor(() => {
