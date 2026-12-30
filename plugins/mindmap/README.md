@@ -2,13 +2,21 @@
 
 Open `.mindmap.yaml` and `.mindmap.yml` files in the **Mindmap** session pane to edit node trees and cross-references, or work on the same saved map with people and agents in the session.
 
-[![Mindmap session pane showing an architecture mind map in horizontal layout with Markdown node formatting, layout controls and a dashed cross-reference link.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/mindmap-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/mindmap-pane.png)
+[![A release plan in Mindmap with node editing tools, the overview and zoom controls.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/mindmap-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/mindmap-pane.png)
 
 ## Open a mind map
 
 Choose **Mindmap** from a session pane’s **+** menu, run **Open mind map**, or enter a `.mindmap.yaml` or `.mindmap.yml` path in the top bar. Opening a target that already has a **Mindmap** tab in the area focuses that tab instead of creating a duplicate.
 
 General `.yaml` and `.yml` files keep their normal **Files** viewers. Selecting a non-mindmap file in the **Mindmap** path bar opens it in **Files**. At any time, choose **YAML source** to inspect the current YAML in a selectable pane or **Open in Files** to open the underlying file in **Files**.
+
+## Navigate the map
+
+The map fits the pane until you pan or zoom. At small scales, Mindmap shortens labels. Choose **Find visible nodes** to search the expanded tree, or select the node name above the map to centre it at 100%. Search does not expand folded branches.
+
+- Drag the background to pan. Scroll over the map to zoom at the pointer. The **−** and **+** controls zoom around the centre. Select the percentage for 100%.
+- Choose **Fit** for the whole map or **Fit branch** for the selected node and its visible descendants. With a node focused, press `F`, `B`, `0`, `+` or `-` for the same controls. **Keyboard shortcuts** lists the available commands.
+- **Toggle map overview** shows or hides the small map above the zoom controls. It appears automatically on larger panes when you leave the fitted view. Click or drag inside it to move. Its arrow keys pan and `Enter` or `Space` centres the map.
 
 ## Edit nodes, layouts and cross-references
 
@@ -17,7 +25,7 @@ General `.yaml` and `.yml` files keep their normal **Files** viewers. Selecting 
 - Press `Alt+Left` to promote a node one level, `Alt+Up` or `Alt+Down` to reorder siblings, `Space` to collapse or expand a branch, and `Ctrl+Z` / `Ctrl+Shift+Z` (or **Undo** and **Redo**) to step through edit history. `Ctrl+X`, `Ctrl+C` and `Ctrl+V` cut, copy and paste subtrees with fresh node IDs while preserving collapsed branches and subtree cross-references.
 - Drag a node onto another node or open **Move to…** from the toolbar to reparent it with the pointer or keyboard. Reparenting refuses moves that would place a node inside its own subtree, and cancelled pointer gestures (`Escape` or `pointercancel`) leave the map unchanged. Dragging a node onto empty canvas stores manual coordinates; **Reset positions** clears manual overrides.
 - Hold `Ctrl` (or `Cmd`) and drag between two nodes, or open **Links** in the toolbar, to add, label or remove directed cross-references drawn as dashed arcs distinct from parent-child connectors.
-- Switch between **Horizontal**, **Vertical**, **Radial** and **Force** in the layout control. Adjust the viewport with **−**, **+**, mouse-wheel zoom, **Fit to view** and **Fit branch** without changing the saved node hierarchy. On wider panes, use the overview to move around; its arrow keys pan and Enter or Space centres the map.
+- Switch between **Horizontal**, **Vertical**, **Radial** and **Force** in the layout control. The layout is saved if you have edit access. Panning, searching and zooming never change the file.
 - Node cards render Markdown formatting through Elanor’s Markdown renderer. Raw HTML tags display as plain text and Markdown images appear as labelled links without fetching external URLs.
 
 ## Work on a map together
@@ -56,7 +64,7 @@ Saved YAML`"]
   Server <--> File
 ```
 
-Mindmap accepts UTF-8 files up to 2 MiB (both raw and serialised) containing up to 2,000 nodes, 2,000 cross-references, 64 levels of nesting, and finite node coordinates within `±100,000`. It reads two YAML forms: canonical document envelopes (`version: 1`, `layout`, `root` with `id: root` and `text`, and optional `links`) and root-node shorthand files (`title` or `text` with `children`). Its editable output preserves exact source coordinates, `collapsed: false`, verbatim `image` strings, `---` / `...` document markers, a leading UTF-8 byte-order mark, and `\r\n` or `\n` line endings. Valid YAML that would reformat on save, such as a quoted scalar whose quotes the serializer would remove, opens read-only. Adding a link may add IDs to the referenced nodes so the references survive reordering. YAML parsing uses `yaml` (ISC licence).
+Mindmap accepts UTF-8 files up to 2 MiB (both raw and serialised) containing up to 2,000 nodes, 2,000 cross-references, 64 levels of nesting, and finite node coordinates within `±100,000`. It reads two YAML forms: canonical document envelopes (`version: 1`, `layout`, `root` with `id: root` and `text`, and optional `links`) and root-node shorthand files (`title` or `text` with `children`). Its editable output preserves exact source coordinates, `collapsed: false`, verbatim `image` strings, `---` / `...` document markers, a leading UTF-8 byte-order mark, and `\r\n` or `\n` line endings. Mindmap retains single and double quotes on node text and link labels, and accepts documents that mix explicit and implicit IDs. If a valid file would still change on a round trip, for example because of extra blank lines, it opens read-only. Choose **Open in Files** to edit that YAML. Adding a link may add IDs to the referenced nodes so the references survive reordering. YAML parsing uses `yaml` (ISC licence).
 
 Readers with machine **Read** access open maps in **Read-only** mode and can expand or collapse branches locally, switch layouts locally, inspect **YAML source** and export SVG or PNG. Saving requires machine **Use** access. Read-only layout and branch previews never become part of a later save. If access is lost with edits waiting to save, the pane keeps your draft and lets you retry after access returns. Valid edits autosave sequentially against a SHA-256 revision bound to the canonical path and raw bytes. `ExecutionEnv.writeFile` has no kernel-level compare-and-swap, so an external process can still write between the revision re-read and `writeFile`.
 

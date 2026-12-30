@@ -952,3 +952,38 @@ it("does not materialise shorthand root for links or attribute transient links",
 	assert.equal(transient.yaml, raw);
 	assert.deepEqual(transient.touchedLinks, []);
 });
+
+it("retains quoted labels and omitted child IDs in mixed document maps, including history and agent edits", () => {
+	const source = `version: 1
+layout: horizontal-tree
+root:
+  id: root
+  text: "Plan"
+  children:
+    - id: topic
+      text: "Topic"
+      children:
+        - text: 'Task'
+links:
+  - from: root
+    to: topic
+    label: "Start here"
+`;
+	const parsed = parseMindmapYaml(source);
+	assert.ok(parsed.ok);
+	const doc = parsed.document;
+	assert.equal(serializeMindmapYaml(doc), source);
+	const leaf = doc.root.children[0]!.children[0]!;
+	const edited = updateNodeText(doc, leaf.id, "Team's task")!.document;
+	assert.equal(serializeMindmapYaml(edited), source.replace("'Task'", "'Team''s task'"));
+	const undone = undoHistory(recordHistory(EMPTY_MINDMAP_HISTORY, doc, "Rename"), edited);
+	assert.equal(serializeMindmapYaml(undone.restored!), source);
+	const agent = applyMindmapOperations(doc, [
+		{ op: "updateNode", id: "topic", text: "New topic" },
+		{ op: "upsertLink", from: "root", to: "topic", label: "Next" },
+	]);
+	assert.equal(agent.yaml, source.replace("Topic", "New topic").replace("Start here", "Next"));
+	const linked = applyMindmapOperations(doc, [{ op: "upsertLink", from: "topic", to: leaf.id }]);
+	assert.equal(linked.persistedDocument.root.children[0]?.children[0]?.sourceExplicitId, true);
+	assert.equal(serializeMindmapYaml(linked.persistedDocument), linked.yaml);
+});

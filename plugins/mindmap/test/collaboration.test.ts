@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -446,7 +446,11 @@ it("keeps read-only layouts and branch previews out of saves after granting Use 
 	const { second, personRole, path } = await sharedMindmap(t, raw);
 	await personRole("none");
 	await second.wait(`!document.querySelector('[data-mindmap-add-child]')`);
-	await second.click('[data-mindmap-layout-option="radial"]');
+	await second.click('[aria-label="Layout"][role="combobox"]');
+	await second.wait(`Array.from(document.querySelectorAll('[role="option"]')).some(el=>el.textContent==='Radial')`);
+	await second.evaluate(
+		`Array.from(document.querySelectorAll('[role="option"]')).find(el=>el.textContent==='Radial').click()`,
+	);
 	await second.wait(`document.querySelector('[data-mindmap-layout="radial"]')`);
 	await second.evaluate(`document.querySelector(${JSON.stringify(card("Alpha"))}).focus()`);
 	await press(second, "Space");
@@ -612,3 +616,93 @@ it(
 		}
 	},
 );
+
+it(
+	"saves just the edited quoted text on a mixed-ID map and refuses non-round-tripping YAML",
+	browserCase,
+	async (t) => {
+		const raw = `version: 1
+layout: horizontal-tree
+root:
+  id: root
+  text: "Project"
+  children:
+    - id: alpha
+      text: "Alpha"
+    - text: "Beta"
+links:
+  - from: root
+    to: alpha
+    label: "Next"
+`;
+		const { browser, second, read, path } = await sharedMindmap(t, raw);
+		assert.equal((await read()).writable, true);
+		assert.equal(await readFile(path, "utf8"), raw);
+		await second.evaluate(`document.querySelector('[aria-label="Beta"][role="treeitem"]').focus()`);
+		await press(second, "Enter");
+		await second.wait(`document.activeElement?.hasAttribute('data-node-editor')`);
+		await second.call("Input.insertText", { text: "Revised" });
+		await press(second, "Enter");
+		assert.equal(await whenFile(path, (s) => s !== raw), raw.replace('"Beta"', '"Revised"'));
+		await browser.wait(`document.querySelector('[aria-label="Revised"][role="treeitem"]')`);
+		const noncanonical = `${raw}\n`;
+		await writeFile(path, noncanonical);
+		for (const pane of [browser, second]) {
+			await pane.wait(
+				`document.querySelector('[data-mindmap-readonly-reason="format"]') && !document.querySelector('[data-mindmap-edit-node]')`,
+			);
+			await pane.evaluate(`document.querySelector('[aria-label="Beta"][role="treeitem"]').focus()`);
+			await press(pane, "Enter");
+			assert.equal(await pane.evaluate(`document.querySelector('[data-node-editor]') !== null`), false);
+		}
+		assert.equal((await read()).writable, false);
+		assert.equal(await readFile(path, "utf8"), noncanonical);
+	},
+);
+
+// PI_ROAM_BROWSER_TESTS=1 PI_ROAM_SHOTS=/tmp/shots node --import @earendil-works/pi-roam/v1/testing/register --test --test-name-pattern='catalogue pair' plugins/mindmap/test/collaboration.test.ts
+if (process.env.PI_ROAM_SHOTS)
+	it("captures the Mindmap catalogue pair", browserCase, async (t) => {
+		const raw = `title: "**Release plan**"
+children:
+  - title: Testing
+    children:
+      - title: Alpha
+      - title: Beta
+      - title: Regression
+  - title: Preparation
+    children:
+      - title: Scope
+      - title: Owners
+  - title: Rollout
+    children:
+      - title: Pilot
+      - title: Monitoring
+  - title: Docs
+    children:
+      - title: Examples
+      - title: Change log
+`;
+		const { browser } = await sharedMindmap(t, raw);
+		await browser.size({ width: 2640, height: 800, phone: false });
+		const directory = process.env.PI_ROAM_SHOTS!;
+		await mkdir(directory, { recursive: true });
+		await browser.wait(
+			`document.querySelector('[data-mindmap-edit-node]') && document.querySelector('[data-mindmap-editor]').clientWidth>800`,
+		);
+		await browser.click('[aria-label="Toggle map overview"]');
+		for (const scheme of ["light", "dark"] as const) {
+			await browser.colorScheme(scheme);
+			await browser.wait(`document.querySelector('[data-mindmap-scheme="${scheme}"]')`);
+			await browser.evaluate(`document.fonts.ready.then(()=>true)`);
+			await delay(400);
+			const clip = await browser.evaluate(
+				`(()=>{const {x,y,width,height}=document.querySelector('[data-mindmap-editor]').getBoundingClientRect();return {x,y,width,height,scale:2}})()`,
+			);
+			const image = (await browser.call("Page.captureScreenshot", { format: "png", clip })) as { data: string };
+			await writeFile(
+				join(directory, scheme === "dark" ? "mindmap-pane-dark.png" : "mindmap-pane.png"),
+				Buffer.from(image.data, "base64"),
+			);
+		}
+	});

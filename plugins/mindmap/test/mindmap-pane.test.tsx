@@ -459,7 +459,14 @@ it("edits nodes and cross-links safely, preserves Tab navigation, aborts pointer
 
 		// Switch across all 4 layouts & verify zoom/fit never alters saved node hierarchy
 		for (const mode of ["vertical-tree", "radial", "force-directed", "horizontal-tree"] as const) {
-			fireEvent.click(document.querySelector<HTMLElement>(`[data-mindmap-layout-option="${mode}"]`)!);
+			await page.user.click(page.screen.getByRole("combobox", { name: "Layout" }));
+			const label = {
+				"horizontal-tree": "Horizontal",
+				"vertical-tree": "Vertical",
+				radial: "Radial",
+				"force-directed": "Force",
+			}[mode];
+			await page.user.click(await page.screen.findByRole("option", { name: label }));
 			await waitFor(() => {
 				assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-layout"), mode);
 			});
@@ -469,15 +476,15 @@ it("edits nodes and cross-links safely, preserves Tab navigation, aborts pointer
 			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-status"), "saved");
 		});
 		const writesBeforeZoom = savedWrites.length;
-		const zoomBefore = document.querySelector("[data-mindmap-zoom-controls] output")?.textContent;
+		const zoomBefore = document.querySelector('[aria-label="Zoom to 100%"]')?.textContent;
 		fireEvent.click(
 			document.querySelector<HTMLElement>('[data-mindmap-zoom-controls] button[aria-label="Zoom in"]')!,
 		);
 		await waitFor(() => {
-			const zoomAfter = document.querySelector("[data-mindmap-zoom-controls] output")?.textContent;
+			const zoomAfter = document.querySelector('[aria-label="Zoom to 100%"]')?.textContent;
 			assert.notEqual(zoomAfter, zoomBefore);
 		});
-		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-controls] button:nth-of-type(3)")!);
+		fireEvent.click(document.querySelector<HTMLElement>('[aria-label="Fit to view"]')!);
 		assert.equal(savedWrites.length, writesBeforeZoom);
 
 		// Export SVG and Export PNG in real Chromium
@@ -632,15 +639,77 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 			return el;
 		});
 
-		const readCanvasBrightness = () => {
-			const viewport = document.querySelector<HTMLElement>("[data-mindmap-viewport]")!;
-			const bg = getComputedStyle(viewport).backgroundColor;
-			const nums = bg.match(/\d+/g)?.map(Number) ?? [128, 128, 128];
-			return (nums[0]! + nums[1]! + nums[2]!) / 3;
+		const checkSurface = (selector: string, token: string) => {
+			const el = document.querySelector<HTMLElement>(selector)!;
+			const probe = document.createElement("div");
+			probe.style.backgroundColor = `var(--semantic-color-background-${token})`;
+			el.append(probe);
+			const color = getComputedStyle(probe).backgroundColor;
+			probe.remove();
+			assert.notEqual(color, "rgba(0, 0, 0, 0)");
+			assert.equal(getComputedStyle(el).backgroundColor, color);
+			return color;
 		};
-
 		assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-scheme"), "light");
-		assert.ok(readCanvasBrightness() > 180);
+		const light = checkSurface("[data-mindmap-pane]", "canvas");
+		checkSurface("[data-mindmap-zoom-controls]", "surface");
+		// A fitted map must follow the actual pane, not a guessed size or the first frame.
+		const stage = document.querySelector<HTMLElement>("[data-mindmap-viewport]")!;
+		const pane = document.querySelector<HTMLElement>("[data-mindmap-pane]")!;
+		const camera = () => document.querySelector("[data-mindmap-zoom-layer]")!.getAttribute("transform");
+		const zoom = () => page.screen.getByRole("button", { name: "Zoom to 100%" }).textContent;
+		const centred = async () =>
+			waitFor(() => {
+				const rect = stage.getBoundingClientRect();
+				const cards = Array.from(stage.querySelectorAll('[role="treeitem"]'), (item) =>
+					item.getBoundingClientRect(),
+				);
+				const left = Math.min(...cards.map((item) => item.left)) - rect.left;
+				const right = rect.right - Math.max(...cards.map((item) => item.right));
+				assert.ok(left >= 0 && right >= 0 && Math.abs(left - right) < 1);
+				assert.equal(pane.scrollWidth, pane.clientWidth);
+			});
+		await centred();
+		const wide = camera();
+		await page.behavior.setViewport(PHONE, "dark");
+		await waitFor(() => assert.notEqual(camera(), wide));
+		await centred();
+		await page.behavior.setViewport(DESKTOP, "light");
+		await waitFor(() => assert.equal(camera(), wide));
+		await centred();
+		await page.user.click(page.screen.getByRole("button", { name: "Find visible nodes" }));
+		await page.user.type(await page.screen.findByPlaceholderText("Find visible nodes"), "Step 16");
+		const result = await page.screen.findByRole("button", { name: "Step 16" });
+		result.focus();
+		await page.user.keyboard("{Enter}");
+		await waitFor(() => assert.equal(document.activeElement?.getAttribute("data-node-id"), "d-16"));
+		assert.equal(zoom(), "100%");
+		await page.user.keyboard("b");
+		assert.notEqual(zoom(), "100%");
+		await page.user.keyboard("f");
+		await waitFor(() => assert.equal(camera(), wide));
+		await page.user.keyboard("0");
+		assert.equal(zoom(), "100%");
+		const beforePan = camera();
+		fireEvent.pointerDown(stage, { button: 0, pointerId: 21, clientX: 10, clientY: 20 });
+		fireEvent.pointerMove(window, { pointerId: 21, clientX: 52, clientY: 40 });
+		fireEvent.pointerUp(window, { pointerId: 21, clientX: 52, clientY: 40 });
+		await waitFor(() => assert.notEqual(camera(), beforePan));
+		assert.equal(zoom(), "100%");
+		fireEvent.wheel(stage, { deltaY: -100, clientX: 100, clientY: 150 });
+		await waitFor(() => assert.equal(zoom(), "110%"));
+		const overview = page.screen.getByRole("button", { name: "Map overview" });
+		const beforeOverview = camera();
+		overview.focus();
+		await page.user.keyboard("{ArrowLeft}");
+		await waitFor(() => assert.notEqual(camera(), beforeOverview));
+		assert.equal(zoom(), "110%");
+		await page.user.click(page.screen.getByRole("button", { name: "Fit to view" }));
+		await waitFor(() => assert.equal(camera(), wide));
+		assert.equal(
+			document.querySelector('[aria-selected="true"][role="treeitem"]')?.getAttribute("data-node-id"),
+			"d-16",
+		);
 
 		// Preflight depth-64 guard: selecting `d-64` and clicking Add child shows nonfatal ErrorLine without crashing!
 		const leaf64 = document.querySelector<HTMLElement>(`[data-node-id="d-${MINDMAP_MAX_DEPTH}"]`)!;
@@ -655,12 +724,12 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		assert.equal(document.querySelectorAll('[role="treeitem"]').length, MINDMAP_MAX_DEPTH + 1);
 
 		// Zoom in, select d-1, enter inline editing, and type an unsaved draft
-		const initialZoom = document.querySelector("[data-mindmap-zoom-controls] output")?.textContent;
+		const initialZoom = document.querySelector('[aria-label="Zoom to 100%"]')?.textContent;
 		fireEvent.click(
 			document.querySelector<HTMLElement>('[data-mindmap-zoom-controls] button[aria-label="Zoom in"]')!,
 		);
 		const zoomedLabel = await waitFor(() => {
-			const current = document.querySelector("[data-mindmap-zoom-controls] output")?.textContent;
+			const current = document.querySelector('[aria-label="Zoom to 100%"]')?.textContent;
 			assert.ok(current && current !== initialZoom);
 			return current;
 		});
@@ -681,8 +750,12 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		await waitFor(() => {
 			assert.equal(document.querySelector("[data-mindmap-editor]")?.getAttribute("data-mindmap-scheme"), "dark");
 		});
-		assert.ok(readCanvasBrightness() < 80);
-		assert.equal(document.querySelector("[data-mindmap-zoom-controls] output")?.textContent, zoomedLabel);
+		assert.notEqual(checkSurface("[data-mindmap-pane]", "canvas"), light);
+		checkSurface("[data-mindmap-zoom-controls]", "surface");
+		const box = textarea.getBoundingClientRect();
+		const vp = document.querySelector("[data-mindmap-viewport]")!.getBoundingClientRect();
+		assert.ok(box.width > 200 && box.height > 40 && box.left >= vp.left && box.right <= vp.right);
+		assert.equal(document.querySelector('[aria-label="Zoom to 100%"]')?.textContent, zoomedLabel);
 		assert.equal(textarea.value, "Draft preserved across live scheme switch");
 		assert.equal(document.activeElement === textarea, true);
 
@@ -921,6 +994,7 @@ it("handles diagnostics, read-only branch expansion, delayed missing routes, non
 			"  - from: root",
 			"    to: locked-branch",
 			"    label: Inspectable reference",
+			"",
 		].join("\n");
 		fireEvent.click(
 			[...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Reload from disk"))!,
@@ -930,6 +1004,7 @@ it("handles diagnostics, read-only branch expansion, delayed missing routes, non
 			assert.equal(document.querySelector("[data-mindmap-status-badge]")?.textContent, "Read-only");
 		});
 		assert.ok(!document.querySelector("[data-mindmap-add-child]"));
+		assert.ok(document.querySelector('[data-mindmap-readonly-reason="access"]'));
 		assert.equal(document.querySelectorAll('[role="treeitem"]').length, 2);
 
 		// Accessible read-only cross-reference list is reachable via toolbar Links Popover!
@@ -1650,7 +1725,7 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 			{ timeout: 3000 },
 		);
 
-		fireEvent.click(document.querySelector<HTMLElement>("[data-mindmap-zoom-controls] button:nth-of-type(3)")!);
+		fireEvent.click(document.querySelector<HTMLElement>('[aria-label="Fit to view"]')!);
 		await waitFor(() => {
 			const vpRect = document.querySelector<HTMLElement>("[data-mindmap-viewport]")!.getBoundingClientRect();
 			const eastRect = document.querySelector<HTMLElement>('[data-node-id="far-east"]')!.getBoundingClientRect();
@@ -1660,7 +1735,7 @@ it("freezes editor during pending reload, protects unfinished new-link drafts af
 
 		const readZoomPct = () =>
 			Number.parseFloat(
-				(document.querySelector("[data-mindmap-zoom-controls] output")?.textContent ?? "0").replace("%", ""),
+				(document.querySelector('[aria-label="Zoom to 100%"]')?.textContent ?? "0").replace("%", ""),
 			);
 		const fittedPct = readZoomPct();
 		fireEvent.click(

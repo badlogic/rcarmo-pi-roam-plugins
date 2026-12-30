@@ -34,6 +34,7 @@ export function cloneMindmapNode(node: MindmapNode): MindmapNode {
 		...(node.collapsed !== undefined ? { collapsed: node.collapsed } : {}),
 		...(node.image !== undefined ? { image: node.image } : {}),
 		...(node.position ? { position: { x: node.position.x, y: node.position.y } } : {}),
+		...(node.textQuote ? { textQuote: node.textQuote } : {}),
 		...(node.textKey ? { textKey: node.textKey } : {}),
 		...(node.explicitEmptyChildren ? { explicitEmptyChildren: true } : {}),
 		...(node.sourceExplicitId ? { sourceExplicitId: true } : {}),
@@ -57,11 +58,7 @@ export function cloneMindmapDocument(doc: MindmapDocument): MindmapDocument {
 		version: 1,
 		layout: doc.layout,
 		root: cloneMindmapNode(doc.root),
-		links: doc.links.map((link) => ({
-			from: link.from,
-			to: link.to,
-			...(link.label !== undefined ? { label: link.label } : {}),
-		})),
+		links: doc.links.map((link) => ({ ...link })),
 		...(doc.format ? { format: { ...doc.format } } : {}),
 		reservedIds: allReservedIds(doc),
 	};
@@ -622,11 +619,7 @@ export function captureSubtreeClipboard(
 			if (fromInside && toInside) return true;
 			return preserveExternalOnce && (fromInside || toInside);
 		})
-		.map((link) => ({
-			from: link.from,
-			to: link.to,
-			...(link.label !== undefined ? { label: link.label } : {}),
-		}));
+		.map((link) => ({ ...link }));
 
 	const allReferencedIds = new Set<string>(subtreeIds);
 	const externalEndpointTokens = new Map<string, symbol | undefined>();
@@ -677,6 +670,7 @@ export function cloneSubtreeWithFreshIds(
 			...(n.collapsed !== undefined ? { collapsed: n.collapsed } : {}),
 			...(n.image !== undefined ? { image: n.image } : {}),
 			...(!isSubtreeRoot && n.position ? { position: { x: n.position.x, y: n.position.y } } : {}),
+			...(n.textQuote ? { textQuote: n.textQuote } : {}),
 			...(n.textKey ? { textKey: n.textKey } : {}),
 			...(n.explicitEmptyChildren ? { explicitEmptyChildren: true } : {}),
 			...(n.sourceExplicitId ? { sourceExplicitId: true } : {}),
@@ -764,9 +758,9 @@ export function pasteSubtree(
 		const exists = nextLinks.some((existing) => existing.from === mappedFrom && existing.to === mappedTo);
 		if (!exists) {
 			nextLinks.push({
+				...link,
 				from: mappedFrom,
 				to: mappedTo,
-				...(link.label !== undefined ? { label: link.label } : {}),
 			});
 		}
 	}
@@ -826,6 +820,7 @@ export function updateCrossLinkLabel(
 		from: existing.from,
 		to: existing.to,
 		...(trimmed ? { label: trimmed } : {}),
+		...(existing.labelQuote ? { labelQuote: existing.labelQuote } : {}),
 	};
 	return {
 		document: { ...doc, links: nextLinks },

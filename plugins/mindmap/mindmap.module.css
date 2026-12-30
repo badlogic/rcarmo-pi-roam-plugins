@@ -1,4 +1,13 @@
 .pane {
+	--mm-canvas-bg: var(--semantic-color-background-canvas, Canvas);
+	--mm-grid-dot: color-mix(in srgb, var(--semantic-color-text-secondary) 22%, transparent);
+	--mm-node-bg: var(--semantic-color-background-surface, Canvas);
+	--mm-node-border: var(--semantic-color-border-secondary);
+	--mm-tree-edge: var(--semantic-color-text-secondary);
+	--mm-cross-edge: var(--semantic-color-text-information);
+	--mm-node-root-bg: color-mix(in srgb, var(--mm-cross-edge) 9%, var(--mm-node-bg));
+	--mm-node-selected-bg: color-mix(in srgb, var(--mm-cross-edge) 16%, var(--mm-node-bg));
+	--mm-lift: 0 1px 2px rgb(0 0 0 / 8%), 0 4px 14px rgb(0 0 0 / 7%);
 	display: flex;
 	flex: 1 1 0;
 	flex-direction: column;
@@ -6,108 +15,86 @@
 	block-size: 100%;
 	min-inline-size: 0;
 	min-block-size: 0;
-	gap: var(--semantic-dimension-space-gap-small, 8px);
-	padding: var(--semantic-dimension-space-padding-medium, 12px);
-	background: var(--semantic-color-background-primary, #f7f7f5);
-	color: var(--semantic-color-text-primary, #1d2330);
+	overflow: auto;
+	color: var(--semantic-color-text-primary, CanvasText);
+	background: var(--mm-canvas-bg);
+	font: var(--semantic-typography-ui-primary);
 	box-sizing: border-box;
 }
-
 .finderBar {
 	flex: 0 0 auto;
 	min-inline-size: 0;
 }
-
 .editorRoot {
-	--mm-canvas-bg: var(--semantic-color-background-surface, #f7f7f5);
-	--mm-grid-dot: color-mix(in srgb, var(--semantic-color-border-secondary, #d4d7df) 65%, transparent);
-	--mm-node-bg: var(--semantic-color-background-primary, #ffffff);
-	--mm-node-root-bg: color-mix(
-		in srgb,
-		var(--semantic-color-accent-primary, #3683aa) 10%,
-		var(--semantic-color-background-primary, #ffffff)
-	);
-	--mm-node-selected-bg: color-mix(
-		in srgb,
-		var(--semantic-color-accent-primary, #3683aa) 16%,
-		var(--semantic-color-background-primary, #ffffff)
-	);
-	--mm-node-border: var(--semantic-color-border-primary, #c9d1dc);
-	--mm-node-root-border: var(--semantic-color-accent-primary, #3683aa);
-	--mm-node-selected-border: var(--semantic-color-accent-primary, #246b91);
-	--mm-tree-edge: var(--semantic-color-text-secondary, #6e7b8f);
-	--mm-cross-edge: var(--semantic-color-accent-primary, #3683aa);
-	--mm-label-bg: var(--semantic-color-background-primary, #f0f5f9);
-	--mm-focus-ring: var(--semantic-color-accent-primary, #3683aa);
-
 	display: flex;
 	flex-direction: column;
-	flex: 1 1 0;
+	flex: 1 0 auto;
 	min-inline-size: 0;
-	min-block-size: 0;
-	gap: var(--semantic-dimension-space-gap-x-small, 6px);
+	gap: var(--semantic-dimension-space-gap-x-small, 4px);
+	padding: var(--semantic-dimension-space-padding-small, 8px);
+	background-image: radial-gradient(circle, var(--mm-grid-dot) 0.9px, transparent 1px);
+	background-size: 20px 20px;
 }
-
-.editorRoot[data-mindmap-scheme="dark"] {
-	color-scheme: dark;
-	--mm-canvas-bg: var(--semantic-color-background-surface, #16181f);
-	--mm-grid-dot: color-mix(in srgb, var(--semantic-color-border-secondary, #2b3240) 72%, transparent);
-	--mm-node-bg: var(--semantic-color-background-primary, #1f2430);
-	--mm-node-root-bg: color-mix(
-		in srgb,
-		var(--semantic-color-accent-primary, #4d9abf) 18%,
-		var(--semantic-color-background-primary, #1f2430)
-	);
-	--mm-node-selected-bg: color-mix(
-		in srgb,
-		var(--semantic-color-accent-primary, #4d9abf) 26%,
-		var(--semantic-color-background-primary, #1f2430)
-	);
-	--mm-node-border: var(--semantic-color-border-primary, #353e4f);
-	--mm-node-root-border: var(--semantic-color-accent-primary, #4d9abf);
-	--mm-node-selected-border: var(--semantic-color-accent-primary, #83ccd2);
-	--mm-tree-edge: var(--semantic-color-text-secondary, #8a96a8);
-	--mm-cross-edge: var(--semantic-color-accent-primary, #6bc1e0);
-	--mm-label-bg: var(--semantic-color-background-primary, #1d2733);
-}
-
-.editorRoot[data-mindmap-scheme="light"] {
-	color-scheme: light;
-}
-
-.toolbar {
+.toolbar,
+.toolbarGroup,
+.dock,
+.docks,
+.selection {
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
-	gap: var(--semantic-dimension-space-gap-x-small, 6px);
-	padding: var(--semantic-dimension-space-padding-x-small, 6px) var(--semantic-dimension-space-padding-small, 8px);
-	background: var(--semantic-color-background-surface, var(--mm-canvas-bg));
-	border: 1px solid var(--semantic-color-border-secondary, var(--mm-node-border));
+	min-inline-size: 0;
+	gap: var(--semantic-dimension-space-gap-x-small, 4px);
+}
+.toolbar,
+.toolbarGroup,
+.dock,
+.docks {
+	flex-wrap: wrap;
+}
+.toolbar,
+.dock,
+.overview {
+	background: var(--mm-node-bg);
+	border: 1px solid var(--mm-node-border);
 	border-radius: var(--semantic-dimension-radius-medium, 8px);
-	min-inline-size: 0;
+	box-shadow: var(--mm-lift);
+	padding: 4px;
 }
-
-.toolbarGroup {
-	display: inline-flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 4px;
-	min-inline-size: 0;
-}
-
 .toolbarSpacer {
-	flex: 1 1 auto;
+	flex: 1;
 }
-
-.zoomReadout {
-	min-inline-size: 3.1rem;
-	text-align: center;
-	font: var(--semantic-typography-ui-secondary);
+.docks {
+	justify-content: space-between;
+}
+.dock {
+	justify-content: center;
+	max-inline-size: 100%;
 	font-variant-numeric: tabular-nums;
-	font-size: 12px;
-	color: var(--semantic-color-text-secondary);
 }
-
+.dock:last-child {
+	margin-inline-start: auto;
+}
+.selection {
+	gap: 2px;
+}
+.statusBadge {
+	margin-inline-start: auto;
+}
+.focusSelected {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	overflow: hidden;
+}
+.focusSelected span {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.notice {
+	font: var(--semantic-typography-ui-secondary);
+	background: var(--mm-canvas-bg);
+	padding: 4px;
+}
 .statusBadge {
 	display: inline-flex;
 	align-items: center;
@@ -154,25 +141,26 @@
 	gap: var(--semantic-dimension-space-gap-small, 8px);
 }
 
-.canvasViewport {
+.stage {
 	position: relative;
 	flex: 1 1 0;
+	min-block-size: 158px;
 	min-inline-size: 0;
-	min-block-size: 240px;
-	overflow: hidden;
-	border: 1px solid var(--semantic-color-border-secondary, var(--mm-node-border));
-	border-radius: var(--semantic-dimension-radius-medium, 8px);
-	background-color: var(--mm-canvas-bg);
-	background-image: radial-gradient(circle, var(--mm-grid-dot) 1px, transparent 1px);
-	background-size: 20px 20px;
+}
+.canvasViewport {
+	position: absolute;
+	inset: 0;
+	overflow: clip;
 	touch-action: none;
 	user-select: none;
 	-webkit-user-select: none;
-	outline: none;
+	cursor: grab;
 }
-
+.canvasViewport:active {
+	cursor: grabbing;
+}
 .canvasViewport:focus-visible {
-	box-shadow: inset 0 0 0 2px var(--mm-focus-ring);
+	box-shadow: inset 0 0 0 2px var(--semantic-color-text-information);
 }
 
 .canvasViewport[data-creating-link="true"] {
@@ -191,7 +179,8 @@
 .treeEdge {
 	fill: none;
 	stroke: var(--mm-tree-edge);
-	stroke-width: 1.75px;
+	stroke-width: 1.25px;
+	vector-effect: non-scaling-stroke;
 	stroke-linecap: round;
 	opacity: 0.82;
 }
@@ -199,8 +188,9 @@
 .crossEdge {
 	fill: none;
 	stroke: var(--mm-cross-edge);
-	stroke-width: 2px;
-	stroke-dasharray: 6 4;
+	stroke-width: 1.5px;
+	vector-effect: non-scaling-stroke;
+	stroke-dasharray: 5 4;
 }
 
 .crossArrow {
@@ -208,7 +198,7 @@
 }
 
 .crossLabelPill {
-	fill: var(--mm-label-bg);
+	fill: var(--mm-node-bg);
 	stroke: var(--mm-cross-edge);
 	stroke-width: 1px;
 }
@@ -264,21 +254,22 @@
 
 .nodeCard[data-root="true"] {
 	background: var(--mm-node-root-bg);
-	border-color: var(--mm-node-root-border);
+	border-color: var(--mm-cross-edge);
 	border-width: 1.75px;
 	font-weight: 600;
 }
 
 .nodeCard[data-selected="true"] {
 	background: var(--mm-node-selected-bg);
-	border-color: var(--mm-node-selected-border);
+	border-color: var(--mm-cross-edge);
 	border-width: 2px;
+	box-shadow: 0 0 0 2px var(--mm-cross-edge);
 }
 
 .nodeCard:focus-visible {
 	box-shadow:
 		0 0 0 2px var(--mm-canvas-bg),
-		0 0 0 4px var(--mm-focus-ring);
+		0 0 0 4px var(--semantic-color-text-information);
 }
 
 .nodeCard[data-drop-target="true"],
@@ -323,7 +314,7 @@
 }
 
 .collapseButton:focus-visible {
-	outline: 2px solid var(--mm-focus-ring);
+	outline: 2px solid var(--semantic-color-text-information);
 	outline-offset: 1px;
 }
 
@@ -332,41 +323,39 @@
 	flex-direction: column;
 	gap: 6px;
 	inline-size: 100%;
-	min-inline-size: 160px;
+	min-inline-size: 0;
+	block-size: 100%;
 }
 
 .inlineTextarea {
 	inline-size: 100%;
-	min-block-size: 52px;
+	min-block-size: 0;
+	flex: 1;
 	padding: 6px 8px;
 	box-sizing: border-box;
 	border-radius: 6px;
-	border: 1px solid var(--mm-focus-ring);
+	border: 1px solid var(--semantic-color-text-information);
 	background: var(--mm-node-bg);
 	color: var(--semantic-color-text-primary);
 	font: var(--semantic-typography-ui-secondary);
-	font-size: 13px;
+	font-size: 14px;
 	line-height: 1.4;
-	resize: vertical;
+	resize: none;
 }
 
+.inlineTextarea::selection {
+	background: var(--semantic-color-text-information);
+	color: var(--semantic-color-background-surface);
+}
 .inlineEditorActions {
 	display: flex;
 	justify-content: flex-end;
 	gap: 4px;
 }
 
-.shortcutBar {
-	flex: 0 0 auto;
-	font: var(--semantic-typography-ui-secondary);
-	font-size: 11px;
-	color: var(--semantic-color-text-secondary);
-	overflow-wrap: anywhere;
-}
-
 .sourceDrawer {
 	flex: 0 0 auto;
-	max-block-size: 200px;
+	max-block-size: min(200px, 28vh);
 	overflow: auto;
 	padding: var(--semantic-dimension-space-padding-small, 8px) var(--semantic-dimension-space-padding-medium, 12px);
 	border: 1px solid var(--semantic-color-border-secondary, var(--mm-node-border));
@@ -392,7 +381,7 @@
 	padding: var(--semantic-dimension-space-padding-medium, 12px);
 	border: 1px solid var(--semantic-color-border-secondary, #c9d1dc);
 	border-radius: var(--semantic-dimension-radius-medium, 8px);
-	background: var(--semantic-color-background-surface, #f7f7f5);
+	background: var(--semantic-color-background-surface, Canvas);
 	overflow: auto;
 }
 
@@ -434,9 +423,10 @@
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-small, 8px);
 	padding: var(--semantic-dimension-space-padding-medium, 12px);
+	box-sizing: border-box;
 	min-inline-size: min(280px, 86vw);
 	max-inline-size: min(340px, 92vw);
-	max-block-size: min(380px, 75vh);
+	max-block-size: min(380px, 75vh, var(--available-height, 75vh));
 	overflow: auto;
 }
 
@@ -456,6 +446,7 @@
 }
 
 .targetOption {
+	flex-shrink: 0;
 	display: flex;
 	align-items: center;
 	justify-content: flex-start;
@@ -468,6 +459,7 @@
 	font: var(--semantic-typography-ui-secondary);
 	font-size: 12.5px;
 	text-align: left;
+	overflow-wrap: anywhere;
 	cursor: pointer;
 }
 
@@ -476,7 +468,7 @@
 }
 
 .targetOption:focus-visible {
-	outline: 2px solid var(--mm-focus-ring);
+	outline: 2px solid var(--semantic-color-text-information);
 	outline-offset: -2px;
 }
 
@@ -504,7 +496,7 @@
 	padding: 0 8px;
 	border-radius: 6px;
 	border: 1px solid var(--semantic-color-border-primary, #c9d1dc);
-	background: var(--semantic-color-background-primary, #ffffff);
+	background: var(--semantic-color-background-surface, Canvas);
 	color: var(--semantic-color-text-primary, #1d2330);
 	font: var(--semantic-typography-ui-secondary);
 	font-size: 12.5px;
@@ -528,7 +520,7 @@
 }
 
 .nodeCard[data-live-highlight="true"] {
-	box-shadow: 0 0 0 3px var(--mm-focus-ring);
+	box-shadow: 0 0 0 3px var(--semantic-color-text-information);
 }
 
 [data-crosslink][data-live-highlight="true"] .crossEdge {
@@ -592,7 +584,7 @@
 .liveCursor {
 	display: flex;
 	align-items: start;
-	color: var(--semantic-color-accent-primary, var(--mm-cross-edge));
+	color: var(--mm-cross-edge);
 }
 
 .liveCursor span,
@@ -623,7 +615,7 @@
 	position: absolute;
 	inline-size: 16px;
 	block-size: 16px;
-	border: 2px solid var(--mm-focus-ring);
+	border: 2px solid var(--semantic-color-text-information);
 	border-radius: 50%;
 	transform: translate(-50%, -50%);
 }
@@ -639,12 +631,32 @@
 
 .overview {
 	position: absolute;
-	inset-inline-end: 8px;
-	inset-block-end: 8px;
+	inset-inline-end: 0;
+	inset-block-end: 0;
 	z-index: 3;
+	inline-size: min(9rem, 38%);
 }
-@media (max-width: 500px) {
-	.overview {
-		display: none;
-	}
+
+.nodeCard[data-far] {
+	padding-block: 3px;
+	box-shadow: 0 0 0 calc(0.8px * var(--mm-inverse)) color-mix(in srgb, var(--mm-tree-edge) 58%, transparent);
+}
+.nodeCard[data-far][data-selected],
+.nodeCard[data-far][data-live-highlight],
+.nodeCard[data-far]:focus-visible {
+	box-shadow: 0 0 0 calc(2px * var(--mm-inverse)) var(--mm-cross-edge);
+}
+.farLabel {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font: var(--semantic-typography-ui-primary);
+	font-size: clamp(16px, calc(11px * var(--mm-inverse)), 30px);
+	line-height: 1;
+}
+/* Keep rendered Markdown links and controls available at every scale. */
+.nodeBody:has(a, button) .farLabel,
+.nodeBody:not(:has(a, button)) .farLabel + * {
+	display: none;
 }

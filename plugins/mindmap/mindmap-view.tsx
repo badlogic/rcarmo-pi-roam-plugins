@@ -1,4 +1,4 @@
-import { Button, EmptyState, Field, IconButton, Input, SegmentedControl } from "@earendil-works/elanor-react";
+import { Button, EmptyState, Field, IconButton, Input } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
@@ -17,9 +17,11 @@ import {
 	EditIcon,
 	ErrorLine,
 	type Held,
+	KeyboardIcon,
 	LinkIcon,
 	MoveUpIcon,
 	NotAvailable,
+	OpenInFullIcon,
 	OpenInNewIcon,
 	PageConnection,
 	Popover,
@@ -27,12 +29,15 @@ import {
 	RefreshIcon,
 	RestartAltIcon,
 	RowNote,
+	SearchField,
+	SearchIcon,
 	SubdirectoryArrowRightIcon,
 	UndoIcon,
 	useHeld,
 	useMessages,
 	usePopup,
 	useRegistry,
+	VisibilityIcon,
 } from "@earendil-works/pi-roam/v1/web";
 import { type SessionTabs, useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { FilePane } from "@earendil-works/pi-roam/v1/web/files";
@@ -60,6 +65,7 @@ import { ZoomStrip } from "../../shared/navigation-controls/zoom-strip.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
+import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import { boundsOf, viewOf, zoomedTo } from "../../shared/viewport/geometry.ts";
 import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
 import {
@@ -135,14 +141,17 @@ import { type MindmapColorScheme, rasterizeMindmapSvgToPng, renderMindmapExportS
 const EMPTY_READ = [] as const;
 const AUTOSAVE_DEBOUNCE_MS = 220;
 const ZOOM_FACTOR = 1.25;
+const FIT_MARGIN = 18;
+const GLANCE_ZOOM = 0.7;
 
 type MindmapClient = Held<typeof MindmapService, typeof EMPTY_READ>["plain"];
 
 function detectColorScheme(): MindmapColorScheme {
 	if (typeof document !== "undefined") {
 		const explicit =
-			document.documentElement.getAttribute("data-color-scheme") ??
-			document.documentElement.getAttribute("data-theme");
+			document.documentElement.style.colorScheme ||
+			(document.documentElement.getAttribute("data-color-scheme") ??
+				document.documentElement.getAttribute("data-theme"));
 		if (explicit === "dark") return "dark";
 		if (explicit === "light") return "light";
 	}
@@ -167,7 +176,7 @@ function useActiveColorScheme(): MindmapColorScheme {
 		const observer = new MutationObserver(sync);
 		observer.observe(document.documentElement, {
 			attributes: true,
-			attributeFilter: ["data-color-scheme", "data-theme", "class"],
+			attributeFilter: ["data-color-scheme", "data-theme", "class", "style"],
 		});
 		const mql = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 		mql?.addEventListener?.("change", sync);
@@ -237,6 +246,85 @@ function findHitNode(
 		}
 	}
 	return best;
+}
+
+// Keep the editor at reading size and inside the stage even when a large map fits at 10%.
+function editorPlacement(
+	node: PositionedMindmapNode,
+	view: MindmapViewportTransform,
+	size: { width: number; height: number },
+) {
+	const width = Math.min(340, Math.max(1, size.width - 16));
+	const height = Math.min(132, Math.max(1, size.height - 16));
+	const x = Math.max(8, Math.min(size.width - width - 8, view.panX + node.x * view.zoom - width / 2));
+	const y = Math.max(8, Math.min(size.height - height - 8, view.panY + node.y * view.zoom - height / 2));
+	return {
+		left: (x - view.panX) / view.zoom,
+		top: (y - view.panY) / view.zoom,
+		width,
+		height,
+		transform: `scale(${1 / view.zoom})`,
+		transformOrigin: "top left",
+		zIndex: 2,
+	};
+}
+
+function NodeFinder({
+	nodes,
+	onPick,
+	disabled,
+}: {
+	readonly nodes: readonly PositionedMindmapNode[];
+	readonly onPick: (node: PositionedMindmapNode) => void;
+	readonly disabled: boolean;
+}) {
+	const { t } = useMessages(messages);
+	const popup = usePopup();
+	const [query, setQuery] = useState("");
+	const matches = useMemo(() => {
+		const term = query.trim().toLowerCase();
+		return nodes.filter((item) => item.node.text.toLowerCase().includes(term));
+	}, [nodes, query]);
+	return (
+		<Popover.Root popup={popup}>
+			<Popover.Trigger render={<IconButton aria-label={t("findNode")} title={t("findNode")} disabled={disabled} />}>
+				<SearchIcon />
+			</Popover.Trigger>
+			<Popover.Portal>
+				<Popover.Positioner align="start" side="bottom" sideOffset={4}>
+					<Popover.Popup className={styles.popoverBody} aria-label={t("findNode")}>
+						<SearchField
+							value={query}
+							onChange={setQuery}
+							placeholder={t("findNode")}
+							clearLabel={t("clearSearch")}
+						/>
+						<div className={styles.targetList} data-mindmap-results="">
+							{matches.length === 0 ? (
+								<RowNote>{t("noNodes")}</RowNote>
+							) : (
+								matches.map((item) => (
+									<button
+										type="button"
+										className={styles.targetOption}
+										key={item.id}
+										disabled={disabled}
+										style={{ paddingInlineStart: 8 + Math.min(item.depth, 5) * 10 }}
+										onClick={() => {
+											popup.onOpenChange(false);
+											onPick(item);
+										}}
+									>
+										{item.lines.join(" ")}
+									</button>
+								))
+							)}
+						</div>
+					</Popover.Popup>
+				</Popover.Positioner>
+			</Popover.Portal>
+		</Popover.Root>
+	);
 }
 
 function formatZoomPercent(zoom: number): string {
@@ -1250,19 +1338,37 @@ function MindmapValidCanvas({
 		}
 	}, [writable]);
 
-	const [transform, setTransform] = useState<MindmapViewportTransform>(() =>
-		computeFitTransform(layoutResult, 760, 480),
-	);
-	const hasFittedInitialRef = useRef(false);
+	// A null camera tracks the whole map, including the first non-zero measurement
+	// after mounting in a hidden or still-resizing session pane. Local navigation detaches it.
+	const [manualView, setTransform] = useState<MindmapViewportTransform | null>(null);
+	const [showOverview, setShowOverview] = useState<boolean>();
 	const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
-	useEffect(() => {
+	const fittedView = useMemo(
+		() => computeFitTransform(layoutResult, viewportSize.width, viewportSize.height, FIT_MARGIN),
+		[layoutResult, viewportSize],
+	);
+	const transform = manualView ?? fittedView;
+	const measuredSize = useRef(viewportSize);
+	useLayoutEffect(() => {
 		const el = viewportRef.current;
 		if (!el) return;
 		const measure = () => {
-			const r = el.getBoundingClientRect();
-			setViewportSize((prev) =>
-				prev.width === r.width && prev.height === r.height ? prev : { width: r.width, height: r.height },
-			);
+			const { width, height } = el.getBoundingClientRect();
+			const before = measuredSize.current;
+			if (width <= 0 || height <= 0 || (width === before.width && height === before.height)) return;
+			const next = { width, height };
+			measuredSize.current = next;
+			setViewportSize(next);
+			// Retain the same world point at the centre when resizing a manually chosen view.
+			if (before.width && before.height)
+				setTransform(
+					(prev) =>
+						prev && {
+							...prev,
+							panX: prev.panX + (width - before.width) / 2,
+							panY: prev.panY + (height - before.height) / 2,
+						},
+				);
 		};
 		measure();
 		const observer = new ResizeObserver(measure);
@@ -1363,18 +1469,6 @@ function MindmapValidCanvas({
 		linksPopup.onOpenChange(false);
 	}, [linksPopup, movePopup, reloading]);
 
-	// Fit once when real viewport dimensions become measurable.
-	useLayoutEffect(() => {
-		if (hasFittedInitialRef.current) return;
-		const el = viewportRef.current;
-		if (!el) return;
-		const rect = el.getBoundingClientRect();
-		if (rect.width > 40 && rect.height > 40) {
-			hasFittedInitialRef.current = true;
-			setTransform(computeFitTransform(layoutResult, rect.width, rect.height));
-		}
-	}, [layoutResult]);
-
 	// Restore focus to a target node card (or enabled Undo/Redo toolbar button when the clicked one became disabled)
 	// AND pan the viewport if the focused node is clipped.
 	useLayoutEffect(() => {
@@ -1407,7 +1501,8 @@ function MindmapValidCanvas({
 		if (positioned && viewportRef.current) {
 			const rect = viewportRef.current.getBoundingClientRect();
 			if (rect.width > 40 && rect.height > 40) {
-				setTransform((prev) => ensureNodeVisibleTransform(prev, positioned, rect.width, rect.height));
+				const visible = ensureNodeVisibleTransform(transform, positioned, rect.width, rect.height, 14);
+				if (visible !== transform) setTransform(visible);
 			}
 		}
 		if (el) {
@@ -1418,7 +1513,7 @@ function MindmapValidCanvas({
 	useEffect(() => {
 		isComposingRef.current = false;
 		if (editingNodeId) {
-			inlineTextareaRef.current?.focus();
+			inlineTextareaRef.current?.focus({ preventScroll: true });
 			inlineTextareaRef.current?.select();
 		}
 	}, [editingNodeId]);
@@ -1922,7 +2017,7 @@ function MindmapValidCanvas({
 		}
 		const committed = applyMutation(updated.document, updated.label, targetId, true);
 		if (!committed) {
-			inlineTextareaRef.current?.focus();
+			inlineTextareaRef.current?.focus({ preventScroll: true });
 			return false;
 		}
 		setEditingNodeId(null);
@@ -1957,47 +2052,27 @@ function MindmapValidCanvas({
 		[applyMutation, doc, editingLinkLabels, reloading],
 	);
 
-	const handleFit = useCallback(
-		(forLayout = layoutResult) => {
-			const rect = viewportRef.current?.getBoundingClientRect();
-			const w = rect && rect.width > 40 ? rect.width : 760;
-			const h = rect && rect.height > 40 ? rect.height : 480;
-			setTransform(computeFitTransform(forLayout, w, h));
-		},
-		[layoutResult],
-	);
-
-	const handleZoomStep = useCallback((factor: number) => {
-		const rect = viewportRef.current?.getBoundingClientRect();
-		const cx = rect && rect.width > 0 ? rect.width / 2 : 380;
-		const cy = rect && rect.height > 0 ? rect.height / 2 : 240;
-		setTransform((prev) => {
-			const nextZoom = Math.max(
-				MIN_ZOOM,
-				Math.min(MAX_ZOOM, Math.round(prev.zoom * factor * 1_000_000) / 1_000_000),
-			);
-			const ratio = nextZoom / prev.zoom;
-			return {
-				zoom: nextZoom,
-				panX: Math.round((cx - (cx - prev.panX) * ratio) * 10) / 10,
-				panY: Math.round((cy - (cy - prev.panY) * ratio) * 10) / 10,
-			};
+	const handleZoomStep = (factor: number | null) => {
+		const at = { x: viewportSize.width / 2, y: viewportSize.height / 2 };
+		setTransform((current) => {
+			const prev = current ?? fittedView;
+			const zoom = factor === null ? 1 : Math.round(prev.zoom * factor * 1_000_000) / 1_000_000;
+			return transformOf(zoomedTo(cameraOf(prev), zoom, at, MIN_ZOOM, MAX_ZOOM));
 		});
-	}, []);
+	};
 
 	const handleLayoutSwitch = useCallback(
 		(nextLayout: MindmapLayout) => {
 			if (reloading || editingNodeId !== null || displayDoc.layout === nextLayout) return;
 			if (!writable) {
 				setPreviewLayout(nextLayout);
-				handleFit(computeMindmapLayout({ ...displayDoc, layout: nextLayout }));
+				setTransform(null);
 				return;
 			}
 			const switched = switchMindmapLayout(doc, nextLayout);
-			if (switched && applyMutation(switched.document, switched.label))
-				handleFit(computeMindmapLayout(switched.document));
+			if (switched && applyMutation(switched.document, switched.label)) setTransform(null);
 		},
-		[reloading, editingNodeId, displayDoc, writable, doc, applyMutation, handleFit],
+		[reloading, editingNodeId, displayDoc, writable, doc, applyMutation],
 	);
 
 	const handleToggleCollapsed = useCallback(
@@ -2286,7 +2361,7 @@ function MindmapValidCanvas({
 			if (drag.kind === "pan") {
 				if (!drag.moved) return;
 				setTransform((prev) => ({
-					...prev,
+					zoom: prev?.zoom ?? transform.zoom,
 					panX: Math.round((drag.startPanX + dxPx) * 10) / 10,
 					panY: Math.round((drag.startPanY + dyPx) * 10) / 10,
 				}));
@@ -2727,6 +2802,12 @@ function MindmapValidCanvas({
 		[layoutResult.nodes, selectedNodeId],
 	);
 	const fitBranch = () => {
+		if (selectedNodeId === displayDoc.root.id) {
+			setFollowing(null);
+			guided.navigated();
+			setTransform(null);
+			return;
+		}
 		const branch = findNode(displayDoc.root, selectedNodeId);
 		if (!branch) return;
 		const branchIds = new Set(flattenAllNodes(branch).map((item) => item.node.id));
@@ -2745,7 +2826,7 @@ function MindmapValidCanvas({
 				height: Math.max(1, box.h),
 			},
 		};
-		handleFit(next);
+		setTransform(computeFitTransform(next, viewportSize.width, viewportSize.height, FIT_MARGIN));
 	};
 	// The existing pointer handlers own all node and background drags; the shared adapter owns only wheel navigation.
 	useEffect(() => {
@@ -2761,7 +2842,8 @@ function MindmapValidCanvas({
 					setFollowing(null);
 					guided.navigated();
 					const step = factor > 1 ? 1.1 : 1 / 1.1;
-					setTransform((prev) => {
+					setTransform((current) => {
+						const prev = current ?? fittedView;
 						const zoom = Math.max(
 							MIN_ZOOM,
 							Math.min(MAX_ZOOM, Math.round(prev.zoom * step * 1_000_000) / 1_000_000),
@@ -2771,7 +2853,7 @@ function MindmapValidCanvas({
 				},
 			},
 		});
-	}, [guided]);
+	}, [guided, fittedView]);
 
 	const followed = following ? people.find((viewer) => viewerKey(viewer) === following) : undefined;
 	useEffect(() => {
@@ -2780,8 +2862,8 @@ function MindmapValidCanvas({
 			return;
 		}
 		if (!viewMatchesFile || !followed?.viewport || followed.revision !== displayRevision) return;
-		const rect = viewportRef.current?.getBoundingClientRect();
-		if (!rect || rect.width <= 0 || rect.height <= 0) return;
+		const rect = viewportSize;
+		if (rect.width <= 0 || rect.height <= 0) return;
 		const vp = followed.viewport;
 		const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min(rect.width / vp.w, rect.height / vp.h)));
 		const next = {
@@ -2790,9 +2872,9 @@ function MindmapValidCanvas({
 			panY: rect.height / 2 - (vp.y + vp.h / 2) * zoom,
 		};
 		setTransform((prev) =>
-			prev.zoom === next.zoom && prev.panX === next.panX && prev.panY === next.panY ? prev : next,
+			prev?.zoom === next.zoom && prev.panX === next.panX && prev.panY === next.panY ? prev : next,
 		);
-	}, [connection, following, followed, displayRevision, room.read, viewMatchesFile]);
+	}, [connection, following, followed, displayRevision, room.read, viewMatchesFile, viewportSize]);
 
 	const activity = room.activity;
 	const remoteChange = roomSnapshot
@@ -2829,8 +2911,10 @@ function MindmapValidCanvas({
 		setSelectedNodeId(candidate);
 		const positioned = layoutResult.nodeById.get(candidate),
 			rect = viewportRef.current?.getBoundingClientRect();
-		if (positioned && rect)
-			setTransform((prev) => ensureNodeVisibleTransform(prev, positioned, rect.width, rect.height));
+		if (positioned && rect) {
+			const visible = ensureNodeVisibleTransform(transform, positioned, rect.width, rect.height, 14);
+			if (visible !== transform) setTransform(visible);
+		}
 	};
 
 	function currentLook(): Omit<MindmapLook, "tab"> {
@@ -2856,10 +2940,46 @@ function MindmapValidCanvas({
 	}
 
 	const actionsBlocked = reloading || editingNodeId !== null;
+	const selected = layoutResult.nodeById.get(selectedNodeId)!;
+	const title = selected.lines.join(" ").slice(0, 256) || describeNodeTitle(selected.node);
+	const overviewOpen =
+		showOverview ??
+		(manualView !== null && layoutResult.nodes.length > 1 && viewportSize.width >= 540 && viewportSize.height >= 340);
+	const navigate = (action: () => void) => {
+		setFollowing(null);
+		guided.navigated();
+		action();
+	};
+	const focusNode = (node: PositionedMindmapNode) =>
+		navigate(() => {
+			setTransform({
+				zoom: 1,
+				panX: viewportSize.width / 2 - node.x,
+				panY: viewportSize.height / 2 - node.y,
+			});
+			nodeElementsRef.current.get(node.id)?.focus({ preventScroll: true });
+		});
 
 	return (
 		<div
 			onKeyDownCapture={(e) => {
+				if (
+					!e.ctrlKey &&
+					!e.metaKey &&
+					!e.altKey &&
+					e.target instanceof HTMLElement &&
+					e.target.matches('[role="treeitem"]') &&
+					!actionsBlocked
+				) {
+					const key = e.key.toLowerCase();
+					if (["+", "=", "-", "0", "f", "b"].includes(key)) {
+						e.preventDefault();
+						if (key === "b") fitBranch();
+						else if (key === "f") navigate(() => setTransform(null));
+						else navigate(() => handleZoomStep(key === "0" ? null : key === "-" ? 1 / ZOOM_FACTOR : ZOOM_FACTOR));
+						return;
+					}
+				}
 				if (e.key === "Tab" || e.key.startsWith("Arrow")) {
 					setFollowing(null);
 					guided.navigated();
@@ -2875,194 +2995,32 @@ function MindmapValidCanvas({
 			ref={editorRootRef}
 		>
 			<div aria-label={t("paneTitle")} className={styles.toolbar} role="toolbar">
-				<SegmentedControl.Root<MindmapLayout>
-					aria-label={t("layoutLabel")}
-					density="compact"
+				<TargetPicker<MindmapLayout>
 					disabled={actionsBlocked}
-					onValueChange={([val]) => {
-						if (val) handleLayoutSwitch(val);
-					}}
-					value={[displayDoc.layout]}
-				>
-					<SegmentedControl.Item data-mindmap-layout-option="horizontal-tree" value="horizontal-tree">
-						{t("layoutHorizontal")}
-					</SegmentedControl.Item>
-					<SegmentedControl.Item data-mindmap-layout-option="vertical-tree" value="vertical-tree">
-						{t("layoutVertical")}
-					</SegmentedControl.Item>
-					<SegmentedControl.Item data-mindmap-layout-option="radial" value="radial">
-						{t("layoutRadial")}
-					</SegmentedControl.Item>
-					<SegmentedControl.Item data-mindmap-layout-option="force-directed" value="force-directed">
-						{t("layoutForce")}
-					</SegmentedControl.Item>
-				</SegmentedControl.Root>
-
-				<div className={styles.toolbarGroup} data-mindmap-zoom-controls="">
-					<ZoomStrip
-						value={formatZoomPercent(transform.zoom)}
-						labels={{
-							group: t("zoomControls"),
-							zoomIn: t("zoomIn"),
-							zoomOut: t("zoomOut"),
-							fit: t("zoomFit"),
-							fitSelection: t("fitBranch"),
-						}}
-						onStep={(direction) => {
-							setFollowing(null);
-							guided.navigated();
-							handleZoomStep(direction === 1 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR);
-						}}
-						onFit={() => {
-							setFollowing(null);
-							guided.navigated();
-							handleFit();
-						}}
-						onFitSelection={fitBranch}
-					/>
-					{writable ? (
-						<IconButton
-							aria-label={t("resetPositions")}
-							data-mindmap-reset-positions=""
-							disabled={!hasAnyManualPos || actionsBlocked}
-							onClick={() => {
-								const reset = resetNodePositions(doc);
-								if (reset) applyMutation(reset.document, reset.label);
-							}}
-							title={t("resetPositions")}
-						>
-							<RestartAltIcon />
-						</IconButton>
-					) : null}
-				</div>
+					label={t("layoutLabel")}
+					value={displayDoc.layout}
+					onChange={(value) => navigate(() => handleLayoutSwitch(value))}
+					items={[
+						{ value: "horizontal-tree", label: t("layoutHorizontal") },
+						{ value: "vertical-tree", label: t("layoutVertical") },
+						{ value: "radial", label: t("layoutRadial") },
+						{ value: "force-directed", label: t("layoutForce") },
+					]}
+				/>
 
 				<div className={styles.toolbarGroup}>
-					{writable ? (
-						<>
-							<IconButton
-								aria-label={t("undo")}
-								data-mindmap-undo=""
-								disabled={history.undoStack.length === 0 || actionsBlocked}
-								onClick={handleUndo}
-								ref={undoBtnRef}
-								title={t("undo")}
-							>
-								<UndoIcon />
-							</IconButton>
-							<IconButton
-								aria-label={t("redo")}
-								data-mindmap-redo=""
-								disabled={history.redoStack.length === 0 || actionsBlocked}
-								onClick={handleRedo}
-								ref={redoBtnRef}
-								title={t("redo")}
-							>
-								<RedoIcon />
-							</IconButton>
-							<Button
-								density="compact"
-								data-mindmap-add-child=""
-								disabled={!selectedNodeId || actionsBlocked}
-								hierarchy="secondary"
-								onClick={() => handleAddChild(true)}
-							>
-								<SubdirectoryArrowRightIcon />
-								{t("addChild")}
-							</Button>
-							<Button
-								density="compact"
-								data-mindmap-add-sibling=""
-								disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
-								hierarchy="secondary"
-								onClick={() => handleAddSibling(true)}
-							>
-								<AddIcon />
-								{t("addSibling")}
-							</Button>
-							<IconButton
-								aria-label={t("editNode")}
-								data-mindmap-edit-node=""
-								disabled={!selectedNodeId || actionsBlocked}
-								onClick={() => selectedNodeId && startEditing(selectedNodeId)}
-								title={t("editNode")}
-							>
-								<EditIcon />
-							</IconButton>
-							<IconButton
-								aria-label={t("deleteNode")}
-								data-mindmap-delete-node=""
-								disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
-								onClick={() => handleDeleteSelected(true)}
-								title={t("deleteNode")}
-							>
-								<DeleteIcon />
-							</IconButton>
-
-							<Popover.Root popup={movePopup}>
-								<Popover.Trigger
-									render={
-										<Button
-											density="compact"
-											data-mindmap-move-trigger=""
-											disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
-											hierarchy="secondary"
-										/>
-									}
-								>
-									<MoveUpIcon />
-									{t("moveNode")}
-								</Popover.Trigger>
-								<Popover.Portal>
-									<Popover.Positioner align="start" side="bottom" sideOffset={4}>
-										<Popover.Popup aria-label={t("moveNodeHeading")} className={styles.popoverBody}>
-											<h4 className={styles.popoverHeading}>{t("moveNodeHeading")}</h4>
-											{moveTargets.length === 0 ? (
-												<RowNote>{t("noMoveTargets")}</RowNote>
-											) : (
-												<div className={styles.targetList}>
-													{moveTargets.map((entry) => (
-														<button
-															className={styles.targetOption}
-															data-mindmap-move-option={entry.node.id}
-															key={entry.node.id}
-															onClick={() => {
-																if (!selectedNodeId) return;
-																const moved = reparentNode(doc, selectedNodeId, entry.node.id);
-																if (moved.ok) {
-																	movePopup.onOpenChange(false);
-																	applyMutation(moved.document, moved.label, selectedNodeId, true);
-																}
-															}}
-															style={{
-																paddingInlineStart: `${8 + entry.depth * 12}px`,
-															}}
-															type="button"
-														>
-															{describeNodeTitle(entry.node)}
-														</button>
-													))}
-												</div>
-											)}
-										</Popover.Popup>
-									</Popover.Positioner>
-								</Popover.Portal>
-							</Popover.Root>
-						</>
-					) : null}
-
 					<Popover.Root popup={{ ...linksPopup, onOpenChange: handleLinksPopupOpenChange }}>
 						<Popover.Trigger
 							render={
-								<Button
-									density="compact"
+								<IconButton
+									aria-label={t("crossLinks")}
+									title={t("crossLinks")}
 									data-mindmap-links-trigger=""
 									disabled={!selectedNodeId || actionsBlocked}
-									hierarchy="secondary"
 								/>
 							}
 						>
 							<LinkIcon />
-							{t("crossLinks")}
 						</Popover.Trigger>
 						<Popover.Portal>
 							<Popover.Positioner align="start" side="bottom" sideOffset={4}>
@@ -3310,23 +3268,18 @@ function MindmapValidCanvas({
 				) : null}
 				<div className={styles.toolbarSpacer} />
 
-				{statusText ? (
-					<span
-						className={styles.statusBadge}
-						data-mindmap-status-badge=""
-						data-tone={!writable ? "warning" : undefined}
-					>
-						{statusText}
-					</span>
-				) : null}
-
 				<div className={styles.toolbarGroup}>
 					<Popover.Root popup={exportPopup}>
 						<Popover.Trigger
-							render={<Button density="compact" data-mindmap-export-trigger="" hierarchy="secondary" />}
+							render={
+								<IconButton
+									data-mindmap-export-trigger=""
+									aria-label={t("exportMenu")}
+									title={t("exportMenu")}
+								/>
+							}
 						>
 							<DownloadIcon />
-							{t("exportMenu")}
 						</Popover.Trigger>
 						<Popover.Portal>
 							<Popover.Positioner align="end" side="bottom" sideOffset={4}>
@@ -3347,17 +3300,15 @@ function MindmapValidCanvas({
 						</Popover.Portal>
 					</Popover.Root>
 
-					<Button
+					<IconButton
 						aria-pressed={showSource}
-						density="compact"
 						data-mindmap-source-toggle=""
-						hierarchy="secondary"
+						title={showSource ? t("hideSource") : t("toggleSource")}
+						aria-label={showSource ? t("hideSource") : t("toggleSource")}
 						onClick={() => setShowSource((s) => !s)}
 					>
 						<CodeIcon />
-						{showSource ? t("hideSource") : t("toggleSource")}
-					</Button>
-
+					</IconButton>
 					<SendToAgent
 						compact
 						target={sendTarget}
@@ -3391,11 +3342,33 @@ function MindmapValidCanvas({
 					/>
 
 					{onOpenInFiles ? (
-						<Button density="compact" data-mindmap-open-files="" hierarchy="secondary" onClick={onOpenInFiles}>
+						<IconButton
+							aria-label={t("openInFiles")}
+							title={t("openInFiles")}
+							data-mindmap-open-files=""
+							onClick={onOpenInFiles}
+						>
 							<OpenInNewIcon />
-							{t("openInFiles")}
-						</Button>
+						</IconButton>
 					) : null}
+					<Popover.Root>
+						<Popover.Trigger render={<IconButton title={t("shortcuts")} aria-label={t("shortcuts")} />}>
+							<KeyboardIcon />
+						</Popover.Trigger>
+						<Popover.Portal>
+							<Popover.Positioner align="end" side="bottom" sideOffset={4}>
+								<Popover.Popup
+									className={styles.popoverBody}
+									data-mindmap-shortcuts=""
+									aria-label={t("shortcuts")}
+								>
+									<h4 className={styles.popoverHeading}>{t("shortcuts")}</h4>
+									<span>{t("navigationHint")}</span>
+									{writable ? <span>{t("shortcutsHint")}</span> : null}
+								</Popover.Popup>
+							</Popover.Positioner>
+						</Popover.Portal>
+					</Popover.Root>
 				</div>
 			</div>
 
@@ -3510,284 +3483,352 @@ function MindmapValidCanvas({
 				</div>
 			) : null}
 
-			{!stableSource ? <RowNote>{t("sourceFormattingReadonly")}</RowNote> : null}
+			<div className={styles.selection}>
+				<NodeFinder nodes={layoutResult.nodes} onPick={focusNode} disabled={actionsBlocked} />
+				<Button
+					hierarchy="tertiary"
+					density="compact"
+					className={styles.focusSelected}
+					aria-label={t("focusSelected", title)}
+					title={t("focusSelected", title)}
+					onClick={() => focusNode(selected)}
+					disabled={actionsBlocked}
+				>
+					<OpenInFullIcon />
+					<span>{title}</span>
+				</Button>
+				{statusText ? (
+					<span
+						className={styles.statusBadge}
+						data-mindmap-status-badge=""
+						data-tone={!writable ? "warning" : undefined}
+					>
+						{statusText}
+					</span>
+				) : null}
+			</div>
+			{!writable && !liveReadError && !fileUnavailable ? (
+				<div className={styles.notice} data-mindmap-readonly-reason={stableSource ? "access" : "format"}>
+					{stableSource ? t("accessReadonly") : t("sourceFormattingReadonly")}
+				</div>
+			) : null}
 			<ErrorLine text={mutationError ?? exportError} />
 			{!writable && editingNodeId !== null ? <RowNote>{t("liveWriteAccessLost")}</RowNote> : null}
 
 			<div className={styles.workspaceSplit}>
-				<div
-					className={styles.canvasViewport}
-					data-creating-link={dragOverlay?.kind === "crosslink" ? "true" : undefined}
-					data-mindmap-viewport=""
-					onPointerDownCapture={() => {
-						setFollowing(null);
-						guided.navigated();
-					}}
-					onPointerDown={handleViewportPointerDown}
-					onPointerMove={(event) => {
-						if (!viewMatchesFile || dragRef.current || event.pointerType !== "mouse") return;
-						const rect = event.currentTarget.getBoundingClientRect();
-						const x = (event.clientX - rect.left - transform.panX) / transform.zoom;
-						const y = (event.clientY - rect.top - transform.panY) / transform.zoom;
-						if (Math.abs(x) > 1_000_000 || Math.abs(y) > 1_000_000) return;
-						const card =
-							event.target instanceof Element ? event.target.closest<HTMLElement>("[data-node-id]") : null;
-						const local = card?.dataset.nodeId;
-						const nodeId = local ? ids.toWire.get(local) : undefined;
-						const positioned = local ? layoutResult.nodeById.get(local) : undefined;
-						const offsetX = positioned ? x - positioned.x : 0;
-						const offsetY = positioned ? y - positioned.y : 0;
-						room.pointAt(displayRevision, {
-							x,
-							y,
-							...(nodeId && positioned && Math.abs(offsetX) <= 10_000 && Math.abs(offsetY) <= 10_000
-								? { nodeId, offsetX, offsetY }
-								: {}),
-						});
-					}}
-					onPointerLeave={() => room.pointAt(displayRevision, null)}
-					ref={viewportRef}
-				>
-					<svg aria-hidden="true" className={styles.connectorSvg} data-mindmap-svg="">
-						<defs>
-							<marker
-								id={`${svgMarkerId}-arrow`}
-								markerHeight="6"
-								markerWidth="6"
-								orient="auto"
-								refX="8"
-								refY="0"
-								viewBox="0 -5 10 10"
-							>
-								<path className={styles.crossArrow} d="M0,-4.5L10,0L0,4.5" />
-							</marker>
-						</defs>
-						<g
-							data-mindmap-zoom-layer=""
-							transform={`translate(${transform.panX}, ${transform.panY}) scale(${transform.zoom})`}
-						>
-							<g data-layer="tree-edges">
-								{layoutResult.treeEdges.map((edge) => (
-									<path className={styles.treeEdge} d={edge.path} data-tree-edge={edge.key} key={edge.key} />
-								))}
-							</g>
-							<g data-layer="cross-links">
-								{layoutResult.crossLinks.map((link) => {
-									const pillW = link.label ? Math.max(32, estimateTextLinePx(link.label) + 14) : 0;
-									return (
-										<g
-											data-crosslink={link.key}
-											data-live-highlight={highlightedEdges.has(link.key) ? "true" : undefined}
-											key={link.key}
-										>
-											<path
-												className={styles.crossEdge}
-												d={link.path}
-												markerEnd={`url(#${svgMarkerId}-arrow)`}
-											/>
-											{link.label ? (
-												<>
-													<rect
-														className={styles.crossLabelPill}
-														height="20"
-														rx="10"
-														width={pillW}
-														x={link.labelX - pillW / 2}
-														y={link.labelY - 15}
-													/>
-													<text
-														className={styles.crossLabelText}
-														textAnchor="middle"
-														x={link.labelX}
-														y={link.labelY}
-													>
-														{link.label}
-													</text>
-												</>
-											) : null}
-										</g>
-									);
-								})}
-							</g>
-							{sourceNodeForLinkDrag && dragOverlay?.kind === "crosslink" ? (
-								<line
-									className={styles.linkPreview}
-									data-mindmap-link-preview=""
-									x1={sourceNodeForLinkDrag.x}
-									x2={dragOverlay.x}
-									y1={sourceNodeForLinkDrag.y}
-									y2={dragOverlay.y}
-								/>
-							) : null}
-						</g>
-					</svg>
-
+				<div className={styles.stage}>
 					<div
-						aria-label={t("paneTitle")}
-						className={styles.nodeLayer}
-						role="tree"
-						style={{
-							transform: `translate(${transform.panX}px, ${transform.panY}px) scale(${transform.zoom})`,
+						className={styles.canvasViewport}
+						data-creating-link={dragOverlay?.kind === "crosslink" ? "true" : undefined}
+						data-mindmap-viewport=""
+						onPointerDownCapture={() => {
+							setFollowing(null);
+							guided.navigated();
 						}}
+						onPointerDown={handleViewportPointerDown}
+						onPointerMove={(event) => {
+							if (!viewMatchesFile || dragRef.current || event.pointerType !== "mouse") return;
+							const rect = event.currentTarget.getBoundingClientRect();
+							const x = (event.clientX - rect.left - transform.panX) / transform.zoom;
+							const y = (event.clientY - rect.top - transform.panY) / transform.zoom;
+							if (Math.abs(x) > 1_000_000 || Math.abs(y) > 1_000_000) return;
+							const card =
+								event.target instanceof Element ? event.target.closest<HTMLElement>("[data-node-id]") : null;
+							const local = card?.dataset.nodeId;
+							const nodeId = local ? ids.toWire.get(local) : undefined;
+							const positioned = local ? layoutResult.nodeById.get(local) : undefined;
+							const offsetX = positioned ? x - positioned.x : 0;
+							const offsetY = positioned ? y - positioned.y : 0;
+							room.pointAt(displayRevision, {
+								x,
+								y,
+								...(nodeId && positioned && Math.abs(offsetX) <= 10_000 && Math.abs(offsetY) <= 10_000
+									? { nodeId, offsetX, offsetY }
+									: {}),
+							});
+						}}
+						onPointerLeave={() => room.pointAt(displayRevision, null)}
+						ref={viewportRef}
 					>
-						{layoutResult.nodes.map((item) => {
-							const isSelected = selectedNodeId === item.id;
-							const isEditing = editingNodeId === item.id;
-							const isRoot = item.depth === 0;
-							const hasChildren = item.node.children.length > 0;
-							const displayX =
-								dragOverlay?.kind === "node" && dragOverlay.nodeId === item.id ? dragOverlay.x : item.x;
-							const displayY =
-								dragOverlay?.kind === "node" && dragOverlay.nodeId === item.id ? dragOverlay.y : item.y;
-							const isDropTarget = dragOverlay?.kind === "node" && dragOverlay.hoverTargetId === item.id;
-							const isLinkTarget = dragOverlay?.kind === "crosslink" && dragOverlay.hoverTargetId === item.id;
-
-							return (
-								<div
-									aria-expanded={hasChildren && !isRoot ? !item.node.collapsed : undefined}
-									aria-label={describeNodeTitle(item.node)}
-									aria-level={item.depth + 1}
-									aria-selected={isSelected}
-									className={styles.nodeCard}
-									data-drop-target={isDropTarget ? "true" : undefined}
-									data-link-target={isLinkTarget ? "true" : undefined}
-									data-live-highlight={highlightedNodes.has(item.id) ? "true" : undefined}
-									data-node-id={item.id}
-									data-readonly={!writable ? "true" : undefined}
-									data-root={isRoot ? "true" : undefined}
-									data-selected={isSelected ? "true" : undefined}
-									key={item.id}
-									onClick={(e) => {
-										handleNodeBodyClick(e);
-										const targetEl = e.target as HTMLElement | null;
-										if (
-											editingNodeId !== null ||
-											reloading ||
-											targetEl?.closest("textarea, input, button, a")
-										) {
-											return;
-										}
-										if (selectedNodeIdRef.current !== item.id) {
-											setSelectedNodeId(item.id);
-										}
-									}}
-									onDoubleClick={(e) => {
-										const targetEl = e.target as HTMLElement | null;
-										// Ignore double-clicks inside interactive controls or while any inline editor is active
-										// so selecting a word inside `<textarea>` never resets the unsaved draft.
-										if (editingNodeId !== null || targetEl?.closest("textarea, input, button, a")) {
-											return;
-										}
-										e.stopPropagation();
-										if (writable) startEditing(item.id);
-									}}
-									onFocus={(e) => {
-										if (e.target === e.currentTarget && selectedNodeIdRef.current !== item.id) {
-											setSelectedNodeId(item.id);
-										}
-									}}
-									onKeyDown={handleCanvasKeyDown}
-									onPointerDown={(e) => handleNodePointerDown(e, item)}
-									ref={(el) => {
-										if (el) nodeElementsRef.current.set(item.id, el);
-										else nodeElementsRef.current.delete(item.id);
-									}}
-									role="treeitem"
-									style={{
-										left: `${Math.round((displayX - item.width / 2) * 10) / 10}px`,
-										top: `${Math.round((displayY - item.height / 2) * 10) / 10}px`,
-										width: `${isEditing ? Math.max(item.width, 200) : item.width}px`,
-										minHeight: `${item.height}px`,
-									}}
-									tabIndex={isSelected || (!selectedNodeId && isRoot) ? 0 : -1}
+						<svg aria-hidden="true" className={styles.connectorSvg} data-mindmap-svg="">
+							<defs>
+								<marker
+									id={`${svgMarkerId}-arrow`}
+									markerHeight="6"
+									markerWidth="6"
+									orient="auto"
+									refX="8"
+									refY="0"
+									viewBox="0 -5 10 10"
 								>
-									{isEditing ? (
-										<div className={styles.inlineEditorWrap}>
-											<textarea
-												aria-label={t("nodeEditorLabel")}
-												className={styles.inlineTextarea}
-												data-node-editor={item.id}
-												onChange={(e) => {
-													if (!reloading) setEditingDraft(e.target.value);
-												}}
-												onCompositionEnd={() => {
-													isComposingRef.current = false;
-												}}
-												onCompositionStart={() => {
-													isComposingRef.current = true;
-												}}
-												onKeyDown={(e) => {
-													if (reloading) return;
-													if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
-														return;
-													}
-													if (e.key === "Escape") {
-														e.preventDefault();
-														e.stopPropagation();
-														cancelInlineEdit();
-													} else if (e.key === "Enter" && !e.shiftKey) {
-														e.preventDefault();
-														e.stopPropagation();
-														commitInlineEdit();
-													}
-												}}
-												readOnly={reloading || !writable}
-												ref={inlineTextareaRef}
-												value={editingDraft}
-											/>
-											<div className={styles.inlineEditorActions}>
-												<Button
-													density="compact"
-													disabled={reloading}
-													hierarchy="secondary"
-													onClick={(e) => {
-														e.stopPropagation();
-														cancelInlineEdit();
+									<path className={styles.crossArrow} d="M0,-4.5L10,0L0,4.5" />
+								</marker>
+							</defs>
+							<g
+								data-mindmap-zoom-layer=""
+								transform={`translate(${transform.panX}, ${transform.panY}) scale(${transform.zoom})`}
+							>
+								<g data-layer="tree-edges">
+									{layoutResult.treeEdges.map((edge) => (
+										<path
+											className={styles.treeEdge}
+											d={edge.path}
+											data-tree-edge={edge.key}
+											key={edge.key}
+										/>
+									))}
+								</g>
+								<g data-layer="cross-links">
+									{layoutResult.crossLinks.map((link) => {
+										const pillW = link.label ? Math.max(32, estimateTextLinePx(link.label) + 14) : 0;
+										return (
+											<g
+												data-crosslink={link.key}
+												data-live-highlight={highlightedEdges.has(link.key) ? "true" : undefined}
+												key={link.key}
+											>
+												<path
+													className={styles.crossEdge}
+													d={link.path}
+													markerEnd={`url(#${svgMarkerId}-arrow)`}
+												/>
+												{link.label ? (
+													<>
+														<rect
+															className={styles.crossLabelPill}
+															height="20"
+															rx="10"
+															width={pillW}
+															x={link.labelX - pillW / 2}
+															y={link.labelY - 15}
+														/>
+														<text
+															className={styles.crossLabelText}
+															textAnchor="middle"
+															x={link.labelX}
+															y={link.labelY}
+														>
+															{link.label}
+														</text>
+													</>
+												) : null}
+											</g>
+										);
+									})}
+								</g>
+								{sourceNodeForLinkDrag && dragOverlay?.kind === "crosslink" ? (
+									<line
+										className={styles.linkPreview}
+										data-mindmap-link-preview=""
+										x1={sourceNodeForLinkDrag.x}
+										x2={dragOverlay.x}
+										y1={sourceNodeForLinkDrag.y}
+										y2={dragOverlay.y}
+									/>
+								) : null}
+							</g>
+						</svg>
+
+						<div
+							aria-label={t("paneTitle")}
+							className={styles.nodeLayer}
+							role="tree"
+							style={{
+								transform: `translate(${transform.panX}px, ${transform.panY}px) scale(${transform.zoom})`,
+								...{ "--mm-inverse": Math.min(8, 1 / transform.zoom) },
+							}}
+						>
+							{layoutResult.nodes.map((item) => {
+								const isSelected = selectedNodeId === item.id;
+								const isEditing = editingNodeId === item.id;
+								const isRoot = item.depth === 0;
+								const hasChildren = item.node.children.length > 0;
+								const displayX =
+									dragOverlay?.kind === "node" && dragOverlay.nodeId === item.id ? dragOverlay.x : item.x;
+								const displayY =
+									dragOverlay?.kind === "node" && dragOverlay.nodeId === item.id ? dragOverlay.y : item.y;
+								const isDropTarget = dragOverlay?.kind === "node" && dragOverlay.hoverTargetId === item.id;
+								const isLinkTarget = dragOverlay?.kind === "crosslink" && dragOverlay.hoverTargetId === item.id;
+
+								return (
+									<div
+										aria-expanded={hasChildren && !isRoot ? !item.node.collapsed : undefined}
+										aria-label={describeNodeTitle(item.node)}
+										aria-level={item.depth + 1}
+										aria-selected={isSelected}
+										className={styles.nodeCard}
+										title={
+											!isEditing && transform.zoom < GLANCE_ZOOM
+												? item.lines.join(" ").slice(0, 256)
+												: undefined
+										}
+										data-far={!isEditing && transform.zoom < GLANCE_ZOOM ? "" : undefined}
+										data-drop-target={isDropTarget ? "true" : undefined}
+										data-link-target={isLinkTarget ? "true" : undefined}
+										data-live-highlight={highlightedNodes.has(item.id) ? "true" : undefined}
+										data-node-id={item.id}
+										data-readonly={!writable ? "true" : undefined}
+										data-root={isRoot ? "true" : undefined}
+										data-selected={isSelected ? "true" : undefined}
+										key={item.id}
+										onClick={(e) => {
+											handleNodeBodyClick(e);
+											const targetEl = e.target as HTMLElement | null;
+											if (
+												editingNodeId !== null ||
+												reloading ||
+												targetEl?.closest("textarea, input, button, a")
+											) {
+												return;
+											}
+											if (selectedNodeIdRef.current !== item.id) {
+												setSelectedNodeId(item.id);
+											}
+										}}
+										onDoubleClick={(e) => {
+											const targetEl = e.target as HTMLElement | null;
+											// Ignore double-clicks inside interactive controls or while any inline editor is active
+											// so selecting a word inside `<textarea>` never resets the unsaved draft.
+											if (editingNodeId !== null || targetEl?.closest("textarea, input, button, a")) {
+												return;
+											}
+											e.stopPropagation();
+											if (writable) startEditing(item.id);
+										}}
+										onFocus={(e) => {
+											if (e.target === e.currentTarget && selectedNodeIdRef.current !== item.id) {
+												setSelectedNodeId(item.id);
+											}
+										}}
+										onKeyDown={handleCanvasKeyDown}
+										onPointerDown={(e) => handleNodePointerDown(e, item)}
+										ref={(el) => {
+											if (el) nodeElementsRef.current.set(item.id, el);
+											else nodeElementsRef.current.delete(item.id);
+										}}
+										role="treeitem"
+										style={{
+											...(isEditing
+												? editorPlacement(item, transform, viewportSize)
+												: {
+														left: displayX - item.width / 2,
+														top: displayY - item.height / 2,
+														width: item.width,
+														minHeight: item.height,
+													}),
+										}}
+										tabIndex={isSelected || (!selectedNodeId && isRoot) ? 0 : -1}
+									>
+										{isEditing ? (
+											<div className={styles.inlineEditorWrap}>
+												<textarea
+													aria-label={t("nodeEditorLabel")}
+													className={styles.inlineTextarea}
+													data-node-editor={item.id}
+													onChange={(e) => {
+														if (!reloading) setEditingDraft(e.target.value);
 													}}
-												>
-													{t("cancelEdit")}
-												</Button>
-												<Button
-													density="compact"
-													data-node-editor-apply=""
-													disabled={reloading || !writable}
-													onClick={(e) => {
-														e.stopPropagation();
-														commitInlineEdit();
+													onCompositionEnd={() => {
+														isComposingRef.current = false;
 													}}
-												>
-													{t("applyEdit")}
-												</Button>
+													onCompositionStart={() => {
+														isComposingRef.current = true;
+													}}
+													onKeyDown={(e) => {
+														if (reloading) return;
+														if (
+															e.nativeEvent.isComposing ||
+															e.keyCode === 229 ||
+															isComposingRef.current
+														) {
+															return;
+														}
+														if (e.key === "Escape") {
+															e.preventDefault();
+															e.stopPropagation();
+															cancelInlineEdit();
+														} else if (e.key === "Enter" && !e.shiftKey) {
+															e.preventDefault();
+															e.stopPropagation();
+															commitInlineEdit();
+														}
+													}}
+													readOnly={reloading || !writable}
+													ref={inlineTextareaRef}
+													value={editingDraft}
+												/>
+												<div className={styles.inlineEditorActions}>
+													<Button
+														density="compact"
+														disabled={reloading}
+														hierarchy="secondary"
+														onClick={(e) => {
+															e.stopPropagation();
+															cancelInlineEdit();
+														}}
+													>
+														{t("cancelEdit")}
+													</Button>
+													<Button
+														density="compact"
+														data-node-editor-apply=""
+														disabled={reloading || !writable}
+														onClick={(e) => {
+															e.stopPropagation();
+															commitInlineEdit();
+														}}
+													>
+														{t("applyEdit")}
+													</Button>
+												</div>
 											</div>
-										</div>
-									) : (
-										<>
-											<div className={styles.nodeBody}>
-												<CompactMarkdown text={item.node.text} />
-											</div>
-											{hasChildren && !isRoot ? (
-												<button
-													aria-label={item.node.collapsed ? t("expandBranch") : t("collapseBranch")}
-													className={styles.collapseButton}
-													data-node-collapse={item.id}
-													disabled={actionsBlocked}
-													onClick={(e) => {
-														e.stopPropagation();
-														handleToggleCollapsed(item.id, false);
-													}}
-													title={item.node.collapsed ? t("expandBranch") : t("collapseBranch")}
-													type="button"
-												>
-													{item.node.collapsed ? `+${item.hiddenChildCount}` : "−"}
-												</button>
-											) : null}
-										</>
-									)}
-								</div>
-							);
-						})}
+										) : (
+											<>
+												<div className={styles.nodeBody}>
+													{transform.zoom < GLANCE_ZOOM ? (
+														<span className={styles.farLabel} aria-hidden="true">
+															{item.lines.join(" ")}
+														</span>
+													) : null}
+													<CompactMarkdown text={item.node.text} />
+												</div>
+												{hasChildren && !isRoot ? (
+													<button
+														aria-label={item.node.collapsed ? t("expandBranch") : t("collapseBranch")}
+														className={styles.collapseButton}
+														data-node-collapse={item.id}
+														disabled={actionsBlocked}
+														onClick={(e) => {
+															e.stopPropagation();
+															handleToggleCollapsed(item.id, false);
+														}}
+														title={item.node.collapsed ? t("expandBranch") : t("collapseBranch")}
+														type="button"
+													>
+														{item.node.collapsed ? `+${item.hiddenChildCount}` : "−"}
+													</button>
+												) : null}
+											</>
+										)}
+									</div>
+								);
+							})}
+						</div>
+						{room.read ? (
+							<MindmapLiveOverlay
+								visible={viewMatchesFile}
+								read={room.read}
+								myTab={tabId}
+								toLocal={ids.toLocal}
+								revision={displayRevision}
+								layout={layoutResult}
+								transform={transform}
+								guide={guide}
+							/>
+						) : null}
 					</div>
-					{viewportSize.width >= 420 && viewportSize.height > 0 ? (
+
+					{overviewOpen && viewportSize.width > 0 && viewportSize.height > 0 && !editingNodeId ? (
 						<div className={styles.overview}>
 							<OverviewMap
 								marks={mapMarks}
@@ -3797,40 +3838,178 @@ function MindmapValidCanvas({
 								onCentre={(point) => {
 									setFollowing(null);
 									guided.navigated();
-									setTransform((prev) =>
+									setTransform(
 										transformOf({
-											x: point.x - viewportSize.width / (2 * prev.zoom),
-											y: point.y - viewportSize.height / (2 * prev.zoom),
-											zoom: prev.zoom,
+											x: point.x - viewportSize.width / (2 * transform.zoom),
+											y: point.y - viewportSize.height / (2 * transform.zoom),
+											zoom: transform.zoom,
 										}),
 									);
 								}}
 							/>
 						</div>
 					) : null}
-					{room.read ? (
-						<MindmapLiveOverlay
-							visible={viewMatchesFile}
-							read={room.read}
-							myTab={tabId}
-							toLocal={ids.toLocal}
-							revision={displayRevision}
-							layout={layoutResult}
-							transform={transform}
-							guide={guide}
-						/>
-					) : null}
 				</div>
+				<div className={styles.docks}>
+					{writable ? (
+						<div className={styles.dock}>
+							<IconButton
+								aria-label={t("resetPositions")}
+								data-mindmap-reset-positions=""
+								disabled={!hasAnyManualPos || actionsBlocked}
+								onClick={() => {
+									const reset = resetNodePositions(doc);
+									if (reset) applyMutation(reset.document, reset.label);
+								}}
+								title={t("resetPositions")}
+							>
+								<RestartAltIcon />
+							</IconButton>
 
+							<IconButton
+								aria-label={t("undo")}
+								data-mindmap-undo=""
+								disabled={history.undoStack.length === 0 || actionsBlocked}
+								onClick={handleUndo}
+								ref={undoBtnRef}
+								title={t("undo")}
+							>
+								<UndoIcon />
+							</IconButton>
+							<IconButton
+								aria-label={t("redo")}
+								data-mindmap-redo=""
+								disabled={history.redoStack.length === 0 || actionsBlocked}
+								onClick={handleRedo}
+								ref={redoBtnRef}
+								title={t("redo")}
+							>
+								<RedoIcon />
+							</IconButton>
+							<IconButton
+								aria-label={t("addChild")}
+								title={t("addChild")}
+								data-mindmap-add-child=""
+								disabled={!selectedNodeId || actionsBlocked}
+								onClick={() => handleAddChild(true)}
+							>
+								<SubdirectoryArrowRightIcon />
+							</IconButton>
+							<IconButton
+								aria-label={t("addSibling")}
+								title={t("addSibling")}
+								data-mindmap-add-sibling=""
+								disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
+								onClick={() => handleAddSibling(true)}
+							>
+								<AddIcon />
+							</IconButton>
+							<IconButton
+								aria-label={t("editNode")}
+								data-mindmap-edit-node=""
+								disabled={!selectedNodeId || actionsBlocked}
+								onClick={() => selectedNodeId && startEditing(selectedNodeId)}
+								title={t("editNode")}
+							>
+								<EditIcon />
+							</IconButton>
+							<IconButton
+								aria-label={t("deleteNode")}
+								data-mindmap-delete-node=""
+								disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
+								onClick={() => handleDeleteSelected(true)}
+								title={t("deleteNode")}
+							>
+								<DeleteIcon />
+							</IconButton>
+
+							<Popover.Root popup={movePopup}>
+								<Popover.Trigger
+									render={
+										<IconButton
+											aria-label={t("moveNode")}
+											title={t("moveNode")}
+											data-mindmap-move-trigger=""
+											disabled={!selectedNodeId || selectedNodeId === doc.root.id || actionsBlocked}
+										/>
+									}
+								>
+									<MoveUpIcon />
+								</Popover.Trigger>
+								<Popover.Portal>
+									<Popover.Positioner align="start" side="bottom" sideOffset={4}>
+										<Popover.Popup aria-label={t("moveNodeHeading")} className={styles.popoverBody}>
+											<h4 className={styles.popoverHeading}>{t("moveNodeHeading")}</h4>
+											{moveTargets.length === 0 ? (
+												<RowNote>{t("noMoveTargets")}</RowNote>
+											) : (
+												<div className={styles.targetList}>
+													{moveTargets.map((entry) => (
+														<button
+															className={styles.targetOption}
+															data-mindmap-move-option={entry.node.id}
+															key={entry.node.id}
+															onClick={() => {
+																if (!selectedNodeId) return;
+																const moved = reparentNode(doc, selectedNodeId, entry.node.id);
+																if (moved.ok) {
+																	movePopup.onOpenChange(false);
+																	applyMutation(moved.document, moved.label, selectedNodeId, true);
+																}
+															}}
+															style={{
+																paddingInlineStart: `${8 + entry.depth * 12}px`,
+															}}
+															type="button"
+														>
+															{describeNodeTitle(entry.node)}
+														</button>
+													))}
+												</div>
+											)}
+										</Popover.Popup>
+									</Popover.Positioner>
+								</Popover.Portal>
+							</Popover.Root>
+						</div>
+					) : null}
+					<div className={styles.dock} data-mindmap-zoom-controls="">
+						<IconButton
+							title={t("toggleOverview")}
+							aria-label={t("toggleOverview")}
+							aria-pressed={!editingNodeId && overviewOpen}
+							disabled={!!editingNodeId}
+							onClick={() => setShowOverview(!overviewOpen)}
+						>
+							<VisibilityIcon />
+						</IconButton>
+						<ZoomStrip
+							value={formatZoomPercent(transform.zoom)}
+							labels={{
+								group: t("zoomControls"),
+								zoomIn: t("zoomIn"),
+								zoomOut: t("zoomOut"),
+								fit: t("fitShort"),
+								fitLabel: t("zoomFit"),
+								fitSelection: t("fitBranch"),
+								reset: t("zoomReset"),
+							}}
+							canZoomIn={transform.zoom < MAX_ZOOM}
+							canZoomOut={transform.zoom > MIN_ZOOM}
+							onStep={(direction) =>
+								navigate(() => handleZoomStep(direction === 1 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR))
+							}
+							onReset={() => navigate(() => handleZoomStep(null))}
+							onFit={() => navigate(() => setTransform(null))}
+							onFitSelection={fitBranch}
+						/>
+					</div>
+				</div>
 				{showSource ? (
 					<pre className={styles.sourceDrawer} data-mindmap-source="" data-selectable="">
 						{serializedYaml}
 					</pre>
 				) : null}
-			</div>
-
-			<div className={styles.shortcutBar} data-mindmap-shortcuts="">
-				{t("shortcutsHint")}
 			</div>
 		</div>
 	);

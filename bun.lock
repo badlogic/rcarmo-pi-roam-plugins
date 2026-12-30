@@ -166,7 +166,7 @@
     },
     "plugins/mindmap": {
       "name": "@rcarmo/pi-roam-plugin-mindmap",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "dependencies": {
         "yaml": "2.9.1",
       },
