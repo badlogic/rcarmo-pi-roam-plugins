@@ -70,7 +70,8 @@ export const messages = daisyPlugin.messages({
 		currentFolder: "Current folder",
 		scanRoot: "Scan root",
 		folderEntries: "Files and folders",
-		allocatedEntries: "Allocated space in this scan. Hard links count once. Excluded names are not listed.",
+		allocatedEntries:
+			"Allocated space in this scan. Only one name per hard-linked file is shown, even at 0 B. Excluded names are not listed.",
 		apparentEntries: "Apparent sizes in this scan. Excluded names are not listed.",
 		entriesLimited: "Some entries may be missing. See scan details.",
 		entriesDepth: (depth: number) => `Scan depth ${depth} reached. Scan this folder directly to see its contents.`,

@@ -94,6 +94,7 @@ export interface ScanOptions {
 interface ScanLimits {
 	readonly timeoutMs: number;
 	readonly capacityTimeoutMs?: number;
+	readonly statTimeoutMs?: number;
 	readonly walkEntries: number;
 	readonly walkPages: number;
 	readonly walkNodes: number;
@@ -252,7 +253,12 @@ async function probeCapacity(
 /** du --all gives weights, not types. A parent is a directory; identify retained
  * leaves with GNU stat in bounded argv batches. Never dereference a link, infer a
  * type from size, or pair by position (an entry can vanish between commands). */
-async function identifyDuLeaves(env: ScanEnv, nodes: FlatNode[], ctx: Context): Promise<FlatNode[] | undefined> {
+async function identifyDuLeaves(
+	env: ScanEnv,
+	nodes: FlatNode[],
+	ctx: Context,
+): Promise<{ nodes: FlatNode[]; hardLinks: boolean } | undefined> {
+	let hardLinks = false;
 	const parents = new Set(nodes.map((node) => node.parent));
 	const leaves = nodes.filter((_, index) => index > 0 && !parents.has(index));
 	const kinds = new Map<string, FlatNode["kind"]>();
@@ -267,7 +273,7 @@ async function identifyDuLeaves(env: ScanEnv, nodes: FlatNode[], ctx: Context): 
 			bytes += length;
 			start++;
 		}
-		const run = await capture(env, ["stat", "--printf=%f\\t%n\\0", "--", ...paths], 15_000, ctx).catch(
+		const run = await capture(env, ["stat", "--printf=%f:%h\\t%n\\0", "--", ...paths], 15_000, ctx).catch(
 			() => undefined,
 		);
 		ctx.abortSignal?.throwIfAborted();
@@ -280,15 +286,25 @@ async function identifyDuLeaves(env: ScanEnv, nodes: FlatNode[], ctx: Context): 
 			const tab = record.indexOf("\t");
 			const path = record.slice(tab + 1);
 			if (tab < 1 || !expected.has(path)) continue;
-			const type = Number(`0x${record.slice(0, tab)}`) & 0xf000;
+			const [mode, count] = record.slice(0, tab).split(":");
+			const type = Number(`0x${mode}`) & 0xf000;
+			if ((type === 0x8000 || type === 0xa000) && Number(count) > 1) hardLinks = true;
 			if (type === 0x4000) kinds.set(path, "dir");
 			if (type === 0x8000) kinds.set(path, "file");
 			if (type === 0xa000) kinds.set(path, "link");
 		}
 	}
-	return retainFlatSubtree(nodes, (node, index) => index === 0 || parents.has(index) || kinds.has(node.path)).map(
-		(node) => ({ ...node, kind: kinds.get(node.path) ?? "dir" }),
-	);
+	return {
+		hardLinks,
+		nodes: retainFlatSubtree(nodes, (node, index) => index === 0 || parents.has(index) || kinds.has(node.path)).map(
+			(node) => ({ ...node, kind: kinds.get(node.path) ?? "dir" }),
+		),
+	};
+}
+
+interface Measurement {
+	readonly outcome: () => ScanOutcome;
+	readonly refine?: () => Promise<ScanOutcome | undefined>;
 }
 
 async function scanWithDu(
@@ -296,7 +312,8 @@ async function scanWithDu(
 	options: ScanOptions,
 	ignores: readonly string[],
 	ctx: Context,
-): Promise<ScanOutcome | undefined> {
+	statTimeoutMs: number,
+): Promise<Measurement | undefined> {
 	options.onProgress?.("Probing du", 0);
 	const version = await capture(host.env, ["du", "--version"], 10_000, ctx);
 	if ("errorCode" in version || version.exitCode !== 0 || !/^du \(GNU coreutils\)/.test(version.stdout)) {
@@ -311,7 +328,7 @@ async function scanWithDu(
 	flags.push("--", options.root);
 	// Keep the directory-only result available on hosts without GNU stat or
 	// when --all exhausts the output budget. Both passes keep all scan guards.
-	for (const all of [true, false]) {
+	const measure = async (all: boolean): Promise<Measurement | undefined> => {
 		const run = await capture(
 			host.env,
 			["du", "-0", ...(all ? ["--all"] : []), ...flags],
@@ -323,27 +340,50 @@ async function scanWithDu(
 			if (run.errorCode === "aborted" || run.errorCode === "timeout") throw new Error(run.message);
 			return undefined;
 		}
-		if (all && run.outputTruncated) continue;
+		if (all && run.outputTruncated) return measure(false);
 		const parsed = parseDuOutput(run.stdout, options.root, { nulTerminated: true });
 		if (!parsed.nodes.length) return undefined;
 		const raw = retainFlatSubtree(parsed.nodes, (node) => node.kind !== "other" && node.depth <= options.depth);
 		const limited = capFlatNodes(raw, LIMITS.walkNodes);
-		const typed = all ? await identifyDuLeaves(host.env, limited, ctx) : limited;
-		if (!typed) continue;
-		const withOther = withRemainders(typed);
-		const nodes = capFlatNodes(withOther);
-		const skipped = run.stderr.split("\n").filter((line) => /permission denied|not permitted/i.test(line)).length;
-		const warnings: string[] = [];
-		if (run.exitCode !== 0) warnings.push(SCAN_WARNINGS.duPartial);
-		if (!all) warnings.push(SCAN_WARNINGS.duFoldersOnly);
-		if (typed.length < limited.length) warnings.push(SCAN_WARNINGS.duUntyped);
-		const limitedOutput =
-			parsed.truncated || run.outputTruncated || raw.length > limited.length || withOther.length > MAX_NODES;
-		if (limitedOutput) warnings.push(SCAN_WARNINGS.duLimited);
-		const truncated = limitedOutput || !all || typed.length < limited.length;
-		return { method: "du", nodes, totalBytes: parsed.totalBytes, truncated, skipped, warnings };
-	}
-	return undefined;
+		const finish = (retained: FlatNode[], foldersOnly: boolean, hardLinks = false): ScanOutcome => {
+			const withOther = withRemainders(retained);
+			const nodes = capFlatNodes(withOther);
+			const skipped = run.stderr.split("\n").filter((line) => /permission denied|not permitted/i.test(line)).length;
+			const warnings: string[] = [];
+			if (run.exitCode !== 0) warnings.push(SCAN_WARNINGS.duPartial);
+			if (foldersOnly) warnings.push(SCAN_WARNINGS.duFoldersOnly);
+			else if (retained.length < limited.length) warnings.push(SCAN_WARNINGS.duUntyped);
+			if (parsed.ambiguous) warnings.push(SCAN_WARNINGS.duAmbiguous);
+			if (hardLinks) warnings.push(SCAN_WARNINGS.duHardLinks);
+			const limitedOutput =
+				parsed.truncated || run.outputTruncated || raw.length > limited.length || withOther.length > MAX_NODES;
+			if (limitedOutput) warnings.push(SCAN_WARNINGS.duLimited);
+			const truncated = limitedOutput || foldersOnly || parsed.ambiguous || retained.length < limited.length;
+			return { method: "du", nodes, totalBytes: parsed.totalBytes, truncated, skipped, warnings };
+		};
+		if (!all || limited.length === 1) return { outcome: () => finish(limited, !all) };
+		// Only parents are provably directories without stat. Keep that much of
+		// the completed measurement even if a directory-only retry also stalls.
+		return {
+			outcome: () => {
+				const parents = new Set(limited.map((node) => node.parent));
+				return finish(
+					retainFlatSubtree(limited, (_, index) => parents.has(index)),
+					true,
+				);
+			},
+			refine: async () => {
+				const probe = withAbortSignal(AbortSignal.timeout(statTimeoutMs), ctx);
+				const typed = await awaitWithContext(identifyDuLeaves(host.env, limited, probe), probe).catch(
+					() => undefined,
+				);
+				ctx.abortSignal?.throwIfAborted();
+				if (typed) return finish(typed.nodes, false, typed.hardLinks);
+				return (await measure(false))?.outcome();
+			},
+		};
+	};
+	return measure(true);
 }
 
 type WalkNode = { -readonly [Key in keyof FlatNode]: FlatNode[Key] };
@@ -431,6 +471,7 @@ async function scanWithWalk(
 	limits: ScanLimits,
 ): Promise<ScanOutcome> {
 	let skipped = 0;
+	let ambiguous = false;
 	let seen = 0;
 	let pages = 0;
 	let reported = 0;
@@ -535,6 +576,12 @@ async function scanWithWalk(
 						skipped++;
 						continue;
 					}
+					if (!windows && entry.name.includes("\uFFFD")) {
+						// A POSIX reader may already have looked up the decoded sibling.
+						owner.partial = ambiguous = true;
+						skipped++;
+						continue;
+					}
 					const path = join(directory.path, entry.name);
 					if (
 						(!options.includePiFiles && isHidden(host, path)) ||
@@ -590,6 +637,7 @@ async function scanWithWalk(
 		parent.partial ||= node.partial;
 	}
 	const warnings: string[] = [];
+	if (ambiguous) warnings.push(SCAN_WARNINGS.walkAmbiguous);
 	if (gitignoreState.unreadable) warnings.push(SCAN_WARNINGS.gitignoreUnreadable);
 	if (skipped > 0) warnings.push(SCAN_WARNINGS.walkSkipped);
 	const withOther = withRemainders(nodes, foldedParents);
@@ -615,7 +663,7 @@ export async function scanHost(
 	const requestCtx = withAbortSignal(options.signal, ctx);
 	const scanCtx = withAbortSignal(AbortSignal.timeout(limits.timeoutMs), requestCtx);
 	scanCtx.abortSignal?.throwIfAborted();
-	const scan = async () => {
+	const scan = async (): Promise<Measurement & { root: string }> => {
 		const { root, containsHidden } = await admitScanRoot(host, options.root, scanCtx, options.includePiFiles);
 		const excludesHidden = containsHidden && !options.includePiFiles;
 		const resolved = { ...options, root };
@@ -625,8 +673,9 @@ export async function scanHost(
 		// .gitignore therefore forces the walk, whose total excludes ignored
 		// entries outright; the result says so.
 		if (host.platform === "posix" && !excludesHidden && !options.gitignore) {
-			const outcome = await scanWithDu(host, resolved, ignores, scanCtx);
-			if (outcome) return { root, outcome };
+			const statTimeoutMs = limits.statTimeoutMs ?? Math.min(15_000, Math.floor(limits.timeoutMs / 2));
+			const measured = await scanWithDu(host, resolved, ignores, scanCtx, statTimeoutMs);
+			if (measured) return { root, ...measured };
 		}
 		if (options.oneFileSystem) {
 			throw new Error(
@@ -646,11 +695,17 @@ export async function scanHost(
 			warnings.push("Compatible du was unavailable; the walk measured apparent file sizes.");
 		}
 		warnings.push(SCAN_WARNINGS.walkAccounting, ...walked.warnings);
-		return { root, outcome: { ...walked, warnings } };
+		return { root, outcome: () => ({ ...walked, warnings }) };
 	};
 	// A transport can be slow to settle an aborted I/O. Stop awaiting it, while
 	// the scan itself schedules no more work and closes any reader it holds.
-	const { root, outcome } = await awaitWithContext(scan(), scanCtx);
+	const { root, outcome: measured, refine } = await awaitWithContext(scan(), scanCtx);
+	// File typing is optional. Like capacity, neither a stalled transport nor
+	// the scan deadline can discard the total. Explicit cancellation still wins.
+	const refined = refine && (await awaitWithContext(refine(), scanCtx).catch(() => undefined));
+	const outcome = refined ?? measured();
+	requestCtx.abortSignal?.throwIfAborted();
+	if (scanCtx.abortSignal?.aborted) return outcome;
 
 	// The measurement is complete. Either deadline can now end the optional
 	// probe, but only cancellation by the caller or user discards the result.

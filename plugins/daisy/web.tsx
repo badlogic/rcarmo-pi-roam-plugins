@@ -1177,6 +1177,7 @@ export function DaisyResultView({
 		!hasWarning(SCAN_WARNINGS.duLimited) &&
 		!hasWarning(SCAN_WARNINGS.duFoldersOnly) &&
 		!hasWarning(SCAN_WARNINGS.duUntyped) &&
+		!hasWarning(SCAN_WARNINGS.duAmbiguous) &&
 		!hasWarning(SCAN_WARNINGS.walkLimited);
 	const warnings = [
 		...new Set(result.warnings.filter((warning) => warning !== SCAN_WARNINGS.walkSkipped || result.skipped === 0)),

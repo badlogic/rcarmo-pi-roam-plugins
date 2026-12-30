@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { link, lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -329,6 +329,7 @@ it(
 		const scan = await scanHost(host, options, BACKGROUND_CONTEXT);
 		assert.equal(scan.method, "du");
 		assert.equal(scan.truncated, false);
+		assert.ok(scan.warnings.includes(SCAN_WARNINGS.duHardLinks));
 		const files = scan.nodes.filter((n) => n.kind === "file");
 		assert.equal(files.length, 2);
 		assert.equal(files.find((n) => n.name === "(other)")?.size, 0);
@@ -359,6 +360,133 @@ it(
 	},
 );
 
+it(
+	"warns when GNU du suppresses additional names even for a zero-byte hard link",
+	{ skip: !gnuDuAvailable },
+	async (t) => {
+		const root = await realpath(await mkdtemp(join(tmpdir(), "daisy-empty-links-")));
+		t.after(() => rm(root, { recursive: true }));
+		await writeFile(join(root, "empty"), "");
+		await link(join(root, "empty"), join(root, "alias"));
+		const host: ScanHost = { env: new NodeExecutionEnv({ cwd: root }), home: root, hidden: [], platform: "posix" };
+		const scan = await scanHost(host, opts(root), BACKGROUND_CONTEXT);
+		assert.equal(scan.method, "du");
+		assert.deepEqual(
+			scan.nodes.filter((n) => n.kind === "file").map((n) => n.size),
+			[0],
+		);
+		assert.ok(scan.warnings.includes(SCAN_WARNINGS.duHardLinks));
+		assert.equal(scan.totalBytes, (await lstat(root)).blocks * 512);
+	},
+);
+
+it(
+	"does not assign a raw FF pathname's allocation to its literal U+FFFD sibling",
+	{ skip: !gnuDuAvailable || process.platform !== "linux" },
+	async (t) => {
+		const root = await realpath(await mkdtemp(join(tmpdir(), "daisy-ambiguous-")));
+		const invalid = Buffer.concat([Buffer.from(`${root}/bad-`), Buffer.from([255])]);
+		t.after(async () => {
+			await unlink(invalid).catch(() => undefined);
+			await rm(root, { recursive: true });
+		});
+		await writeFile(invalid, Buffer.alloc(8192, 1));
+		await writeFile(join(root, "bad-\uFFFD"), Buffer.alloc(4096, 1));
+		await writeFile(join(root, "plain"), "ok");
+		const host: ScanHost = { env: new NodeExecutionEnv({ cwd: root }), home: root, hidden: [], platform: "posix" };
+		const scan = await scanHost(host, opts(root), BACKGROUND_CONTEXT);
+		assert.equal(scan.method, "du");
+		assert.equal(scan.truncated, true);
+		assert.ok(scan.warnings.includes(SCAN_WARNINGS.duAmbiguous));
+		assert.deepEqual(
+			scan.nodes.filter((n) => n.kind === "file").map((n) => n.name),
+			["plain"],
+		);
+		const total = spawnSync("du", ["-B1", "-s", "--", root], { encoding: "utf8" });
+		assert.equal(scan.totalBytes, Number(total.stdout.split("\t")[0]));
+		assert.equal(
+			scan.nodes.slice(1).reduce((sum, n) => sum + n.size, 0),
+			scan.totalBytes,
+		);
+		const walk = await scanHost(host, { ...opts(root), gitignore: true }, BACKGROUND_CONTEXT);
+		assert.equal(walk.totalBytes, 2);
+		assert.equal(walk.nodes[0]?.partial, true);
+		assert.deepEqual(
+			walk.nodes.slice(1).map((n) => n.name),
+			["plain"],
+		);
+		assert.ok(walk.warnings.includes(SCAN_WARNINGS.walkAmbiguous));
+	},
+);
+
+for (const deadline of ["stat", "scan", "retry", "cancel"])
+	it(`bounds an unresponsive stat transport: ${deadline}`, async () => {
+		const { host } = fixture();
+		const pending = Promise.withResolvers<void>();
+		const controller = new AbortController();
+		const calls: string[] = [];
+		let probe: AbortSignal | undefined;
+		const env: ScanEnv = {
+			...host.env,
+			exec: async (argv, options, ctx) => {
+				const phase = argv.includes("--version") ? "version" : argv.includes("--all") ? "all" : argv[0]!;
+				calls.push(phase);
+				if (phase === "stat") {
+					probe = ctx.abortSignal;
+					if (deadline === "cancel") controller.abort();
+					await pending.promise;
+				} else if (phase === "du" && deadline === "retry") await pending.promise;
+				const output =
+					phase === "version"
+						? "du (GNU coreutils)"
+						: phase === "all"
+							? "4096\t/root/a/data\0" + "8192\t/root/a\0" + "4096\t/root/b\0" + "16384\t/root\0"
+							: phase === "du"
+								? "8192\t/root/a\0" + "4096\t/root/b\0" + "16384\t/root\0"
+								: "";
+				options.onOutput?.(output, ctx, { stream: "stdout" });
+				return ok({ exitCode: 0 });
+			},
+		};
+		const timer = globalThis.setTimeout(() => pending.resolve(), 5000);
+		try {
+			const scan = scanHost(
+				{ ...host, env, hidden: [] },
+				{ ...opts("/root", controller.signal), oneFileSystem: true },
+				BACKGROUND_CONTEXT,
+				{
+					...limits,
+					timeoutMs: deadline === "stat" ? 2000 : 150,
+					statTimeoutMs: deadline === "scan" ? 1000 : 30,
+				},
+			);
+			if (deadline === "cancel") await assert.rejects(scan, { name: "AbortError" });
+			else {
+				const result = await scan;
+				assert.equal(result.method, "du");
+				assert.equal(result.totalBytes, 16384);
+				assert.ok(result.warnings.includes(SCAN_WARNINGS.duFoldersOnly));
+				assert.equal(result.truncated, true);
+				assert.ok(result.nodes.every((n) => n.kind === "dir" || n.kind === "other"));
+				assert.deepEqual(
+					result.nodes.filter((n) => n.kind === "dir").map((n) => n.name),
+					deadline === "stat" ? ["/root", "a", "b"] : ["/root", "a"],
+				);
+			}
+			assert.equal(probe?.aborted, true);
+		} finally {
+			clearTimeout(timer);
+			pending.resolve();
+		}
+		await setTimeout(0);
+		assert.deepEqual(calls, [
+			"version",
+			"all",
+			"stat",
+			...(deadline === "stat" ? ["du", "df"] : deadline === "retry" ? ["du"] : []),
+		]);
+	});
+
 it("classifies du leaves by exact path in bounded batches and omits vanished leaves without changing totals", async () => {
 	const { host } = fixture();
 	const names = Array.from({ length: 600 }, (_, i) => `/root/entry-${i}`);
@@ -377,7 +505,7 @@ it("classifies du leaves by exact path in bounded batches and omits vanished lea
 				output = batch
 					.reverse()
 					.filter((path) => path !== names[1])
-					.map((path) => `${path === names[3] ? "a1ff" : "81a4"}\t${path}\0`)
+					.map((path) => `${path === names[3] ? "a1ff:1" : "81a4:1"}\t${path}\0`)
 					.join("");
 			}
 			options.onOutput?.(output, ctx, { stream: "stdout" });

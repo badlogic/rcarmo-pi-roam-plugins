@@ -1365,6 +1365,7 @@ for (const method of ["du", "walk"] as const) {
 		trigger.focus();
 		await user.keyboard("{Enter}");
 		await screen.findByText(method === "du" ? /Allocated space in this scan/ : /Apparent sizes in this scan/);
+		if (method === "du") await screen.findByText(/Only one name per hard-linked file is shown, even at 0 B/);
 		await screen.findByText(/Some entries may be missing/);
 		assert.equal(screen.getAllByRole("button", { name: /^File: tiny-/ }).length, 8);
 		await user.click(await screen.findByRole("button", { name: "Next entries" }));

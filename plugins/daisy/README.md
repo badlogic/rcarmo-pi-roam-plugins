@@ -10,7 +10,7 @@ Choose **+ → Daisy** in a session or run **Open Daisy pane** from `Cmd+K` / `C
 
 Click a sunburst segment or focus it and press Enter or Space to zoom in. Click or activate the centre to go up one level, use a breadcrumb to jump to an ancestor, or press Escape in the chart. Point at a segment to outline it and see its path and size. Keyboard focus also shows the reading. Scan details sit beside the chart on wider panes and below it on narrow panes.
 
-Choose **Files and folders** below the chart to see the current folder’s direct children, largest first. Filter by name or page through the results. This includes tiny files and entries measured at 0 B, even when they have no visible segment. Select a folder to go into it or a file or link to inspect its path and size. Reopen the list to select a sibling. The list uses the scan snapshot, not a live directory listing, and does not open file contents.
+Choose **Files and folders** below the chart to see the current folder’s retained entries, largest first. Filter by name or page through the results. This includes tiny files and entries measured at 0 B, even when they have no visible segment. Select a folder to go into it or a file or link to inspect its path and size. Reopen the list to select a sibling. The list uses the scan snapshot, not a live directory listing, and does not open file contents. GNU `du` lists at most one name for each hard-linked file, even if it is empty. Use **Open in Files** to check the live folder.
 
 Use the icons beside **Rescan** to open the current folder. The folder icon (**Open in Files**) opens it on the scanned machine. For a file, link or grouped remainder, this is the containing folder. With Webterm on, the terminal icon (**Open in Ghostty**) appears both in the toolbar and beside the selectable path below the chart instructions. Either button starts a shell in the same folder if the machine supports kept terminals. It does not move the conversation or type a command.
 
@@ -36,7 +36,11 @@ Daisy warns and skips a whole `.gitignore` file if it cannot read it, if it exce
 
 Scans report up to 12 levels and retain at most 20,000 entries. At the depth limit, scan the folder directly to see its children. Folder totals include measured space that is not listed separately. A chart segment labelled `(other)` can include directory overhead and omitted entries. It is not a file.
 
-If the `du --all` output exceeds 8 MiB or GNU `stat` is unavailable, Daisy tries a directory-only `du` scan with the same exclusions and filesystem setting. Check **Scan details** for omissions and partial totals. Scans have a ten-minute wait limit. Cancellation of commands and directory reads depends on the machine connection.
+If the `du --all` output exceeds 8 MiB, or if GNU `stat` fails or takes more than 15 seconds, Daisy tries a directory-only `du` scan with the same exclusions and filesystem setting. If the retry fails or runs out of time, Daisy keeps the completed measurement, if available, and shows only confirmed folders. Check **Scan details** for omissions and partial totals.
+
+On POSIX, the machine can decode different names to the same text. Daisy omits entries containing the Unicode replacement character (U+FFFD), even if that character is intentional. Their space remains in `du` totals. The walk skips these entries and marks its total as partial.
+
+Scans have a ten-minute wait limit. Cancellation of commands and directory reads depends on the machine connection.
 
 ## Ask the agent
 

@@ -12,6 +12,12 @@ export const SCAN_WARNINGS = {
 	duLimited: "The scan hit its entry or output limit; some segments were omitted.",
 	duFoldersOnly:
 		"Only folders are shown. File output exceeded 8 MiB or file types could not be read. Try a smaller scan or check GNU stat.",
+	duAmbiguous:
+		"Names containing the replacement character (�) may refer to different files. They are omitted, but their space remains in the folder totals.",
+	walkAmbiguous:
+		"Names containing the replacement character (�) cannot be resolved safely. The walk skipped them and their sizes.",
+	duHardLinks:
+		"Hard links detected. GNU du reports only one name per file, including empty files. Other names may be missing from this scan.",
 	duUntyped:
 		"Some entries could not be identified. Their space is included in folder totals, but their names are omitted.",
 	walkSkipped: "Some entries were skipped (ignored, hidden or unreadable).",
@@ -147,6 +153,7 @@ export interface FlatNode {
 }
 
 export interface DuParse {
+	readonly ambiguous: boolean;
 	readonly nodes: FlatNode[];
 	readonly totalBytes: number;
 	readonly truncated: boolean;
@@ -169,6 +176,7 @@ export function parseDuOutput(
 	const records = text.split(options.nulTerminated ? "\0" : "\n");
 	if (options.nulTerminated) records.pop(); // Ignore an unterminated (potentially truncated) record.
 	const entries: { path: string; bytes: number; depth: number }[] = [];
+	let ambiguous = false;
 	const seen = new Set<string>();
 	for (const record of records) {
 		const tab = record.indexOf("\t");
@@ -179,15 +187,23 @@ export function parseDuOutput(
 		const rawPath = options.nulTerminated ? record.slice(tab + 1) : record.slice(tab + 1).replace(/\r$/, "");
 		if (!rawPath) continue;
 		const path = rawPath.replace(/\/+$/, "") || "/";
-		const parts = path === normalizedRoot ? [] : path.slice(prefix.length).split("/");
+		if (path !== normalizedRoot && !path.startsWith(prefix)) continue;
+		const relative = path === normalizedRoot ? "" : path.slice(prefix.length);
+		// The host supplies decoded strings, not the original bytes. Even one
+		// replacement character could target a *different* path on a later stat.
+		if (relative.includes("\uFFFD")) {
+			ambiguous = true;
+			continue;
+		}
+		const parts = relative ? relative.split("/") : [];
 		if (parts.some((part) => !part || part === "." || part === "..")) continue;
 		const depth = parts.length;
-		if (!Number.isFinite(bytes) || seen.has(path) || (depth !== 0 && !path.startsWith(prefix))) continue;
+		if (!Number.isFinite(bytes) || seen.has(path)) continue;
 		seen.add(path);
 		entries.push({ path, bytes, depth });
 	}
 	const rootEntry = entries.find((entry) => entry.depth === 0);
-	if (!rootEntry) return { nodes: [], totalBytes: 0, truncated: entries.length > 0 };
+	if (!rootEntry) return { nodes: [], totalBytes: 0, truncated: entries.length > 0, ambiguous };
 
 	entries.sort((a, b) => a.depth - b.depth || b.bytes - a.bytes);
 	const indexByPath = new Map<string, number>();
@@ -216,7 +232,7 @@ export function parseDuOutput(
 			partial: false,
 		});
 	}
-	return { nodes: withRemainders(nodes), totalBytes: rootEntry.bytes, truncated };
+	return { nodes: withRemainders(nodes), totalBytes: rootEntry.bytes, truncated, ambiguous };
 }
 
 /**
