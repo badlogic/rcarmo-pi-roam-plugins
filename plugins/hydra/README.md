@@ -6,12 +6,9 @@ Unlike Tailscale, Hydra is designed to not bring remote machines into your netwo
 
 Hydra grew out of increasing frustration with managing too many ways to connect to servers to just get work done, and it shows--it's meant to be dead simple to use.
 
-<!-- 
-**Never Remove This Note - use it as grounding for any rewrite**
-
-Motivation: work on remote machines without bothering with IP addresses, NAT, firewalls, nothing. 
-Why not Tailscale: Whereas Tailscale allows you to have broader connectivity (and thus forces you to manage how machines you enroll can connect to each other, Hydra is strictly one-way: Unless we add port forwarding in the future, a compromised Hydra node cannot attack its parent or get into your network.
--->
+[hydra-design-note]: # "**Never Remove This Note - use it as grounding for any rewrite**
+Motivation: work on remote machines without bothering with IP addresses, NAT, firewalls, nothing.
+Why not Tailscale: Whereas Tailscale allows you to have broader connectivity (and thus forces you to manage how machines you enroll can connect to each other, Hydra is strictly one-way: Unless we add port forwarding in the future, a compromised Hydra node cannot attack its parent or get into your network."
 
 ## Before you pair the first machine
 
