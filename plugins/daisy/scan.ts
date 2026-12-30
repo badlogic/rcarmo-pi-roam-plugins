@@ -11,15 +11,20 @@ import {
 	capFlatNodes,
 	DEFAULT_IGNORES,
 	type FlatNode,
+	type GitignoreRule,
+	gitignoreIgnored,
 	isUnder,
 	MAX_NODES,
 	MAX_OUTPUT_BYTES,
 	parseDfOutput,
 	parseDuOutput,
+	parseGitignore,
+	parseWindowsCapacity,
 	retainFlatSubtree,
 	SCAN_TIMEOUT_MS,
 	SCAN_WARNINGS,
 	shouldIgnore,
+	windowsDriveLetter,
 	withRemainders,
 } from "./model.ts";
 
@@ -46,6 +51,12 @@ interface ScanDirReader {
 	close(context: Context): Promise<void>;
 }
 
+interface ScanBinaryReader {
+	info(context: Context): Promise<ScanResultOrError<ScanFileInfo>>;
+	read(offset: number, length: number, context: Context): Promise<ScanResultOrError<Uint8Array>>;
+	close(context: Context): Promise<void>;
+}
+
 export interface ScanEnv {
 	exec(
 		argv: readonly string[],
@@ -57,6 +68,12 @@ export interface ScanEnv {
 	): Promise<ScanResultOrError<{ exitCode: number }>>;
 	canonicalPath(path: string, context: Context): Promise<ScanResultOrError<string>>;
 	openDirReader(path: string, context: Context): Promise<ScanResultOrError<ScanDirReader>>;
+	/** Bounded `.gitignore` reads; `noFollow` so a symlinked file is never followed. */
+	openBinaryReader(
+		path: string,
+		options: { noFollow?: boolean } | undefined,
+		context: Context,
+	): Promise<ScanResultOrError<ScanBinaryReader>>;
 	fileInfo(path: string, context: Context): Promise<ScanResultOrError<ScanFileInfo>>;
 }
 
@@ -66,6 +83,8 @@ export interface ScanOptions {
 	readonly ignoreDefaults: boolean;
 	readonly extraIgnores: readonly string[];
 	readonly oneFileSystem: boolean;
+	/** Respect `.gitignore` files below the root; forces the walk (see `scanHost`). */
+	readonly gitignore: boolean;
 	readonly signal: AbortSignal;
 	readonly onProgress?: ((phase: string, entries: number) => void) | undefined;
 }
@@ -87,6 +106,10 @@ const LIMITS: ScanLimits = {
 const WALK_PAGE_SIZE = 128;
 const ADDITIONAL_WALK_DEPTH = 24;
 const PROGRESS_STEP = 250;
+/** One `.gitignore` file is read whole or not at all; larger files are reported, not truncated. */
+const MAX_GITIGNORE_BYTES = 128 * 1024;
+/** Rules kept across a whole scan; matching is per entry, so this bounds the work. */
+const MAX_GITIGNORE_RULES = 4096;
 
 export interface ScanOutcome {
 	readonly method: "du" | "walk";
@@ -185,6 +208,39 @@ function duExclude(pattern: string): string {
 	return `${pattern.slice(0, first)}${pattern.slice(first, last).replace(/[\\*?[\]]/g, "\\$&")}${pattern.slice(last)}`;
 }
 
+/** Capacity and free space from `df`, or `undefined` when it cannot answer. */
+async function probePosixCapacity(host: ScanHost, root: string, ctx: Context): Promise<Capacity | undefined> {
+	const df = await capture(host.env, ["df", "-kP", "--", root], 15_000, ctx).catch(() => undefined);
+	ctx.abortSignal?.throwIfAborted();
+	return df && !("errorCode" in df) && df.exitCode === 0 ? parseDfOutput(df.stdout) : undefined;
+}
+
+/**
+ * Capacity and free space for a Windows drive-letter root, via PowerShell
+ * `Get-PSDrive` (argv only; the one interpolated value is the validated
+ * drive letter). `pwsh` is tried when `powershell.exe` cannot start at all.
+ * UNC roots have no drive to probe and return `undefined` without exec.
+ */
+async function probeWindowsCapacity(host: ScanHost, root: string, ctx: Context): Promise<Capacity | undefined> {
+	const letter = windowsDriveLetter(root);
+	if (!letter) return undefined;
+	const script =
+		`$d = Get-PSDrive -Name '${letter}' -PSProvider FileSystem -ErrorAction Stop; ` +
+		"if ($null -eq $d.Used -or $null -eq $d.Free) { exit 1 }; " +
+		'[Console]::Out.Write("$($d.Used) $($d.Free)")';
+	for (const shell of ["powershell.exe", "pwsh.exe"]) {
+		const run = await capture(host.env, [shell, "-NoProfile", "-NonInteractive", "-Command", script], 15_000, ctx);
+		ctx.abortSignal?.throwIfAborted();
+		if ("errorCode" in run) {
+			if (run.errorCode === "aborted" || run.errorCode === "timeout") throw new Error(run.message);
+			continue; // The shell itself could not start; try the other one.
+		}
+		if (run.exitCode === 0) return parseWindowsCapacity(run.stdout);
+		return undefined; // The probe ran and could not answer for this drive.
+	}
+	return undefined;
+}
+
 async function scanWithDu(
 	host: ScanHost,
 	options: ScanOptions,
@@ -224,18 +280,75 @@ async function scanWithDu(
 	if (truncated) warnings.push(SCAN_WARNINGS.duLimited);
 
 	options.onProgress?.("Reading capacity", raw.length);
-	const df = await capture(host.env, ["df", "-kP", "--", options.root], 15_000, ctx).catch(() => undefined);
-	ctx.abortSignal?.throwIfAborted();
-	const capacity = df && !("errorCode" in df) && df.exitCode === 0 ? parseDfOutput(df.stdout) : undefined;
+	const capacity = await probePosixCapacity(host, options.root, ctx);
 	return { method: "du", nodes, totalBytes: parsed.totalBytes, capacity, truncated, skipped, warnings };
 }
 
 type WalkNode = { -readonly [Key in keyof FlatNode]: FlatNode[Key] };
 
 /**
+ * Reads one folder's `.gitignore` (bounded, never through a symlink) and
+ * returns its rules, or `undefined` when there is none. A file that exists
+ * but cannot be read whole — too large, unreadable, not a regular file —
+ * sets `unreadable` so the result can say its rules were not applied.
+ */
+async function readGitignore(
+	host: ScanHost,
+	path: string,
+	rel: readonly string[],
+	ctx: Context,
+	state: { rules: number; unreadable: boolean },
+): Promise<GitignoreRule[] | undefined> {
+	const opened = await host.env.openBinaryReader(path, { noFollow: true }, ctx);
+	ctx.abortSignal?.throwIfAborted();
+	if (!opened.ok) {
+		if (opened.error.code !== "not_found") state.unreadable = true;
+		return undefined;
+	}
+	const reader = opened.value;
+	try {
+		const info = await reader.info(ctx);
+		ctx.abortSignal?.throwIfAborted();
+		if (!info.ok || info.value.kind !== "file" || info.value.size > MAX_GITIGNORE_BYTES) {
+			state.unreadable = true;
+			return undefined;
+		}
+		const bytes = new Uint8Array(info.value.size);
+		let offset = 0;
+		while (offset < bytes.length) {
+			const chunk = await reader.read(offset, bytes.length - offset, ctx);
+			ctx.abortSignal?.throwIfAborted();
+			if (!chunk.ok || chunk.value.byteLength === 0 || chunk.value.byteLength > bytes.length - offset) {
+				state.unreadable = true;
+				return undefined;
+			}
+			bytes.set(chunk.value, offset);
+			offset += chunk.value.byteLength;
+		}
+		const parsed = parseGitignore(new TextDecoder().decode(bytes), rel, {
+			caseInsensitive: host.platform === "windows",
+		});
+		const kept = parsed.slice(0, Math.max(0, MAX_GITIGNORE_RULES - state.rules));
+		if (kept.length < parsed.length) state.unreadable = true;
+		state.rules += kept.length;
+		return kept.length > 0 ? kept : undefined;
+	} finally {
+		const cleanup = withAbortSignal(AbortSignal.timeout(2_000), BACKGROUND_CONTEXT);
+		await reader.close(cleanup).catch(() => undefined);
+	}
+}
+
+/**
  * Breadth-first apparent-size walk. One reader, one host call at a time. Both
  * visited entries and page calls (even empty pages) share scan-wide budgets.
  * Below reporting depth, aggregate into the nearest retained ancestor.
+ *
+ * With `gitignore` on, each folder's `.gitignore` rules join the inherited
+ * set before its entries are judged, and ignored entries are neither counted
+ * nor descended into — so the total excludes ignored weight outright rather
+ * than filtering it out of a `du` total afterwards. Only `.gitignore` files
+ * at or below the root apply; parent, global and `.git/info/exclude` rules
+ * are not read.
  */
 async function scanWithWalk(
 	host: ScanHost,
@@ -263,7 +376,17 @@ async function scanWithWalk(
 	};
 	const nodes: WalkNode[] = [root];
 	const foldedParents = new Set<number>();
-	const queue = [{ path: options.root, depth: 0, report: 0 }];
+	const gitignoreState = { rules: 0, unreadable: false };
+	interface QueueEntry {
+		readonly path: string;
+		readonly depth: number;
+		readonly report: number;
+		/** Segments below the scan root, for `.gitignore` matching. */
+		readonly rel: readonly string[];
+		/** Rules inherited from ancestor folders, shallowest first. */
+		readonly rules: readonly GitignoreRule[];
+	}
+	const queue: QueueEntry[] = [{ path: options.root, depth: 0, report: 0, rel: [], rules: [] }];
 	const haveBudget = () => pages < limits.walkPages && seen < limits.walkEntries;
 	const check = () => ctx.abortSignal?.throwIfAborted();
 	options.onProgress?.("Walking folders", seen);
@@ -284,6 +407,12 @@ async function scanWithWalk(
 			owner.partial = true;
 			skipped++;
 			continue;
+		}
+		let rules = directory.rules;
+		if (options.gitignore) {
+			const own = await readGitignore(host, join(directory.path, ".gitignore"), directory.rel, ctx, gitignoreState);
+			check();
+			if (own) rules = [...rules, ...own];
 		}
 		const opened = await host.env.openDirReader(directory.path, ctx);
 		if (!opened.ok) {
@@ -313,6 +442,8 @@ async function scanWithWalk(
 				if (page.value.entries.length > max) owner.partial = truncated = true;
 				for (let i = 0; i < Math.min(max, page.value.entries.length); i++) {
 					seen++;
+					// Rule matching is synchronous; stay responsive to cancellation.
+					if (seen % 1024 === 0) check();
 					const entry = page.value.entries[i]!;
 					if (
 						!entry.name ||
@@ -326,7 +457,13 @@ async function scanWithWalk(
 						continue;
 					}
 					const path = join(directory.path, entry.name);
-					if (isHidden(host, path) || shouldIgnore(entry.name, ignores)) {
+					if (
+						isHidden(host, path) ||
+						shouldIgnore(entry.name, ignores) ||
+						(options.gitignore &&
+							rules.length > 0 &&
+							gitignoreIgnored(rules, [...directory.rel, entry.name], entry.kind === "directory"))
+					) {
 						skipped++;
 						continue;
 					}
@@ -351,7 +488,7 @@ async function scanWithWalk(
 							foldedParents.add(report);
 						}
 					}
-					if (kind === "dir") queue.push({ path, depth, report });
+					if (kind === "dir") queue.push({ path, depth, report, rel: [...directory.rel, entry.name], rules });
 					else if (report === directory.report) owner.size += size;
 				}
 				if (seen - reported >= PROGRESS_STEP) {
@@ -374,6 +511,7 @@ async function scanWithWalk(
 		parent.partial ||= node.partial;
 	}
 	const warnings: string[] = [];
+	if (gitignoreState.unreadable) warnings.push(SCAN_WARNINGS.gitignoreUnreadable);
 	if (skipped > 0) warnings.push(SCAN_WARNINGS.walkSkipped);
 	const withOther = withRemainders(nodes, foldedParents);
 	truncated ||= withOther.length > MAX_NODES;
@@ -401,21 +539,41 @@ export async function scanHost(
 		const { root, containsHidden } = await admitScanRoot(host, options.root, scanCtx);
 		const resolved = { ...options, root };
 		const ignores = [...(options.ignoreDefaults ? DEFAULT_IGNORES : []), ...options.extraIgnores];
-		if (host.platform === "posix" && !containsHidden) {
+		// `du --exclude` cannot express .gitignore semantics, and post-filtering
+		// its nodes would leave ignored weight in the totals. Respecting
+		// .gitignore therefore forces the walk, whose total excludes ignored
+		// entries outright; the result says so.
+		if (host.platform === "posix" && !containsHidden && !options.gitignore) {
 			const outcome = await scanWithDu(host, resolved, ignores, scanCtx);
 			if (outcome) return outcome;
 		}
 		if (options.oneFileSystem) {
 			throw new Error(
-				"Daisy cannot stay on one filesystem with this scan method. Turn off ‘Stay on one filesystem’ to use the walk.",
+				options.gitignore
+					? "Daisy cannot stay on one filesystem while respecting .gitignore files, which needs the walk. Turn off one of the two options."
+					: "Daisy cannot stay on one filesystem with this scan method. Turn off ‘Stay on one filesystem’ to use the walk.",
 			);
 		}
 		const walked = await scanWithWalk(host, resolved, ignores, scanCtx, limits);
-		if (host.platform === "windows") return walked;
-		const warning = containsHidden
-			? "This folder contains Pi-managed folders. The walk excluded them and measured apparent file sizes."
-			: "Compatible du was unavailable; the walk measured apparent file sizes.";
-		return { ...walked, warnings: [warning, ...walked.warnings] };
+		options.onProgress?.("Reading capacity", walked.nodes.length);
+		const capacity =
+			host.platform === "windows"
+				? await probeWindowsCapacity(host, root, scanCtx)
+				: await probePosixCapacity(host, root, scanCtx);
+		const warnings: string[] = [];
+		if (options.gitignore) warnings.push(SCAN_WARNINGS.gitignoreWalk);
+		if (containsHidden) {
+			warnings.push(
+				"This folder contains Pi-managed folders. The walk excluded them and measured apparent file sizes.",
+			);
+		} else if (host.platform === "posix" && !options.gitignore) {
+			warnings.push("Compatible du was unavailable; the walk measured apparent file sizes.");
+		}
+		if (host.platform === "windows" && !capacity) {
+			warnings.push(windowsDriveLetter(root) ? SCAN_WARNINGS.windowsCapacity : SCAN_WARNINGS.windowsUncCapacity);
+		}
+		warnings.push(SCAN_WARNINGS.walkAccounting, ...walked.warnings);
+		return { ...walked, capacity, warnings };
 	};
 	// A transport can be slow to settle an aborted I/O. Stop awaiting it, while
 	// the scan itself schedules no more work and closes any reader it holds.

@@ -77,6 +77,9 @@ export const messages = daisyPlugin.messages({
 		extraIgnoresPlaceholder: "Comma-separated names or patterns, e.g. *.iso, backups",
 		oneFileSystemLabel: "Stay on one filesystem",
 		oneFileSystemDescription: "Do not cross into other mounted filesystems (du -x).",
+		gitignoreLabel: "Respect .gitignore files",
+		gitignoreDescription:
+			"Skip what .gitignore files in the scanned folder ignore. Uses the walk (apparent sizes), so ignored entries are excluded from the total.",
 		scanAction: "Scan",
 		rescanAction: "Rescan",
 		cancelAction: "Cancel scan",

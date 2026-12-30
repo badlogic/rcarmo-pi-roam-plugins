@@ -12,6 +12,17 @@ export const SCAN_WARNINGS = {
 	duLimited: "The scan hit its entry limit; some segments were omitted.",
 	walkSkipped: "Some entries were skipped (ignored, hidden or unreadable).",
 	walkLimited: "The walk hit its scan limits; some entries or sizes may be missing.",
+	// The machine env reports no inode, link-count or allocated-block data, so a
+	// walk cannot deduplicate hard links or see sparseness; say so on the result
+	// instead of presenting the apparent total as allocated usage.
+	walkAccounting:
+		"Apparent sizes count every hard link and the full length of sparse files; clones, reflinks and snapshots are not distinguished, so this total can exceed the space actually allocated.",
+	gitignoreWalk:
+		"Respecting .gitignore files uses the walk, so sizes are apparent and ignored entries are excluded from the total.",
+	gitignoreUnreadable:
+		"Some .gitignore files could not be read, were too large or held too many rules; the unread rules were not applied.",
+	windowsCapacity: "Capacity and free space could not be read on this Windows machine.",
+	windowsUncCapacity: "Capacity and free space are not reported for network (UNC) paths.",
 } as const;
 
 export const DEFAULT_IGNORES: readonly string[] = [
@@ -257,6 +268,193 @@ export function parseDfOutput(text: string): Capacity | undefined {
 		}
 	}
 	return undefined;
+}
+
+/**
+ * Parses the Windows capacity probe's `<usedBytes> <freeBytes>` reply
+ * (PowerShell `Get-PSDrive`). Total is used + free; on a quota-limited drive
+ * that is the quota the account sees, not necessarily the volume size.
+ */
+export function parseWindowsCapacity(text: string): Capacity | undefined {
+	const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(text);
+	if (!match) return undefined;
+	const usedBytes = Number(match[1]);
+	const freeBytes = Number(match[2]);
+	if (!Number.isSafeInteger(usedBytes) || !Number.isSafeInteger(freeBytes)) return undefined;
+	const totalBytes = usedBytes + freeBytes;
+	if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0) return undefined;
+	return { totalBytes, usedBytes, freeBytes };
+}
+
+/**
+ * The drive letter of a Windows path (`C:\…`, `C:/…`, `\\?\C:\…`), upper-cased,
+ * or `undefined` for UNC and other paths a drive probe cannot answer for.
+ * Only this single validated letter is ever interpolated into the probe.
+ */
+export function windowsDriveLetter(path: string): string | undefined {
+	const match = /^(?:\\\\\?\\)?([A-Za-z]):[\\/]/.exec(path);
+	return match ? match[1]!.toUpperCase() : undefined;
+}
+
+/** One parsed `.gitignore` rule, anchored to the folder holding the file. */
+export interface GitignoreRule {
+	/** Path segments of the `.gitignore` folder, relative to the scan root. */
+	readonly base: readonly string[];
+	readonly negated: boolean;
+	/** A trailing `/`: matches directories only. */
+	readonly dirOnly: boolean;
+	/** A slash anywhere but the end anchors the pattern to `base`. */
+	readonly anchored: boolean;
+	readonly segments: readonly (RegExp | "**")[];
+}
+
+function gitignoreSegment(pattern: string, caseInsensitive: boolean): RegExp {
+	let source = "";
+	for (let i = 0; i < pattern.length; i++) {
+		const char = pattern[i]!;
+		if (char === "*") {
+			source += "[^/]*";
+		} else if (char === "?") {
+			source += "[^/]";
+		} else if (char === "\\" && i + 1 < pattern.length) {
+			source += pattern[++i]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		} else if (char === "[") {
+			// A character class: `[!a-z]`, `[]]` for a literal `]`, `\` escapes.
+			let j = i + 1;
+			let negated = false;
+			if (pattern[j] === "!" || pattern[j] === "^") {
+				negated = true;
+				j++;
+			}
+			let body = "";
+			if (pattern[j] === "]") {
+				body += "\\]";
+				j++;
+			}
+			let closed = false;
+			for (; j < pattern.length; j++) {
+				if (pattern[j] === "]") {
+					closed = true;
+					break;
+				}
+				if (pattern[j] === "\\" && j + 1 < pattern.length) {
+					body += pattern[++j]!.replace(/[\\\]]/g, "\\$&");
+				} else {
+					body += pattern[j] === "[" ? "\\[" : pattern[j];
+				}
+			}
+			if (closed && body) {
+				source += `[${negated ? "^" : ""}${body}]`;
+				i = j;
+			} else {
+				source += "\\[";
+			}
+		} else {
+			source += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		}
+	}
+	return new RegExp(`^${source}$`, caseInsensitive ? "i" : "");
+}
+
+/**
+ * Parses one `.gitignore` file with git's pattern rules: comments, `\#`/`\!`
+ * escapes, trailing-space trimming, `!` negation, directory-only trailing
+ * `/`, anchoring by an interior slash, `*`/`?`/`[…]` within a segment and
+ * `**` across segments. `base` is the file's folder relative to the scan
+ * root; rules from deeper files are appended after shallower ones so the
+ * last matching rule decides, as in git.
+ */
+export function parseGitignore(
+	text: string,
+	base: readonly string[],
+	options: { caseInsensitive?: boolean } = {},
+): GitignoreRule[] {
+	const rules: GitignoreRule[] = [];
+	for (const rawLine of text.split("\n")) {
+		let line = rawLine.replace(/\r$/, "");
+		// Trailing spaces are ignored unless quoted with a backslash.
+		line = line.replace(/(?<!\\) +$/, "").replace(/\\ /g, " ");
+		if (!line || line.startsWith("#")) continue;
+		let negated = false;
+		if (line.startsWith("!")) {
+			negated = true;
+			line = line.slice(1);
+		} else if (line.startsWith("\\!") || line.startsWith("\\#")) {
+			line = line.slice(1);
+		}
+		if (!line) continue;
+		let dirOnly = false;
+		if (line.endsWith("/")) {
+			dirOnly = true;
+			line = line.slice(0, -1);
+		}
+		if (!line) continue;
+		const anchored = line.includes("/");
+		if (line.startsWith("/")) line = line.slice(1);
+		const segments = line
+			.split("/")
+			.filter((segment) => segment.length > 0)
+			.map((segment) =>
+				segment === "**" ? ("**" as const) : gitignoreSegment(segment, options.caseInsensitive ?? false),
+			);
+		if (segments.length === 0) continue;
+		rules.push({ base, negated, dirOnly, anchored, segments });
+	}
+	return rules;
+}
+
+function matchGitignoreSegments(
+	pattern: readonly (RegExp | "**")[],
+	path: readonly string[],
+	patternAt = 0,
+	pathAt = 0,
+): boolean {
+	if (patternAt === pattern.length) return pathAt === path.length;
+	const segment = pattern[patternAt]!;
+	if (segment === "**") {
+		// A trailing `/**` matches everything inside, not the folder itself.
+		const least = patternAt === pattern.length - 1 ? 1 : 0;
+		for (let take = least; pathAt + take <= path.length; take++) {
+			if (matchGitignoreSegments(pattern, path, patternAt + 1, pathAt + take)) return true;
+		}
+		return false;
+	}
+	if (pathAt >= path.length || !segment.test(path[pathAt]!)) return false;
+	return matchGitignoreSegments(pattern, path, patternAt + 1, pathAt + 1);
+}
+
+function gitignoreRuleMatches(rule: GitignoreRule, rel: readonly string[], isDir: boolean): boolean {
+	if (rel.length <= rule.base.length) return false;
+	for (let i = 0; i < rule.base.length; i++) {
+		if (rel[i] !== rule.base[i]) return false;
+	}
+	if (rule.dirOnly && !isDir) return false;
+	const sub = rel.slice(rule.base.length);
+	if (!rule.anchored) {
+		const segment = rule.segments[0]!;
+		return segment === "**" || segment.test(sub[sub.length - 1]!);
+	}
+	return matchGitignoreSegments(rule.segments, sub);
+}
+
+/**
+ * Whether `rel` (segments below the scan root) is ignored by `rules`, with
+ * git's precedence: the last matching rule decides, and a file below an
+ * excluded directory cannot be re-included by a later negation — the walk
+ * never descends into the excluded directory to see it.
+ */
+export function gitignoreIgnored(rules: readonly GitignoreRule[], rel: readonly string[], isDir: boolean): boolean {
+	for (let depth = 1; depth <= rel.length; depth++) {
+		const prefix = rel.slice(0, depth);
+		const prefixIsDir = depth < rel.length || isDir;
+		let ignored = false;
+		for (const rule of rules) {
+			if (gitignoreRuleMatches(rule, prefix, prefixIsDir)) ignored = !rule.negated;
+		}
+		if (ignored) return true;
+		if (depth === rel.length) return ignored;
+	}
+	return false;
 }
 
 /** A tree node rebuilt from flat wire nodes, for the sunburst and lists. */

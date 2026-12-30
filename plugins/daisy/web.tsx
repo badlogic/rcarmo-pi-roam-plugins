@@ -351,7 +351,13 @@ type ScanSource = {
 type ShowShare = (text: string, segmentId?: string) => ReactNode;
 const NO_ZOOM: readonly string[] = [];
 
-const DEFAULT_TARGET: TargetInput = { root: "~", ignoreDefaults: true, extraIgnores: "", oneFileSystem: false };
+const DEFAULT_TARGET: TargetInput = {
+	root: "~",
+	ignoreDefaults: true,
+	extraIgnores: "",
+	oneFileSystem: false,
+	gitignore: false,
+};
 function scanOptions(input: TargetInput, defaultDepth: number) {
 	return {
 		root: scanRootInput(input.root) || "~",
@@ -363,6 +369,7 @@ function scanOptions(input: TargetInput, defaultDepth: number) {
 			.filter(Boolean)
 			.slice(0, 50),
 		oneFileSystem: input.oneFileSystem,
+		gitignore: input.gitignore,
 	};
 }
 
@@ -473,7 +480,14 @@ export function DaisyPaneView({
 	const selectedAccess = selected?.access;
 	const canUse = selectedAccess === "use";
 	const options = useMemo(() => scanOptions(committedTarget, defaultDepth), [committedTarget, defaultDepth]);
-	const { root: rawRoot, depth: effectiveDepth, ignoreDefaults, extraIgnores: extraList, oneFileSystem } = options;
+	const {
+		root: rawRoot,
+		depth: effectiveDepth,
+		ignoreDefaults,
+		extraIgnores: extraList,
+		oneFileSystem,
+		gitignore,
+	} = options;
 	const viewKey = selectedMachine ? watchKey(selectedMachine, rawRoot, options) : "";
 	// Use a new identity on every visit, including A → B → A. A previous visit's reply is not a cache.
 	const source = useMemo<ScanSource | undefined>(
@@ -585,7 +599,8 @@ export function DaisyPaneView({
 				(next.depth ?? defaultDepth) === effectiveDepth &&
 				next.ignoreDefaults === ignoreDefaults &&
 				next.extraIgnores === committedTarget.extraIgnores &&
-				next.oneFileSystem === oneFileSystem
+				next.oneFileSystem === oneFileSystem &&
+				next.gitignore === gitignore
 				? undefined
 				: next;
 		});
@@ -695,6 +710,7 @@ export function DaisyPaneView({
 						ignoreDefaults,
 						extraIgnores: source ? extraList : [],
 						oneFileSystem,
+						gitignore,
 						zoomPath: [...zoomPath],
 						selectedPath,
 						hoverPath: hover?.id ?? null,
@@ -722,6 +738,7 @@ export function DaisyPaneView({
 		ignoreDefaults,
 		extraList,
 		oneFileSystem,
+		gitignore,
 		zoomPath,
 		selectedPath,
 		hover,
@@ -788,6 +805,7 @@ export function DaisyPaneView({
 					ignoreDefaults,
 					extraIgnores: extraList,
 					oneFileSystem,
+					gitignore,
 				},
 				BACKGROUND_CONTEXT,
 			);
@@ -802,7 +820,19 @@ export function DaisyPaneView({
 			if (inFlight.current === attempt) inFlight.current = undefined;
 			setPending((before) => (before === attempt ? undefined : before));
 		}
-	}, [client, source, tab, rawRoot, effectiveDepth, ignoreDefaults, extraList, oneFileSystem, keepResult, t]);
+	}, [
+		client,
+		source,
+		tab,
+		rawRoot,
+		effectiveDepth,
+		ignoreDefaults,
+		extraList,
+		oneFileSystem,
+		gitignore,
+		keepResult,
+		t,
+	]);
 
 	// Run only after the committed source (and its access check) reaches the page.
 	useEffect(() => {

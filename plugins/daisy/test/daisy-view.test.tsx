@@ -128,7 +128,7 @@ const sampleResult: ScanResult = {
 	changed: [{ path: "/home/example/Videos", deltaBytes: 5 * 1024 ** 2 }],
 };
 
-const watchOptions = { depth: 6, ignoreDefaults: true, extraIgnores: [], oneFileSystem: false };
+const watchOptions = { depth: 6, ignoreDefaults: true, extraIgnores: [], oneFileSystem: false, gitignore: false };
 type PresentedView = Omit<DaisyView, "byName" | "updatedAt">;
 const summaryTitle = "Send to Agent";
 const askTitle = "Send path to chat";
@@ -878,6 +878,7 @@ it("keeps target drafts out of live activity and peer adoption, then submits loc
 	fireEvent.change(folder, { target: { value: "/fiction/draft" } });
 	fireEvent.change(ignores, { target: { value: "fictional-cache" } });
 	await user.click(screen.getByText("Stay on one filesystem"));
+	await user.click(screen.getByText("Respect .gitignore files"));
 	assert.equal(presented.length, 0);
 	assert.equal(scans.length, 1);
 	assert.ok(screen.queryByText(/100 MiB in \/home\/example/));
@@ -908,10 +909,10 @@ it("keeps target drafts out of live activity and peer adoption, then submits loc
 	await user.click(screen.getByRole("button", { name: "Scan folder" }));
 	await screen.findByText(/100 MiB in \/fiction\/draft/);
 	assert.deepEqual(
-		scans.map(({ root, extraIgnores, oneFileSystem }) => [root, extraIgnores, oneFileSystem]),
+		scans.map(({ root, extraIgnores, oneFileSystem, gitignore }) => [root, extraIgnores, oneFileSystem, gitignore]),
 		[
-			["~", [], false],
-			["/fiction/draft", ["fictional-cache"], true],
+			["~", [], false, false],
+			["/fiction/draft", ["fictional-cache"], true, true],
 		],
 	);
 	assert.equal(presented.length, 1, "Follow off must not write the shared view");

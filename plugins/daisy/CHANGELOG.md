@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.0] - 2026-12-30
+
+- Add **Respect .gitignore files** to **Scan setup → Advanced scan options** (and `gitignore` to the agent scan tool). It skips what `.gitignore` files in the scanned folder ignore, with git's pattern rules, and always uses the walk so ignored entries are excluded from the total; sizes are apparent and it cannot combine with **Stay on one filesystem**.
+- Report capacity and free space on Windows drive-letter folders via PowerShell `Get-PSDrive`, with a plain warning when it cannot answer or the folder is on a network (UNC) path. A POSIX walk now asks `df` for capacity too.
+- Label the accounting honestly: walk results warn that apparent sizes count every hard link and the full length of sparse files, with clones, reflinks and snapshots not distinguished, so the total can exceed allocated space. The README documents how `du` counts the same cases.
+
 ## [1.0.0] - 2026-12-29
 
 - Use one **Folder to scan** field for suggestions and direct paths. It replaces the Home, Root and Browse folders buttons. Selecting a match changes the draft without scanning.
