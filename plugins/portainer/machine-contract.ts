@@ -91,6 +91,7 @@ export const SandboxReview = obj({
 });
 
 export const SandboxCleanup = obj({
+	busy: bool(),
 	removed: int({ min: 0 }),
 	kept: int({ min: 0 }),
 	blocked: int({ min: 0 }),

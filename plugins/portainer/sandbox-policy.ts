@@ -78,10 +78,10 @@ export const SANDBOX_PRESETS: Record<SandboxPreset, SandboxLimits> = {
 
 /** Concurrent sandbox quotas. Docker-support sandboxes count double and are capped harder. */
 export const SANDBOX_QUOTAS = {
-	perSourceEnvironment: 4,
+	perEngine: 4,
 	perPerson: 2,
 	perWorkspace: 4,
-	dockerPerSourceEnvironment: 1,
+	dockerPerEngine: 1,
 } as const;
 
 export interface SandboxRequest {
@@ -353,6 +353,7 @@ export interface SandboxRecordLike {
 	source: string;
 	environment: number;
 	container: string;
+	host?: { engine: string };
 	workload: string;
 	ownerHash: string;
 	preset: SandboxPreset;
@@ -366,24 +367,34 @@ export interface SandboxRecordLike {
 const unresolved = (record: SandboxRecordLike) => record.state !== "gone";
 const weight = (record: SandboxRecordLike) => (record.docker ? 2 : 1);
 
-/** Refuses when a new sandbox would exceed a quota; returns nothing when it fits. */
+/** Checks local quotas before preflight, then also the verified Engine's quota once known. */
 export function checkSandboxQuota(
 	records: readonly SandboxRecordLike[],
-	candidate: { source: string; environment: number; workspace: string; createdBy: string; docker: boolean },
+	candidate: {
+		source: string;
+		environment: number;
+		workspace: string;
+		createdBy: string;
+		docker: boolean;
+		engine?: string;
+	},
 ): void {
 	const active = records.filter(unresolved);
-	const onSource = active.filter((r) => r.source === candidate.source && r.environment === candidate.environment);
-	if (
-		onSource.reduce((sum, r) => sum + weight(r), 0) + (candidate.docker ? 2 : 1) >
-		SANDBOX_QUOTAS.perSourceEnvironment
-	)
-		throw refused(
-			`this Docker environment already has its quota of ${SANDBOX_QUOTAS.perSourceEnvironment} sandboxes (Docker support counts double). Free a slot by completing teardown on this environment.`,
+	if (candidate.engine) {
+		// Source Things, Portainer installations and environment numbers can all alias one Engine.
+		// Legacy records have no Engine pin; continue counting them on their recorded source.
+		const onEngine = active.filter((r) =>
+			r.host
+				? r.host.engine === candidate.engine
+				: r.source === candidate.source && r.environment === candidate.environment,
 		);
-	if (candidate.docker && onSource.filter((r) => r.docker).length >= SANDBOX_QUOTAS.dockerPerSourceEnvironment)
-		throw refused(
-			"this Docker environment already has a privileged Docker sandbox. Delete it before making another.",
-		);
+		if (onEngine.reduce((sum, r) => sum + weight(r), 0) + (candidate.docker ? 2 : 1) > SANDBOX_QUOTAS.perEngine)
+			throw refused(
+				`this Docker Engine already has its quota of ${SANDBOX_QUOTAS.perEngine} sandboxes (Docker support counts double). Free a slot by completing teardown on this Engine.`,
+			);
+		if (candidate.docker && onEngine.filter((r) => r.docker).length >= SANDBOX_QUOTAS.dockerPerEngine)
+			throw refused("this Docker Engine already has a privileged Docker sandbox. Delete it before making another.");
+	}
 	if (active.filter((r) => r.createdBy === candidate.createdBy).length >= SANDBOX_QUOTAS.perPerson)
 		throw refused(`you already have ${SANDBOX_QUOTAS.perPerson} sandboxes. Delete one before making another.`);
 	if (active.filter((r) => r.workspace === candidate.workspace).length >= SANDBOX_QUOTAS.perWorkspace)

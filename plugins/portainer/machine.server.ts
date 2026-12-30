@@ -69,7 +69,6 @@ import { asTransport, DockerUpgradeGatewayError, dockerChannel } from "./machine
 import { portainerPlugin } from "./plugin.ts";
 import {
 	createSandbox,
-	findSandboxCandidates,
 	inspectSandboxAbsence,
 	preflightSandbox,
 	SandboxCreateRejected,
@@ -578,7 +577,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 						(ctx) =>
 							withSource(record.source as EndpointId, ctx, ctx, async (auth, _revision, signal) => {
 								if (!record.container)
-									return findSandboxCandidates(auth, record.environment, { ...record, host }, signal);
+									return inspectSandboxAbsence(auth, record.environment, { ...record, host }, signal);
 								await teardownSandbox(auth, record.environment, { ...record, host }, signal);
 								return [];
 							}),
@@ -612,8 +611,9 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		actor = "server",
 		reconciliation?: Reconciliation,
 	) {
-		const result = { removed: 0, kept: 0, blocked: 0, manual: 0 };
-		if (sweeping || stopped) return result;
+		const result = { busy: sweeping, removed: 0, kept: 0, blocked: 0, manual: 0 };
+		if (stopped) throw RESTRICT();
+		if (result.busy) return result;
 		sweeping = true;
 		try {
 			for (const action of planSweep(records(), Date.now())) {
@@ -857,19 +857,21 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 						ownerHash: sandboxOwnerHash(request.source, workspace),
 						createdAt: Date.now(),
 					});
-					checkSandboxQuota(records(), {
+					const scope = {
 						source: request.source,
 						environment: request.environment,
 						workspace,
 						createdBy: principal.person,
 						docker: request.docker,
-					});
+					};
+					checkSandboxQuota(records(), scope);
 					let revision = "";
 					const preflight = await withSource(request.source, ctx, bounded, (auth, rev, signal) => {
 						revision = rev;
 						return preflightSandbox(auth, plan, signal);
 					});
 					await reviewAuthority(principal.person, workspace, request.source, ctx, bounded);
+					if (!preflight.problems.length) checkSandboxQuota(records(), { ...scope, engine: preflight.engine });
 					const limits = SANDBOX_PRESETS[request.preset];
 					const summary =
 						`${request.preset}: ${limits.cpus} CPU · ${formatBytes(limits.memory)} RAM (swap capped at RAM) · ` +
@@ -1043,7 +1045,8 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 			const bounded = withAbortSignal(AbortSignal.timeout(90_000), ctx);
 			await reviewAuthority(by.person, workspace, source, ctx, bounded);
 			if ((await sourceAvailable(workspace, source, ctx, bounded)) !== pending.sourceParent) throw DRIFT();
-			if (!registry) throw RESTRICT();
+			const sandboxRegistry = registry;
+			if (!sandboxRegistry) throw RESTRICT();
 			const record: SandboxRecordValue = {
 				machine: thing,
 				workspace,
@@ -1065,17 +1068,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				expiresAt: plan.expiresAt,
 				state: "provisioning",
 			};
-			await registry.change((draft) => {
-				checkSandboxQuota(draft.records, {
-					source,
-					environment: plan.request.environment,
-					workspace,
-					createdBy: by.person,
-					docker: plan.request.docker,
-				});
-				draft.records = draft.records.filter((entry) => entry.machine !== thing);
-				draft.records.push(record);
-			}, ctx);
+			let reserved = false;
 			let createAttempted = false;
 			let createdId = "";
 			provisioning.add(thing);
@@ -1090,6 +1083,12 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 						if (preflight.problems.length || preflight.imageId !== pending.imageId)
 							throw refused(preflight.problems[0] ?? "the reviewed image changed before the sandbox was made");
 						if (!sameSandboxHost(preflight, pending.host)) throw DRIFT();
+						await sandboxRegistry.change((draft) => {
+							checkSandboxQuota(draft.records, { ...record, engine: preflight.engine });
+							draft.records = draft.records.filter((entry) => entry.machine !== thing);
+							draft.records.push(record);
+						}, bounded);
+						reserved = true;
 						await verifySandboxHost(auth, plan.request.environment, pending.host, signal);
 						createAttempted = true;
 						createdId = await createSandbox(auth, plan, pending.imageId, signal);
@@ -1127,6 +1126,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 					},
 				);
 			} catch (error) {
+				if (!reserved) throw error;
 				if (!createAttempted || error instanceof SandboxCreateRejected) {
 					await updateRecord(thing, { state: "gone" });
 					throw error;

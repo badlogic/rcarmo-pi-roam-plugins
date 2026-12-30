@@ -183,7 +183,11 @@ function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
 		setCleaned("");
 		void action.run(async (ctx) => {
 			const result = await sandboxHold.held.plain.cleanup({}, ctx);
-			setCleaned(t("sandboxCleaned", result.removed, result.kept, result.blocked, result.manual));
+			setCleaned(
+				result.busy
+					? t("sandboxCleanupBusy")
+					: t("sandboxCleaned", result.removed, result.kept, result.blocked, result.manual),
+			);
 		});
 	};
 
@@ -192,7 +196,7 @@ function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
 		setCleaned("");
 		void action.run(async (ctx) => {
 			const result = await sandboxHold.held.plain.reconcile({ source: from, environment: host }, ctx);
-			setCleaned(t("sandboxReconciled", result.removed, result.blocked));
+			setCleaned(result.busy ? t("sandboxCleanupBusy") : t("sandboxReconciled", result.removed, result.blocked));
 		});
 	};
 

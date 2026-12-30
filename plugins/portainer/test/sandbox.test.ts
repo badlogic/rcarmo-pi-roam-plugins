@@ -315,6 +315,7 @@ it("enforces quotas, expiry sweep decisions and deployment preflight explanation
 		workspace: "w1",
 		source: "s1",
 		environment: ENV,
+		host: { engine: "engine-1" },
 		container: "a".repeat(64),
 		workload: "01234567-abcd-ffff-0000-0123456789ab",
 		ownerHash: "0123456789abcdef",
@@ -325,7 +326,14 @@ it("enforces quotas, expiry sweep decisions and deployment preflight explanation
 		expiresAt: 3600_000,
 		state: "active",
 	};
-	const candidate = { source: "s1", environment: ENV, workspace: "w1", createdBy: "person-1", docker: false };
+	const candidate = {
+		source: "s1",
+		environment: ENV,
+		workspace: "w1",
+		createdBy: "person-1",
+		docker: false,
+		engine: "engine-1",
+	};
 	checkSandboxQuota([base], candidate);
 	assert.throws(
 		() => checkSandboxQuota([base, { ...base, machine: "m2", state: "teardown-failed" }], candidate),
@@ -339,6 +347,22 @@ it("enforces quotas, expiry sweep decisions and deployment preflight explanation
 			}),
 		/already has a privileged Docker sandbox/,
 	);
+	const replacementScope = {
+		...candidate,
+		source: "replacement",
+		environment: ENV + 20,
+		workspace: "new",
+		createdBy: "new",
+	};
+	const unresolved = { ...base, state: "teardown-failed", docker: true } as const;
+	assert.throws(
+		() => checkSandboxQuota([unresolved], { ...replacementScope, docker: true }),
+		/already has a privileged Docker sandbox/,
+	);
+	assert.throws(() => checkSandboxQuota([unresolved, base, base], replacementScope), /quota of 4 sandboxes/);
+	checkSandboxQuota([unresolved, base, base], { ...replacementScope, engine: "another-engine", docker: true });
+	checkSandboxQuota([{ ...unresolved, state: "gone" }], { ...replacementScope, docker: true });
+
 	checkSandboxQuota([base, { ...base, machine: "m2", state: "gone" }], candidate);
 	assert.deepEqual(
 		planSweep(
@@ -411,6 +435,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 		containerInspects: 0,
 		containerInspectIssue: null as null | "proxy-404" | "unavailable",
 		role: 1,
+		beforeAdmin: undefined as (() => Promise<void>) | undefined,
 		stopCalls: 0,
 		deleteCalls: 0,
 		listReads: 0,
@@ -420,6 +445,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 		createLosesId: false,
 		stopFails: false,
 		deleteFails: false,
+		deleteProxy404: false,
 		imageMissing: false,
 		startFails: false,
 		probeFails: false,
@@ -435,7 +461,10 @@ async function fakePortainer(t: TestContext, dir: string) {
 		const chunks: Buffer[] = [];
 		for await (const chunk of request) chunks.push(chunk as Buffer);
 		const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
-		if (request.method === "GET" && path === "/prefix/api/users/me") return void send({ Id: 1, Role: record.role });
+		if (request.method === "GET" && path === "/prefix/api/users/me") {
+			await record.beforeAdmin?.();
+			return void send({ Id: 1, Role: record.role });
+		}
 		if (request.method === "GET" && path === "/prefix/api/status") return void send({ InstanceID: record.instance });
 		if (request.method === "GET" && path === `/prefix/api/endpoints/${ENV}`)
 			return void send({
@@ -519,6 +548,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 		if (request.method === "DELETE") {
 			record.deleteCalls++;
 			if (record.deleteFails) return void send({ message: "cannot delete" }, 500);
+			if (record.deleteProxy404) return void send({ message: "proxy route not found" }, 404);
 			const id = path.slice(`${ROUTE}/containers/`.length);
 			if (!containers.delete(id)) return void send({ message: "no such container" }, 404);
 			record.deletes++;
@@ -590,6 +620,7 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 					return thing as EndpointId;
 				});
 			const source = await makeSource("Fixture source");
+			const replacement = await makeSource("Replacement source");
 			const review = (principal: PiRoamPrincipal, patch: Record<string, unknown> = {}) =>
 				run(principal, async (c) =>
 					(await c.get(SandboxDraft, { workspace: h.workspace })).review(
@@ -616,6 +647,7 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 						.thing as ContainerMachineId;
 				});
 
+			const idle = { busy: false, removed: 0, kept: 0, blocked: 0, manual: 0 };
 			const cleanup = () =>
 				run(by, async (c) => (await c.get(SandboxDraft, { workspace: h.workspace })).cleanup({}, c));
 
@@ -697,7 +729,7 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			fixture.record.probeFails = false;
 			fixture.record.stopFails = false;
 			fixture.record.deleteFails = true;
-			assert.deepEqual(await cleanup(), { removed: 0, kept: 1, blocked: 1, manual: 0 });
+			assert.deepEqual(await cleanup(), { ...idle, kept: 1, blocked: 1 });
 			assert.equal(fixture.record.containers.get(failedId)?.running, false);
 			fixture.record.deleteFails = false;
 
@@ -705,24 +737,46 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			// or release the quota; restore the original engine and retry the recorded ID.
 			fixture.record.engine = "other-engine";
 			const beforeInspect = fixture.record.containerInspects;
-			assert.deepEqual(await cleanup(), { removed: 0, kept: 1, blocked: 1, manual: 0 });
+			assert.deepEqual(await cleanup(), { ...idle, kept: 1, blocked: 1 });
 			assert.equal(fixture.record.containerInspects, beforeInspect);
-			await assert.rejects(review(by), /already have 2 sandboxes/);
 			fixture.record.engine = "fixture-engine";
-			assert.deepEqual(await cleanup(), { removed: 1, kept: 1, blocked: 0, manual: 0 });
+			fixture.record.containerInspectIssue = "proxy-404";
+			assert.deepEqual(
+				await cleanup(),
+				{ ...idle, kept: 1, blocked: 1 },
+				"a proxy 404 cannot release the recorded ID",
+			);
+			assert.ok(fixture.record.containers.has(failedId));
+			fixture.record.containerInspectIssue = null;
+			fixture.record.deleteProxy404 = true;
+			assert.deepEqual(
+				await cleanup(),
+				{ ...idle, kept: 1, blocked: 1 },
+				"a DELETE 404 cannot release a still-present container",
+			);
+			assert.ok(fixture.record.containers.has(failedId));
+			fixture.record.deleteProxy404 = false;
+			assert.deepEqual(await cleanup(), { ...idle, removed: 1, kept: 1 });
 			assert.equal(fixture.record.containers.has(failedId), false);
 
 			// Docker support needs the confirm step, then provisions privileged with egress.
 			await assert.rejects(review(by, { docker: true }), /privileged/);
-			const dockerChecked = await review(by, {
+			const dockerOptions = {
 				docker: true,
 				dockerConfirm: DOCKER_CONFIRM,
 				network: "egress",
 				storage: "tmpfs",
 				preset: "large",
-			});
+			};
+			const dockerChecked = await review(by, dockerOptions);
+			const aliasChecked = await review(by, { ...dockerOptions, source: replacement });
+			assert.ok(aliasChecked.review, "a review alone does not reserve quota");
 			assert.ok(dockerChecked.warnings.some((warning) => warning.includes("negates container isolation")));
 			const dockerMachine = await make(by, dockerChecked.review, "Sandbox docker");
+			await assert.rejects(
+				make(by, aliasChecked.review, "Sandbox through alias"),
+				/Docker Engine already has its quota/,
+			);
 			assert.equal(fixture.record.containers.size, 2);
 			const dockerBody = [...fixture.record.containers.values()][1]!.body as {
 				HostConfig: Record<string, unknown>;
@@ -738,10 +792,15 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			for (let i = 0; i < 40 && fixture.record.containers.size !== 1; i++) await delay(100);
 			assert.equal(fixture.record.containers.size, 1, "teardown deleted the sandbox container");
 
-			// Expiry: advance the clock past the TTL and clean up as the person.
+			// After expiry, the original source needs authoritative absence evidence if the
+			// container was removed externally, even when it receives a Docker-style 404.
+			fixture.record.containers.clear();
 			mock.timers.enable({ apis: ["Date"], now: Date.now() });
 			try {
 				mock.timers.tick(16 * 60_000);
+				fixture.record.role = 2;
+				assert.deepEqual(await cleanup(), { ...idle, blocked: 1 });
+				fixture.record.role = 1;
 				const cleaned = await cleanup();
 				assert.equal(cleaned.removed, 1, JSON.stringify({ cleaned, containers: fixture.record.containers.size }));
 			} finally {
@@ -765,12 +824,21 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			try {
 				mock.timers.tick(16 * 60_000);
 				fixture.record.listStatus = 503;
-				assert.deepEqual(await cleanup(), { removed: 0, kept: 0, blocked: 1, manual: 0 });
+				assert.deepEqual(await cleanup(), { ...idle, blocked: 1 });
 				fixture.record.listStatus = 200;
 				fixture.record.listMalformed = true;
-				assert.deepEqual(await cleanup(), { removed: 0, kept: 0, blocked: 1, manual: 0 });
+				assert.deepEqual(await cleanup(), { ...idle, blocked: 1 });
 				fixture.record.listMalformed = false;
-				assert.deepEqual(await cleanup(), { removed: 0, kept: 0, blocked: 1, manual: 1 });
+				fixture.record.role = 2;
+				const listsBefore = fixture.record.listReads;
+				assert.deepEqual(await cleanup(), { ...idle, blocked: 1 });
+				assert.equal(
+					fixture.record.listReads,
+					listsBefore,
+					"ordinary cleanup cannot rely on permission-filtered inventory",
+				);
+				fixture.record.role = 1;
+				assert.deepEqual(await cleanup(), { ...idle, blocked: 1, manual: 1 });
 				assert.ok(fixture.record.containers.has(foreignId));
 				assert.equal(fixture.record.deletes, beforeDelete);
 			} finally {
@@ -783,12 +851,11 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			const last = await review(by);
 			await make(by, last.review, "Sandbox with missing source");
 			const knownId = [...fixture.record.containers.keys()].find((id) => id !== foreignId)!;
-			const replacement = await makeSource("Replacement source");
 			const reconcile = (principal: PiRoamPrincipal = by, environment = ENV, chosen = replacement) =>
 				run(principal, async (c) =>
 					(await c.get(SandboxDraft, { workspace: h.workspace })).reconcile({ source: chosen, environment }, c),
 				);
-			const noRecords = { removed: 0, kept: 0, blocked: 0, manual: 0 };
+			const noRecords = idle;
 			const blocked = { ...noRecords, blocked: 2 };
 			const calls = fixture.record.requests;
 			await assert.rejects(reconcile(viewer));
@@ -817,7 +884,24 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 				assert.equal(fixture.record.listReads, reads.lists, "must not trust a filtered list");
 				fixture.record.role = 1;
 
-				assert.deepEqual(await reconcile(), { ...blocked, manual: 2 });
+				const reachedAdmin = Promise.withResolvers<void>();
+				const resumeSweep = Promise.withResolvers<void>();
+				fixture.record.beforeAdmin = () => {
+					fixture.record.beforeAdmin = undefined;
+					reachedAdmin.resolve();
+					return resumeSweep.promise;
+				};
+				const firstSweep = reconcile();
+				try {
+					await Promise.race([
+						reachedAdmin.promise,
+						firstSweep.then(() => assert.fail("sweep did not reach admin check")),
+					]);
+					assert.deepEqual(await reconcile(), { ...idle, busy: true });
+				} finally {
+					resumeSweep.resolve();
+				}
+				assert.deepEqual(await firstSweep, { ...blocked, manual: 2 });
 				assert.ok(fixture.record.containers.get(knownId)?.running);
 				assert.ok(fixture.record.containers.has(foreignId));
 				assert.deepEqual(mutations(), beforeReconciliation);

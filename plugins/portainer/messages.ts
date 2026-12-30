@@ -59,6 +59,7 @@ export const messages = portainerPlugin.messages({
 		sandboxProblems: "Fix these before making the sandbox:",
 		sandboxCompose: "Generated Compose (audit copy; provisioning binds to the container ID)",
 		sandboxCleanup: "Clean up expired sandboxes",
+		sandboxCleanupBusy: "Sandbox cleanup is already running. Try again shortly.",
 		sandboxReconcileLead:
 			"If the original source was removed, select a replacement with a Portainer administrator key and enter the original Docker environment ID. Reconciliation only checks for absence.",
 		sandboxReconcile: "Reconcile with selected source",

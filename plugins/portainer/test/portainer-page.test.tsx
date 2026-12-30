@@ -1145,8 +1145,9 @@ it("reconciles an unavailable sandbox source using the selected replacement and 
 								reconcile: async (target) => {
 									assert.deepEqual(target, { source: endpointA, environment: 3 });
 									calls++;
+									if (calls === 1) return { busy: true, removed: 0, kept: 0, blocked: 0, manual: 0 };
 									await pending.promise;
-									return { removed: 1, kept: 0, blocked: 1, manual: 1 };
+									return { busy: false, removed: 1, kept: 0, blocked: 1, manual: 1 };
 								},
 							}),
 							{ admit: () => constant(allow({})) },
@@ -1185,7 +1186,12 @@ it("reconciles an unavailable sandbox source using the selected replacement and 
 	}
 	button.focus();
 	await user.keyboard("{Enter}");
-	await waitFor(() => assert.equal(calls, 1));
+	assert.ok(await screen.findByText("Sandbox cleanup is already running. Try again shortly."));
+	assert.equal(screen.queryByText("Reconciled 0 · still blocked 0"), null);
+	await waitFor(() => assert.equal(button.disabled, false));
+	button.focus();
+	await user.keyboard("{Enter}");
+	await waitFor(() => assert.equal(calls, 2));
 	assert.ok(button.disabled);
 	pending.resolve();
 	assert.ok(await screen.findByText("Reconciled 1 · still blocked 1"));

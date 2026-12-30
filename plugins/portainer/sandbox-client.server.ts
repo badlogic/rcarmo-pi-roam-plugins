@@ -257,8 +257,9 @@ export async function teardownSandbox(
 	await verify();
 	const inspected = await dockerRequest(auth, signal, `${route}/containers/${id}/json`);
 	if (inspected.status === 404) {
-		await verify();
-		return "gone";
+		if (dockerNotFound(inspected, id) && !(await inspectSandboxAbsence(auth, environment, record, signal)).length)
+			return "gone";
+		throw refused("Docker did not confirm that the recorded sandbox is gone");
 	}
 	if (inspected.status !== 200)
 		throw refused(`the sandbox container could not be inspected (HTTP ${inspected.status})`);
@@ -283,14 +284,12 @@ export async function teardownSandbox(
 		throw refused(`the sandbox container could not be deleted (HTTP ${removed.status})`);
 	await verify();
 	if (removed.status === 204) return "removed";
-	const remaining = await dockerRequest(auth, signal, `${route}/containers/${id}/json`);
-	await verify();
-	if (remaining.status === 404) return "gone";
+	if (!(await inspectSandboxAbsence(auth, environment, record, signal)).length) return "gone";
 	throw refused("Docker did not confirm that the sandbox container is gone");
 }
 
 /** Look for possible orphans on the reviewed host. Labels never confer deletion authority. */
-export async function findSandboxCandidates(
+async function findSandboxCandidates(
 	auth: PortainerAuthConfig,
 	environment: number,
 	record: { host: SandboxHost; ownerHash: string; workload: string },
@@ -319,9 +318,13 @@ export async function findSandboxCandidates(
 	return candidates;
 }
 
+function dockerNotFound(response: { status: number; value: unknown }, id: string): boolean {
+	return response.status === 404 && field(response.value).message === `No such container: ${id}`;
+}
+
 /**
- * A replacement source can prove absence, never stop or delete. Portainer filters
- * inventory for non-admin keys, so an empty result from one cannot release quota.
+ * Read-only proof of absence for both cleanup paths. Portainer filters inventory
+ * for non-admin keys, so an empty result from one cannot release quota.
  */
 export async function inspectSandboxAbsence(
 	auth: PortainerAuthConfig,
@@ -334,7 +337,7 @@ export async function inspectSandboxAbsence(
 	const admin = async () => {
 		const me = await dockerRequest(auth, signal, "/users/me");
 		if (me.status !== 200 || field(me.value).Role !== 1)
-			throw refused("sandbox reconciliation requires a Portainer administrator API key");
+			throw refused("confirming sandbox absence requires a Portainer administrator API key");
 	};
 	await admin();
 	if (!record.container) {
@@ -348,6 +351,6 @@ export async function inspectSandboxAbsence(
 	await admin();
 	if (inspected.status === 200 && field(inspected.value).Id === id) return [id];
 	// Do not accept a generic proxy/Portainer 404 or a refusal as proof of absence.
-	if (inspected.status === 404 && field(inspected.value).message === `No such container: ${id}`) return [];
+	if (dockerNotFound(inspected, id)) return [];
 	throw refused("Docker did not confirm that the recorded sandbox is gone");
 }
