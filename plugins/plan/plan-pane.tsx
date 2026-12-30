@@ -118,6 +118,7 @@ export function PlanChecklistView({
 	const [draft, setDraft] = useState<Draft | null>(null);
 	const editor = useRef<EditorView | null>(null);
 	const reviewButton = useRef<HTMLButtonElement>(null);
+	const cancelButton = useRef<HTMLButtonElement>(null);
 	const [review, setReview] = useState<Draft | null>(null);
 	const [responsePlan, setResponsePlan] = useState<StructuredSessionPlan | null>(null);
 	const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -161,9 +162,12 @@ export function PlanChecklistView({
 	useLayoutEffect(() => {
 		if (review && !reviewing) {
 			setReview(null);
-			if (document.activeElement === document.body && !busy) editor.current?.focus();
+			if (document.activeElement === document.body && !busy) {
+				if (canWrite) editor.current?.focus();
+				else cancelButton.current?.focus();
+			}
 		}
-	}, [review, reviewing, busy]);
+	}, [review, reviewing, busy, canWrite]);
 
 	function applyOrder(choice: "draft" | "saved") {
 		const view = editor.current;
@@ -319,6 +323,7 @@ export function PlanChecklistView({
 										disabled={busy}
 										hierarchy="tertiary"
 										onClick={cancelEditing}
+										ref={cancelButton}
 									>
 										{t("cancelButton")}
 									</Button>

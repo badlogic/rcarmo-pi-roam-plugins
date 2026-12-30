@@ -104,3 +104,40 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 	assert.equal(form.querySelector<HTMLTextAreaElement>("[data-decision-general] textarea")?.value, initial.all);
 	assert.equal(row("name").querySelector("textarea")?.value, initial.each.name?.words);
 });
+
+it("suggests only unpicked choices and retains hidden notes in the private draft", async () => {
+	const page = await componentPage({ builtIns: [] });
+	const initial: Reply = {
+		each: { first: { picks: [], words: "Private note" }, also: { picks: ["Announcement"], words: "Keep me" } },
+		all: "Private general answer",
+	};
+	const updates: Reply[] = [];
+	const outgoing: SubmittedReply[] = [];
+	function Fixture() {
+		const [reply, setReply] = useState(initial);
+		return (
+			<DecisionForm
+				choicesOnly
+				decision={CHECKLIST}
+				labels={labels}
+				left={["first", "also"]}
+				onReply={(value) => {
+					updates.push(value);
+					setReply(value);
+				}}
+				onSubmit={(value) => outgoing.push(value)}
+				reply={reply}
+				status={{ kind: "open" }}
+			/>
+		);
+	}
+	page.render(<Fixture />);
+	await page.user.click(await page.screen.findByRole("button", { name: "Rest as suggested" }));
+	assert.deepEqual(updates, [
+		{ ...initial, each: { ...initial.each, first: { picks: ["Run the tests"], words: "Private note" } } },
+	]);
+	await page.user.click(page.screen.getByRole("button", { name: "Send" }));
+	assert.deepEqual(outgoing, [
+		{ each: { first: { picks: ["Run the tests"], words: "" }, also: { picks: ["Announcement"], words: "" } } },
+	]);
+});

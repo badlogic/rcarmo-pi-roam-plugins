@@ -419,6 +419,7 @@ it("reviews draft order locally and disarms on edits, lost access or a new revis
 	await page.user.keyboard("2");
 	await access(false);
 	await waitFor(() => assert.ok(view.state.readOnly));
+	assert.ok(document.activeElement === page.screen.getByRole("button", { name: "Cancel" }));
 	assert.ok(!page.screen.queryByRole("button", apply));
 	assert.ok(!page.screen.queryByRole("button", button));
 	assert.equal(view.state.doc.toString(), proposed);

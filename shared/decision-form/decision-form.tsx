@@ -11,7 +11,6 @@ import {
 	type DecisionQuestion,
 	EMPTY_REPLY,
 	type FormStatus,
-	hasSuggestion,
 	isSaid,
 	MAX,
 	NOTHING,
@@ -141,7 +140,21 @@ export function DecisionForm({
 		}
 		onSubmit(checked.reply, checked.answered);
 	};
-	const suggestions = open.length > 1 && hasSuggestion(decision, reply, left);
+	const suggested = canSend && open.length > 1 ? withSuggested(decision, answer, left) : answer;
+	function applySuggestions() {
+		if (!choicesOnly) {
+			onReply(suggested);
+			return;
+		}
+		// Only copy the changed picks back. Hidden words remain in the private draft.
+		const updates = open.flatMap(({ one: { id } }) => {
+			const choice = saidAt(suggested.each, id);
+			return choice && choice !== saidAt(answer.each, id)
+				? [[id, { ...(saidAt(reply.each, id) ?? NOTHING), picks: choice.picks }] as const]
+				: [];
+		});
+		onReply({ ...reply, each: { ...reply.each, ...Object.fromEntries(updates) } });
+	}
 	const note = status.kind === "settled" ? labels.settled(status.mine, status.outcome) : statusNote(status, labels);
 	return (
 		<form
@@ -230,13 +243,8 @@ export function DecisionForm({
 						</Button>
 					)}
 					<output className={styles.gap}>{issue === undefined ? "" : labels.issue(issue)}</output>
-					{suggestions && canSend ? (
-						<Button
-							data-decision-suggested=""
-							hierarchy="tertiary"
-							onClick={() => onReply(withSuggested(decision, reply, left))}
-							type="button"
-						>
+					{suggested !== answer ? (
+						<Button data-decision-suggested="" hierarchy="tertiary" onClick={applySuggestions} type="button">
 							{answered === 0 ? labels.allAsSuggested : labels.restAsSuggested}
 						</Button>
 					) : null}
