@@ -12,10 +12,14 @@ export const SCAN_WARNINGS = {
 	duLimited: "The scan hit its entry or output limit; some segments were omitted.",
 	duFoldersOnly:
 		"Only folders are shown. File output exceeded 8 MiB or file types could not be read. Try a smaller scan or check GNU stat.",
+	duRetryIncomplete:
+		"The folder-only retry was incomplete or changed. Daisy kept the original total and confirmed folders.",
 	duAmbiguous:
-		"Names containing the replacement character (�) may refer to different files. They are omitted, but their space remains in the folder totals.",
+		"Names containing U+FFFD may refer to different files. They are omitted, but their space remains in the folder totals.",
 	walkAmbiguous:
-		"Names containing the replacement character (�) cannot be resolved safely. The walk skipped them and their sizes.",
+		"The walk skipped ambiguous names containing U+FFFD and their sizes. The machine may omit other undecodable names without reporting them.",
+	walkEncoding:
+		"The machine may silently omit names that are not valid UTF-8. Their sizes and skipped counts can be missing.",
 	duHardLinks:
 		"Hard links detected. GNU du reports only one name per file, including empty files. Other names may be missing from this scan.",
 	duUntyped:

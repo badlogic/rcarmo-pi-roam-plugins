@@ -4,7 +4,8 @@
 
 - Use **Files and folders** to find and select individual files, folders and links in a scan, including entries too small to draw. Filter by name or page through the results.
 - Show individual files in GNU `du` results and report allocated bytes without rounding each entry up to a KiB. Warn when only folders or partial results are available.
-- Keep completed totals if file type checks stall. Warn about hard-link aliases omitted by `du` and skip ambiguous POSIX names instead of assigning space to the wrong file.
+- Keep completed totals if file type checks stall or a folder-only retry returns partial results. Warn about hard-link aliases omitted by `du`.
+- Refuse ambiguous POSIX roots, skip ambiguous child names and warn that a walk can miss names that are not valid UTF-8.
 - Put the selectable path below the chart instructions and add **Open in Ghostty** beside it. Keep the toolbar actions, breadcrumbs and path sharing.
 
 ## [1.1.0] - 2026-12-30

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { link, lstat, mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, realpath, rm, rmdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -418,6 +418,147 @@ it(
 		assert.ok(walk.warnings.includes(SCAN_WARNINGS.walkAmbiguous));
 	},
 );
+
+it(
+	"refuses raw and canonical ambiguous POSIX roots before fileInfo, du or walk",
+	{ skip: process.platform !== "linux" },
+	async (t) => {
+		const root = await realpath(await mkdtemp(join(tmpdir(), "daisy-root-encoding-")));
+		const invalid = Buffer.concat([Buffer.from(`${root}/bad-`), Buffer.from([255])]);
+		const literal = join(root, "bad-\uFFFD");
+		const alias = join(root, "alias");
+		t.after(async () => {
+			await rmdir(invalid).catch(() => undefined);
+			await rm(root, { recursive: true });
+		});
+		await mkdir(invalid);
+		await mkdir(literal);
+		await writeFile(join(literal, "wrong-target"), "not the alias destination");
+		await symlink(invalid, alias);
+		const native = new NodeExecutionEnv({ cwd: root });
+		assert.deepEqual(await native.canonicalPath(alias, BACKGROUND_CONTEXT), ok(literal));
+		const { host, opened, execs } = fixture();
+		const calls: string[] = [];
+		const env: ScanEnv = {
+			...host.env,
+			canonicalPath: async (path, ctx) => {
+				calls.push(path);
+				return native.canonicalPath(path, ctx);
+			},
+			fileInfo: async () => {
+				throw new Error("must not stat ambiguous path");
+			},
+		};
+		for (const path of [literal, alias])
+			for (const gitignore of [true, false]) {
+				await assert.rejects(
+					scanHost(
+						{ ...host, env, hidden: [] },
+						{ ...opts(path), gitignore, includePiFiles: true },
+						BACKGROUND_CONTEXT,
+					),
+					/U\+FFFD/,
+				);
+			}
+		assert.deepEqual(calls, [alias, alias]);
+		assert.deepEqual(opened, []);
+		assert.equal(execs(), 0);
+	},
+);
+
+it(
+	"warns about silent POSIX walk omissions when the native reader drops an invalid name",
+	{ skip: process.platform !== "linux" },
+	async (t) => {
+		const root = await realpath(await mkdtemp(join(tmpdir(), "daisy-omitted-name-")));
+		const invalid = Buffer.concat([Buffer.from(`${root}/bad-`), Buffer.from([255])]);
+		t.after(async () => {
+			await unlink(invalid).catch(() => undefined);
+			await rm(root, { recursive: true });
+		});
+		await writeFile(invalid, "missing from NodeDirReader");
+		await writeFile(join(root, "visible"), "ok");
+		const host: ScanHost = { env: new NodeExecutionEnv({ cwd: root }), home: root, hidden: [], platform: "posix" };
+		const walk = await scanHost(host, { ...opts(root), gitignore: true }, BACKGROUND_CONTEXT);
+		assert.equal(walk.totalBytes, 2);
+		assert.deepEqual(
+			walk.nodes.slice(1).map((n) => n.name),
+			["visible"],
+		);
+		// This SDK drops the entry at lstat(ENOENT), before Daisy can count it.
+		assert.equal(walk.skipped, 0);
+		assert.ok(walk.warnings.includes(SCAN_WARNINGS.walkEncoding));
+	},
+);
+
+it(
+	"keeps the original GNU du allocation and folder weights after a nonzero directory-only retry",
+	{ skip: !gnuDuAvailable || process.getuid?.() === 0 },
+	async (t) => {
+		const root = await realpath(await mkdtemp(join(tmpdir(), "daisy-retry-permission-")));
+		const folder = join(root, "private");
+		await mkdir(folder);
+		t.after(async () => {
+			await chmod(folder, 0o700);
+			await rm(root, { recursive: true });
+		});
+		await writeFile(join(folder, "data"), Buffer.alloc(32768, 1));
+		const allocated = (path: string) =>
+			Number(spawnSync("du", ["-B1", "-s", "--", path], { encoding: "utf8" }).stdout.split("\t")[0]);
+		const total = allocated(root);
+		const original = allocated(folder);
+		const env: ScanEnv = new NodeExecutionEnv({ cwd: root });
+		const exec = env.exec.bind(env);
+		const exits: number[] = [];
+		env.exec = async (argv, options, ctx) => {
+			if (argv[0] === "stat") {
+				await chmod(folder, 0);
+				return { ok: false, error: { code: "spawn_error", message: "unavailable" } };
+			}
+			const answer = await exec(argv, options, ctx);
+			if (answer.ok && argv[0] === "du" && !argv.includes("--version")) exits.push(answer.value.exitCode);
+			return answer;
+		};
+		const scan = await scanHost({ env, home: root, hidden: [], platform: "posix" }, opts(root), BACKGROUND_CONTEXT);
+		assert.deepEqual(exits, [0, 1]);
+		assert.equal(scan.totalBytes, total);
+		assert.equal(scan.nodes[0]?.size, total);
+		assert.equal(scan.nodes.find((n) => n.path === folder)?.size, original);
+		assert.ok(scan.warnings.includes(SCAN_WARNINGS.duRetryIncomplete));
+		assert.ok(!scan.warnings.includes(SCAN_WARNINGS.duPartial));
+		assert.ok(scan.nodes.every((n) => n.kind === "dir" || n.kind === "other"));
+	},
+);
+
+for (const reason of ["nonzero with identical total", "changed total", "changed entries"])
+	it(`never substitutes a second directory snapshot for completed du data: ${reason}`, async () => {
+		const { host } = fixture();
+		const env: ScanEnv = {
+			...host.env,
+			exec: async (argv, options, ctx) => {
+				if (argv[0] !== "du") return { ok: false, error: { code: "spawn_error", message: "unavailable" } };
+				const retry = !argv.includes("--version") && !argv.includes("--all");
+				const total = reason === "changed total" ? 3072 : 4096;
+				const output = argv.includes("--version")
+					? "du (GNU coreutils)"
+					: (retry
+							? ["512\t/root/a", "1024\t/root/b", "512\t/root/new", `${total}\t/root`, ""]
+							: ["512\t/root/a/data", "1024\t/root/a", "1024\t/root/b", "4096\t/root", ""]
+						).join("\0");
+				options.onOutput?.(output, ctx, { stream: "stdout" });
+				return ok({ exitCode: retry && reason.startsWith("nonzero") ? 1 : 0 });
+			},
+		};
+		const scan = await scanHost({ ...host, env, hidden: [] }, opts(), BACKGROUND_CONTEXT);
+		assert.equal(scan.totalBytes, 4096);
+		assert.equal(scan.nodes.find((n) => n.name === "a")?.size, 1024);
+		assert.ok(!scan.nodes.some((n) => n.name === "new"));
+		assert.equal(
+			scan.nodes.some((n) => n.name === "b"),
+			reason === "changed entries",
+		);
+		assert.equal(scan.warnings.includes(SCAN_WARNINGS.duRetryIncomplete), reason !== "changed entries");
+	});
 
 for (const deadline of ["stat", "scan", "retry", "cancel"])
 	it(`bounds an unresponsive stat transport: ${deadline}`, async () => {
@@ -1314,6 +1455,7 @@ describe("windows capacity", () => {
 		assert.equal(calls.length, 1);
 		assert.equal(calls[0]?.[0], "powershell.exe");
 		assert.ok(calls[0]?.at(-1)?.includes("Get-PSDrive -Name 'C'"));
+		assert.ok(!outcome.warnings.includes(SCAN_WARNINGS.walkEncoding));
 		assert.ok(!outcome.warnings.includes(SCAN_WARNINGS.windowsCapacity));
 		assert.ok(outcome.warnings.includes(SCAN_WARNINGS.walkAccounting));
 	});

@@ -36,9 +36,11 @@ Daisy warns and skips a whole `.gitignore` file if it cannot read it, if it exce
 
 Scans report up to 12 levels and retain at most 20,000 entries. At the depth limit, scan the folder directly to see its children. Folder totals include measured space that is not listed separately. A chart segment labelled `(other)` can include directory overhead and omitted entries. It is not a file.
 
-If the `du --all` output exceeds 8 MiB, or if GNU `stat` fails or takes more than 15 seconds, Daisy tries a directory-only `du` scan with the same exclusions and filesystem setting. If the retry fails or runs out of time, Daisy keeps the completed measurement, if available, and shows only confirmed folders. Check **Scan details** for omissions and partial totals.
+If the `du --all` output exceeds 8 MiB, or if GNU `stat` fails or takes more than 15 seconds, Daisy tries a directory-only `du` scan with the same exclusions and filesystem setting. If the first scan completed, Daisy keeps its totals and uses the retry only to identify folders. A failed or partial retry cannot replace those totals. Check **Scan details** for omissions and partial totals.
 
-On POSIX, the machine can decode different names to the same text. Daisy omits entries containing the Unicode replacement character (U+FFFD), even if that character is intentional. Their space remains in `du` totals. The walk skips these entries and marks its total as partial.
+On POSIX, different names can decode to the same text. Daisy refuses a scan if the requested or resolved root contains the Unicode replacement character (U+FFFD). It omits child names with this character, even when intentional. Their space remains in `du` totals.
+
+A walk skips these names and marks the total as partial when it sees them. The machine can also drop names that are not valid UTF-8 before Daisy sees them. Their sizes can be missing even when the skipped count is zero.
 
 Scans have a ten-minute wait limit. Cancellation of commands and directory reads depends on the machine connection.
 
