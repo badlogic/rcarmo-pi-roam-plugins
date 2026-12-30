@@ -7,6 +7,7 @@ import {
 	type Ctx,
 	BACKGROUND_CONTEXT as ctx,
 	idOf,
+	type JsonValue,
 	type PiRoamPrincipal,
 	SIGN_IN_STORAGE,
 	sessionOf,
@@ -14,6 +15,7 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { makeThing, makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
@@ -42,21 +44,23 @@ import {
 } from "../contract.ts";
 import { MindmapPane, mindmapPaneRoute } from "../contract.web.ts";
 import { persistedNodeIds } from "../mindmap-diff.ts";
+import { mindmapPlugin } from "../plugin.ts";
 import { stageMindmap } from "./stage.ts";
 
-async function press(browser: Browser, key: "ArrowUp" | "Enter" | "Escape" | "Tab" | "Space", modifiers = 0) {
-	const code = { ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9, Space: 32 }[key];
+const keyCodes = { ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9, Space: 32, a: 65, g: 71, h: 72, v: 86, "-": 189 };
+async function press(browser: Browser, key: keyof typeof keyCodes, modifiers = 0) {
+	const code = key === "-" ? "Minus" : key.length === 1 ? `Key${key.toUpperCase()}` : key;
 	for (const type of ["keyDown", "keyUp"])
 		await browser.call("Input.dispatchKeyEvent", {
 			type,
 			key: key === "Space" ? " " : key,
-			code: key,
-			windowsVirtualKeyCode: code,
+			code,
+			windowsVirtualKeyCode: keyCodes[key],
 			modifiers,
 		});
 }
 
-async function sharedMindmap(t: TestContext, starter: string) {
+async function sharedMindmap(t: TestContext, starter: string, keys?: JsonValue) {
 	const staging = await stageMindmap();
 	let closePage: (() => Promise<void>) | undefined;
 	let closeSecond: (() => Promise<void>) | undefined;
@@ -80,6 +84,17 @@ async function sharedMindmap(t: TestContext, starter: string) {
 	closeSecond = () => second.close();
 
 	const { server, browser } = first;
+	if (keys) {
+		const client = await server.client(first.as, ctx);
+		try {
+			await client.root(async (c) => {
+				const pref = await c.get(MyPreferences, { key: "pi.commands.keys" });
+				await pref.set({ version: 1, value: keys }, c);
+			}, ctx);
+		} finally {
+			await client.close(ctx);
+		}
+	}
 	const pi = await server.host.root(async (c) => (await c.get(Things, {})).pi({}, c), ctx);
 	const path = join(server.home, "shared.mindmap.yaml");
 	await writeFile(path, starter);
@@ -1052,6 +1067,92 @@ it("takes a second touch over a collapse button away from a held drag without wr
 	await touch("touchEnd");
 	await browser.wait(`document.querySelector('[data-node-collapse]')?.getAttribute('aria-label')==='Expand branch'`);
 });
+
+for (const pending of [true, false]) {
+	it(
+		`Escape cancels a group drag before ${pending ? "a pending G H chord" : "a direct Fit binding"}`,
+		browserCase,
+		async (t) => {
+			const { browser, read, path, second } = await sharedMindmap(
+				t,
+				starter,
+				pending
+					? { [mindmapPlugin.id("hand")]: { remove: ["h"], add: ["g h"] } }
+					: { [mindmapPlugin.id("fit")]: { add: ["escape"] } },
+			);
+			await browser.size({ width: 2640, height: 840, phone: false });
+			await browser.wait(`document.querySelector('[data-mindmap-viewport]').clientWidth>780`);
+			const before = await read();
+			const stamp = await stat(path, { bigint: true });
+			const plan = '[role=treeitem][aria-label="Plan"]';
+			const hand = `document.querySelector('[data-mindmap-viewport]').hasAttribute('data-moving')`;
+			const camera = `document.querySelector('[data-mindmap-zoom-layer]').getAttribute('transform')`;
+			const paths = `Array.from(document.querySelectorAll('[data-tree-edge]'),e=>e.getAttribute('d'))`;
+			const overlay = `document.querySelector('[data-moving-group],[data-snap-guide]')`;
+			await browser.click(plan);
+			await press(browser, "a", 2);
+			await browser.wait(`document.querySelectorAll('[role=treeitem][aria-selected=true]').length===3`);
+			// Make Fit observable. It must not also run on the cancelling press.
+			const fit = await browser.evaluate(camera);
+			await press(browser, "-");
+			await browser.wait(`${camera}!==${JSON.stringify(fit)}`);
+			await delay(400);
+			const zoomed = await browser.evaluate(camera);
+			const original = await browser.evaluate(paths);
+			const from = await browser.evaluate<{ x: number; y: number }>(
+				`(()=>{const r=document.querySelector('${plan}').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+			);
+			const to = { x: from.x + 40, y: from.y + 48 };
+			const mouse = (type: string, p: typeof from) =>
+				browser.call("Input.dispatchMouseEvent", {
+					type,
+					...p,
+					button: "left",
+					buttons: type === "mouseReleased" ? 0 : 1,
+					clickCount: 1,
+				});
+			await mouse("mousePressed", from);
+			await mouse("mouseMoved", to);
+			await browser.wait(`document.querySelector('[data-moving-group="3"]')`);
+			assert.notDeepEqual(await browser.evaluate(paths), original);
+			if (pending) await press(browser, "g");
+			await press(browser, "Escape");
+			// Check before pointer-up: a release always clears the preview, even on a bad save.
+			const cleared = await browser.evaluate(`!${overlay}`);
+			const restored = await browser.evaluate(paths);
+			if (pending) await press(browser, "h");
+			await mouse("mouseReleased", to);
+			await delay(600);
+			assert.equal((await read()).revision, before.revision, "release after Escape must not save");
+			assert.equal(await readFile(path, "utf8"), starter);
+			const after = await stat(path, { bigint: true });
+			assert.equal(after.mtimeNs, stamp.mtimeNs);
+			assert.equal(after.ino, stamp.ino);
+			assert.ok(cleared, "Escape clears the preview before release");
+			assert.deepEqual(restored, original, "Escape restores connectors before release");
+			assert.equal(await browser.evaluate(camera), zoomed);
+			assert.equal(await browser.evaluate(hand), false, "H cannot complete the cancelled chord");
+			assert.ok(await second.evaluate(`!${overlay}`));
+			// The remap still works when no drag is active.
+			if (pending) {
+				await press(browser, "g");
+				await press(browser, "h");
+				await browser.wait(hand);
+				await press(browser, "v");
+				await browser.wait(`!${hand}`);
+			} else {
+				await press(browser, "Escape");
+				await browser.wait(`${camera}!==${JSON.stringify(zoomed)}`);
+			}
+			await press(browser, "Enter");
+			await browser.wait(`document.activeElement?.matches('[data-node-editor]')`);
+			assert.equal(await browser.evaluate("document.activeElement.value"), "Plan");
+			await press(browser, "Escape");
+			await browser.wait(`!document.querySelector('[data-node-editor]')`);
+			assert.equal((await read()).revision, before.revision);
+		},
+	);
+}
 
 it("pans by middle button and moves only a deliberate selection in one undoable save", browserCase, async (t) => {
 	const { browser, read, readRoom, path } = await sharedMindmap(t, starter);

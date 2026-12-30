@@ -3371,12 +3371,19 @@ function MindmapValidCanvas({
 				if (
 					!actionsBlocked &&
 					!e.nativeEvent.isComposing &&
+					e.keyCode !== 229 &&
 					e.target instanceof HTMLElement &&
 					viewportRef.current?.contains(e.target) &&
-					!e.target.closest("input,textarea,select,button,a,[contenteditable=true]")
+					!e.target.isContentEditable &&
+					!e.target.closest("input,textarea,select,button,a")
 				) {
-					if (commandTakes(e.nativeEvent)) return;
 					const key = e.key.toLowerCase();
+					// Disarm pointer-up before a remap or pending chord can take Escape.
+					// Let the prevented event reach Pi so it also clears the pending step.
+					if (key === "escape" && dragRef.current) {
+						cancelActiveDrag();
+						e.preventDefault();
+					} else if (commandTakes(e.nativeEvent)) return;
 					const mod = e.ctrlKey || e.metaKey;
 					if (!mod && !e.altKey && key === " ") {
 						if (!e.repeat) {
@@ -3387,10 +3394,7 @@ function MindmapValidCanvas({
 						e.stopPropagation();
 						return;
 					}
-					if (key === "escape") {
-						cancelActiveDrag();
-						setGroup(undefined);
-					}
+					if (key === "escape") setGroup(undefined);
 				}
 				if (e.key === "Tab" || e.key.startsWith("Arrow")) {
 					setFollowing(null);
