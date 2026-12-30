@@ -4,7 +4,12 @@ import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import type { MaskingEntry } from "../../../shared/steward-contract.ts";
 import { accountServesProvider, type SubscriptionAccount } from "../contract.ts";
 import { createSubscriptionService, type ResolvedSubscriptionAccount } from "../service.ts";
-import { maskingEntrySurfaces, planMatchesFilter, planStewardAccounts } from "../steward-masking.ts";
+import {
+	maskingEntrySurfaces,
+	planMatchesFilter,
+	planStewardAccounts,
+	type VerifiedMaskingEntry,
+} from "../steward-masking.ts";
 
 const steward = "steward-1" as ProviderId;
 const steward2 = "steward-2" as ProviderId;
@@ -17,9 +22,10 @@ const MASKED_ID = "secret-masked-model";
 const EXPOSED_ID = "exposed-model";
 const UNAVAILABLE_ID = "gone-model";
 
-function entry(overrides: Partial<MaskingEntry> = {}): MaskingEntry {
+function entry(overrides: Partial<MaskingEntry> = {}): VerifiedMaskingEntry {
 	return {
 		meta: steward,
+		upstreamHome: "provider-home" as MaskingEntry["workspace"],
 		workspace: "place" as MaskingEntry["workspace"],
 		upstream,
 		upstreamName: "Upstream Account",
@@ -189,4 +195,83 @@ it("refreshes masking labels on a cached reading and drops them with the steward
 	assert.equal(third[0]!.viaSteward, undefined);
 	assert.ok(!("viaSteward" in third[0]!));
 	assert.equal(fetches, 1);
+});
+
+it("selects a Steward beyond the display limit without publishing extra labels", async () => {
+	const rows = Array.from({ length: 34 }, (_, n) => ({
+		provider: `steward-${n}` as ProviderId,
+		name: `Steward ${n}`,
+	}));
+	const [plan] = planStewardAccounts(
+		rows,
+		rows.map(({ provider }) => entry({ meta: provider })),
+	);
+	assert.equal(plan!.labels.length, 32);
+	const last = rows.at(-1)!.provider;
+	assert.ok(planMatchesFilter(plan!, last));
+	const service = createSubscriptionService({
+		fetcher: async () => Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } }),
+	});
+	const result = await service(last, false, async () => [
+		{ ...groupedCredential(plan!.labels), providerId: plan!.representativeId, aliases: plan!.aliases },
+	]);
+	assert.equal(result.length, 1);
+	assert.ok(!JSON.stringify(result).includes(last));
+});
+
+it("shares a pending reading but publishes only each caller's latest allowed labels", async () => {
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let fetches = 0;
+	const service = createSubscriptionService({
+		fetcher: async () => {
+			fetches++;
+			started.resolve();
+			await release.promise;
+			return Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } });
+		},
+	});
+	const secondary = { ...label, stewardId: steward2, stewardName: "Second" };
+	let listed = [label, secondary];
+	const list = async () => [{ ...groupedCredential(listed), aliases: listed.slice(1).map((item) => item.stewardId) }];
+	const first = service(undefined, false, list);
+	await started.promise;
+	const targeted = service(steward2, false, list);
+	const updated = { ...label, maskedModels: 7 };
+	const second = service(undefined, false, async () => [groupedCredential([updated])]);
+	listed = [label];
+	release.resolve();
+	assert.deepEqual((await first)[0]?.viaSteward, [label]);
+	assert.deepEqual((await second)[0]?.viaSteward, [updated]);
+	assert.deepEqual(await targeted, []);
+	assert.equal(fetches, 1);
+});
+
+it("keeps a completed request joinable while its discovery is rechecked", async () => {
+	const rechecking = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let fetches = 0;
+	let lists = 0;
+	const service = createSubscriptionService({
+		fetcher: async () => {
+			fetches++;
+			return Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } });
+		},
+	});
+	const first = service(undefined, false, async () => {
+		if (++lists === 2) {
+			rechecking.resolve();
+			await release.promise;
+		}
+		return [groupedCredential([label])];
+	});
+	await rechecking.promise;
+	try {
+		const second = await service(undefined, false, async () => [groupedCredential([label])]);
+		assert.equal(second[0]?.usage?.balance?.available, 35);
+		assert.equal(fetches, 1);
+	} finally {
+		release.resolve();
+		await first;
+	}
 });

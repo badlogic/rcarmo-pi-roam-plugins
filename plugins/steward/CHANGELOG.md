@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.2] - 2026-12-30
+
+- Let Subscriptions check the current delegation at both provider homes before showing an account behind a Steward. Existing masking clients can keep using the same contract.
+
 ## [0.2.1] - 2026-12-29
 
 - Mark the plugin experimental and say so at the top of its README. No behaviour change.

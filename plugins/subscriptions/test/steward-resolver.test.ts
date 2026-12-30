@@ -10,7 +10,7 @@ import {
 import { builtInKindOf, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { OneThing, ThingRecords, Things } from "@earendil-works/pi-roam/v1/server";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
-import { type MaskingEntry, StewardMasking } from "../../../shared/steward-contract.ts";
+import { type MaskingEntry, StewardAccountAccess, StewardMasking } from "../../../shared/steward-contract.ts";
 import type { SubscriptionAccount } from "../contract.ts";
 import { SubscriptionsWorkerReader } from "../contract.ts";
 import facet, { resolveScopedAccounts } from "../server.ts";
@@ -47,7 +47,13 @@ function maskingEntry(overrides: Partial<MaskingEntry> = {}): MaskingEntry {
  * masking reads so tests can prove a hidden upstream is never resolved when
  * it must not surface.
  */
-function fakeServer(options: { grants: ProviderId[]; entries?: MaskingEntry[]; maskingFails?: boolean }) {
+function fakeServer(options: {
+	grants: ProviderId[];
+	entries?: MaskingEntry[];
+	maskingFails?: boolean;
+	delegated?: () => boolean;
+	missingVerifier?: boolean;
+}) {
 	const calls: string[] = [];
 	const kinds = new Map<string, string>([
 		[steward, "rcarmo.steward.models"],
@@ -71,6 +77,16 @@ function fakeServer(options: { grants: ProviderId[]; entries?: MaskingEntry[]; m
 				calls.push("masking");
 				if (options.maskingFails) throw new Error("steward plugin off");
 				return { list: async () => ({ entries: options.entries ?? [maskingEntry()] }) };
+			}
+			if (contract === StewardAccountAccess) {
+				if (options.missingVerifier) throw new Error("No live verifier");
+				return {
+					verify: async (request: unknown) => {
+						calls.push("verify");
+						assert.deepEqual(request, { meta: steward, workspace: "place", upstream, revision: 1 });
+						return options.delegated?.() === false ? {} : { upstreamHome: "provider-home" };
+					},
+				};
 			}
 			if (contract === Things) {
 				return {
@@ -104,7 +120,7 @@ function fakeServer(options: { grants: ProviderId[]; entries?: MaskingEntry[]; m
 				};
 			}
 			if (contract === builtInKindOf("openrouter")?.contract) {
-				calls.push(`metadata:${params.thing}`);
+				calls.push(`metadata:${params.thing}`, `workspace:${params.workspace}`);
 				return {
 					info: constant({ providerType: "openrouter", method: "oauth", status: "signedIn" }),
 					source: constant({ kind: "stored" }),
@@ -142,6 +158,20 @@ it("resolves a hidden upstream through its steward, labelled by counts only", as
 		assert.ok(!serialised.includes(id), `resolved account must not carry model id ${id}`);
 	}
 	assert.ok(calls.includes(`vault:${upstream}`), "upstream credential resolves server-side");
+	assert.ok(calls.includes("workspace:provider-home"));
+});
+
+it("ignores a ready snapshot without current delegation and keeps independent direct Use", async () => {
+	for (const missingVerifier of [false, true]) {
+		const denied = fakeServer({ grants: [steward], delegated: () => false, missingVerifier });
+		assert.equal((await resolve(denied.server)).length, 0);
+		assert.ok(!denied.calls.some((c) => /^(metadata|records|vault):/.test(c)));
+		const direct = fakeServer({ grants: [upstream, steward], delegated: () => false, missingVerifier });
+		const accounts = await resolve(direct.server);
+		assert.equal(accounts[0]?.providerId, upstream);
+		assert.equal(accounts[0]?.viaSteward, undefined);
+		assert.ok(direct.calls.includes("workspace:work"));
+	}
 });
 
 it("shows a directly visible upstream once, annotated, selectable by steward or upstream", async () => {
@@ -204,13 +234,7 @@ it("resolves direct accounts unchanged when the Steward plugin is off", async ()
 	assert.equal(accounts[0]!.viaSteward, undefined);
 });
 
-it("worker reader payload carries counts, never masked model ids or the token", async (t) => {
-	const { server } = fakeServer({ grants: [steward] });
-	let fetches = 0;
-	t.mock.method(globalThis, "fetch", async () => {
-		fetches++;
-		return Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } });
-	});
+function workerReader(server: Ctx<PiRoamPrincipal>) {
 	type Reader = {
 		list: (args: object, ctx: unknown) => Promise<{ accounts: SubscriptionAccount[] }>;
 	};
@@ -231,7 +255,29 @@ it("worker reader payload carries counts, never masked model ids or the token", 
 		{ session: work },
 		{ registry: () => ({ value: runtime }) },
 	);
-	const { accounts } = await reader.list({ refresh: true }, BACKGROUND_CONTEXT);
+	return () => reader.list({ refresh: true }, BACKGROUND_CONTEXT);
+}
+
+it("rechecks live delegation after a usage read despite an unchanged ready snapshot", async (t) => {
+	let delegated = true;
+	const { server, calls } = fakeServer({ grants: [steward], delegated: () => delegated });
+	t.mock.method(globalThis, "fetch", async () => {
+		delegated = false;
+		return Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } });
+	});
+	const { accounts } = await workerReader(server)();
+	assert.equal(accounts.length, 0);
+	assert.equal(calls.filter((item) => item.startsWith("vault:")).length, 1);
+});
+
+it("worker reader payload carries counts, never masked model ids or the token", async (t) => {
+	const { server } = fakeServer({ grants: [steward] });
+	let fetches = 0;
+	t.mock.method(globalThis, "fetch", async () => {
+		fetches++;
+		return Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } });
+	});
+	const { accounts } = await workerReader(server)();
 	assert.equal(fetches, 1, "grouped account fetched exactly once");
 	assert.equal(accounts.length, 1);
 	assert.equal(accounts[0]!.providerId, steward);

@@ -48,7 +48,9 @@ Pi Roam lists configured model providers (`ModelProvider` things) that reach the
 
 ### Accounts behind a Steward
 
-When a session can use a Steward but not the upstream provider it masks, Subscriptions still shows that upstream account's allowance, labelled with the masking relationship by counts only: "Via Steward Careful Steward · 1 exposed · 2 masked · 1 unavailable". The counts say how many upstream models the Steward exposes, masks and keeps saved but unavailable; model names are never shown in the pane, the footer or the agent tool. If the upstream is also directly visible, it appears once with the Steward label attached, never twice. A Steward that exposes no models, or whose upstream is missing, adds no account, and Subscriptions works as before when the Steward plugin is off.
+When a session can use a Steward but not the upstream provider it masks, Subscriptions still shows that upstream account's allowance, labelled with the masking relationship by counts only: "Via Steward Careful Steward · 1 exposed · 2 masked · 1 unavailable". The counts say how many upstream models the Steward exposes, masks and keeps saved but unavailable; model names are never shown in the pane, the footer or the agent tool. If the upstream is also directly visible, it appears once with the Steward label attached, never twice. A Steward that exposes no models, or whose upstream is missing, adds no account.
+
+Hidden accounts require Steward 0.2.2 or later and a current delegation. Subscriptions checks the delegation before reading the account and again before returning the result. If it cannot verify access, directly available accounts still work. Each account shows up to 32 Steward labels.
 
 ### Check Codex credits
 

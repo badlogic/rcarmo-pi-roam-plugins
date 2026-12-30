@@ -35,7 +35,7 @@ import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { redactedAnswer } from "@earendil-works/pi-roam/v1/server/providers";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { type MaskingEntry, StewardMasking } from "../../shared/steward-contract.ts";
+import { StewardAccountAccess, StewardMasking } from "../../shared/steward-contract.ts";
 import {
 	isSubscriptionProvider,
 	RailPanelPreference,
@@ -46,7 +46,14 @@ import {
 } from "./contract.ts";
 import { SubscriptionsModelUsage, SubscriptionsModelUsageWorker } from "./model-usage.ts";
 import { createSubscriptionService, type ResolvedSubscriptionAccount, type SubscriptionService } from "./service.ts";
-import { planMatchesFilter, planStewardAccounts, STEWARD_KIND, type StewardAccountPlan } from "./steward-masking.ts";
+import {
+	maskingEntrySurfaces,
+	planMatchesFilter,
+	planStewardAccounts,
+	STEWARD_KIND,
+	type StewardAccountPlan,
+	type VerifiedMaskingEntry,
+} from "./steward-masking.ts";
 
 interface StoredSecretPayload {
 	readonly type?: string;
@@ -241,12 +248,31 @@ async function scopeModels(server: ServerContext, scope: SubscriptionScope) {
  * leave this facet. Steward is optional: when its plugin is off or absent the
  * read fails and discovery proceeds exactly as without it.
  */
-async function readMaskingEntries(server: ServerContext): Promise<MaskingEntry[]> {
+async function readMaskingEntries(
+	server: ServerContext,
+	usable: ReadonlySet<ProviderId>,
+	allows: (id: ProviderId) => boolean,
+): Promise<VerifiedMaskingEntry[]> {
 	try {
 		// Short deadline: a live Steward facet answers locally at once, and an
 		// absent one must not stall subscription listing.
 		const masking = await server.get(StewardMasking, {}, { readyTimeout: 500 });
-		return (await masking.list({}, server)).entries;
+		const entries = (await masking.list({}, server)).entries.filter(
+			(entry) => usable.has(entry.meta as ProviderId) && maskingEntrySurfaces(entry),
+		);
+		if (!entries.length) return [];
+		const access = await server.get(StewardAccountAccess, {}, { readyTimeout: 500 });
+		const verified = await Promise.all(
+			entries.map(async (entry) => {
+				const { meta, workspace, upstream, revision } = entry;
+				if (!allows(meta as ProviderId)) return null;
+				const result = await access.verify({ meta, workspace, upstream, revision }, server).catch(() => null);
+				return result?.upstreamHome && allows(meta as ProviderId)
+					? { ...entry, upstreamHome: result.upstreamHome }
+					: null;
+			}),
+		);
+		return verified.filter((entry): entry is VerifiedMaskingEntry => entry !== null);
 	} catch {
 		return [];
 	}
@@ -268,10 +294,10 @@ async function resolveStewardPlan(
 	allows: (provider: ProviderId) => boolean,
 	kindOf: (thing: ProviderId) => Promise<KindName | undefined>,
 ): Promise<ResolvedSubscriptionAccount | null> {
-	const allowed = () => allows(plan.representativeId);
+	const allowed = () => allows(plan.representativeId) && plan.aliases.every(allows);
 	if (!allowed()) return null;
-	for (const label of plan.labels) {
-		if (!allows(label.stewardId) || (await kindOf(label.stewardId)) !== STEWARD_KIND || !allowed()) return null;
+	for (const steward of plan.direct ? plan.aliases : [plan.representativeId, ...plan.aliases]) {
+		if ((await kindOf(steward)) !== STEWARD_KIND || !allowed()) return null;
 	}
 	const upstreamKind = await kindOf(plan.upstreamId);
 	if (!upstreamKind || upstreamKind === STEWARD_KIND || !allowed()) return null;
@@ -284,7 +310,7 @@ async function resolveStewardPlan(
 			provider: plan.upstreamId,
 			name: plan.direct ? "" : plan.upstreamName,
 			kind: upstreamKind,
-			workspace: scope.workspace,
+			workspace: plan.direct ? scope.workspace : plan.upstreamHome,
 		},
 		allowed,
 	).catch(() => null);
@@ -313,11 +339,10 @@ export async function resolveScopedAccounts(
 
 	// Steward-masked upstreams, grouped so each account resolves once. Plans
 	// whose upstream is also directly usable merge into that direct row.
-	const plans = planStewardAccounts(usable, await readMaskingEntries(server)).filter((plan) =>
-		planMatchesFilter(plan, filter),
-	);
+	const entries = await readMaskingEntries(server, new Set(usable.map((row) => row.provider)), allows);
+	const plans = planStewardAccounts(usable, entries).filter((plan) => planMatchesFilter(plan, filter));
 	const planByUpstream = new Map(plans.map((plan) => [plan.upstreamId, plan]));
-	const stewardIds = new Set(plans.flatMap((plan) => plan.labels.map((label) => label.stewardId)));
+	const stewardIds = new Set(entries.map((entry) => entry.meta));
 
 	const resolved = new Map<ProviderId, { order: number; account: ResolvedSubscriptionAccount }>();
 	for (const [index, { provider, name }] of usable.entries()) {

@@ -9,13 +9,15 @@
 // plan, a label or any other value that can reach the browser, a worker or an
 // agent. Never import this module from the web or worker facets.
 
-import type { KindName } from "@earendil-works/pi-roam/v1";
+import type { KindName, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import type { MaskingEntry } from "../../shared/steward-contract.ts";
 import { MAX_STEWARD_MASKING_LABELS, type StewardMaskingLabel } from "./contract.ts";
 
 /** The steward provider kind (`rcarmo.steward.models`). */
 export const STEWARD_KIND = "rcarmo.steward.models" as KindName;
+
+export type VerifiedMaskingEntry = MaskingEntry & { readonly upstreamHome: WorkspaceId };
 
 /** One provider row the scope lists and may Use, in listed order. */
 export interface ListedProvider {
@@ -31,6 +33,7 @@ export interface ListedProvider {
 export interface StewardAccountPlan {
 	/** The upstream provider thing whose credential and usage this account is. */
 	readonly upstreamId: ProviderId;
+	readonly upstreamHome: WorkspaceId;
 	/** The row's `providerId`: a provider the scope can Use (direct upstream, else first Steward). */
 	readonly representativeId: ProviderId;
 	/** Whether the upstream is also directly visible and usable in this scope. */
@@ -81,10 +84,13 @@ function labelOf(entry: MaskingEntry, stewardName: string): StewardMaskingLabel 
  */
 export function planStewardAccounts(
 	usable: readonly ListedProvider[],
-	entries: readonly MaskingEntry[],
+	entries: readonly VerifiedMaskingEntry[],
 ): StewardAccountPlan[] {
 	const usableById = new Map(usable.map((row, index) => [row.provider, { row, index }]));
-	const byUpstream = new Map<string, { entry: MaskingEntry; labels: StewardMaskingLabel[]; firstOrder: number }[]>();
+	const byUpstream = new Map<
+		string,
+		{ entry: VerifiedMaskingEntry; label: StewardMaskingLabel; firstOrder: number }[]
+	>();
 	for (const entry of entries) {
 		if (!maskingEntrySurfaces(entry)) continue;
 		const steward = usableById.get(entry.meta as ProviderId);
@@ -92,7 +98,7 @@ export function planStewardAccounts(
 		const group = byUpstream.get(entry.upstream) ?? [];
 		// One label per steward, even if the hook repeats an entry.
 		if (!group.some((item) => item.entry.meta === entry.meta)) {
-			group.push({ entry, labels: [labelOf(entry, steward.row.name.trim())], firstOrder: steward.index });
+			group.push({ entry, label: labelOf(entry, steward.row.name.trim()), firstOrder: steward.index });
 		}
 		byUpstream.set(entry.upstream, group);
 	}
@@ -100,16 +106,17 @@ export function planStewardAccounts(
 	const plans: StewardAccountPlan[] = [];
 	for (const [upstream, group] of byUpstream) {
 		group.sort((a, b) => a.firstOrder - b.firstOrder);
-		const labels = group.flatMap((item) => item.labels).slice(0, MAX_STEWARD_MASKING_LABELS);
+		const labels = group.map((item) => item.label);
 		const direct = usableById.get(upstream as ProviderId);
 		const representativeId = direct ? (upstream as ProviderId) : labels[0]!.stewardId;
 		plans.push({
 			upstreamId: upstream as ProviderId,
+			upstreamHome: group[0]!.entry.upstreamHome,
 			representativeId,
 			direct: direct !== undefined,
 			upstreamName: group[0]!.entry.upstreamName,
 			providerType: group[0]!.entry.providerType,
-			labels,
+			labels: labels.slice(0, MAX_STEWARD_MASKING_LABELS),
 			aliases: labels.map((label) => label.stewardId).filter((id) => id !== representativeId),
 			order: direct ? direct.index : group[0]!.firstOrder,
 		});

@@ -70,11 +70,12 @@ function accountIdentity(cred: ResolvedSubscriptionAccount) {
 	};
 }
 
-function sameLabels(
-	a: readonly StewardMaskingLabel[] | undefined,
-	b: readonly StewardMaskingLabel[] | undefined,
-): boolean {
-	return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+type Reading = Pick<SubscriptionAccount, "usage" | "stale" | "error">;
+interface CachedReading {
+	readonly key: string;
+	readonly next: number;
+	readonly manual: number;
+	readonly reading: Reading;
 }
 
 function credentialDigest(cred: ResolvedSubscriptionCredential): string {
@@ -136,51 +137,20 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 	const now = options.now ?? Date.now;
 	const redact = options.redact ?? defaultRedact;
 
-	const cache = new Map<
-		ProviderId,
-		{
-			readonly key: string;
-			readonly next: number;
-			readonly manual: number;
-			readonly account: SubscriptionAccount;
-		}
-	>();
+	// Never share discovery, labels or aliases between callers.
+	const cache = new Map<ProviderId, CachedReading>();
 	const pending = new Map<
 		ProviderId,
-		{ key: string; signal?: AbortSignal | undefined; result: Promise<SubscriptionAccount | null> }
+		{ key: string; signal?: AbortSignal | undefined; result: Promise<CachedReading | null> }
 	>();
 
 	async function refreshOne(
 		cred: ResolvedSubscriptionCredential,
-		manual: boolean,
-		recheckKey: () => Promise<string | null>,
+		key: string,
+		cached: CachedReading | undefined,
 		access: UsageAccess | undefined,
-	): Promise<SubscriptionAccount | null> {
-		if (access && !access.allows(cred.providerId)) return null;
-		const key = credentialDigest(cred);
-		let cached = cache.get(cred.providerId);
-		if (cached?.key !== key) {
-			cache.delete(cred.providerId);
-			cached = undefined;
-		}
-		if (cached && now() < (manual ? cached.manual : cached.next)) {
-			const sameMeta =
-				cached.account.accountName === cred.accountName &&
-				cached.account.thingKind === cred.thingKind &&
-				sameLabels(cached.account.viaSteward, cred.viaSteward);
-			if (sameMeta) return cached.account;
-			// Identity and masking labels follow the latest discovery even when
-			// the usage reading is still cached; a removed Steward drops its label.
-			const { viaSteward: _dropped, ...rest } = cached.account;
-			return {
-				...rest,
-				accountName: cred.accountName,
-				...(cred.thingKind !== undefined ? { thingKind: cred.thingKind } : {}),
-				...(cred.viaSteward !== undefined ? { viaSteward: cred.viaSteward.map((label) => ({ ...label })) } : {}),
-			};
-		}
-
-		let account: SubscriptionAccount;
+	): Promise<CachedReading | null> {
+		let reading: Reading;
 		let retryMs = 0;
 		try {
 			const scopedFetch: Fetcher = access
@@ -191,8 +161,7 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 					}
 				: fetchUsage;
 			const usage = await queryProvider(cred, scopedFetch, options.billingDetails === true, now);
-			account = {
-				...accountIdentity(cred),
+			reading = {
 				usage,
 				stale: false,
 				error: null,
@@ -205,60 +174,42 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 			const refused = err instanceof SubscriptionAccessError;
 			// Invalidate even if the request loses its Use grant or credential before publication.
 			if (refused && cache.get(cred.providerId)?.key === key) cache.delete(cred.providerId);
-			const lastReading = refused ? null : (cached?.account.usage ?? null);
-			account = {
-				...accountIdentity(cred),
+			const lastReading = refused ? null : (cached?.reading.usage ?? null);
+			reading = {
 				usage: lastReading,
 				stale: lastReading !== null,
 				error: redact(rawMessage, cred.token),
 			};
 		}
 
-		if ((await recheckKey()) !== key || (access && !access.allows(cred.providerId))) return null;
+		if (access && !access.allows(cred.providerId)) return null;
 
 		const cooldown = Math.max(cred.provider === "anthropic" ? 60_000 : 15_000, retryMs);
 		const at = now();
 		const resetDates = [
-			...(account.usage?.windows.map((w) => w.resetsAt) ?? []),
-			...(account.usage?.resets?.expiries ?? []),
+			...(reading.usage?.windows.map((w) => w.resetsAt) ?? []),
+			...(reading.usage?.resets?.expiries ?? []),
 		];
 		const upcoming = resetDates.flatMap((date) => {
 			const reset = Date.parse(date ?? "");
 			return reset > at ? [reset - at] : [];
 		});
 		const autoTtl = upcoming.length > 0 ? Math.min(300_000, ...upcoming) : 300_000;
-		cache.set(cred.providerId, {
-			key,
-			next: at + Math.max(autoTtl, cooldown),
-			manual: at + cooldown,
-			account,
-		});
-		return account;
+		return { key, next: at + Math.max(autoTtl, cooldown), manual: at + cooldown, reading };
 	}
 
-	async function readOne(
-		cred: ResolvedSubscriptionAccount,
-		manual: boolean,
-		recheckKey: () => Promise<string | null>,
-		access: UsageAccess | undefined,
-	): Promise<SubscriptionAccount | null> {
-		if (access && !access.allows(cred.providerId)) return null;
-		if (cred.provider === "openai") {
-			return {
-				...accountIdentity(cred),
-				usage: null,
-				stale: false,
-				error: cred.status === "signInAgain" ? "Sign in to OpenAI again with ChatGPT." : null,
-			};
-		}
+	function readOne(cred: ResolvedSubscriptionAccount, manual: boolean, access: UsageAccess | undefined) {
+		if (cred.provider === "openai" || (access && !access.allows(cred.providerId))) return null;
 		const key = credentialDigest(cred);
+		let cached = cache.get(cred.providerId);
+		if (cached?.key !== key) {
+			cache.delete(cred.providerId);
+			cached = undefined;
+		}
+		if (cached && now() < (manual ? cached.manual : cached.next)) return cached;
 		const inFlight = pending.get(cred.providerId);
 		if (inFlight?.key === key && !inFlight.signal?.aborted) return inFlight.result;
-		const result = refreshOne(cred, manual, recheckKey, access)
-			.catch(() => null)
-			.finally(() => {
-				if (pending.get(cred.providerId)?.result === result) pending.delete(cred.providerId);
-			});
+		const result = refreshOne(cred, key, cached, access).catch(() => null);
 		pending.set(cred.providerId, { key, signal: access?.signal, result });
 		return result;
 	}
@@ -277,26 +228,46 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 		for (const id of cache.keys()) {
 			if ((filterProviderId === undefined || id === filterProviderId) && !byId.has(id)) cache.delete(id);
 		}
-		const targets =
-			filterProviderId !== undefined
-				? discovered.filter(
-						(c) => c.providerId === filterProviderId || (c.aliases?.includes(filterProviderId) ?? false),
-					)
-				: discovered;
-
-		const settled = await Promise.all(
-			targets.map((cred) =>
-				readOne(
-					cred,
-					manual,
-					async () => {
-						const latest = (await listFn()).find((c) => c.providerId === cred.providerId);
-						return latest && latest.provider !== "openai" ? credentialDigest(latest) : null;
-					},
-					access,
-				),
-			),
-		);
-		return settled.filter((item): item is SubscriptionAccount => item !== null);
+		const selected = (cred: ResolvedSubscriptionAccount) =>
+			filterProviderId === undefined ||
+			cred.providerId === filterProviderId ||
+			cred.aliases?.includes(filterProviderId);
+		const targets = discovered.filter(selected);
+		const readings = targets.map((cred) => readOne(cred, manual, access));
+		try {
+			const settled = await Promise.all(readings);
+			// Recheck the whole batch once, after even the slowest provider finishes.
+			// Each caller revalidates its own scope, including joined requests, cached
+			// Steward readings, status-only rows and selection by a secondary alias.
+			const recheck =
+				readings.some((result) => result instanceof Promise) || targets.some((cred) => cred.viaSteward);
+			const current = recheck
+				? new Map((await listFn().catch(() => [])).filter(selected).map((c) => [c.providerId, c]))
+				: byId;
+			const accounts: SubscriptionAccount[] = [];
+			for (const [index, original] of targets.entries()) {
+				const cred = current.get(original.providerId);
+				if (!cred || cred.provider !== original.provider || (access && !access.allows(cred.providerId))) continue;
+				if (cred.provider === "openai") {
+					accounts.push({
+						...accountIdentity(cred),
+						usage: null,
+						stale: false,
+						error: cred.status === "signInAgain" ? "Sign in to OpenAI again with ChatGPT." : null,
+					});
+					continue;
+				}
+				const result = settled[index];
+				if (!result || result.key !== credentialDigest(cred)) continue;
+				if (readings[index] instanceof Promise) cache.set(cred.providerId, result);
+				accounts.push({ ...accountIdentity(cred), ...result.reading });
+			}
+			return accounts;
+		} finally {
+			// Keep requests joinable until the batch has been revalidated.
+			for (const [index, { providerId }] of targets.entries()) {
+				if (pending.get(providerId)?.result === readings[index]) pending.delete(providerId);
+			}
+		}
 	};
 }
