@@ -266,6 +266,81 @@ it("shares a pending reading but publishes only each caller's latest allowed lab
 	assert.equal(fetches, 1);
 });
 
+it("rechecks hidden readings and status after the last account resolves, keeping direct Use", async () => {
+	const later = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let discoveries = 0;
+	let granted = true;
+	const service = createSubscriptionService({
+		fetcher: async () => Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } }),
+		listAccounts: async () => {
+			const final = ++discoveries === 2;
+			const hidden = { ...groupedCredential([label]), aliases: [], verifyDelegation: async () => !final || granted };
+			const status = {
+				providerId: steward2,
+				provider: "openai" as const,
+				accountName: "Status",
+				status: "signedIn" as const,
+				verifyDelegation: async () => {
+					throw new Error("Unavailable verifier");
+				},
+			};
+			if (final) {
+				later.resolve();
+				await release.promise;
+			}
+			return [
+				hidden,
+				status,
+				{ providerId: other, provider: "openrouter", accountName: "Direct", token: "fixture" },
+			];
+		},
+	});
+	const read = service();
+	await later.promise;
+	granted = false;
+	release.resolve();
+	const result = await read;
+	assert.deepEqual(
+		result.map((row) => row.providerId),
+		[other],
+	);
+	assert.equal(result[0]?.usage?.balance?.available, 35);
+});
+
+it("does not publish a cached reading after a secondary Steward loses Use during the final checks", async () => {
+	let fetches = 0;
+	const service = createSubscriptionService({
+		fetcher: async () => {
+			fetches++;
+			return Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } });
+		},
+	});
+	const hidden = { ...groupedCredential([label]), verifyDelegation: async () => true };
+	const list = async () => [hidden];
+	assert.equal((await service(undefined, false, list)).length, 1);
+	let allowed = true;
+	const status: ResolvedSubscriptionAccount = {
+		providerId: other,
+		provider: "openai",
+		status: "signedIn",
+		accountName: "Status",
+		verifyDelegation: async () => {
+			await Promise.resolve();
+			allowed = false;
+			return true;
+		},
+	};
+	const result = await service(undefined, false, async () => [hidden, status], {
+		allows: (id) => id !== steward2 || allowed,
+	});
+	assert.deepEqual(
+		result.map((row) => row.providerId),
+		[other],
+	);
+	assert.equal(fetches, 1);
+});
+
 it("keeps a completed request joinable while its discovery is rechecked", async () => {
 	const rechecking = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();

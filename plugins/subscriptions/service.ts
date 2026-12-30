@@ -266,10 +266,24 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 			const current = recheck
 				? new Map((await listFn().catch(() => [])).filter(selected).map((c) => [c.providerId, c]))
 				: byId;
+			// Discovery resolves accounts sequentially. Check the latest bindings together
+			// once it settles, isolating verifier failures to their own rows. A hidden
+			// account cannot become a direct row by losing its guard.
+			const verified = await Promise.allSettled(
+				targets.map(async (original) => {
+					const cred = current.get(original.providerId);
+					if (!cred || cred.provider !== original.provider) return undefined;
+					if (!cred.verifyDelegation) return original.verifyDelegation ? undefined : cred;
+					return (await cred.verifyDelegation()) ? cred : undefined;
+				}),
+			);
+			// No more awaits: Use can change while another binding is checked.
 			const accounts: SubscriptionAccount[] = [];
-			for (const [index, original] of targets.entries()) {
-				const cred = current.get(original.providerId);
-				if (!cred || cred.provider !== original.provider || (access && !access.allows(cred.providerId))) continue;
+			for (const [index, check] of verified.entries()) {
+				if (check.status !== "fulfilled" || !check.value) continue;
+				const cred = check.value;
+				if (access && !access.allows(cred.providerId)) continue;
+				if (access && cred.verifyDelegation && cred.aliases?.some((id) => !access.allows(id))) continue;
 				if (cred.provider === "openai") {
 					accounts.push({
 						...accountIdentity(cred, options.includeStewardSelectors),
