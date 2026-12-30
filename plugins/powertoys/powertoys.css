@@ -282,20 +282,24 @@
 	pointer-events: none;
 }
 
-button > svg[aria-hidden="true"]:has(+ [data-powertoys-machine-icon]:not(:empty)) {
-	display: none;
-}
+@supports selector(svg:has(+ span)) {
+	@media not (forced-colors: active) {
+		button > svg[aria-hidden="true"]:has(+ [data-powertoys-machine-icon]:not(:empty)) {
+			display: none;
+		}
 
-button > svg[aria-hidden="true"] + [data-powertoys-machine-icon]:not(:empty) {
-	display: grid;
-	place-items: center;
-	inline-size: var(--semantic-dimension-size-icon);
-	block-size: var(--semantic-dimension-size-icon);
-}
+		button > svg[aria-hidden="true"] + [data-powertoys-machine-icon]:not(:empty) {
+			display: grid;
+			place-items: center;
+			inline-size: var(--semantic-dimension-size-icon);
+			block-size: var(--semantic-dimension-size-icon);
+		}
 
-[data-powertoys-machine-icon] > :is(svg, img) {
-	inline-size: 100%;
-	block-size: 100%;
+		[data-powertoys-machine-icon] > :is(svg, img) {
+			inline-size: 100%;
+			block-size: 100%;
+		}
+	}
 }
 
 /* The question reminder under the composer: a note and a link, no form. */

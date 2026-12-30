@@ -24,7 +24,12 @@ import { stagePowertoys } from "./stage.ts";
 
 it(
 	"uses Hydra’s registered icon in the bundled session composer with the saved preference",
-	{ skip: BROWSER_SKIP, timeout: 90000 },
+	// The PowerToys CI shard already requires Chrome for component tests. Require the full
+	// composer here too, without opting every other browser suite into a local server run.
+	{
+		skip: process.env.CI === "true" && process.env.PI_ROAM_BROWSER_TESTS !== "0" ? false : BROWSER_SKIP,
+		timeout: 90000,
+	},
 	async (test) => {
 		const root = await mkdtemp(join(tmpdir(), "powertoys-machine-icon-"));
 		const previous = process.env.PI_HYDRA_DIR;
@@ -156,6 +161,16 @@ export default defineFacet((_host, self) => thingHarness(self, Hydra));`,
 					assert.equal(metrics.hidden, "true");
 					assert.equal(metrics.label, "Where it works");
 				}
+				await browser.call("Emulation.setEmulatedMedia", {
+					features: [{ name: "forced-colors", value: "active" }],
+				});
+				await browser.wait(`matchMedia('(forced-colors: active)').matches`);
+				assert.equal(await browser.evaluate(`${svg}.getBoundingClientRect().width`), 0);
+				assert.ok(
+					await browser.evaluate(`document.querySelector('${button} > svg').getBoundingClientRect().width > 0`),
+				);
+				await browser.call("Emulation.setEmulatedMedia", { features: [] });
+				await browser.wait(`${svg}.getBoundingClientRect().width > 0`);
 			}
 			assert.deepEqual(browser.errors, []);
 		} finally {

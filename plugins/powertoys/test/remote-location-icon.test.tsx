@@ -7,7 +7,7 @@ import { Machine, type MachineAccess, Machines, ThisDevice } from "@earendil-wor
 import type { ConversationKey, Location } from "@earendil-works/pi-roam/v1/harness";
 import { AgentKind, ROOT_MAIN, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
-import { plugin, thingPage } from "@earendil-works/pi-roam/v1/web";
+import { DescriptionIcon, plugin, thingPage } from "@earendil-works/pi-roam/v1/web";
 import { SessionLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { ComposerFooterView, type ComposerFooterViewProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
@@ -22,9 +22,12 @@ const session = ids.session("machine-preview");
 const agent = ids.thing("a", AgentKind);
 const custom = plugin("test.builders");
 const Builder = custom.thing("box", { implements: Machine, version: 1, ticks: {} });
+const DocumentMachine = custom.thing("document", { implements: Machine, version: 1, ticks: {} });
 const builderWeb = defineFacet((_host, self) => {
+	const labels = custom.messages({ en: { title: "Builder", document: "Document machine" } });
+	thingPage(self, DocumentMachine, { title: labels.message("document"), views: [], icon: DescriptionIcon });
 	thingPage(self, Builder, {
-		title: custom.messages({ en: { title: "Builder" } }).message("title"),
+		title: labels.message("title"),
 		views: [],
 		icon: () => (
 			<svg aria-hidden="true" viewBox="0 0 10 10" data-builder-icon="">
@@ -35,13 +38,17 @@ const builderWeb = defineFacet((_host, self) => {
 });
 const builder = ids.thing("builder", Machine);
 const remote: Location = { machine: builder, folder: ids.folder("/work/build") };
-const alternatives = ["pi.ssh.host", "pi.radius.machine", "test.unregistered.machine", ThisDevice.name].map(
-	(name, i) => ({
-		kind: ids.kind(name),
-		machine: ids.thing(`machine-${i}`, Machine),
-		conversation: String(i + 2) as ConversationKey,
-	}),
-);
+const alternatives = [
+	"pi.ssh.host",
+	"pi.radius.machine",
+	DocumentMachine.name,
+	"test.unregistered.machine",
+	ThisDevice.name,
+].map((name, i) => ({
+	kind: ids.kind(name),
+	machine: ids.thing(`machine-${i}`, Machine),
+	conversation: String(i + 2) as ConversationKey,
+}));
 const marker = "[data-powertoys-machine-icon]";
 const buttonSelector = "button:is([data-sessions-location], [data-sessions-where])";
 const nativeTooltip = "[data-sessions-location-tip]";
@@ -263,7 +270,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 			// With Configure, the host keys the picker by conversation. Re-query after the switch.
 			await waitFor(() => {
 				const current = page.screen.getByRole("button", { name: nextLabel });
-				if (kind === "pi.ssh.host" || kind === "pi.radius.machine") {
+				if (kind === "pi.ssh.host" || kind === "pi.radius.machine" || kind === DocumentMachine.name) {
 					assert.equal(current.querySelector(marker)?.getAttribute("data-powertoys-machine-icon"), kind);
 					assert.ok(current.querySelector(`${marker} svg`)?.getBoundingClientRect().width);
 				} else {
