@@ -262,8 +262,10 @@ function editorPlacement(
 		left: (x - view.panX) / view.zoom,
 		top: (y - view.panY) / view.zoom,
 		width,
-		height,
-		transform: `scale(${1 / view.zoom})`,
+		// A vertically resized textarea may need more room below the node.
+		maxHeight: Math.max(1, size.height - 16),
+		overflow: "auto",
+		transform: `scale(${1 / view.zoom}) translateY(min(0px, calc(${size.height - y - 8}px - 100%)))`,
 		transformOrigin: "top left",
 		zIndex: 2,
 	};
@@ -3696,6 +3698,17 @@ function MindmapValidCanvas({
 											if (writable) startEditing(item.id);
 										}}
 										onFocus={(e) => {
+											// The clipped stage cannot scroll nested controls into view on Tab.
+											if (!isEditing && e.target !== e.currentTarget && e.target.matches(":focus-visible")) {
+												const next = ensureNodeVisibleTransform(
+													transform,
+													item,
+													viewportSize.width,
+													viewportSize.height,
+													14,
+												);
+												if (next !== transform) setTransform(next);
+											}
 											if (e.target === e.currentTarget && selectedNodeIdRef.current !== item.id) {
 												setSelectedNodeId(item.id);
 											}
@@ -3724,6 +3737,7 @@ function MindmapValidCanvas({
 												<textarea
 													aria-label={t("nodeEditorLabel")}
 													className={styles.inlineTextarea}
+													style={{ maxHeight: Math.max(52, viewportSize.height - 80) }}
 													data-node-editor={item.id}
 													onChange={(e) => {
 														if (!reloading) setEditingDraft(e.target.value);

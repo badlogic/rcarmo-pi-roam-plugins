@@ -755,6 +755,10 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		const box = textarea.getBoundingClientRect();
 		const vp = document.querySelector("[data-mindmap-viewport]")!.getBoundingClientRect();
 		assert.ok(box.width > 200 && box.height > 40 && box.left >= vp.left && box.right <= vp.right);
+		assert.equal(getComputedStyle(textarea).resize, "vertical");
+		textarea.style.height = "800px";
+		const enlarged = textarea.closest('[role="treeitem"]')!.getBoundingClientRect();
+		assert.ok(enlarged.height > box.height && enlarged.top >= vp.top && enlarged.bottom <= vp.bottom);
 		assert.equal(document.querySelector('[aria-label="Zoom to 100%"]')?.textContent, zoomedLabel);
 		assert.equal(textarea.value, "Draft preserved across live scheme switch");
 		assert.equal(document.activeElement === textarea, true);

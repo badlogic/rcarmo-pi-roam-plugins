@@ -324,13 +324,12 @@
 	gap: 6px;
 	inline-size: 100%;
 	min-inline-size: 0;
-	block-size: 100%;
 }
 
 .inlineTextarea {
 	inline-size: 100%;
-	min-block-size: 0;
-	flex: 1;
+	min-block-size: 52px;
+	block-size: 82px;
 	padding: 6px 8px;
 	box-sizing: border-box;
 	border-radius: 6px;
@@ -340,7 +339,7 @@
 	font: var(--semantic-typography-ui-secondary);
 	font-size: 14px;
 	line-height: 1.4;
-	resize: none;
+	resize: vertical;
 }
 
 .inlineTextarea::selection {
