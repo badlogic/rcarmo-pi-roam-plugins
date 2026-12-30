@@ -9,18 +9,20 @@ import styles from "./plan.module.css";
 
 export function OrderReview({
 	order,
+	agent,
 	revision,
 	onClose,
 	onApply,
 }: {
 	readonly order: OrderChange;
+	readonly agent: boolean;
 	readonly revision: number;
 	readonly onClose: () => void;
 	readonly onApply: (choice: "draft" | "saved") => void;
 }) {
 	const { t } = useMessages(messages);
 	const [reply, setReply] = useState(EMPTY_REPLY);
-	const draft = t("draftOrder");
+	const draft = t(agent ? "agentOrder" : "draftOrder");
 	const saved = t("savedOrder");
 	const list = (label: string, lines: readonly string[]) => (
 		<div>
@@ -45,13 +47,26 @@ export function OrderReview({
 				}
 			}}
 		>
-			<div className={styles.orders}>
-				{list(t("currentOrder", revision), order.current)}
-				{list(t("proposedOrder"), order.proposed)}
-			</div>
+			{!agent ? (
+				<div className={styles.orders}>
+					{list(t("currentOrder", revision), order.current)}
+					{list(t("proposedOrder"), order.proposed)}
+				</div>
+			) : null}
 			<DecisionForm
 				autoFocus
 				choicesOnly
+				{...(agent
+					? {
+							choiceMarkdown: (_id: string, choice: string) => ({
+								title: `**${choice}**`,
+								lines: (choice === draft ? order.proposed : order.current).map(
+									(line, i) => `${order.first + i}\\. ${line.slice(2)}`,
+								),
+							}),
+							explanation: t("currentOrder", revision),
+						}
+					: {})}
 				mode="compact"
 				decision={{
 					about: t("reviewOrder"),

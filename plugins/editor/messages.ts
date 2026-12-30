@@ -1,5 +1,6 @@
 // English strings for `rcarmo.editor` (sentence case per Pi Roam `docs/names.md`).
 
+import { propertyLabels } from "../../shared/markdown-properties/messages.ts";
 import { sendLabels } from "../../shared/send-to-agent/messages.ts";
 import { editorPlugin } from "./plugin.ts";
 
@@ -26,7 +27,7 @@ export const messages = editorPlugin.messages({
 			"Show Editor in session + menus and the command palette so extensionless files (Makefile, Dockerfile, .env) can be opened directly.",
 		copilotLabel: "GitHub Copilot inline suggestions",
 		copilotDescription:
-			"Off by default. In writable source files, typing sends the open draft, including unsaved edits, to the Copilot language server on the file’s machine. It sends context to GitHub. Use only a trusted, private machine account. Install the native server in ~/.local/bin, then choose Copilot in the editor to sign in. Tab accepts, Escape dismisses.",
+			"Off by default, In writable source files and Markdown source view, typing sends the open draft, to the Copilot language server on the file’s machine (and thus to GitHub). Install the native server in ~/.local/bin, then choose Copilot in the editor to sign in. Tab accepts, Escape dismisses.",
 		copilotAvailable: "Copilot suggestion available. Press Tab to accept or Escape to dismiss.",
 		copilotStart: "Copilot",
 		copilotReady: "Copilot: sign out",
@@ -74,45 +75,7 @@ export const messages = editorPlugin.messages({
 		tableLeft: "Align left",
 		tableCenter: "Centre column",
 		tableRight: "Align right",
-		frontmatterLabel: "Properties",
-		frontmatterAddProperty: "Add property",
-		frontmatterPropertyName: "Property name",
-		frontmatterPropertyType: "Property type",
-		frontmatterPropertyValue: "Value",
-		frontmatterEditValue: (key: string) => `Edit ${key}`,
-		frontmatterRenameProperty: (key: string) => `Rename ${key}`,
-		frontmatterEditItem: (index: number, key: string) => `Edit item ${index} in ${key}`,
-		frontmatterLinkHint: "Click to edit. Ctrl-click or Cmd-click to open.",
-		frontmatterEmptyItem: "Empty item",
-		frontmatterOpenField: (key: string, type: string) => `Edit ${key} as ${type}`,
-		frontmatterTypeLink: "Link",
-		frontmatterApply: "Apply",
-		frontmatterConfirmRemoveButton: "Remove",
-		frontmatterFinishFirst: "Apply or cancel the open property edit first.",
-		frontmatterStale: "The file or its revision changed. Cancel this property edit before continuing.",
-		frontmatterInvalidNative: "Enter a complete, valid value.",
-		frontmatterNumberType:
-			"Enter an integer without a decimal point or exponent. To change the YAML number type, cancel and use Edit.",
-		frontmatterRawValue: "Edit this value in YAML.",
-		frontmatterAddItem: (key: string) => `Add to ${key}`,
-		frontmatterAddItemPlaceholder: "Add…",
-		frontmatterConfirmAdd: "Add",
-		frontmatterCancel: "Cancel",
-		frontmatterTypeText: "Text",
-		frontmatterTypeNumber: "Number",
-		frontmatterTypeCheckbox: "Checkbox",
-		frontmatterChecked: "Checked",
-		frontmatterUnchecked: "Unchecked",
-		frontmatterTypeDate: "Date",
-		frontmatterTypeDatetime: "Date and time",
-		frontmatterTypeTags: "Tags",
-		frontmatterTypeList: "List",
-		frontmatterComplexNotice:
-			"This frontmatter is too complex to edit as properties. Switch to Source to change the raw YAML.",
-		frontmatterTomlNotice: "TOML frontmatter cannot be edited as properties. Switch to Source to change it directly.",
-		frontmatterInvalidKey: "Use a plain text key with letters, numbers, dots, dashes or underscores.",
-		frontmatterDuplicateKey: (key: string) => `A property named ${key} already exists.`,
-		frontmatterInvalidValue: "That value does not fit the property type.",
+		...propertyLabels,
 		wrapToggleLabel: "Wrap",
 		wrapToggleTitle: "Toggle soft line wrapping",
 		vimToggleLabel: "Vim",

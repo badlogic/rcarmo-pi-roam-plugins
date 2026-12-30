@@ -10,7 +10,7 @@ import { waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
 import { fixturePage } from "../../../shared/test/component.ts";
 import { ChecklistPreview } from "../checklist-preview.tsx";
-import { defaultSessionPlanSnapshot, SessionPlan, structuredPlanDetails } from "../contract.ts";
+import { defaultSessionPlanSnapshot, SessionPlanV2, structuredPlanDetails } from "../contract.ts";
 import planWeb from "../web.tsx";
 
 const session = ids.session("result-access");
@@ -30,7 +30,7 @@ const call: ToolCall = {
 function ResultFixture() {
 	const card = useRegistry(ToolCards)?.get(call.name)?.value.card;
 	const Result = card?.result;
-	const hold = useHeld(SessionPlan, { session }, noRead);
+	const hold = useHeld(SessionPlanV2, { session }, noRead);
 	return (
 		<div data-result-fixture={hold.kind}>
 			{Result && card.hasResult?.(call) ? <Result call={call} inline /> : null}
@@ -101,7 +101,7 @@ for (const admitted of [false, true]) {
 								throw new Error("The transcript only reads the plan watch");
 							};
 							host.serve(
-								SessionPlan,
+								SessionPlanV2,
 								() => ({
 									plan: () => constant(plan),
 									readPlan: unexpected,

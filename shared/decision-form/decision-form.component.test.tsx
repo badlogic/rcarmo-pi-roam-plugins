@@ -31,6 +31,14 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 				</button>
 				<DecisionForm
 					choicesOnly={limited}
+					choiceMarkdown={(_id, choice) => ({
+						title: `**${choice}**`,
+						lines: [
+							"*Test* `inline` ~~label~~",
+							"[link](https://example.test/) ![alt](https://example.test/a)",
+							"<button>unsafe</button>",
+						],
+					})}
 					decision={CHECKLIST}
 					labels={labels}
 					{...(limited ? { left: ["first"] } : {})}
@@ -63,6 +71,12 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 	const first = row("first").querySelector<HTMLInputElement>("input")!;
 	const press = (target: HTMLElement, key: string, extra: KeyboardEventInit = {}) =>
 		target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
+	assert.ok(page.screen.getByRole("radio", { name: /^Run the tests\s*, Suggested$/ }) === first);
+	const label = first.closest("label")!;
+	assert.equal(label.querySelector("strong")?.textContent, "Run the tests");
+	assert.equal(label.querySelector("code")?.textContent, "inline");
+	assert.ok(label.querySelector("em") && label.querySelector("s"));
+	assert.ok(!label.querySelector("a, img, button, [tabindex], [src], [href]"));
 	first.focus();
 	let preventScroll: boolean | undefined;
 	const nativeFocus = first.focus.bind(first);

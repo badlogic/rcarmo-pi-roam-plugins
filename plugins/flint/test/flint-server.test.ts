@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT as ctx, type FolderPath, idOf, PI_WORKSPACE, ThingsL
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import {
 	builtInPlugin,
+	ids,
 	owner,
 	TEST_MODEL_PROVIDER,
 	TEST_PLACES,
@@ -16,12 +17,28 @@ import {
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { FLINT_MAX_BYTES, FlintService, resolveRelativeMarkdownImagePath } from "../contract.ts";
 
-it("runs vault operations through the native machine, including missing targets, collisions and link rewrites", async () => {
+it("builds the web facet and runs vault operations through the native machine", async () => {
 	const isolated = await mkdtemp(join(tmpdir(), "flint-isolated-"));
 	try {
-		const pluginDir = await stagePlugin(isolated, "flint", ["@lezer/markdown", "@lezer/common", "@lezer/highlight"]);
+		const pluginDir = await stagePlugin(isolated, "flint", [
+			"@codemirror",
+			"@lezer",
+			"@marijn",
+			"@replit",
+			"crelt",
+			"katex",
+			"pele",
+			"style-mod",
+			"w3c-keyname",
+		]);
 		const server = await testServer({ plugins: [isolated, TEST_PLACES, TEST_MODEL_PROVIDER] }, ctx);
 		try {
+			// Requesting the page builds the web facet with Chord's production import and asset rules.
+			// A failed plugin can be omitted from an otherwise successful page.
+			const page = await fetch(`http://127.0.0.1:${server.port}/`);
+			await page.text();
+			assert.deepEqual(server.errors, []);
+			assert.equal(page.status, 200);
 			const admin = await server.client(await owner(server, ctx), ctx);
 			const root = join(server.home, "vault");
 			await mkdir(join(root, ".obsidian"), { recursive: true });
@@ -49,12 +66,90 @@ it("runs vault operations through the native machine, including missing targets,
 					const at = { workspace: harness.workspace, machine, folder: root };
 					const nested = { ...at, folder: join(root, "sub") };
 					assert.equal((await flint.vaultIndex(nested, call)).root, root);
+					// An explicit bound scope keeps a plain nested folder and ignores its parent's config.
+					const selected = { ...nested, exactFolder: true };
+					const ancestorConfig = join(root, ".obsidian", "daily-notes.json");
+					await writeFile(ancestorConfig, '{"folder":"ParentJournal","format":"YYYY"}');
+					const outsideNote = await flint.createNote(
+						{ ...at, path: "Outside.md", content: "indexed elsewhere [[Inside]]" },
+						call,
+					);
+					const insideNote = await flint.createNote(
+						{ ...selected, path: "Inside.md", content: "indexed here" },
+						call,
+					);
+					assert.equal(insideNote.path, join(selected.folder, "Inside.md"));
+					const selectedIndex = await flint.vaultIndex({ ...selected, notePath: insideNote.path }, call);
+					assert.equal(selectedIndex.root, selected.folder);
+					assert.equal(selectedIndex.hasObsidian, false);
+					assert.equal(selectedIndex.dailyFolder, "");
+					assert.equal(selectedIndex.dailyFormat, "YYYY-MM-DD");
+					assert.deepEqual(
+						selectedIndex.entries.map((entry) => entry.path),
+						[insideNote.path],
+					);
+					assert.equal((await flint.searchNotes({ ...selected, query: "indexed" }, call)).hits.length, 1);
+					assert.deepEqual((await flint.backlinks({ ...selected, path: insideNote.path }, call)).hits, []);
+					assert.equal((await flint.resolveWikilink({ ...selected, note: "Outside" }, call)).kind, "missing");
+					assert.equal(
+						(await flint.resolveWikilink({ ...nested, note: "Outside" }, call)).resolvedPath,
+						outsideNote.path,
+					);
+					assert.equal((await flint.setPropertyType({ ...selected, key: "title", type: "text" }, call)).ok, false);
+					await assert.rejects(flint.listFolder({ ...selected, path: root }, call), /outside the vault/);
+					await assert.rejects(flint.createNote({ ...selected, path: "../Escaped.md" }, call), /inside the vault/);
+					await assert.rejects(flint.vaultIndex({ ...selected, machine: ids.thing("missing", Machine) }, call));
+					await assert.rejects(flint.vaultIndex({ ...selected, machine: undefined }, call), /requires a machine/);
+					await mkdir(join(selected.folder, ".obsidian"));
+					await writeFile(join(selected.folder, ".obsidian", "daily-notes.json"), '{"folder":"LocalJournal"}');
+					assert.equal((await flint.vaultIndex(selected, call)).dailyFolder, "LocalJournal");
+					assert.equal((await flint.vaultIndex(nested, call)).root, selected.folder);
+					await rm(join(selected.folder, ".obsidian"), { recursive: true });
+
+					// Folder and template names from the picker and disk are not text-entry paths.
+					const spaced = { ...selected, folder: `${selected.folder} ` };
+					await mkdir(join(spaced.folder, ".obsidian"), { recursive: true });
+					await writeFile(
+						join(spaced.folder, ".obsidian", "daily-notes.json"),
+						'{"folder":" Journal","template":" Template"}',
+					);
+					await writeFile(join(spaced.folder, " Template.md"), "Exact template");
+					await writeFile(join(selected.folder, "Template.md"), "Trimmed sibling template");
+					const spacedTarget = { ...at, folder: spaced.folder };
+					const scoped = await flint.vaultIndex(spaced, call);
+					assert.equal(scoped.root, spaced.folder);
+					assert.equal(scoped.dailyFolder, " Journal");
+					assert.equal(scoped.dailyTemplate, " Template");
+					const template = await flint.readNote(
+						{ ...spacedTarget, path: `${scoped.dailyTemplate}.md`, vaultOnly: true },
+						call,
+					);
+					assert.equal(template.content, "Exact template");
+					const daily = await flint.createNote(
+						{ ...spaced, path: `${scoped.dailyFolder}/Today.md`, content: template.content },
+						call,
+					);
+					assert.equal(daily.path, join(spaced.folder, " Journal", "Today.md"));
+					assert.equal(
+						(await flint.resolveTarget({ ...spacedTarget, path: daily.path }, call)).resolvedPath,
+						daily.path,
+					);
+					assert.equal((await flint.listFolder({ ...spaced, path: spaced.folder }, call)).path, spaced.folder);
+					await assert.rejects(readFile(join(selected.folder, " Journal", "Today.md")), { code: "ENOENT" });
+					await assert.rejects(flint.vaultIndex({ ...spaced, folder: "" }, call), /requires a machine and folder/);
+
 					const plain = join(server.home, "plain");
 					const sub = join(plain, "chapter");
 					await mkdir(sub, { recursive: true });
 					const notePath = join(sub, "Page.md");
 					await writeFile(notePath, "[[Sibling]]");
 					await writeFile(join(plain, "Sibling.md"), "sibling");
+					assert.equal(
+						(await flint.readNote({ ...at, folder: plain, path: "Sibling.md", vaultOnly: true }, call)).content,
+						"sibling",
+					);
+					await assert.rejects(flint.readNote({ ...at, path: "../plain/Sibling.md", vaultOnly: true }, call));
+					await assert.rejects(flint.readNote({ ...at, path: notePath, vaultOnly: true }, call));
 					const scope = { ...at, folder: plain, notePath };
 					const plainIndex = await flint.vaultIndex(scope, call);
 					assert.equal(plainIndex.root, plain);

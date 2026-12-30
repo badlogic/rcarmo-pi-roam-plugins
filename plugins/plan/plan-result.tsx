@@ -4,11 +4,12 @@ import { useHeld, useMessages, useRegistry } from "@earendil-works/pi-roam/v1/we
 import { SessionParts, type ToolCall, type ToolCard, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useMemo } from "react";
 import { ChecklistPreview } from "./checklist-preview.tsx";
-import { SessionPlan } from "./contract.ts";
+import { SessionPlanV2 } from "./contract.ts";
 import { PlanPane } from "./contract.web.ts";
 import { previewPlanMarkdown } from "./markdown.ts";
 import { messages } from "./messages.ts";
-import { planResultRevision } from "./result-subject.ts";
+import { ProposalCard } from "./proposal.web.tsx";
+import { PLAN_NAMESPACE, planResultRevision, proposalSubject } from "./result-subject.ts";
 
 const PLAN_READ = ["plan"] as const;
 
@@ -16,16 +17,22 @@ function settledPlanRevision(call: ToolCall): number | undefined {
 	return call.status === "done" ? planResultRevision(call.subject) : undefined;
 }
 
+function settledProposal(call: ToolCall) {
+	return call.status === "done" && call.name === `${PLAN_NAMESPACE}__plan` ? proposalSubject(call.subject) : undefined;
+}
+
 export const planResultCard: ToolCard = {
-	hasResult: (call) => settledPlanRevision(call) !== undefined,
+	hasResult: (call) => settledPlanRevision(call) !== undefined || settledProposal(call) !== undefined,
 	result: ({ call, inline }) => {
+		const proposal = settledProposal(call);
+		if (inline && proposal) return <ProposalCard proposal={proposal} session={call.session} />;
 		const revision = settledPlanRevision(call);
 		return inline && revision !== undefined ? <PlanResult revision={revision} session={call.session} /> : null;
 	},
 };
 
 function PlanResult({ revision, session }: { readonly revision: number; readonly session: SessionId }) {
-	const hold = useHeld(SessionPlan, { session }, PLAN_READ);
+	const hold = useHeld(SessionPlanV2, { session }, PLAN_READ);
 	const plan = hold.kind === "ready" && hold.held.can.read ? hold.held.data.plan : undefined;
 	if (!plan?.adopted || plan.revision !== revision || plan.session !== session || plan.plan.length === 0) return null;
 	return <PlanPreview markdown={plan.markdown} />;

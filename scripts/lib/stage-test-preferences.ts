@@ -25,6 +25,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 	],
 	flint: [
 		"FlintPanePreference",
+		"FlintVaultPreference",
 		"FlintVimPreference",
 		"FlintFontSizePreference",
 		"FlintProseFontPreference",
@@ -92,7 +93,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 	],
 	scheduler: ["SchedulerPanePreference"],
 	subscriptions: ["RailPanelPreference"],
-	themes: ["PalettePreference", "StripedTablesPreference", "TintPreference"],
+	themes: ["PalettePreference", "StripedTablesPreference", "TintPreference", "IgnoreFolderThemesPreference"],
 	usage: ["UsagePanePreference"],
 	viewer: [
 		"ViewerPanePreference",

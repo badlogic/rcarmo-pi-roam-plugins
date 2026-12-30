@@ -6,7 +6,6 @@
 import {
 	arr,
 	bool,
-	checkValue,
 	int,
 	lit,
 	method,
@@ -14,12 +13,10 @@ import {
 	obj,
 	oneOf,
 	opt,
-	pathSegments,
 	Server,
 	Session,
 	SessionId,
 	type Static,
-	segmentsPath,
 	str,
 	union,
 	WorkspaceId,
@@ -33,6 +30,19 @@ import {
 import { flintPlugin } from "./plugin.ts";
 
 export {
+	type FrontmatterEntry,
+	type FrontmatterFieldKind,
+	type FrontmatterTokenRole,
+	type FrontmatterTokenSpan,
+	formatFrontmatterDate,
+	inferFrontmatterFieldKind,
+	isMarkdownLanguage,
+	normalizeEditorLanguage,
+	type ParsedFrontmatter,
+	parseMarkdownFrontmatter,
+	tokenizeFrontmatterSpans,
+} from "../../shared/markdown-properties/frontmatter.ts";
+export {
 	type FuzzyMatchResult,
 	type HighlightSegment,
 	LruQueryCache,
@@ -45,19 +55,6 @@ export {
 	TYPEAHEAD_LIMIT_DEFAULT,
 	type TypeaheadCandidate,
 } from "../../shared/workspace-finder/typeahead.ts";
-export {
-	type FrontmatterEntry,
-	type FrontmatterFieldKind,
-	type FrontmatterTokenRole,
-	type FrontmatterTokenSpan,
-	formatFrontmatterDate,
-	inferFrontmatterFieldKind,
-	isMarkdownLanguage,
-	normalizeEditorLanguage,
-	type ParsedFrontmatter,
-	parseMarkdownFrontmatter,
-	tokenizeFrontmatterSpans,
-} from "./frontmatter.ts";
 export {
 	classifyLivePreviewLinkHref,
 	decodeSentinelImagePath,
@@ -84,9 +81,9 @@ export const FLINT_FILE_EXTENSIONS: readonly string[] = ["md", "markdown", "mdx"
 export const FlintModeSchema = oneOf("live", "source", "reading");
 export type FlintMode = Static<typeof FlintModeSchema>;
 
-export const FlintFontSizeSchema = oneOf(13, 14, 15, 16, 17, 18, 20);
+export const FlintFontSizeSchema = oneOf(12, 13, 14, 15, 16, 17, 18, 20);
 export type FlintFontSize = Static<typeof FlintFontSizeSchema>;
-export const FLINT_FONT_SIZES: readonly FlintFontSize[] = [13, 14, 15, 16, 17, 18, 20];
+export const FLINT_FONT_SIZES: readonly FlintFontSize[] = [12, 13, 14, 15, 16, 17, 18, 20];
 
 export const FlintProseFontSchema = oneOf("sans", "serif");
 export type FlintProseFont = Static<typeof FlintProseFontSchema>;
@@ -95,6 +92,13 @@ export const FlintPanePreference = flintPlugin.preference<boolean>("pane", {
 	version: 1,
 	schema: bool(),
 	default: true,
+});
+
+const VaultLocation = union([lit(false), obj({ machine: MachineId, folder: str({ min: 1, max: 4096 }) })]);
+export const FlintVaultPreference = flintPlugin.preference<Static<typeof VaultLocation>>("vault", {
+	version: 1,
+	schema: VaultLocation,
+	default: false,
 });
 
 export const FlintDefaultModePreference = flintPlugin.preference<FlintMode>("default-mode", {
@@ -119,7 +123,7 @@ export const FlintVimPreference = flintPlugin.preference<boolean>("vim-mode", {
 export const FlintFontSizePreference = flintPlugin.preference<FlintFontSize>("font-size", {
 	version: 1,
 	schema: FlintFontSizeSchema,
-	default: 16,
+	default: 14,
 });
 
 export const FlintProseFontPreference = flintPlugin.preference<FlintProseFont>("prose-font", {
@@ -287,6 +291,14 @@ const TargetInput = {
 	path: str({ min: 1, max: 4096 }),
 };
 
+const VaultScope = {
+	workspace: WorkspaceId,
+	machine: opt(MachineId),
+	folder: opt(str({ max: 4096 })),
+	// A user-selected folder is the root, even if a parent has .obsidian.
+	exactFolder: opt(bool()),
+};
+
 /**
  * Server remote for vault files across local and remote `pi-env` machines.
  * Every method re-checks `placeReachNow` RBAC and confines paths with
@@ -301,14 +313,12 @@ export const FlintService = flintPlugin.remote("service", {
 	state: {},
 	methods: {
 		findFiles: method(FindFilesInputSchema, FindFilesResultSchema),
-		readNote: method(obj(TargetInput), FlintNoteSnapshotSchema),
+		readNote: method(obj({ ...TargetInput, vaultOnly: opt(bool()) }), FlintNoteSnapshotSchema),
 		resolveTarget: method(obj(TargetInput), FlintResolvedTargetSchema),
 		/** Resolve an Obsidian wikilink target (`Note`, `Folder/Note`, `Note.md`) by vault search. */
 		resolveWikilink: method(
 			obj({
-				workspace: WorkspaceId,
-				machine: opt(MachineId),
-				folder: opt(str({ max: 4096 })),
+				...VaultScope,
 				note: str({ min: 1, max: 1024 }),
 			}),
 			FlintResolvedTargetSchema,
@@ -327,9 +337,8 @@ export const FlintService = flintPlugin.remote("service", {
 		/** Write a binary attachment (paste/drop/crop). Refuses to overwrite unless `overwrite` is set. */
 		writeAsset: method(
 			obj({
-				workspace: WorkspaceId,
+				...VaultScope,
 				machine: MachineId,
-				folder: opt(str({ max: 4096 })),
 				path: str({ min: 1, max: 4096 }),
 				base64: str({ max: Math.ceil(FLINT_MAX_IMAGE_BYTES * 1.4) }),
 				overwrite: opt(bool()),
@@ -338,9 +347,7 @@ export const FlintService = flintPlugin.remote("service", {
 		),
 		createNote: method(
 			obj({
-				workspace: WorkspaceId,
-				machine: opt(MachineId),
-				folder: opt(str({ max: 4096 })),
+				...VaultScope,
 				path: str({ min: 1, max: 4096 }),
 				content: opt(str({ max: FLINT_MAX_BYTES })),
 			}),
@@ -348,9 +355,7 @@ export const FlintService = flintPlugin.remote("service", {
 		),
 		listFolder: method(
 			obj({
-				workspace: WorkspaceId,
-				machine: opt(MachineId),
-				folder: opt(str({ max: 4096 })),
+				...VaultScope,
 				path: str({ max: 4096 }),
 			}),
 			obj({ machine: MachineId, path: str(), entries: arr(FlintFolderEntrySchema) }),
@@ -358,9 +363,7 @@ export const FlintService = flintPlugin.remote("service", {
 		/** Bounded full-text search over Markdown files under `folder` (vault search / backlinks). */
 		searchNotes: method(
 			obj({
-				workspace: WorkspaceId,
-				machine: opt(MachineId),
-				folder: opt(str({ max: 4096 })),
+				...VaultScope,
 				query: str({ min: 1, max: 512 }),
 				limit: opt(int({ min: 1, max: 200 })),
 			}),
@@ -373,9 +376,7 @@ export const FlintService = flintPlugin.remote("service", {
 		 */
 		vaultIndex: method(
 			obj({
-				workspace: WorkspaceId,
-				machine: opt(MachineId),
-				folder: opt(str({ max: 4096 })),
+				...VaultScope,
 				// Check for a nested Obsidian vault before falling back to the conversation folder.
 				notePath: opt(str({ min: 1, max: 4096 })),
 			}),
@@ -384,6 +385,7 @@ export const FlintService = flintPlugin.remote("service", {
 				root: str(),
 				hasObsidian: bool(),
 				entries: arr(FlintIndexEntrySchema),
+				attachments: arr(str()),
 				tags: arr(str()),
 				propertyTypes: arr(obj({ key: str(), type: FlintPropertyTypeSchema })),
 				inferredTypes: arr(obj({ key: str(), kind: str() })),
@@ -399,9 +401,7 @@ export const FlintService = flintPlugin.remote("service", {
 		/** Backlinks from the vault index (wikilinks, embeds, aliases, Markdown links). */
 		backlinks: method(
 			obj({
-				workspace: WorkspaceId,
-				machine: opt(MachineId),
-				folder: opt(str({ max: 4096 })),
+				...VaultScope,
 				path: str({ min: 1, max: 4096 }),
 				limit: opt(int({ min: 1, max: 500 })),
 			}),
@@ -410,9 +410,7 @@ export const FlintService = flintPlugin.remote("service", {
 		/** Persist one property type into `.obsidian/types.json` (SHA-checked). */
 		setPropertyType: method(
 			obj({
-				workspace: WorkspaceId,
-				machine: opt(MachineId),
-				folder: opt(str({ max: 4096 })),
+				...VaultScope,
 				key: str({ min: 1, max: 200 }),
 				type: FlintPropertyTypeSchema,
 			}),
@@ -425,9 +423,7 @@ export const FlintService = flintPlugin.remote("service", {
 		 */
 		renameEntry: method(
 			obj({
-				workspace: WorkspaceId,
-				machine: opt(MachineId),
-				folder: opt(str({ max: 4096 })),
+				...VaultScope,
 				from: str({ min: 1, max: 4096 }),
 				to: str({ min: 1, max: 4096 }),
 				updateLinks: bool(),
@@ -450,9 +446,7 @@ export const FlintService = flintPlugin.remote("service", {
 		/** Delete a note/folder to the vault `.trash` or permanently. */
 		deleteEntry: method(
 			obj({
-				workspace: WorkspaceId,
-				machine: opt(MachineId),
-				folder: opt(str({ max: 4096 })),
+				...VaultScope,
 				path: str({ min: 1, max: 4096 }),
 				mode: oneOf("trash", "permanent"),
 				recursive: bool(),
@@ -461,9 +455,7 @@ export const FlintService = flintPlugin.remote("service", {
 		),
 		createFolder: method(
 			obj({
-				workspace: WorkspaceId,
-				machine: opt(MachineId),
-				folder: opt(str({ max: 4096 })),
+				...VaultScope,
 				path: str({ min: 1, max: 4096 }),
 			}),
 			obj({ machine: MachineId, path: str() }),
@@ -492,28 +484,4 @@ export interface FlintSpot {
 
 export function encodeFlintSpot(spot: FlintSpot): string {
 	return `${spot.machine}:${spot.line ?? 0}:${spot.path}`;
-}
-
-export function extractMachineFromAddress(address: string, targetPath?: string): MachineId | undefined {
-	const decodedParts = address.split(/[/?#&~]+/).filter((s) => s.length > 0);
-	for (let i = 0; i < decodedParts.length - 1; i += 1) {
-		const token = decodedParts[i];
-		if (token !== "pi.files.file" && token !== "rcarmo.flint.pane") continue;
-		const candidateMachine = decodedParts[i + 1];
-		if (!candidateMachine || checkValue(MachineId, candidateMachine) !== undefined) continue;
-		if (!targetPath) return candidateMachine as MachineId;
-		const targetSegs = pathSegments(targetPath);
-		if (targetSegs.length > 0) {
-			const slice = decodedParts.slice(i + 2, i + 2 + targetSegs.length).map((s) => {
-				try {
-					return decodeURIComponent(s);
-				} catch {
-					return s;
-				}
-			});
-			if (segmentsPath(slice) === targetPath) return candidateMachine as MachineId;
-		}
-		return candidateMachine as MachineId;
-	}
-	return undefined;
 }

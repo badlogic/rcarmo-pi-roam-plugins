@@ -25,6 +25,7 @@ const [reply, setReply] = useState(EMPTY_REPLY);          // private to this vie
 - **Compact and full.** `full` shows the heading, numbers and a "to all of it" field when several questions are open. `compact` shows only the questions.
 - **Rows.** Single or multiple choice as pressed buttons over native controls, optional notes in one's own words, `because` text, and a mark where an option is suggested.
 - **Choices only.** Set `choicesOnly` when every question has predefined choices and no free-text answer is supported. This hides both kinds of text field and excludes their contents from submission. Supply the local action name through `labels.send`.
+- **Option Markdown.** Set `choiceMarkdown(id, choice)` to return a display-only `title` and optional `lines` (up to six). Keep each string within 160 characters. Elanor parses one paragraph. Only emphasis, strong text, strikethrough and inline code render as formatting. Links and images have no interactive element. Unsupported syntax stays literal. The choice string still identifies the pick and is submitted unchanged.
 - **Suggestions** fill only questions nothing was said to, and only open ones. They never overwrite an answer and never send.
 - **Defer and decline.** Each button appears only if its callback is given. Defer leaves the item open. Decline is an explicit, separate choice. `declineText` says that it is neither a yes nor a no. Neither counts as consent.
 - **Keys.** A number picks, Enter goes on, a letter begins one's own words, Ctrl/⌘+Enter sends and Escape gives the keys back. Keys the form handles don't reach a parent such as a composer. [Keys already handled elsewhere](../draft-keys/README.md) pass through without moving focus or submitting the reply.
@@ -68,6 +69,6 @@ The excerpts retain the MIT notice and their original function bodies. The adapt
 
 ## Plan and Goals integration
 
-[Plan](../../plugins/plan/order-review.tsx) compares the person’s unsaved task order with the shared revision they started editing. **Use in draft** keeps the draft order or restores the saved order locally. Only the existing save and submission actions publish changes. The review closes on a draft or revision change, loss of write access or a pending save.
+[Plan](../../plugins/plan/order-review.tsx) compares the person’s unsaved order or an agent’s revision-bound proposal with the saved task order. **Use in draft** applies the selected order locally, including an agent’s proposal or the saved order. Only the existing save and submission actions publish changes. The review closes on a draft or revision change, loss of write access or a pending save.
 
 The two catalogue examples use synthetic data. Goals does not use this form. Its blocker has no structured choices or answer delivery path.

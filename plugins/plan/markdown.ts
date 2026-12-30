@@ -68,7 +68,7 @@ export type PlanPatchBlock = {
 	readonly after?: string;
 };
 
-export type PlanAction = "read" | "write" | "edit" | "patch" | "update" | "reset";
+export type PlanAction = "propose" | "read" | "write" | "edit" | "patch" | "update" | "reset";
 
 export const DEFAULT_PLAN = [
 	"- [ ] Update this plan thoroughly with ongoing work",
@@ -260,7 +260,40 @@ function scanPlan(markdown: string, { trackBlocks = false, trackHeadings = false
 	return { items, blocks, headings, explanation: notes.join("\n").trim() || null };
 }
 
-const PREVIEW_LIMIT = 6;
+const ORDER_LIMIT = 6;
+
+/** Absolute, one-based indices in proposed order. No gaps, duplicates, or padded endpoints. */
+export function isPermutation(value: unknown): value is number[] {
+	if (!Array.isArray(value) || value.length < 2 || value.length > ORDER_LIMIT) return false;
+	const first = Math.min(...value.filter((n) => Number.isSafeInteger(n)));
+	return (
+		first >= 1 &&
+		first + value.length - 1 <= MAX_PLAN_ITEMS &&
+		value[0] !== first &&
+		value.at(-1) !== first + value.length - 1 &&
+		Array.from({ length: value.length }, (_, i) => first + i).every((n) => value.includes(n))
+	);
+}
+
+/** Move only the exact source bytes covered by the same checks as a hand-edited draft. */
+export function proposedOrder(saved: string, order: readonly number[]): OrderChange | undefined {
+	if (!isPermutation(order) || saved.length > MAX_PLAN_BYTES) return;
+	const items = scanPlan(saved).items;
+	const start = Math.min(...order) - 1;
+	const run = items.slice(start, start + order.length);
+	if (
+		run.length !== order.length ||
+		run.some((item, i) => item.itemEnd !== item.lineEnd || (i > 0 && item.from !== run[i - 1]!.lineEnd + 1))
+	)
+		return;
+	const lines = order.map((index) => {
+		const item = items[index - 1]!;
+		return saved.slice(item.from, item.lineEnd);
+	});
+	const draft = replaceRange(saved, run[0]!.from, run.at(-1)!.lineEnd, lines.join("\n"));
+	const change = reviewableOrder(saved, draft);
+	return change?.first === start + 1 && change.current.length === order.length ? change : undefined;
+}
 
 export interface OrderChange {
 	readonly from: number;
@@ -279,7 +312,7 @@ export function reviewableOrder(saved: string, draft: string): OrderChange | und
 	const first = before.findIndex((item, index) => item.step !== after[index]!.step);
 	if (first < 0) return;
 	const last = before.findLastIndex((item, index) => item.step !== after[index]!.step);
-	if (last - first + 1 > PREVIEW_LIMIT) return;
+	if (last - first + 1 > ORDER_LIMIT) return;
 
 	const from = before[first]!.from;
 	const to = before[last]!.lineEnd;
@@ -306,6 +339,8 @@ export function reviewableOrder(saved: string, draft: string): OrderChange | und
 	if (!current || !proposed || !current.every((line) => proposed.includes(line))) return;
 	return { from, to, first: first + 1, current, proposed };
 }
+
+const PREVIEW_LIMIT = 6;
 const PREVIEW_CONTEXT_BEFORE = 2;
 
 type PreviewStep = PlanItem & { readonly from: number };
