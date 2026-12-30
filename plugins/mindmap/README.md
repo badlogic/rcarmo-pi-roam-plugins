@@ -1,12 +1,23 @@
 # Mindmap
 
-Open `.myaml`, `.mindmap.yaml` and `.mindmap.yml` files in the **Mindmap** session pane to edit node trees and cross-references, or work on the same saved map with people and agents in the session.
+Sketch a plan or a topic as a tree of ideas and work on it with the people and agents in your session. Each map stays a plain YAML file in your workspace.
 
 [![A release plan in Mindmap with node editing tools, the overview and zoom controls.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/mindmap-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/mindmap-pane.png)
 
 ## Open a mind map
 
-Choose **Mindmap** from a session pane’s **+** menu, run **Open mind map**, or enter the map path in the top bar. Opening a target that already has a **Mindmap** tab in the area focuses that tab instead of creating a duplicate.
+Mindmap has no command to create a map. To start one, save a file such as `trip.mindmap.yaml` in a workspace folder:
+
+```yaml
+title: Trip plan
+children:
+  - title: Travel
+  - title: Stay
+```
+
+Choose **Mindmap** from a session pane’s **+** menu, run **Open mind map**, or enter a `.myaml`, `.mindmap.yaml` or `.mindmap.yml` path in the top bar. Opening a target that already has a **Mindmap** tab in the area focuses that tab instead of creating a duplicate.
+
+To try an edit, select **Stay** and choose **+ Node** (**Add child**), then press `Enter` to rename **New node** and `Enter` again to apply. Changes save automatically. Editing needs **Use** access to the machine; with **Read** access the map opens **Read-only**.
 
 **Files** recognises the last extension. Use `.myaml` for a read-only diagram in Files. Pi Roam 1.12 supplies text up to 1 MiB (1,048,576 bytes, including any UTF-8 byte order mark). Choose **Source** to inspect that text even if the diagram fails. For larger maps up to 2 MiB, open the path directly in Mindmap. Files opens `.mindmap.yaml` and `.mindmap.yml` as general YAML. All three names work in Mindmap regardless of case. The format is the same. No rename is required.
 
