@@ -34,29 +34,16 @@ PowerToys keeps no input text and sends nothing. A changed caret, equivalent but
 
 Remove the capture controller and its preference, translations, test fixtures and documentation once the supported Pi Roam release bundles an Elanor fix that passes an iPad check. Verify handwriting in empty and nonempty drafts, replacement, caret and undo, and that other composer edits still work without the plugin. Leave **Enable voice dictation** unchanged.
 
-## Files location for Edit in Mindmap
+## Edit in Mindmap from Files
 
-**Optional source patch for Pi Roam 1.12.0. Not installed by this catalogue.** The other workarounds in this file run inside plugins. There is no host patch installer. Stock hosts show the `.myaml` diagram and Source in Files but no Edit action. [Upstream issue #13877](https://github.com/earendil-works/pi/issues/13877) asks for a general default opener. This patch does not change routing or register a viewer for all YAML.
+Enabling Mindmap adds **Edit in Mindmap** to eligible `.myaml` previews in stock Pi Roam 1.12.0. Disabling it removes the viewer and its session bindings. No host files change. No rebuild or restart is required.
 
-`patches/pi-roam-1.12-file-location.patch` adds optional `FileViewerProps.fileLocation`. The File pane supplies its own session, machine, requested path and session area key to the selected viewer. It does not expose a credential, grant access or assume that the requested and resolved paths agree. All registered viewers can see these identifiers when selected. The host operator must accept that API change before deploying it.
+`FileViewerProps` supplies a resolved path and an authorised reader, but no session or machine. Unlike the PowerToys model tools, Files has no SDK wrapper for the viewer’s location. Like the Scribble controller, Mindmap checks the mounted host layout. It reads only its own ancestors and installs no event interceptor.
 
-`plugins/mindmap/file-preview.tsx` reads through Files. Before offering **Edit in Mindmap** and again on click it uses the viewer’s own area and Mindmap’s authorised `readFile` with the expected canonical path. Both paths, machine, byte count and decoded text must match. Files decodes UTF-8 with `TextDecoder` and omits one leading byte order mark. Mindmap accounts for that mark only in the comparison. The raw revision still covers it. The patch does not change the Files text limit of 1 MiB. A changed revision, read-only snapshot, missing area or alias prevents handoff. Changing file or viewer cancels the pending check. Only a click can request a non-pending editor tab. The editor checks the target again and retains its draft and save protections.
+- The side command receives the session. Its registration lasts for that mount and uses the exact `useSessionSide()` opener as its key.
+- The enclosing Coding view and the desktop pane body or phone strip must identify the same File tab in `useSessionTabs().views`, inside that area. Mindmap checks the session marker, requested path, resolved path and shown viewer. It reads the machine from the matched tab and requires the registered File entry’s `pieceOf` to reproduce its full ID. Neither focus nor a conversation selects the file.
+- The layout markers and tab ID format are compatibility checks for Pi Roam 1.12, not an access grant. Missing or inconsistent evidence leaves a read-only preview. Before offering Edit and again on click, Mindmap checks its own authorised canonical read, machine, write access, byte count and decoded text. It accounts for the one UTF-8 byte order mark Files consumes. The revision and owning view must still match when the read returns. Only an explicit click opens or focuses a kept editor tab.
 
-### Test and install
+Code: `plugins/mindmap/file-location.ts`, `plugins/mindmap/file-preview.tsx` and `plugins/mindmap/web.tsx`. Tests: `plugins/mindmap/test/mindmap-pane.test.tsx` and `plugins/mindmap/test/collaboration.test.ts`.
 
-Use a disposable catalogue checkout with its own dependencies. Run these commands from its root, not in a live installation or shared package cache. Copy linked dependencies first if needed. The patch applies to the **package** root, not the Pi monorepo root.
-
-```sh
-patch="$PWD/patches/pi-roam-1.12-file-location.patch"
-host=node_modules/@earendil-works/pi-roam
-(cd "$host" && git apply --no-index --check "$patch" && git apply --no-index "$patch")
-PI_ROAM_FILE_LOCATION=1 PI_ROAM_BROWSER_TESTS=1 CHROMIUM_BIN=/usr/bin/chromium \
-  node --import @earendil-works/pi-roam/v1/testing/register --test \
-  --test-name-pattern='Files previews' plugins/mindmap/test/collaboration.test.ts
-```
-
-For deployment, apply the checked patch to a separate matching host source tree before building the web facets. Use the host’s normal build and deployment procedure. Keep the unmodified host available for rollback. Installing or reloading Mindmap alone does not update the Files facet. Enable Mindmap and verify the split-pane case above, Source and an ordinary YAML file before switching users over.
-
-### Roll back or retire
-
-Restore the unmodified host build. In the disposable source tree run `(cd "$host" && git apply --no-index --reverse --check "$patch" && git apply --no-index --reverse "$patch")`. Rerun the browser test without `PI_ROAM_FILE_LOCATION`. It must show a preview without the button. No files need conversion. When a supported host provides equivalent context, replace the optional type, repeat the area, permission, symlink, split-pane and draft tests, then remove the patch and this entry.
+Remove the layout checks and session registration once the host supplies the owning session, area and requested file spot to the selected viewer. Keep the access, canonical path and revision checks. [Upstream issue #13877](https://github.com/earendil-works/pi/issues/13877) concerns default openers, which are separate from this action.

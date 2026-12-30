@@ -2,7 +2,7 @@
 
 ## [0.6.0] - 2026-12-30
 
-- Preview `.myaml` up to 1 MiB in Files without taking over other YAML. The editor and tools accept all three suffixes. On hosts with the optional Files patch, people can open a verified writable map from the preview, including UTF-8 files with a byte order mark.
+- Preview `.myaml` up to 1 MiB in Files without taking over other YAML. The editor and tools accept all three suffixes. Enabling Mindmap adds **Edit in Mindmap** to verified writable previews on Pi Roam 1.12, including UTF-8 files with a byte order mark.
 - Swipe across nodes to pan. Hold to lift a node, then drag to move it or release to open its menu. Right-click opens the same menu. A second finger cancels the drag and takes over for pinch, including over a button. Drag with the middle mouse button to pan.
 - Select several nodes to fit or move them together. Keep the primary node, focus and selection after a group move. Preview connectors and alignment guides while dragging. Hold Alt to move freely. Undo a group move in one step.
 - Remap navigation and node editing in Pi Roam. Active bindings, including two-step shortcuts, take precedence over tree arrows. Escape cancels a drag or touch hold even after focus moves to a button or outside the canvas.

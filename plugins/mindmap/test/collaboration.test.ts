@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,7 +16,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
-import { makeThing, makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
+import { makeThing, makeWorkspace, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -71,7 +71,7 @@ function escapeKey(browser: Browser, phase: "down" | "repeat" | "up") {
 	});
 }
 
-async function sharedMindmap(t: TestContext, starter: string, keys?: JsonValue) {
+async function sharedMindmap(t: TestContext, starter: string, keys?: JsonValue, switchable = false) {
 	const staging = await stageMindmap();
 	let closePage: (() => Promise<void>) | undefined;
 	let closeSecond: (() => Promise<void>) | undefined;
@@ -87,7 +87,12 @@ async function sharedMindmap(t: TestContext, starter: string, keys?: JsonValue) 
 		}
 	});
 	const first = await openPage(
-		{ plugins: [staging.root, TEST_MODEL_PROVIDER, TEST_PLACES], as: owner, viewport: DESKTOP },
+		{
+			plugins: [...(switchable ? [] : [staging.root]), TEST_MODEL_PROVIDER, TEST_PLACES],
+			as: owner,
+			viewport: DESKTOP,
+			...(switchable ? { ownServer: "Switch Mindmap off and on in a live Files pane" } : {}),
+		},
 		ctx,
 	);
 	closePage = () => first.close(ctx);
@@ -95,6 +100,20 @@ async function sharedMindmap(t: TestContext, starter: string, keys?: JsonValue) 
 	closeSecond = () => second.close();
 
 	const { server, browser } = first;
+
+	const toggle = async (on: boolean) => {
+		const { plugins } = (await server.host.registry(ServerRuntime, ctx)).value;
+		const result = await plugins.change({ kind: "switch", request: { plugins: ["rcarmo.mindmap"], on } }, ctx);
+		assert.equal(result.kind, "delivered", JSON.stringify(result));
+	};
+	if (switchable) {
+		// The test runner's compulsory plugins cannot be disabled. Install as a normal user source.
+		await cp(staging.root, join(server.userRoot, "maps"), { recursive: true });
+		const applied = await server.apply(ctx);
+		for (const step of applied.steps)
+			for (const host of step.hosts) if (host.kind === "reloaded") assert.deepEqual(host.report.failed, []);
+		await toggle(true);
+	}
 	if (keys) {
 		const client = await server.client(first.as, ctx);
 		try {
@@ -209,6 +228,7 @@ async function sharedMindmap(t: TestContext, starter: string, keys?: JsonValue) 
 		);
 	};
 	return {
+		toggle,
 		browser,
 		second,
 		read,
@@ -882,10 +902,10 @@ it(
 );
 
 it(
-	"Files previews .myaml with no automatic open and checks the optional file location",
+	"Files previews .myaml and opens the verified map on stock Pi Roam without disturbing a split draft",
 	{ skip: BROWSER_SKIP, timeout: 160000 },
 	async (t) => {
-		const { browser, path, openFile } = await sharedMindmap(t, starter);
+		const { browser, path, openFile, toggle } = await sharedMindmap(t, starter, undefined, true);
 		const file = path.replace(".mindmap.yaml", ".MYAML");
 		const previewBytes = `\uFEFF${starter.replace("Plan", "Preview")}`;
 		await writeFile(file, previewBytes);
@@ -904,14 +924,32 @@ it(
 			),
 			false,
 		);
-		if (process.env.PI_ROAM_FILE_LOCATION === "1") {
-			await browser.wait(`document.querySelector('${edit}')?.textContent.includes('Edit in Mindmap')`);
-			await browser.click(edit);
-			await browser.wait(
-				`[...document.querySelectorAll('[data-mindmap-editor] [role=treeitem]')].some(x=>x.textContent.includes("Preview"))`,
-			);
-		} else assert.ok(await browser.evaluate(`document.querySelector('${edit}')===null`));
+
+		await browser.wait(`document.querySelector('${edit}')?.textContent.includes('Edit in Mindmap')`);
+		await browser.click(edit);
+		await browser.wait(
+			`[...document.querySelectorAll('[data-mindmap-editor] [role=treeitem]')].some(x=>x.textContent.includes("Preview"))`,
+		);
+
 		assert.equal(await browser.evaluate(`document.querySelector('[data-node-editor]')?.value`), "Private draft");
+		// Opening a map that is already being edited focuses the existing tab without resetting it.
+		const target = `document.querySelector('[data-mindmap-editor] [role=treeitem][aria-label="Preview"]')`;
+		await browser.evaluate(`${target}.focus()`);
+		await press(browser, "Enter");
+		await browser.wait(`document.activeElement?.hasAttribute('data-node-editor')`);
+		await browser.call("Input.insertText", { text: "Unsent title" });
+		await browser.evaluate(
+			`${target}.closest('[data-mindmap-editor]').querySelector('[data-mindmap-open-files]').click()`,
+		);
+		await browser.wait(`document.querySelector('${edit}')?.getClientRects().length`);
+		await browser.click(edit);
+		await browser.wait(
+			`document.querySelector('[data-mindmap-editor] [data-node-editor]') && [...document.querySelectorAll('[data-node-editor]')].some(x=>x.value==='Unsent title'&&x.getClientRects().length)`,
+		);
+		assert.deepEqual(
+			await browser.evaluate(`[...document.querySelectorAll('[data-node-editor]')].map(x=>x.value).sort()`),
+			["Private draft", "Unsent title"],
+		);
 		const bad = `${file}.myaml`;
 		await writeFile(bad, "title: Bad\nunsupported: true\n");
 		await openFile(bad);
@@ -925,6 +963,17 @@ it(
 		await openFile(large);
 		await browser.wait(`document.querySelector('[data-files-status=failed]')?.textContent.includes('1 MiB')`);
 		assert.ok(await browser.evaluate(`document.querySelector('${edit}')===null`));
+		// Exercise the host's normal plugin switches on a disposable running server.
+		await openFile(file);
+		await browser.wait(`document.querySelector('${edit}')`);
+		await toggle(false);
+		await browser.wait(
+			`!document.querySelector('[data-mindmap-preview]') && document.querySelector('[data-files-text]')`,
+		);
+		await browser.size({ width: 390, height: 844, phone: true });
+		await toggle(true);
+		await browser.wait(`document.querySelector('[data-coding-strip-body] ${edit}')`);
+		assert.equal(await readFile(file, "utf8"), previewBytes);
 	},
 );
 

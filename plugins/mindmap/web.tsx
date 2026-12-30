@@ -22,6 +22,7 @@ import {
 	messages,
 } from "./contract.ts";
 import { MindmapPane, mindmapPaneKey, mindmapPaneRoute } from "./contract.web.ts";
+import { useFilePreviewSession } from "./file-location.ts";
 import { MindmapFilePreview } from "./file-preview.tsx";
 import { MindmapIcon } from "./icon.tsx";
 import { MindmapSidePane } from "./mindmap-view.tsx";
@@ -72,7 +73,8 @@ export const OpenMindmapPaneCommand: Command = {
 	icon: MindmapIcon,
 };
 
-function MindmapSessionCommands({ open }: SideCommandsProps<MindmapSpot | undefined>) {
+function MindmapSessionCommands({ open, session }: SideCommandsProps<MindmapSpot | undefined>) {
+	useFilePreviewSession(session);
 	useCommand(OpenMindmapPaneCommand, () => {
 		open(undefined);
 	});

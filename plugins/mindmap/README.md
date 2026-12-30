@@ -21,7 +21,7 @@ To try an edit, select **Stay** and choose **+ Node** (**Add child**), then pres
 
 **Files** recognises the last extension. Use `.myaml` for a read-only diagram in Files. Pi Roam 1.12 supplies text up to 1 MiB (1,048,576 bytes, including any UTF-8 byte order mark). Choose **Source** to inspect that text even if the diagram fails. For larger maps up to 2 MiB, open the path directly in Mindmap. Files opens `.mindmap.yaml` and `.mindmap.yml` as general YAML. All three names work in Mindmap regardless of case. The format is the same. No rename is required.
 
-Stock Pi Roam 1.12 does not identify a file’s machine and session to the preview. To edit, open the same path on the correct machine in **Mindmap**. Hosts with the optional [Files patch](https://github.com/rcarmo/pi-roam-plugins/blob/main/PATCHES.md) can also show **Edit in Mindmap** for a writable, canonical `.myaml` file. The button checks the saved file again before opening the editor. The preview never opens an editor automatically.
+On Pi Roam 1.12, choose **Edit in Mindmap** in the Files preview to open a writable `.myaml` map. Enabling Mindmap adds the action. It checks the owning tab, machine, path and saved file again on click. If Files opened an alias or the preview cannot verify its tab, open the canonical path on the correct machine in **Mindmap** instead. The preview never opens an editor automatically.
 
 In Mindmap, **YAML source** shows the current YAML. **Open in Files** opens the underlying file. Selecting an unrelated file in the Mindmap path bar also opens it in Files.
 

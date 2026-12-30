@@ -43,6 +43,7 @@ import {
 	serializeMindmapYaml,
 } from "../contract.ts";
 import { MindmapPane, mindmapPaneRoute } from "../contract.web.ts";
+import { useFilePreviewSession } from "../file-location.ts";
 import { MindmapFilePreview } from "../file-preview.tsx";
 import { navigationCommands } from "../navigation-keys.ts";
 import mindmapWeb, { MindmapIcon, MindmapSidePane } from "../web.tsx";
@@ -2778,7 +2779,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 });
 
 it("binds Edit to the Files area, machine and canonical snapshot, and drops late reads after a tab switch", async () => {
-	const path = "/workspace/shared.myaml";
+	const path = "/workspace/shared %23 α.myaml";
 	const source = 'title: "<script>bad()</script>"\n';
 	let saved = source;
 	const calls: { machine: string }[] = [];
@@ -2790,7 +2791,7 @@ it("binds Edit to the Files area, machine and canonical snapshot, and drops late
 		},
 	};
 	const file: FileViewerProps["file"] = {
-		name: "shared.myaml",
+		name: "shared %23 α.myaml",
 		path,
 		size: source.length,
 		text: async () => source,
@@ -2801,7 +2802,7 @@ it("binds Edit to the Files area, machine and canonical snapshot, and drops late
 			throw new Error("no page");
 		},
 	};
-	const location = { area: side.area, session, machine, path };
+	const location = { session, machine, path };
 	const status: FileViewerProps["onStatus"] = () => {};
 	let revision = 1,
 		writable = true;
@@ -2854,19 +2855,52 @@ it("binds Edit to the Files area, machine and canonical snapshot, and drops late
 		},
 		ctx,
 	);
-	const render = (spot?: typeof location, view = file) =>
+	const paneId = (target: typeof location) =>
+		sidePaneId(FilePane.part, [target.machine, ...pathSegments(target.path)]);
+	const other = paneId({ ...location, machine: otherMachine });
+	const own = paneId(location);
+	// The focused tab names the identical path on another machine. Only the enclosing tab may open.
+	const { tabs } = tabArea(other, [own]);
+	function Commands() {
+		useFilePreviewSession(session);
+		return null;
+	}
+	const render = (spot?: typeof location, view = file, body = spot && paneId(spot), owner = true) => {
+		const pane = spot && paneId(spot);
 		page.render(
 			<SessionSideProvider value={side}>
-				<MindmapFilePreview file={view} onStatus={status} fileLocation={spot} />
+				{owner ? <Commands /> : null}
+				<TestSessionTabsProvider value={tabs}>
+					<div data-coding-session={spot?.session}>
+						<section ref={tabs.area}>
+							<div data-pane-body="" data-pane={body}>
+								<div data-coding-view={pane}>
+									<div data-files-pane-file={spot?.path}>
+										<div data-files-file={view.path}>
+											<div data-files-shown="rcarmo.mindmap.preview">
+												<MindmapFilePreview key={pane} file={view} onStatus={status} />
+											</div>
+										</div>
+									</div>
+								</div>
+							</div>
+						</section>
+					</div>
+				</TestSessionTabsProvider>
 			</SessionSideProvider>,
 		);
+	};
 	const edit = () => document.querySelector<HTMLButtonElement>("[data-mindmap-preview] button");
 	const ready = async () => waitFor(() => assert.ok(!!edit()));
 	try {
 		render();
 		await waitFor(() => assert.ok(!!document.querySelector("[data-mindmap-preview] img")));
 		assert.equal(document.querySelectorAll("[data-mindmap-preview] script").length, 0);
-		render({ ...location, area: "right" });
+		render({ ...location, session: ids.session("different") }, { ...file });
+		await sleep(50);
+		render(location, { ...file }, other);
+		await sleep(50);
+		render(location, { ...file }, own, false);
 		await sleep(50);
 		assert.equal(calls.length, 0);
 		assert.ok(!edit());
@@ -2907,6 +2941,13 @@ it("binds Edit to the Files area, machine and canonical snapshot, and drops late
 		fireEvent.click(edit()!);
 		await waitFor(() => assert.ok(!edit()));
 		assert.equal(opened.length, 0);
+		render(location, { ...file });
+		await ready();
+		writable = false;
+		fireEvent.click(edit()!);
+		await waitFor(() => assert.ok(!edit()));
+		assert.equal(opened.length, 0, "access lost after preflight");
+		writable = true;
 		render(location, { ...file });
 		await ready();
 		const gate = Promise.withResolvers<void>();
