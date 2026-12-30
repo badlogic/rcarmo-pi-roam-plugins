@@ -436,6 +436,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 		containerInspectIssue: null as null | "proxy-404" | "unavailable",
 		role: 1,
 		beforeAdmin: undefined as (() => Promise<void>) | undefined,
+		beforeCreate: undefined as (() => Promise<void>) | undefined,
 		stopCalls: 0,
 		deleteCalls: 0,
 		listReads: 0,
@@ -493,6 +494,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 			});
 		}
 		if (request.method === "POST" && path === `${ROUTE}/containers/create`) {
+			await record.beforeCreate?.();
 			const name = url.searchParams.get("name") ?? "";
 			if ([...containers.values()].some((entry) => entry.name === name))
 				return void send({ message: "name in use" }, 409);
@@ -756,8 +758,13 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			);
 			assert.ok(fixture.record.containers.has(failedId));
 			fixture.record.deleteProxy404 = false;
+			// Simulate external removal of the failed container. Even the Engine's exact
+			// not-found result needs administrator authority before it releases quota.
+			fixture.record.containers.delete(failedId);
+			fixture.record.role = 2;
+			assert.deepEqual(await cleanup(), { ...idle, kept: 1, blocked: 1 });
+			fixture.record.role = 1;
 			assert.deepEqual(await cleanup(), { ...idle, removed: 1, kept: 1 });
-			assert.equal(fixture.record.containers.has(failedId), false);
 
 			// Docker support needs the confirm step, then provisions privileged with egress.
 			await assert.rejects(review(by, { docker: true }), /privileged/);
@@ -772,11 +779,30 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			const aliasChecked = await review(by, { ...dockerOptions, source: replacement });
 			assert.ok(aliasChecked.review, "a review alone does not reserve quota");
 			assert.ok(dockerChecked.warnings.some((warning) => warning.includes("negates container isolation")));
-			const dockerMachine = await make(by, dockerChecked.review, "Sandbox docker");
-			await assert.rejects(
-				make(by, aliasChecked.review, "Sandbox through alias"),
-				/Docker Engine already has its quota/,
-			);
+			// Hold the winning Make inside Docker create, after its quota reservation but
+			// before it has an immutable ID or becomes active. The alias must lose this race.
+			const reachedCreate = Promise.withResolvers<void>();
+			const resumeCreate = Promise.withResolvers<void>();
+			fixture.record.beforeCreate = () => {
+				fixture.record.beforeCreate = undefined;
+				reachedCreate.resolve();
+				return resumeCreate.promise;
+			};
+			const makingDocker = make(by, dockerChecked.review, "Sandbox docker");
+			try {
+				await Promise.race([
+					reachedCreate.promise,
+					makingDocker.then(() => assert.fail("Make did not reach create")),
+				]);
+				assert.equal(fixture.record.containers.size, 1, "the winning reservation has not created a container yet");
+				await assert.rejects(
+					make(by, aliasChecked.review, "Sandbox through alias"),
+					/Docker Engine already has its quota/,
+				);
+			} finally {
+				resumeCreate.resolve();
+			}
+			const dockerMachine = await makingDocker;
 			assert.equal(fixture.record.containers.size, 2);
 			const dockerBody = [...fixture.record.containers.values()][1]!.body as {
 				HostConfig: Record<string, unknown>;
@@ -792,21 +818,20 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			for (let i = 0; i < 40 && fixture.record.containers.size !== 1; i++) await delay(100);
 			assert.equal(fixture.record.containers.size, 1, "teardown deleted the sandbox container");
 
-			// After expiry, the original source needs authoritative absence evidence if the
-			// container was removed externally, even when it receives a Docker-style 404.
-			fixture.record.containers.clear();
+			// Expiry must stop and delete the still-running container, not just release quota.
+			const [expiredId, expiredContainer] = [...fixture.record.containers][0]!;
+			assert.ok(expiredContainer.running);
+			const beforeExpiry = { stop: fixture.record.stopCalls, delete: fixture.record.deleteCalls };
 			mock.timers.enable({ apis: ["Date"], now: Date.now() });
 			try {
 				mock.timers.tick(16 * 60_000);
-				fixture.record.role = 2;
-				assert.deepEqual(await cleanup(), { ...idle, blocked: 1 });
-				fixture.record.role = 1;
-				const cleaned = await cleanup();
-				assert.equal(cleaned.removed, 1, JSON.stringify({ cleaned, containers: fixture.record.containers.size }));
+				assert.deepEqual(await cleanup(), { ...idle, removed: 1 });
 			} finally {
 				mock.timers.reset();
 			}
-			assert.equal(fixture.record.containers.size, 0, "expired sandbox container deleted");
+			assert.equal(fixture.record.stopCalls, beforeExpiry.stop + 1);
+			assert.equal(fixture.record.deleteCalls, beforeExpiry.delete + 1);
+			assert.equal(fixture.record.containers.has(expiredId), false);
 			assert.ok(dockerMachine);
 
 			// A successful create without a valid ID must never let a label match acquire
