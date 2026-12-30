@@ -658,6 +658,18 @@ describe("gitignore matching", () => {
 		assert.ok(ignored("*.log\n", "a/b.log", true));
 	});
 
+	it("treats a double star inside a directory name as an ordinary wildcard", () => {
+		// Git 2.52 fixed a literal-prefix bug (git/git 1940a02dc1). Older
+		// check-ignore can treat a**/b as a followed by a leading **/b.
+		// Pin the documented behaviour independently of the installed Git.
+		for (const prefix of ["", "src/"]) {
+			const pattern = `${prefix}a**/b`;
+			for (const path of ["a/b", "alpha/b", "a/b/c"]) assert.ok(ignored(pattern, prefix + path));
+			for (const path of ["ab", "a/x/b", "a/x/y/b", "alpha/x/b"]) assert.ok(!ignored(pattern, prefix + path));
+			assert.ok(ignored(`${prefix}a/**/b`, `${prefix}a/x/y/b`));
+		}
+	});
+
 	it("uses Git byte widths, POSIX classes and escaped characters without collapsing separators", () => {
 		assert.ok(ignored("[[:digit:]].txt", "7.txt"));
 		assert.ok(!ignored("[[:digit:]].txt", "x.txt"));
@@ -722,7 +734,7 @@ describe("gitignore matching", () => {
 					"a\\/b",
 					"//a",
 					"a//",
-					"a**/b",
+					"a*/b", // Portable equivalent of a**/b; see the literal-prefix regression above.
 					"a/**/b",
 					"**/a/**/b",
 					"*/a/**",

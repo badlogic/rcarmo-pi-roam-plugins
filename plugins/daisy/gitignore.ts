@@ -91,14 +91,13 @@ function bracket(pattern: string, start: number, insensitive: boolean) {
 function compile(pattern: string, insensitive: boolean) {
 	const tokens: Token[] = [];
 	let minWidth = 0;
-	// Git removes the literal prefix before passing a pathname to wildmatch.
-	const firstSpecial = pattern.search(/[?*[\\]/);
 	for (let i = 0; i < pattern.length; i++) {
 		const char = pattern[i]!;
 		if (char === "*") {
 			const start = i;
 			while (pattern[i + 1] === "*") i++;
-			const recursive = i > start && (start === firstSpecial || pattern[start - 1] === "/");
+			// Only a whole path component can be recursive. In a**/b the slash is required.
+			const recursive = i > start && (start === 0 || pattern[start - 1] === "/");
 			if (recursive && pattern[i + 1] === "/") {
 				tokens.push("**/");
 				i++;
