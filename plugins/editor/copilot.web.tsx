@@ -208,6 +208,8 @@ export function useCopilot(
 		idle: ["start", "copilotStart"],
 		starting: ["start", "copilotStart"],
 		ready: ["signOut", "copilotReady"],
+		signingOut: ["signOut", "copilotSigningOut"],
+		signOutFailed: ["signOut", "copilotSignOutFailed"],
 		login: ["signIn", "copilotLogin"],
 		inactive: ["stop", "copilotInactive"],
 		error: ["start", "copilotRetry"],
@@ -249,7 +251,7 @@ export function useCopilot(
 					<Button
 						density="compact"
 						hierarchy="tertiary"
-						pending={kind === "starting"}
+						pending={kind === "starting" || kind === "signingOut"}
 						title={kind === "error" ? t("copilotFailed") : undefined}
 						onClick={() => action(buttons[kind][0])}
 					>

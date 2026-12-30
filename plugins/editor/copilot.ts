@@ -26,7 +26,18 @@ export const canSuggest = (path: string, text: string) =>
 		path,
 	);
 const Status = obj({
-	kind: oneOf("idle", "starting", "ready", "login", "device", "waiting", "error", "inactive"),
+	kind: oneOf(
+		"idle",
+		"starting",
+		"ready",
+		"login",
+		"device",
+		"waiting",
+		"error",
+		"inactive",
+		"signingOut",
+		"signOutFailed",
+	),
 	code: opt(str({ max: 32 })),
 });
 export type Status = Static<typeof Status>;

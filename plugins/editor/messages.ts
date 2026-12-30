@@ -30,6 +30,8 @@ export const messages = editorPlugin.messages({
 		copilotAvailable: "Copilot suggestion available. Press Tab to accept or Escape to dismiss.",
 		copilotStart: "Copilot",
 		copilotReady: "Copilot: sign out",
+		copilotSigningOut: "Signing out of Copilot…",
+		copilotSignOutFailed: "Copilot sign-out incomplete. Retry sign-out",
 		copilotLogin: "Sign in to GitHub Copilot",
 		copilotRetry: "Copilot unavailable. Retry",
 		copilotInactive: "Copilot inactive",

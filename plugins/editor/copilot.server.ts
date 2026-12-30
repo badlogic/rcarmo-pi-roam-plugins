@@ -30,6 +30,28 @@ import { Copilot, canSuggest, type Status } from "./copilot.ts";
 import { CopilotLsp, type Pipe } from "./copilot-lsp.ts";
 import { canWriteEditorFile } from "./file-ops.ts";
 
+// openProcess cannot cancel a borrowed connection's pending start. Serialise
+// starts per transport and profile. A timed-out waiter detaches without adding
+// a continuation to the stalled request or closing the machine connection.
+const launching = new WeakMap<Connection, Map<string, AbortController>>();
+async function reserve(connection: Connection, profile: string, signal: AbortSignal | undefined) {
+	const slots = launching.get(connection) ?? new Map<string, AbortController>();
+	launching.set(connection, slots);
+	for (;;) {
+		signal?.throwIfAborted();
+		const current = slots.get(profile);
+		if (!current) break;
+		const wake = signal ? AbortSignal.any([signal, current.signal]) : current.signal;
+		await new Promise<void>((resolve) => wake.addEventListener("abort", () => resolve(), { once: true }));
+	}
+	const slot = new AbortController();
+	slots.set(profile, slot);
+	return () => {
+		slots.delete(profile);
+		slot.abort();
+	};
+}
+
 // MachineHost has no generic process starter. Borrow only a public RemoteExecutionEnv
 // connection. For verified This device only, own a local daemon (no worker/agent grant).
 export async function launch(
@@ -56,6 +78,7 @@ export async function launch(
 	if (!borrowed && !daemon) throw new Error("No machine process transport");
 	const made = await at.env.createDir(home, { recursive: true }, ctx);
 	if (!made.ok || ctx.abortSignal?.aborted) throw new Error("Profile unavailable");
+	const unlock = borrowed ? await reserve(borrowed, profileKey, ctx.abortSignal) : undefined;
 	const owned = daemon ? new Connection({ command: [daemon] }) : undefined;
 	const connection = borrowed ?? owned!;
 	const release = () => {
@@ -64,6 +87,7 @@ export async function launch(
 	// Only an owned daemon may be interrupted if the launch stalls.
 	ctx.abortSignal?.addEventListener("abort", release, { once: true });
 	try {
+		ctx.abortSignal?.throwIfAborted();
 		const child = await openProcess(connection, {
 			argv: [program, "--stdio"],
 			cwd: paths.dirname(path),
@@ -86,6 +110,7 @@ export async function launch(
 		release();
 		throw new Error("Cannot start Copilot");
 	} finally {
+		unlock?.();
 		ctx.abortSignal?.removeEventListener("abort", release);
 	}
 }
@@ -94,12 +119,17 @@ export async function launch(
 // over a pending flow in a sibling; never queue a stale sign-in after sign-out.
 class Profile {
 	readonly members = new Set<() => void>();
-	readonly retiring = new Set<Promise<void>>();
+	readonly retiring = new Set<CopilotLsp>();
+	async drained() {
+		// close() has a deadline. The session remains quarantined until retired.
+		await Promise.all([...this.retiring].map((session) => session.close()));
+		return !this.retiring.size;
+	}
 	owner: CopilotLsp | undefined;
 	signingOut = false;
 }
 
-export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
+export function serveCopilot(host: FacetHost<PiRoamPrincipal>, start = launch) {
 	const profiles = new Map<string, Profile>();
 	host.serve(
 		Copilot,
@@ -122,11 +152,10 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 				if (!group.members.size && !group.retiring.size && !group.signingOut && profiles.get(profile) === group)
 					profiles.delete(profile);
 			};
-			const stop = (kind: "error" | "idle" = "idle") => {
+			const stop = (kind: "error" | "idle" | "signOutFailed" = "idle") => {
 				generation++;
 				clearTimeout(timer);
 				const old = lsp;
-				const starting = pending;
 				lsp = undefined;
 				environment = undefined;
 				pending = undefined;
@@ -135,12 +164,13 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 				if (group && old) {
 					// Keep retiring sessions in the sign-out barrier even if their tabs
 					// just disappeared. A starting process must also finish shutting down.
-					const retired = Promise.all([old.close(), starting]).then(() => {
-						group.retiring.delete(retired);
+					group.retiring.add(old);
+					void old.close();
+					void old.retired.then(() => {
+						group.retiring.delete(old);
 						if (group.owner === old) group.owner = undefined;
 						release(group);
 					});
-					group.retiring.add(retired);
 				}
 				if (group) release(group);
 				notice.set("");
@@ -186,7 +216,8 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 				if (!ctx.abortSignal?.aborted && generation === before) stop();
 				throw forbidden("Copilot requires opt-in and a writable file on the selected machine");
 			};
-			async function connect(ctx: Ctx<PiRoamPrincipal>) {
+			async function connect(ctx: Ctx<PiRoamPrincipal>, signOut = false) {
+				if (lsp?.stopped) stop(signOut ? "signOutFailed" : "error");
 				const group = profiles.get(profile) ?? new Profile();
 				if (group.signingOut) return;
 				profiles.set(profile, group);
@@ -197,7 +228,15 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 					const windows = at.platform === "windows";
 					const local = (await things.kindOf({ thing: machine }, ctx)) === ThisDevice.name;
 					if (ctx.abortSignal?.aborted || generation !== before) return;
-					if (!lsp || lsp.stopped) {
+					if (group.retiring.size) {
+						const safe = await group.drained();
+						if (ctx.abortSignal?.aborted || generation !== before || group.signingOut) return;
+						if (!safe || group.retiring.size) {
+							stop(signOut ? "signOutFailed" : "error");
+							return;
+						}
+					}
+					if (!lsp) {
 						const session = new CopilotLsp(
 							pathToFileURL(path, { windows }).href,
 							(state) => {
@@ -218,9 +257,9 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 						environment = at.env;
 						status.set({ kind: "starting" });
 						pending = session
-							.start((stdout, signal) => launch(at, local, path, profile, stdout, withAbortSignal(signal, ctx)))
+							.start((stdout, signal) => start(at, local, path, profile, stdout, withAbortSignal(signal, ctx)))
 							.catch(() => {
-								if (lsp === session) stop("error");
+								if (lsp === session) stop(signOut ? "signOutFailed" : "error");
 							});
 					}
 				}
@@ -240,9 +279,13 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 						return null;
 					}
 					if (action === "start" && status.value.kind === "error") stop();
-					const session = await connect(ctx);
+					const session = await connect(ctx, action === "signOut");
 					const group = profiles.get(profile);
 					if (!session || session !== lsp || !group || group.signingOut || action === "start") return null;
+					if (action !== "signOut" && group.retiring.size) {
+						const safe = await group.drained();
+						if (lsp !== session || group.signingOut || !safe || group.retiring.size) return null;
+					}
 					if (action === "signIn") {
 						if (status.value.kind !== "login" || group.owner === session) return null;
 						if (group.owner) {
@@ -257,11 +300,12 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 						// A tab in the device flow can cancel it, but cannot sign itself out.
 						if (group.owner === session) return null;
 						group.signingOut = true;
+						session.beginSignOut();
 						for (const end of group.members) if (end !== stop) end();
 					}
 					try {
 						if (action === "signOut") {
-							await Promise.all(group.retiring);
+							if (!(await group.drained())) throw new Error("Copilot shutdown incomplete");
 							if (lsp !== session) return null;
 							await checked(ctx);
 						}
@@ -270,7 +314,7 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 						await session.auth(action);
 						if (action === "signOut" && lsp === session) stop();
 					} catch {
-						if (lsp === session) stop("error");
+						if (lsp === session) stop(action === "signOut" ? "signOutFailed" : "error");
 					} finally {
 						if (authenticating === session) authenticating = undefined;
 						if (

@@ -118,6 +118,8 @@ export class CopilotLsp {
 	private initialized = false;
 	private closed = false;
 	private closing: Promise<void> | undefined;
+	private readonly retirement = Promise.withResolvers<void>();
+	private signingOut = false;
 	private opening: Promise<Pipe> | undefined;
 	private launchAbort = new AbortController();
 	private doc: string | undefined;
@@ -159,7 +161,7 @@ export class CopilotLsp {
 			},
 		});
 		this.rpc.onNotification("didChangeStatus", ({ kind, busy }: { kind: string; busy: boolean }) => {
-			if (busy) return;
+			if (busy || this.signingOut) return;
 			if (kind === "Normal") this.set({ kind: "ready" });
 			else if (kind === "Inactive") this.set({ kind: "inactive" });
 			else if (kind === "Error" && !this.status.code) this.set({ kind: "login" });
@@ -187,6 +189,10 @@ export class CopilotLsp {
 			this.set({ kind: "error" });
 			this.close();
 		}
+	}
+	// A close deadline bounds the caller's wait, not the lifetime of the child.
+	get retired() {
+		return this.retirement.promise;
 	}
 	get stopped() {
 		return this.closed;
@@ -260,10 +266,17 @@ export class CopilotLsp {
 		});
 		if (this.status.kind === "starting") this.set({ kind: "login" });
 	}
+	beginSignOut() {
+		this.signingOut = true;
+		this.current = undefined;
+		this.active?.cancel();
+		this.set({ kind: "signingOut" });
+	}
 	async auth(action: "signIn" | "confirm" | "signOut") {
 		if (action === "signOut") {
-			this.active?.cancel();
+			if (!this.signingOut) this.beginSignOut();
 			await this.request("signOut", {});
+			this.signingOut = false;
 			this.set({ kind: "login" });
 			return;
 		}
@@ -303,6 +316,7 @@ export class CopilotLsp {
 	async complete(source: string, cursor: number, language: string, tabSize: number, signal?: AbortSignal) {
 		if (
 			this.closed ||
+			this.signingOut ||
 			!this.initialized ||
 			signal?.aborted ||
 			cursor > source.length ||
@@ -343,7 +357,8 @@ export class CopilotLsp {
 					contentChanges: [change(previous, source)],
 				});
 			}
-			if (signal?.aborted || this.active !== token || this.closed) return null;
+			if (token.token.isCancellationRequested || signal?.aborted || this.active !== token || this.closed)
+				return null;
 			const result = await this.request<{ items: Item[] }>(
 				"textDocument/inlineCompletion",
 				{
@@ -355,7 +370,14 @@ export class CopilotLsp {
 				10000,
 				token,
 			);
-			if (signal?.aborted || this.closed || this.active !== token || this.status.kind !== "ready") return null;
+			if (
+				token.token.isCancellationRequested ||
+				signal?.aborted ||
+				this.closed ||
+				this.active !== token ||
+				this.status.kind !== "ready"
+			)
+				return null;
 			const item = result?.items?.[0];
 			if (!item) return null;
 			const offer = suggestion(item, source, cursor, ++this.sequence);
@@ -382,6 +404,24 @@ export class CopilotLsp {
 				await this.request("workspace/executeCommand", command);
 		}
 	}
+	// This continues even if close() times out. pi-env may report an abort
+	// without a daemon reply. After initialisation only a confirmed exit is safe.
+	private async retire() {
+		const child = await this.opening?.catch(() => undefined);
+		if (child && this.initialized) {
+			try {
+				await bounded(child.exited, 500);
+			} catch {
+				child.close();
+				await child.exited;
+			}
+		} else if (child) {
+			// A late child has received no input and cannot have started authentication.
+			child.close();
+			await child.exited.catch(() => {});
+		}
+		this.retirement.resolve();
+	}
 	close(): Promise<void> {
 		if (this.closing) return this.closing;
 		this.closed = true;
@@ -403,13 +443,8 @@ export class CopilotLsp {
 				this.rpc.dispose();
 				this.input.destroy();
 				this.output.destroy();
-				// Keep the handler attached even after the deadline: an unresponsive
-				// transport must not strand the profile or leak a late, uninitialised child.
-				const retired = this.opening?.then(async (pipe) => {
-					pipe.close();
-					await pipe.exited;
-				});
-				if (retired) await bounded(retired, 3000).catch(() => {});
+				this.doc = undefined;
+				await bounded(this.retire(), 3000).catch(() => {});
 			});
 		return this.closing;
 	}

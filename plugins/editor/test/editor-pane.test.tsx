@@ -31,7 +31,7 @@ import {
 	EditorWhitespacePreference,
 } from "../contract.ts";
 import { EditorPane, editorPaneKey, editorPaneRoute, encodeShowPartSpot } from "../contract.web.ts";
-import { Copilot } from "../copilot.ts";
+import { Copilot, type Status } from "../copilot.ts";
 import editorWeb, { EditorFileViewer, EditorIcon, EditorPaneCloseWatcher, EditorSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -1822,6 +1822,7 @@ for (const surface of ["Files", "Editor"])
 		const path = "/workspace/feature.ts";
 		const events: string[] = [];
 		const late = Promise.withResolvers<void>();
+		const retirement = Promise.withResolvers<void>();
 		const page = await fixturePage(
 			{
 				tree: {
@@ -1868,14 +1869,22 @@ for (const surface of ["Files", "Editor"])
 							);
 							host.serve(
 								Copilot,
-								(params) => {
+								(params, _principal, _admitted, self) => {
+									const status = self.writable<Status>({ kind: "ready" });
 									assert.equal(params.machine, testMachine);
 									assert.equal(params.workspace, testSession);
 									assert.equal(params.path, path);
 									return {
-										status: constant({ kind: "ready" as const }),
+										status: self.derive([status], ([value]) => value),
 										notice: constant(""),
-										control: async () => null,
+										control: async ({ action }) => {
+											assert.equal(action, "signOut");
+											const retry = status.value.kind === "signOutFailed";
+											status.set({ kind: "signingOut" });
+											await retirement.promise;
+											status.set({ kind: retry ? "idle" : "signOutFailed" });
+											return null;
+										},
 										suggest: async ({ source, cursor }) => {
 											events.push("asked");
 											if (source.endsWith("?")) await late.promise;
@@ -1993,6 +2002,16 @@ for (const surface of ["Files", "Editor"])
 			fireEvent.keyDown(cm.contentDOM, { key: "Escape", code: "Escape", keyCode: 27 });
 			assert.equal(ghost(), undefined);
 			assert.equal(getCM(cm)?.state.vim?.insertMode, false);
+		} else {
+			type("b");
+			await waitFor(() => assert.equal(ghost(), "ar\nnext"));
+			const button = () => document.querySelector<HTMLButtonElement>("[data-editor-copilot] button")!;
+			fireEvent.click(button());
+			await waitFor(() => assert.equal(ghost(), undefined));
+			retirement.resolve();
+			await waitFor(() => assert.match(button().textContent ?? "", /sign-out incomplete/));
+			fireEvent.click(button());
+			await waitFor(() => assert.equal(button().textContent, "Copilot"));
 		}
 		await page.behavior.setPreference(EditorCopilotPreference, false);
 		await waitFor(() => assert.ok(!document.querySelector("[data-editor-copilot]")));

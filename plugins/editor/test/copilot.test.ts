@@ -11,6 +11,7 @@ import {
 	PI_WORKSPACE,
 	type ThingId,
 	ThingsList,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
@@ -125,6 +126,12 @@ process.stdin.on('data',bytes=>{
   }
   if(method==='textDocument/inlineCompletion'){
    assert.equal(params.textDocument.version,++version);
+   if(params.formattingOptions.tabSize===4){
+    send({id:'notice',method:'window/showMessageRequest',params:{message:'Waiting'}});
+    const timer=setInterval(()=>{
+     if(fs.existsSync('reply')){clearInterval(timer);send({id,result:{items:[{insertText:'stale'}]}});}
+    },10);continue;
+   }
    if(params.formattingOptions.tabSize===8){
     send({id:'notice',method:'window/showMessageRequest',params:{message:'Waiting'}});continue;
    }
@@ -138,7 +145,10 @@ process.stdin.on('data',bytes=>{
    fs.writeFileSync('signed-out','done');
   }
   if(method==='signOut'||method==='shutdown')send({id,result:null});
-  if(method==='exit')process.exit(0);
+  if(method==='exit'){
+   if(!fs.existsSync('stall-'+process.pid))process.exit(0);
+   setInterval(()=>{if(!fs.existsSync('stall-'+process.pid))process.exit(0);},10);
+  }
  }
 });`;
 
@@ -148,7 +158,29 @@ it(
 	async (test) => {
 		const dir = await mkdtemp(join(tmpdir(), "editor-copilot-"));
 		test.after(() => rm(dir, { recursive: true, force: true }));
-		await stagePlugin(dir, "editor", ["vscode-jsonrpc"]);
+		const plugin = await stagePlugin(dir, "editor", ["vscode-jsonrpc"]);
+		// Hold a real device-flow child alive beyond the close deadline. Only the
+		// fixture's kill delivery is delayed; exit and all RPCs use real pi-env pipes.
+		await writeFile(
+			join(plugin, "server.ts"),
+			`
+import {existsSync} from "node:fs";
+import {join} from "node:path";
+import {defineFacet} from "@earendil-works/pi-roam/v1";
+import {Preferences} from "@earendil-works/pi-roam/v1/server/preferences";
+import {EditorCopilotPreference} from "./contract.ts";
+import {launch,serveCopilot} from "./copilot.server.ts";
+export default defineFacet((host,self)=>{
+ self.contribute(Preferences,[EditorCopilotPreference]);
+ serveCopilot(host,async (...args)=>{
+  const pipe=await launch(...args);
+  const stalled=join(args[0].home,"stall-"+pipe.pid);
+  return {write:bytes=>pipe.write(bytes),exited:pipe.exited,close(){
+   if(!existsSync(stalled))pipe.close();
+  }};
+ });
+});`,
+		);
 		const server = await testServer({ plugins: [dir, TEST_MODEL_PROVIDER, TEST_PLACES] }, ctx);
 		try {
 			const as = await owner(server, ctx);
@@ -292,9 +324,32 @@ it(
 							await delay(20);
 						}
 						await access(flow);
-						await service.control({ action: "signOut" }, call);
-						await confirming;
-						await access(join(server.home, "signed-out"));
+						const stalled = join(server.home, `stall-${await readFile(flow, "utf8")}`);
+						const signedOut = join(server.home, "signed-out");
+						await writeFile(stalled, "");
+						try {
+							await service.control({ action: "signOut" }, call);
+							await confirming;
+							assert.equal(service.status.value.kind, "signOutFailed");
+							await assert.rejects(access(signedOut));
+							const lastProcess = await readFile(join(server.home, "started"), "utf8");
+							await sibling.control({ action: "signIn" }, call);
+							assert.equal(sibling.status.value.kind, "error");
+							await service.control({ action: "signOut" }, call);
+							assert.equal(service.status.value.kind, "signOutFailed");
+							assert.equal(await readFile(join(server.home, "started"), "utf8"), lastProcess);
+							await assert.rejects(access(signedOut));
+						} finally {
+							await rm(stalled, { force: true });
+						}
+						for (let retry = 0; retry < 30; retry++) {
+							await delay(30);
+							await service.control({ action: "signOut" }, call);
+							if (String(service.status.value.kind) === "idle") break;
+						}
+						assert.equal(service.status.value.kind, "idle");
+						await access(signedOut);
+						await sibling.control({ action: "stop" }, call);
 						assert.equal(sibling.status.value.kind, "idle");
 					} finally {
 						await siblingStatus.stop();
@@ -372,7 +427,30 @@ it(
 				}
 				test.mock.timers.tick(10001);
 				test.mock.timers.reset();
-				assert.equal((await lsp.complete("a🚴b", 4, "ts", 2))?.text, "first");
+				const offered = await lsp.complete("a🚴b", 4, "ts", 2);
+				assert.equal(offered?.text, "first");
+				assert.ok(offered);
+				// Start sign-out in the microtask between the library resolving the RPC and
+				// complete() consuming the result. The reply won the RPC race, not the lease.
+				asked = Promise.withResolvers<void>();
+				const queued = lsp.complete("a🚴c", 4, "ts", 4);
+				await asked.promise;
+				const reply = requests.mock.calls.at(-1)!;
+				assert.equal(reply.arguments[0], "textDocument/inlineCompletion");
+				const signingOut = reply.result!.then(() => lsp.auth("signOut"));
+				await writeFile(join(dir, "reply"), "");
+				assert.equal(await queued, null);
+				await signingOut;
+				// A previously shown offer must not send acceptance feedback during sign-out.
+				await lsp.auth("signIn");
+				await lsp.auth("confirm");
+				const current = await lsp.complete("a🚴d", 4, "ts", 2);
+				assert.ok(current);
+				await lsp.feedback(current.id, "shown");
+				lsp.beginSignOut();
+				const count = requests.mock.calls.length;
+				await lsp.feedback(current.id, "accepted");
+				assert.equal(requests.mock.calls.length, count);
 				await access(join(dir, "cancelled"));
 				assert.equal(lsp.stopped, false);
 			} finally {
@@ -450,4 +528,56 @@ it("bounds sign-out retirement during a hung launch or a hung exit", async (test
 		}
 		exit.resolve(0);
 	}
+});
+
+it("bounds unresolved borrowed process starts across repeated timeouts and kills the late child", async (test) => {
+	const connection = new Connection({ command: ["unused"] });
+	const env = new RemoteExecutionEnv({ connection, id: "test", cwd: "/work" });
+	const at = { env, home: "/work" as FolderPath, platform: "posix" as const };
+	type Options = NonNullable<Parameters<Connection["request"]>[2]>;
+	const opens: Options[] = [];
+	test.mock.method(env, "createDir", async () => ({ ok: true }));
+	test.mock.method(connection, "info", async () => ({ features: ["process"] }));
+	test.mock.method(connection, "request", async (op: string, _params: unknown, options: Options) => {
+		assert.equal(op, "process");
+		opens.push(options);
+		options.onStart?.(opens.length, 1);
+		await new Promise<void>((resolve) => options.signal!.addEventListener("abort", () => resolve(), { once: true }));
+		return { json: { exitCode: 0 }, session: 1, payload: new Uint8Array() };
+	});
+	test.mock.timers.enable({ apis: ["setTimeout"] });
+	const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+	const attempt = async () => {
+		const lsp = new CopilotLsp(
+			"file:///work/test.ts",
+			() => {},
+			() => {},
+		);
+		const start = lsp.start((stdout, signal) =>
+			launch(at, false, "/work/test.ts", "profile", stdout, withAbortSignal(signal, ctx)),
+		);
+		const failed = assert.rejects(start, /timeout/);
+		await turn();
+		test.mock.timers.tick(12001);
+		await failed;
+		await turn();
+		test.mock.timers.tick(3001);
+		await lsp.close();
+		return lsp;
+	};
+	const first = await attempt();
+	for (let i = 0; i < 8; i++) await attempt();
+	assert.equal(opens.length, 1);
+	const arrive = async (index: number, lsp: CopilotLsp) => {
+		const opening = opens[index]!;
+		assert.equal(opening.signal?.aborted, false);
+		opening.onEvent?.({ kind: "started", pid: 42 }, new Uint8Array());
+		await lsp.retired;
+		assert.equal(opening.signal?.aborted, true);
+	};
+	await arrive(0, first);
+	const retry = await attempt();
+	assert.equal(opens.length, 2);
+	await arrive(1, retry);
+	await connection.close();
 });
