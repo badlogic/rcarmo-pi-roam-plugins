@@ -233,6 +233,16 @@
 	color: var(--semantic-color-text-secondary);
 }
 
+.proposal {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+	overflow-wrap: anywhere;
+}
+
 .review {
 	display: flex;
 	flex-direction: column;
