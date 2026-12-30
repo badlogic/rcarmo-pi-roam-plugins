@@ -1294,6 +1294,32 @@ it("explains a refused folder completion and clears it on edit without scanning"
 	assert.equal(scans.length, 0);
 });
 
+it("clears a folder refusal when Escape then ArrowDown retries the same query successfully", async (t) => {
+	const query = "/fixture/alias/";
+	let attempts = 0;
+	const { screen, user, scans } = await mountDaisy(t, {
+		matches: (input) => {
+			if (input.query === query && ++attempts === 1)
+				throw invalid("args", "daisy: ambiguous folder", { message: messages.message("ambiguousFolder") });
+			return { machine: input.machine!, rootFolder: "/fixture", truncated: false, items: [] };
+		},
+	});
+	await openSetup({ screen, user });
+	const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Folder to scan" });
+	await user.click(input);
+	fireEvent.change(input, { target: { value: query } });
+	await screen.findByText(/cannot safely identify paths containing U\+FFFD/);
+	await user.keyboard("{Escape}");
+	assert.equal(input.getAttribute("aria-expanded"), "false");
+	await user.keyboard("{ArrowDown}");
+	await waitFor(() => assert.equal(attempts, 2));
+	await screen.findByText("No matching folders");
+	assert.ok(!screen.queryByText(/U\+FFFD/));
+	assert.equal(input.value, query);
+	assert.equal(document.activeElement === input, true);
+	assert.equal(scans.length, 0);
+});
+
 it("uses WorkspacePathFinder to complete folders on the chosen machine, and only scans on submit", async (t) => {
 	const requests: FindFilesInput[] = [];
 	const folder = "/fixture/Projects";

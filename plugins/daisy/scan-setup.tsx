@@ -115,6 +115,8 @@ export function DaisyScanSetup({
 									findFiles={
 										findFiles &&
 										(async (args, ctx) => {
+											// ArrowDown can retry a dismissed query without editing the field.
+											setRefusal(undefined);
 											try {
 												return await findFiles(args, ctx);
 											} catch (error) {
