@@ -11,10 +11,18 @@ type Position = { line: number; character: number };
 type Command = { command: string; arguments?: unknown[] };
 type Item = { range?: { start: Position; end: Position }; insertText: string; command?: Command };
 
-// JS offsets and LSP's default characters are UTF-16. CodeMirror keeps CR in CRLF files.
-function position(text: string, offset: number): Position {
-	const before = text.slice(0, offset);
-	return { line: before.split("\n").length - 1, character: offset - before.lastIndexOf("\n") - 1 };
+// CodeMirror splits on LF and retains CR. LSP counts CRLF as a single line
+// ending (and a lone CR as a break), never a column between CR and LF.
+export function position(text: string, offset: number): Position {
+	const breaks = /\r\n?|\n/g;
+	let line = 0,
+		start = 0;
+	for (let br = breaks.exec(text); br; br = breaks.exec(text)) {
+		if (offset < breaks.lastIndex) return { line, character: Math.min(offset, br.index) - start };
+		start = breaks.lastIndex;
+		line++;
+	}
+	return { line, character: offset - start };
 }
 function offset(text: string, point: Position) {
 	if (
@@ -24,14 +32,10 @@ function offset(text: string, point: Position) {
 		point.character < 0
 	)
 		return -1;
-	let start = 0;
-	for (let i = 0; i < point.line; i++) {
-		start = text.indexOf("\n", start) + 1;
-		if (!start) return -1;
-	}
-	let end = text.indexOf("\n", start);
-	if (end > start && text[end - 1] === "\r") end--;
-	return start + point.character <= (end < 0 ? text.length : end) ? start + point.character : -1;
+	const breaks = /\r\n?|\n/g;
+	for (let line = 0; line < point.line; line++) if (!breaks.exec(text)) return -1;
+	const index = breaks.lastIndex + point.character;
+	return index <= (breaks.exec(text)?.index ?? text.length) ? index : -1;
 }
 // Even a small document must use incremental sync. Send one ranged change for a batch of edits.
 export function change(before: string, after: string) {
@@ -71,6 +75,7 @@ export class CopilotLsp {
 	private rpc: MessageConnection;
 	private initialized = false;
 	private closed = false;
+	private closing: Promise<void> | undefined;
 	private doc: string | undefined;
 	private version = 0;
 	private active: CancellationTokenSource | undefined;
@@ -140,10 +145,13 @@ export class CopilotLsp {
 			return await Promise.race([
 				this.rpc.sendRequest<T>(method, params, token.token),
 				new Promise<never>((_, reject) => {
+					// Sending $/cancelRequest does not guarantee a response. Stop waiting locally
+					// and disarm the timeout; the connection can still serve the next request.
+					token.token.onCancellationRequested(() => reject(new Error("Copilot request cancelled")));
 					timer = setTimeout(() => {
+						reject(new Error("Copilot timeout"));
 						token.cancel();
 						this.fail();
-						reject(new Error("Copilot timeout"));
 					}, ms);
 				}),
 			]);
@@ -191,7 +199,11 @@ export class CopilotLsp {
 		if (action === "signIn") {
 			if (this.status.kind !== "login") return;
 			this.set({ kind: "starting" });
-			const result = await this.request<{ userCode?: string; command?: Command }>("signIn", {});
+			const result = await this.request<{ status?: string; userCode?: string; command?: Command }>("signIn", {});
+			if (result?.status === "AlreadySignedIn") {
+				this.set({ kind: "ready" });
+				return;
+			}
 			if (
 				result?.userCode &&
 				/^[A-Z0-9-]{4,32}$/.test(result.userCode) &&
@@ -217,6 +229,7 @@ export class CopilotLsp {
 			!["ready", "inactive"].includes(this.status.kind)
 		)
 			return null;
+		if (source[cursor - 1] === "\r" && source[cursor] === "\n") cursor--;
 		this.active?.cancel();
 		this.current = undefined;
 		const token = new CancellationTokenSource();
@@ -289,8 +302,8 @@ export class CopilotLsp {
 				await this.request("workspace/executeCommand", command);
 		}
 	}
-	close() {
-		if (this.closed) return;
+	close(): Promise<void> {
+		if (this.closing) return this.closing;
 		this.closed = true;
 		this.active?.cancel();
 		this.current = undefined;
@@ -303,13 +316,15 @@ export class CopilotLsp {
 				await this.rpc.sendNotification("exit");
 			}
 		};
-		void shutdown()
+		this.closing = shutdown()
 			.catch(() => {})
-			.finally(() => {
+			.finally(async () => {
 				this.rpc.dispose();
 				this.input.destroy();
 				this.output.destroy();
 				this.pipe?.close();
+				await this.pipe?.exited.catch(() => {});
 			});
+		return this.closing;
 	}
 }

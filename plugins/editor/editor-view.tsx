@@ -7,7 +7,6 @@ import {
 	BACKGROUND_CONTEXT,
 	type Context,
 	lastName,
-	PI_WORKSPACE,
 	type SessionId,
 	type WorkspaceId,
 	withAbortSignal,
@@ -51,7 +50,6 @@ import {
 	EditorTabSizePreference,
 	EditorVimPreference,
 	EditorWhitespacePreference,
-	extractMachineFromAddress,
 	isMarkdownLanguage,
 	LruQueryCache,
 	normalizeEditorLanguage,
@@ -59,7 +57,7 @@ import {
 	parseMarkdownLinkTarget,
 	resolveRelativeMarkdownImagePath,
 } from "./contract.ts";
-import { EditorPane, editorPaneKey, editorPaneRoute } from "./contract.web.ts";
+import { EditorPane, editorPaneKey, editorPaneRoute, filePaneTarget } from "./contract.web.ts";
 import { useCopilot } from "./copilot.web.tsx";
 import styles from "./editor.module.css";
 import { applyFrontmatterEdit, type FrontmatterEdit } from "./frontmatter-edit.ts";
@@ -126,13 +124,6 @@ export function useEditorPreferences(): ResolvedEditorPrefs {
 		toggleVim,
 		toggleWrap,
 	};
-}
-
-function resolveAmbientSessionWorkspace(el: HTMLElement | null): WorkspaceId {
-	const sessionStr =
-		el?.closest<HTMLElement>("[data-coding-session]")?.dataset.codingSession?.trim() ??
-		document.querySelector<HTMLElement>("[data-coding-session]")?.dataset.codingSession?.trim();
-	return (sessionStr as WorkspaceId | undefined) ?? PI_WORKSPACE;
 }
 
 interface RemoteConflictState {
@@ -206,8 +197,8 @@ export function EditorFileViewer({
 		const requests = new Map<string, Promise<EditorMarkdownAsset>>();
 		return async (url: string) => {
 			const path = resolveRelativeMarkdownImagePath(effectiveFilePath, url);
-			if (!client || !path || !loaded?.machine) return null;
-			const workspace = resolveAmbientSessionWorkspace(rootRef.current);
+			if (!client || !path || !loaded?.machine || !fileWorkspace) return null;
+			const workspace = fileWorkspace;
 			const key = `${workspace}\0${path}`;
 			const cached = cache.get(key);
 			if (cached) return cached;
@@ -232,7 +223,7 @@ export function EditorFileViewer({
 			}
 			return request;
 		};
-	}, [client, effectiveFilePath, loaded?.machine, explicitFolder]);
+	}, [client, effectiveFilePath, loaded?.machine, explicitFolder, fileWorkspace]);
 
 	const warnPending = useCallback(() => {
 		setPropertyBoundary(t("frontmatterFinishFirst"));
@@ -280,9 +271,9 @@ export function EditorFileViewer({
 			const mayReplace = side !== undefined && !modKey && !onNavigateWorkspaceFile && parsed.line === undefined;
 			if (mayReplace && refuseReplacingFile()) return;
 
-			const workspace = resolveAmbientSessionWorkspace(rootRef.current);
-			const fallbackMachine =
-				loaded?.machine ?? explicitMachine ?? extractMachineFromAddress(window.location.href, effectiveFilePath);
+			if (!fileWorkspace) return;
+			const workspace = fileWorkspace;
+			const fallbackMachine = loaded?.machine ?? explicitMachine;
 
 			void (async () => {
 				try {
@@ -344,6 +335,7 @@ export function EditorFileViewer({
 		},
 		[
 			client,
+			fileWorkspace,
 			effectiveFilePath,
 			explicitFolder,
 			explicitMachine,
@@ -382,10 +374,11 @@ export function EditorFileViewer({
 		};
 
 		const load = async () => {
-			const workspace = resolveAmbientSessionWorkspace(rootRef.current);
-			const targetMachine = explicitMachine ?? extractMachineFromAddress(window.location.href, file.path);
-
-			if (client) {
+			const binding = sendTarget?.session
+				? { workspace: sendTarget.session, machine: explicitMachine }
+				: filePaneTarget(rootRef.current, file.path);
+			if (client && binding) {
+				const { workspace, machine: targetMachine } = binding;
 				try {
 					const snap = await client.readFile(
 						{
@@ -397,8 +390,9 @@ export function EditorFileViewer({
 						BACKGROUND_CONTEXT,
 					);
 					if (!canLoad()) return;
+					if (targetMachine && snap.machine !== targetMachine) throw new Error("File machine changed");
 					setLoadedTarget(target);
-					setFileWorkspace(sendTarget?.session ?? workspace);
+					setFileWorkspace(workspace);
 					setLoaded(snap);
 					setDraft(snap.content);
 					setConflict(null);
@@ -412,6 +406,7 @@ export function EditorFileViewer({
 					if (!canLoad()) return;
 					if (fallbackText !== undefined) {
 						setLoadedTarget(target);
+						setFileWorkspace(targetMachine ? workspace : undefined);
 						setLoaded({
 							machine: targetMachine ?? ("fallback" as MachineId),
 							path: file.path,
@@ -442,6 +437,7 @@ export function EditorFileViewer({
 					return;
 				}
 				setLoadedTarget(target);
+				setFileWorkspace(undefined);
 				setLoaded({
 					machine: "readonly" as MachineId,
 					path: file.path,
@@ -542,14 +538,14 @@ export function EditorFileViewer({
 	const saveBuffer = useCallback(
 		async (force = false) => {
 			if (refusePending()) return;
-			if (!client || !loaded || !loaded.writable || busy) return;
+			if (!client || !loaded || !loaded.writable || busy || !fileWorkspace) return;
 			// A table input or undo may dispatch immediately before Mod+S, ahead of React's draft render.
 			const content = cmHandleRef.current?.documentText() ?? draft;
 			if (content === loaded.content && !force) return;
 			setBusy(true);
 			setError(undefined);
 			try {
-				const workspace = resolveAmbientSessionWorkspace(rootRef.current);
+				const workspace = fileWorkspace;
 				const res = await client.saveFile(
 					{
 						workspace,
@@ -584,7 +580,7 @@ export function EditorFileViewer({
 				setBusy(false);
 			}
 		},
-		[busy, client, conflict, draft, loaded, refusePending],
+		[busy, client, conflict, draft, loaded, refusePending, fileWorkspace],
 	);
 
 	const handleReloadRemote = () => {

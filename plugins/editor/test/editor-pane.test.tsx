@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
-import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { allow, constant, BACKGROUND_CONTEXT as context, pathSegments } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
@@ -41,12 +41,18 @@ const EMPTY_PIECE: readonly string[] = [];
 const NOOP = () => {};
 
 function ViewerTestHarness({
+	pane = undefined,
+	kept,
+	workspace = testSession,
 	hidden,
 	closeKey,
 	path,
 	name,
 	onStatus,
 }: {
+	readonly pane?: string;
+	readonly kept?: string;
+	readonly workspace?: typeof testSession;
 	readonly hidden?: boolean;
 	readonly closeKey?: string;
 	readonly path: string;
@@ -58,11 +64,19 @@ function ViewerTestHarness({
 	// Mirror `pi.files/file-view.tsx`'s exact DOM wrapper (`[data-files-shown] > div > <EditorFileViewer />`)
 	return (
 		<div
-			data-coding-session={testSession}
+			data-coding-session={workspace}
+			data-pane-body=""
+			data-pane={pane ?? sidePaneId(FilePane.part, [testMachine, ...pathSegments(path)])}
 			style={{ width: "560px", height: "420px", display: "flex", flexDirection: "column" }}
 		>
 			<span data-editor-registered={String(registered)} hidden />
-			<div data-files-shown="rcarmo.editor.edit" style={{ flex: "1 1 0", minBlockSize: 0 }}>
+			<div
+				data-pane-kept={kept}
+				data-files-file={path}
+				data-files-pane-file={path}
+				data-files-shown="rcarmo.editor.edit"
+				style={{ flex: "1 1 0", minBlockSize: 0 }}
+			>
 				<div data-files-viewer-wrapper="" hidden={hidden}>
 					<EditorFileViewer
 						closeKey={closeKey}
@@ -1973,8 +1987,150 @@ for (const surface of ["Files", "Editor"])
 			await waitFor(() => assert.equal(ghost(), "ar\nnext"));
 			fireEvent.keyDown(cm.contentDOM, { key: "Tab", code: "Tab", keyCode: 9 });
 			assert.ok(cm.state.doc.toString().endsWith("bar\nnext"));
+			type("!");
+			await waitFor(() => assert.equal(ghost(), "ignored"));
+			fireEvent.keyDown(cm.contentDOM, { key: "Escape", code: "Escape", keyCode: 27 });
+			assert.equal(ghost(), undefined);
+			assert.equal(getCM(cm)?.state.vim?.insertMode, false);
 		}
 		await page.behavior.setPreference(EditorCopilotPreference, false);
 		await waitFor(() => assert.ok(!document.querySelector("[data-editor-copilot]")));
 		assert.deepEqual(page.errors, []);
 	});
+
+it("binds identical Files paths to their own machine and workspace, never to a sibling or the page URL", async () => {
+	const path = "/workspace/feature.ts";
+	const other = ids.thing("second", Machine);
+	const elsewhere = ids.session("second-session");
+	const pane = (machine: string) => sidePaneId(FilePane.part, [machine, ...pathSegments(path)]);
+	const reads: string[] = [];
+	const requested: string[] = [];
+	const page = await fixturePage(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				children: [testSession, elsewhere].map((workspace) => ({
+					workspace,
+					kind: ids.kind("pi.sessions.session"),
+					name: "Fixture",
+				})),
+			},
+			preferences: [[EditorCopilotPreference, true]],
+			builtIns: [
+				"things",
+				"chrome",
+				"commands",
+				"preferences",
+				"sessions",
+				"transcript",
+				"mentions",
+				"layout",
+				"coding",
+				"files",
+			],
+			facets: [{ name: "rcarmo.editor", facet: editorWeb }],
+			address: "/",
+			serve: [
+				{
+					serve(host) {
+						const unused = async () => {
+							throw new Error("unexpected operation");
+						};
+						host.serve(
+							EditorService,
+							() => ({
+								findFiles: unused,
+								resolveMarkdownTarget: unused,
+								saveFile: unused,
+								readMarkdownAsset: unused,
+								readFile: async ({ workspace, machine, path }) => {
+									assert.ok(machine);
+									reads.push(`${workspace}/${machine}`);
+									return {
+										machine,
+										path,
+										content: machine === other ? "second" : "first",
+										size: 6,
+										mtimeMs: 123,
+										sha256: "sha256_fixture_01234",
+										writable: true,
+									};
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+						host.serve(
+							Copilot,
+							({ workspace, machine }) => ({
+								status: constant({ kind: "ready" as const }),
+								notice: constant(""),
+								control: async () => null,
+								feedback: async () => null,
+								suggest: async ({ source, cursor }) => {
+									requested.push(`${workspace}/${machine}/${source}`);
+									if (source.includes("\r\n"))
+										return { id: 3, from: cursor, to: cursor, text: "more\r\nnext" };
+									return null;
+								},
+							}),
+							{ admit: () => constant(allow({ person: ids.person("reader") })) },
+						);
+					},
+				},
+			],
+		},
+		context,
+	);
+	window.history.replaceState(
+		null,
+		"",
+		`/s/123~side/pi.files.file/${testMachine}${path}~side/pi.files.file/${other}${path}`,
+	);
+	page.render(
+		<>
+			<ViewerTestHarness path={path} name="feature.ts" onStatus={NOOP} />
+			<ViewerTestHarness path={path} name="feature.ts" onStatus={NOOP} workspace={elsewhere} pane={pane(other)} />
+			<ViewerTestHarness path={path} name="feature.ts" onStatus={NOOP} kept={pane(other)} hidden />
+			<ViewerTestHarness path={path} name="feature.ts" onStatus={NOOP} pane="side:pi.files.file" />
+		</>,
+	);
+	await waitFor(() => assert.equal(document.querySelectorAll("[data-editor-copilot]").length, 3), { timeout: 4000 });
+	const views = await waitFor(() => {
+		const hosts = [...document.querySelectorAll("[data-editor-cm]")];
+		assert.equal(hosts.length, 4);
+		return hosts.map((host) => {
+			const el = host.shadowRoot?.querySelector<HTMLElement>(".cm-content");
+			assert.ok(el);
+			const view = EditorView.findFromDOM(el);
+			assert.ok(view);
+			return view;
+		});
+	});
+	assert.deepEqual(
+		reads.sort(),
+		[`${testSession}/${testMachine}`, `${elsewhere}/${other}`, `${testSession}/${other}`].sort(),
+	);
+	assert.deepEqual(
+		views.map((view) => view.state.doc.toString()),
+		["first", "second", "second", "fallback text"],
+	);
+	assert.equal(views[3]!.state.readOnly, true);
+	for (const view of views.slice(0, 2)) {
+		view.focus();
+		const from = view.state.doc.length;
+		view.dispatch({ changes: { from, insert: "!" }, selection: { anchor: from + 1 }, userEvent: "input.type" });
+		await waitFor(() => assert.equal(requested.length, views.indexOf(view) + 1), { timeout: 3000 });
+	}
+	assert.deepEqual(requested, [`${testSession}/${testMachine}/first!`, `${elsewhere}/${other}/second!`]);
+	// End after a retained CR must neither split the pair nor leave CR in the column.
+	const view = views[1]!;
+	view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "second\r\nend" } });
+	view.dispatch({ changes: { from: 6, insert: "!" }, selection: { anchor: 8 }, userEvent: "input.type" });
+	await waitFor(() => assert.equal(view.dom.querySelector(".cm-copilot")?.textContent, "more\nnext"));
+	fireEvent.keyDown(view.contentDOM, { key: "Tab", code: "Tab", keyCode: 9 });
+	assert.equal(view.state.doc.toString(), "second!more\r\nnext\r\nend");
+	assert.equal(view.state.selection.main.head, 17);
+	assert.deepEqual(page.errors, []);
+});

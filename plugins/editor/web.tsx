@@ -12,10 +12,8 @@ import {
 	contribute,
 	defineFacet,
 	lastName,
-	PI_WORKSPACE,
 	type SessionId,
 	Translations,
-	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import {
@@ -67,14 +65,13 @@ import {
 	EditorTabSizePreference,
 	EditorVimPreference,
 	EditorWhitespacePreference,
-	extractMachineFromAddress,
 	type FrontmatterTokenRole,
 	findHeadingElementByAnchor,
 	type ParsedFrontmatter,
 	parseMarkdownFrontmatter,
 	tokenizeFrontmatterSpans,
 } from "./contract.ts";
-import { EditorPane, editorPaneKey, editorPaneRoute } from "./contract.web.ts";
+import { EditorPane, editorPaneKey, editorPaneRoute, filePaneTarget } from "./contract.web.ts";
 import { EditorFileViewer, EditorSidePane } from "./editor-view.tsx";
 import { buildFrontmatterDomElement } from "./frontmatter-dom.tsx";
 import { EditorIcon } from "./icon.tsx";
@@ -274,12 +271,8 @@ export function enhanceBuiltInMarkdownFrontmatter(doc: Document, client?: Editor
 
 		const sheet = container.closest<HTMLElement>("[data-files-file]");
 		const filePath = sheet?.dataset.filesFile;
-		const workspace =
-			(container.closest<HTMLElement>("[data-coding-session]")?.dataset.codingSession?.trim() as
-				| WorkspaceId
-				| undefined) ?? PI_WORKSPACE;
-		const machine = filePath ? extractMachineFromAddress(doc.location?.href ?? "", filePath) : undefined;
-		const cacheKey = filePath ? `${workspace}\0${machine ?? ""}\0${filePath}` : "";
+		const binding = filePath ? filePaneTarget(container, filePath) : undefined;
+		const cacheKey = binding ? `${binding.workspace}\0${binding.machine}\0${filePath}` : "";
 
 		// Use exact disk-parsed frontmatter if cached, else synchronous DOM-reconstructed YAML!
 		const exactCached = cacheKey ? diskFrontmatterCache.get(cacheKey) : undefined;
@@ -299,6 +292,7 @@ export function enhanceBuiltInMarkdownFrontmatter(doc: Document, client?: Editor
 		if (
 			client &&
 			filePath &&
+			binding &&
 			cacheKey &&
 			!diskFrontmatterCache.has(cacheKey) &&
 			!diskFrontmatterInFlight.has(cacheKey)
@@ -307,8 +301,7 @@ export function enhanceBuiltInMarkdownFrontmatter(doc: Document, client?: Editor
 			void client
 				.readFile(
 					{
-						workspace,
-						...(machine !== undefined ? { machine } : {}),
+						...binding,
 						path: filePath,
 					},
 					BACKGROUND_CONTEXT,

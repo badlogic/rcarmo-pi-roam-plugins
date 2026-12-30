@@ -85,10 +85,17 @@ export async function launch(
 	}
 }
 
+// Reserve the whole device flow, not just each RPC. Sign-out takes precedence
+// over a pending flow in a sibling; never queue a stale sign-in after sign-out.
+class Profile {
+	readonly members = new Set<() => void>();
+	readonly retiring = new Set<Promise<void>>();
+	owner: CopilotLsp | undefined;
+	signingOut = false;
+}
+
 export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
-	// Authentication belongs to a machine profile, not to one tab. Retire sibling
-	// processes on sign-out so they cannot keep using cached authorisation.
-	const profiles = new Map<string, Set<() => void>>();
+	const profiles = new Map<string, Profile>();
 	host.serve(
 		Copilot,
 		(params, principal, { person }, self) => {
@@ -104,18 +111,33 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 			let lsp: CopilotLsp | undefined;
 			let environment: MachineHost["env"] | undefined;
 			let pending: Promise<void> | undefined;
+			let authenticating: CopilotLsp | undefined;
 			let timer: ReturnType<typeof setTimeout> | undefined;
+			const release = (group: Profile) => {
+				if (!group.members.size && !group.retiring.size && !group.signingOut && profiles.get(profile) === group)
+					profiles.delete(profile);
+			};
 			const stop = (kind: "error" | "idle" = "idle") => {
 				generation++;
-				const group = profiles.get(profile);
-				group?.delete(stop);
-				if (!group?.size) profiles.delete(profile);
 				clearTimeout(timer);
 				const old = lsp;
+				const starting = pending;
 				lsp = undefined;
 				environment = undefined;
 				pending = undefined;
-				old?.close();
+				const group = profiles.get(profile);
+				group?.members.delete(stop);
+				if (group && old) {
+					// Keep retiring sessions in the sign-out barrier even if their tabs
+					// just disappeared. A starting process must also finish shutting down.
+					const retired = Promise.all([old.close(), starting]).then(() => {
+						group.retiring.delete(retired);
+						if (group.owner === old) group.owner = undefined;
+						release(group);
+					});
+					group.retiring.add(retired);
+				}
+				if (group) release(group);
 				notice.set("");
 				status.set({ kind });
 			};
@@ -160,6 +182,10 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 				throw forbidden("Copilot requires opt-in and a writable file on the selected machine");
 			};
 			async function connect(ctx: Ctx<PiRoamPrincipal>) {
+				const group = profiles.get(profile) ?? new Profile();
+				if (group.signingOut) return;
+				profiles.set(profile, group);
+				group.members.add(stop);
 				const before = generation;
 				const at = await checked(ctx);
 				if (!lsp || lsp.stopped) {
@@ -170,15 +196,19 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 						const session = new CopilotLsp(
 							pathToFileURL(path, { windows }).href,
 							(state) => {
-								if (lsp === session) status.set(state);
+								if (lsp !== session) return;
+								status.set(state);
+								if (
+									group.owner === session &&
+									authenticating !== session &&
+									(state.kind === "ready" || state.kind === "inactive")
+								)
+									group.owner = undefined;
 							},
 							(message) => {
 								if (lsp === session) notice.set(message);
 							},
 						);
-						const group = profiles.get(profile) ?? new Set<() => void>();
-						group.add(stop);
-						profiles.set(profile, group);
 						lsp = session;
 						environment = at.env;
 						status.set({ kind: "starting" });
@@ -206,12 +236,49 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 					}
 					if (action === "start" && status.value.kind === "error") stop();
 					const session = await connect(ctx);
-					if (!session || action === "start") return null;
+					const group = profiles.get(profile);
+					if (!session || session !== lsp || !group || group.signingOut || action === "start") return null;
+					if (action === "signIn") {
+						if (status.value.kind !== "login" || group.owner === session) return null;
+						if (group.owner) {
+							stop("error");
+							return null;
+						}
+						group.owner = session;
+					} else if (action === "confirm") {
+						if (group.owner !== session || authenticating === session || status.value.kind !== "device")
+							return null;
+					} else {
+						// A tab in the device flow can cancel it, but cannot sign itself out.
+						if (group.owner === session) return null;
+						group.signingOut = true;
+						for (const end of group.members) if (end !== stop) end();
+					}
 					try {
+						if (action === "signOut") {
+							await Promise.all(group.retiring);
+							if (lsp !== session) return null;
+							await checked(ctx);
+						}
+						if (lsp !== session) return null;
+						authenticating = session;
 						await session.auth(action);
-						if (action === "signOut" && lsp === session) for (const end of profiles.get(profile) ?? []) end();
+						if (action === "signOut" && lsp === session) stop();
 					} catch {
 						if (lsp === session) stop("error");
+					} finally {
+						if (authenticating === session) authenticating = undefined;
+						if (
+							lsp === session &&
+							group.owner === session &&
+							status.value.kind !== "waiting" &&
+							status.value.kind !== "device"
+						)
+							group.owner = undefined;
+						if (action === "signOut") {
+							group.signingOut = false;
+							release(group);
+						}
 					}
 					return null;
 				},

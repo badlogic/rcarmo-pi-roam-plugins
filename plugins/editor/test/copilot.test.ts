@@ -35,7 +35,7 @@ import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { EditorCopilotPreference } from "../contract.ts";
 import { launch } from "../copilot.server.ts";
 import { Copilot, canSuggest } from "../copilot.ts";
-import { CopilotLsp, change, suggestion } from "../copilot-lsp.ts";
+import { CopilotLsp, change, position, suggestion } from "../copilot-lsp.ts";
 import { editorPlugin } from "../plugin.ts";
 
 it("bounds private source and preserves UTF-16 ranges, CRLF and suffixes", () => {
@@ -62,9 +62,31 @@ it("bounds private source and preserves UTF-16 ranges, CRLF and suffixes", () =>
 	assert.equal(suggestion({ insertText: "a\nb" }, source, 7, 1)?.text, "a\r\nb");
 });
 
+it("keeps UTF-16 columns and edit ranges outside line terminators", () => {
+	const doc = "a🚴\r\nrest";
+	const end = { line: 0, character: 3 };
+	assert.deepEqual(position(doc, 3), end);
+	assert.deepEqual(position(doc, 4), end);
+	assert.deepEqual(position(doc, 5), { line: 1, character: 0 });
+	assert.deepEqual(change(doc, "a🚴!\r\nrest"), { range: { start: end, end }, text: "!" });
+	assert.deepEqual(position("a🚴\r!\nrest", 5), { line: 1, character: 1 });
+	assert.deepEqual(change(doc, "a🚴\r!\nrest"), {
+		range: { start: end, end: { line: 1, character: 0 } },
+		text: "\r!\n",
+	});
+	const range = { start: end, end: { line: 1, character: 4 } };
+	const offer = suggestion({ insertText: "foo\nbar\nrest", range }, doc, 3, 7);
+	assert.deepEqual(offer, { id: 7, from: 3, to: 9, text: "foo\r\nbar\r\nrest" });
+	assert.equal(
+		suggestion({ insertText: "invalid", range: { start: end, end: { line: 0, character: 4 } } }, doc, 3, 7),
+		null,
+	);
+});
+
 // A real native pi-env process, not a local in-memory transport. No credentials or external requests.
 const fake = `#!${process.execPath}
 const assert = require('node:assert/strict');
+const fs=require('node:fs');
 assert.deepEqual(process.argv.slice(2),['--stdio']);
 assert.ok(process.env.HOME.includes('rcarmo-editor'));
 require('node:fs').writeFileSync('started',String(process.pid));
@@ -80,8 +102,14 @@ process.stdin.on('data',bytes=>{
    assert.equal(result.success,true);send({method:'didChangeStatus',params:{kind:'Normal',busy:false}});
   }
   if(method==='initialize')send({id,result:{capabilities:{textDocumentSync:2,inlineCompletionProvider:{}}}});
+  if(method==='signIn'&&fs.existsSync('already')){
+   send({id,result:{status:'AlreadySignedIn',user:'fixture'}});continue;
+  }
   if(method==='signIn')send({id,result:{userCode:'A123-B456',command:{command:'github.copilot.finishDeviceFlow',arguments:[]}}});
   if(method==='workspace/executeCommand'){
+   if(params.command==='github.copilot.finishDeviceFlow'&&fs.existsSync('hold')){
+    fs.writeFileSync('flow',String(process.pid));continue;
+   }
    if(params.command==='github.copilot.finishDeviceFlow')send({id:'open',method:'window/showDocument',params:{uri:'https://github.com/login/device',external:true}});
    else{assert.ok(shown);assert.equal(params.command,'github.copilot.didAcceptCompletionItem');accepted=true;}
    send({id,result:null});
@@ -89,7 +117,7 @@ process.stdin.on('data',bytes=>{
   if(method==='textDocument/didOpen'){assert.equal(params.textDocument.text,'a🚴');opened=true;}
   if(method==='textDocument/didChange'){assert.equal(params.contentChanges[0].range.start.character,3);changed=true;}
   if(method==='$/cancelRequest'){
-   send({id:params.id,result:{items:[{insertText:'late'}]}});continue;
+   fs.writeFileSync('cancelled','done');continue;
   }
   if(method==='textDocument/inlineCompletion'){
    if(params.formattingOptions.tabSize===8){
@@ -100,6 +128,10 @@ process.stdin.on('data',bytes=>{
   }
   if(method==='textDocument/didShowCompletion')shown=true;
   if(method==='shutdown')require('node:fs').writeFileSync('closed-'+process.pid,'done');
+  if(method==='signOut'&&fs.existsSync('flow')){
+   assert.ok(fs.existsSync('closed-'+fs.readFileSync('flow','utf8')));
+   fs.writeFileSync('signed-out','done');
+  }
   if(method==='signOut'||method==='shutdown')send({id,result:null});
   if(method==='exit')process.exit(0);
  }
@@ -208,7 +240,46 @@ it(
 					await service.feedback({ id: item.id, event: "shown" }, call);
 					await service.feedback({ id: item.id, event: "accepted" }, call);
 					assert.equal((await ask("a🚴b"))?.text, "second");
-					await service.control({ action: "signOut" }, call);
+					// An already signed-in sibling must not fall through to a device prompt.
+					const sibling = await call.get(Copilot, { workspace, machine, path, buffer: "another" });
+					const siblingStatus = await sibling.status.watch(call);
+					try {
+						await writeFile(join(server.home, "already"), "");
+						await sibling.control({ action: "signIn" }, call);
+						assert.equal(sibling.status.value.kind, "ready");
+						await sibling.control({ action: "stop" }, call);
+						await rm(join(server.home, "already"));
+						await writeFile(join(server.home, "hold"), "");
+						await sibling.control({ action: "signIn" }, call);
+						assert.equal(sibling.status.value.kind, "device");
+						const competing = await call.get(Copilot, { workspace, machine, path, buffer: "competing" });
+						const competingStatus = await competing.status.watch(call);
+						try {
+							await competing.control({ action: "signIn" }, call);
+							assert.equal(competing.status.value.kind, "error");
+						} finally {
+							await competingStatus.stop();
+						}
+						const confirming = sibling.control({ action: "confirm" }, call);
+						const flow = join(server.home, "flow");
+						for (let t = 0; t < 100; t++) {
+							if (
+								await access(flow).then(
+									() => true,
+									() => false,
+								)
+							)
+								break;
+							await delay(20);
+						}
+						await access(flow);
+						await service.control({ action: "signOut" }, call);
+						await confirming;
+						await access(join(server.home, "signed-out"));
+						assert.equal(sibling.status.value.kind, "idle");
+					} finally {
+						await siblingStatus.stop();
+					}
 					await service.control({ action: "start" }, call);
 					assert.equal(service.status.value.kind, "login");
 					await settings.set({ version: 1, value: false }, call);
@@ -228,7 +299,7 @@ it(
 it(
 	"cancels a stale request over borrowed remote pipes without closing the machine or falling back to local execution",
 	{ skip: process.platform === "win32" },
-	async () => {
+	async (test) => {
 		const daemon = piEnvDaemons().local;
 		assert.ok(daemon);
 		const dir = await mkdtemp(join(tmpdir(), "editor-machine-"));
@@ -265,11 +336,16 @@ it(
 				await lsp.auth("signIn");
 				await lsp.auth("confirm");
 				await ready.promise;
+				test.mock.timers.enable({ apis: ["setTimeout"] });
 				const cancel = new AbortController();
 				const pending = lsp.complete("a🚴", 3, "ts", 8, cancel.signal);
 				await asked.promise;
 				cancel.abort();
-				assert.equal(await pending, null);
+				assert.equal(await Promise.race([pending, delay(1000, "still waiting")]), null);
+				test.mock.timers.tick(10001);
+				test.mock.timers.reset();
+				assert.equal((await lsp.complete("a🚴b", 4, "ts", 2))?.text, "first");
+				await access(join(dir, "cancelled"));
 				assert.equal(lsp.stopped, false);
 			} finally {
 				lsp.close();

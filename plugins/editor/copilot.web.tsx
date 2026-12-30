@@ -1,5 +1,5 @@
 import { isolateHistory } from "@codemirror/commands";
-import { type Extension, Prec, StateEffect, StateField } from "@codemirror/state";
+import { type EditorState, type Extension, Prec, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, keymap, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { Button, Stack } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT, type WorkspaceId, withAbortSignal } from "@earendil-works/pi-roam/v1";
@@ -33,6 +33,12 @@ class Ghost extends WidgetType {
 		return span;
 	}
 }
+// A CodeMirror End key can land after the retained CR. Render and accept
+// before it so insertion never splits the CRLF pair.
+function caret(state: EditorState) {
+	const pos = state.selection.main.head;
+	return pos && state.doc.sliceString(pos - 1, pos + 1) === "\r\n" ? pos - 1 : pos;
+}
 const show = StateEffect.define<Suggestion | null>();
 const offer = StateField.define<Suggestion | null>({
 	create: () => null,
@@ -45,7 +51,7 @@ const offer = StateField.define<Suggestion | null>({
 		EditorView.decorations.compute([field], (state) => {
 			const item = state.field(field);
 			if (!item) return Decoration.none;
-			const pos = state.selection.main.head;
+			const pos = caret(state);
 			const text = item.text.slice(pos - item.from, item.text.length - (item.to - pos)).replace(/\r\n/g, "\n");
 			return Decoration.set([Decoration.widget({ widget: new Ghost(text), side: 1 }).range(pos)]);
 		}),
@@ -92,7 +98,7 @@ function inlineCopilot(client: Client, path: string, language: string, announce:
 					});
 				if (!update.transactions.some((tr) => tr.docChanged && tr.isUserEvent("input.type")) || !eligible(view))
 					return;
-				const cursor = state.selection.main.head;
+				const cursor = caret(state);
 				this.timer = setTimeout(async () => {
 					const source = state.doc.toString();
 					if (!eligible(view) || !canSuggest(path, source)) return;
@@ -109,7 +115,7 @@ function inlineCopilot(client: Client, path: string, language: string, announce:
 						!item ||
 						controller.signal.aborted ||
 						view.state.doc !== state.doc ||
-						view.state.selection.main.head !== cursor ||
+						caret(view.state) !== cursor ||
 						!eligible(view)
 					)
 						return;
@@ -140,7 +146,7 @@ function inlineCopilot(client: Client, path: string, language: string, announce:
 						if (!item || !eligible(view)) return false;
 						view.dispatch({
 							changes: { from: item.from, to: item.to, insert: item.text },
-							selection: { anchor: item.from + item.text.length - (item.to - view.state.selection.main.head) },
+							selection: { anchor: item.from + item.text.length - (item.to - caret(view.state)) },
 							userEvent: "input.complete",
 							annotations: isolateHistory.of("full"),
 							scrollIntoView: true,
@@ -155,7 +161,8 @@ function inlineCopilot(client: Client, path: string, language: string, announce:
 						view.plugin(plugin)?.destroy();
 						if (!view.state.field(offer)) return false;
 						view.dispatch({ effects: show.of(null) });
-						return true;
+						// Vim must still see this Escape to leave Insert mode.
+						return !getCM(view)?.state.vim;
 					},
 				},
 			]),
