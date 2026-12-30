@@ -134,7 +134,7 @@ import {
 } from "./wire.ts";
 
 // Delegation never appears in the public StewardConfig. It is committed with
-// that config in the same thing-value transaction; old configs migrate unapproved.
+// that config in the same thing-value transaction. Only v2 and later have approval records.
 const delegationFields = {
 	person: PersonId,
 	steward: ThingId,
@@ -148,10 +148,26 @@ const Delegation = obj(delegationFields);
 type Delegation = Static<typeof Delegation>;
 const StoredConfig = obj({ config: StewardConfigSchema, delegation: union([Delegation, nul()]) });
 const ConfigValue = stewardPlugin.thingValue(StewardModels, "config", {
-	version: 2,
+	version: 3,
 	schema: StoredConfig,
 	empty: { config: EMPTY_CONFIG as StewardConfigWire, delegation: null },
-	migrate: (old) => ({ config: normalizeStewardConfig(old) as StewardConfigWire, delegation: null }),
+	migrate: (old, from) => {
+		if (from !== 2) return { config: normalizeStewardConfig(old) as StewardConfigWire, delegation: null };
+		// v2 already stored the config and its approval together. Do not renew
+		// it here: live permission and home checks still apply before use.
+		const previous = old as Static<typeof StoredConfig>;
+		const config = normalizeStewardConfig(previous.config) as StewardConfigWire;
+		const grant = previous.delegation;
+		return {
+			config,
+			delegation:
+				grant?.revision === config.revision &&
+				grant.upstream === config.upstream &&
+				grant.upstreamKind === config.upstreamKind
+					? grant
+					: null,
+		};
+	},
 });
 const DecisionValue = stewardPlugin.thingValue(StewardModels, "last-decision", {
 	version: 1,
