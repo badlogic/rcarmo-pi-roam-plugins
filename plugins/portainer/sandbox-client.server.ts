@@ -4,14 +4,17 @@
 
 import type { PortainerAuthConfig } from "./client.ts";
 import { dockerRequest } from "./machine-client.server.ts";
+import type { SandboxHost } from "./machine-contract.ts";
 import {
 	endpointProblems,
 	field,
 	fullId,
 	inspectContainer,
+	inspectEndpoint,
 	inspectEngine,
 	portainerInstance,
 	refused,
+	WORKLOAD_LABEL,
 } from "./machine-policy.ts";
 import { dockerRoute } from "./machine-wire.server.ts";
 import {
@@ -25,9 +28,7 @@ import {
 	storageWarnings,
 } from "./sandbox-policy.ts";
 
-export interface SandboxPreflight {
-	instance: string;
-	engine: string;
+export interface SandboxPreflight extends SandboxHost {
 	imageId: string;
 	problems: string[];
 	warnings: string[];
@@ -48,6 +49,7 @@ export async function preflightSandbox(
 	const warnings: string[] = [];
 	let instance = "";
 	let engine = "";
+	let backend = "";
 	let imageId = "";
 
 	const status = await dockerRequest(auth, signal, "/status");
@@ -66,7 +68,11 @@ export async function preflightSandbox(
 		problems.push(
 			`Portainer has no environment ${environment} visible to this API key. Check the environment ID in Portainer and the key's access.`,
 		);
-	else problems.push(...endpointProblems(endpoint.value, environment));
+	else {
+		const details = endpointProblems(endpoint.value, environment);
+		problems.push(...details);
+		if (!details.length) backend = inspectEndpoint(endpoint.value, environment);
+	}
 
 	const info = await dockerRequest(auth, signal, `${route}/info`);
 	let architecture: unknown;
@@ -97,7 +103,29 @@ export async function preflightSandbox(
 		if (typeof id === "string") imageId = id;
 	}
 
-	return { instance, engine, imageId, problems, warnings };
+	return { instance, engine, backend, imageId, problems, warnings };
+}
+
+export function sameSandboxHost(a: SandboxHost, b: SandboxHost): boolean {
+	return a.instance === b.instance && a.backend === b.backend && a.engine === b.engine;
+}
+
+/** Portainer routes by a mutable environment ID. Verify where it routes before acting. */
+export async function verifySandboxHost(
+	auth: PortainerAuthConfig,
+	environment: number,
+	host: SandboxHost,
+	signal: AbortSignal,
+): Promise<void> {
+	const status = await dockerRequest(auth, signal, "/status");
+	if (status.status !== 200 || portainerInstance(status.value) !== host.instance)
+		throw refused("the sandbox's Portainer instance changed or could not be verified");
+	const endpoint = await dockerRequest(auth, signal, `/endpoints/${environment}`);
+	if (endpoint.status !== 200 || inspectEndpoint(endpoint.value, environment) !== host.backend)
+		throw refused("the sandbox's Docker environment changed or could not be verified");
+	const info = await dockerRequest(auth, signal, `${dockerRoute(environment)}/info`);
+	if (info.status !== 200 || inspectEngine(info.value) !== host.engine)
+		throw refused("the sandbox's Docker Engine changed or could not be verified");
 }
 
 async function probePiEnv(
@@ -143,16 +171,17 @@ async function probePiEnv(
 	throw refused("pi-env in the sandbox image did not answer");
 }
 
-/**
- * Creates, starts and verifies the sandbox container. Any failure after create removes the
- * container again (identity-bound), so a refused sandbox leaves nothing running or stored.
- */
-export async function provisionSandbox(
+// These API responses reject the create request without creating a new container. A lost
+// response, bad ID or server error is ambiguous and must leave the provisioning record pending.
+export class SandboxCreateRejected extends Error {}
+
+/** Returns only the full ID received from Docker's successful create response. */
+export async function createSandbox(
 	auth: PortainerAuthConfig,
 	plan: SandboxPlan,
 	imageId: string,
 	signal: AbortSignal,
-): Promise<{ container: string; started: string; created: string }> {
+): Promise<string> {
 	const route = dockerRoute(plan.request.environment);
 	const created = await dockerRequest(
 		auth,
@@ -163,51 +192,53 @@ export async function provisionSandbox(
 		OP_MS,
 	);
 	if (created.status === 409)
+		throw new SandboxCreateRejected(
+			refused(
+				`a container named ${plan.name} already exists on this Docker host. Pi Roam never adopts or deletes a container it did not create; remove it in Portainer if it is yours, then review again.`,
+			).message,
+		);
+	if (created.status === 400 && plan.request.storage === "layer")
+		throw new SandboxCreateRejected(
+			refused(
+				"Docker refused the sandbox. This host may not support writable-layer storage quotas (overlay2 needs xfs with pquota). Choose tmpfs storage, or set up quota support on the Docker host.",
+			).message,
+		);
+	if (created.status === 400)
+		throw new SandboxCreateRejected(refused("Docker rejected the sandbox create request (HTTP 400)").message);
+	if (created.status !== 201) throw refused(`Docker did not confirm sandbox creation (HTTP ${created.status})`);
+	return fullId(field(created.value).Id);
+}
+
+/** Starts and verifies the recorded container. The registry owns rollback on failure. */
+export async function startSandbox(
+	auth: PortainerAuthConfig,
+	plan: SandboxPlan,
+	host: SandboxHost,
+	imageId: string,
+	container: string,
+	signal: AbortSignal,
+): Promise<void> {
+	const { environment, user } = plan.request;
+	const route = dockerRoute(environment);
+	await verifySandboxHost(auth, environment, host, signal);
+	const started = await dockerRequest(
+		auth,
+		signal,
+		`${route}/containers/${container}/start`,
+		"POST",
+		undefined,
+		OP_MS,
+	);
+	if (started.status !== 204 && started.status !== 304)
 		throw refused(
-			`a container named ${plan.name} already exists on this Docker host. Pi Roam never adopts or deletes a container it did not create; remove it in Portainer if it is yours, then review again.`,
+			"the sandbox container did not start. Check the image provides a sleep command and, for Docker support, an entrypoint that starts the inner Docker daemon.",
 		);
-	if (created.status !== 201) {
-		if (plan.request.storage === "layer" && (created.status === 400 || created.status === 500))
-			throw refused(
-				"Docker refused the sandbox, most likely because this host cannot cap the writable layer with storage_opt (overlay2 needs xfs with pquota). Nothing was created. Choose tmpfs storage, or set up quota support on the Docker host.",
-			);
-		throw refused(`Docker refused to create the sandbox (HTTP ${created.status}). Nothing was created.`);
-	}
-	const container = fullId(field(created.value).Id);
-	try {
-		const started = await dockerRequest(
-			auth,
-			signal,
-			`${route}/containers/${container}/start`,
-			"POST",
-			undefined,
-			OP_MS,
-		);
-		if (started.status !== 204 && started.status !== 304)
-			throw refused(
-				"the sandbox container did not start. Check the image provides a sleep command and, for Docker support, an entrypoint that starts the inner Docker daemon.",
-			);
-		const inspected = await dockerRequest(auth, signal, `${route}/containers/${container}/json`);
-		if (inspected.status !== 200) throw refused("the sandbox container could not be inspected after starting");
-		// Verify desired against applied: identity, labels, network, privileges, storage and
-		// every resource limit must match the reviewed plan exactly, or the sandbox is removed.
-		const verified = inspectContainer(inspected.value, container, plan.profile);
-		if (verified.workload !== plan.workload || verified.image !== imageId || verified.user !== plan.request.user)
-			throw refused("the created sandbox does not match the reviewed plan");
-		await probePiEnv(auth, plan.request.environment, container, plan.request.user, signal);
-		const again = await dockerRequest(auth, signal, `${route}/containers/${container}/json`);
-		if (again.status !== 200) throw refused("the sandbox container stopped during setup");
-		const settled = inspectContainer(again.value, container, plan.profile);
-		return { container, started: settled.started, created: settled.created };
-	} catch (error) {
-		await teardownSandbox(
-			auth,
-			plan.request.environment,
-			{ container, workload: plan.workload, ownerHash: plan.ownerHash },
-			AbortSignal.timeout(OP_MS),
-		).catch(() => undefined);
-		throw error;
-	}
+	const inspected = await dockerRequest(auth, signal, `${route}/containers/${container}/json`);
+	if (inspected.status !== 200) throw refused("the sandbox container could not be inspected after starting");
+	const verified = inspectContainer(inspected.value, container, plan.profile);
+	if (verified.workload !== plan.workload || verified.image !== imageId || verified.user !== user)
+		throw refused("the created sandbox does not match the reviewed plan");
+	await probePiEnv(auth, environment, container, user, signal);
 }
 
 /**
@@ -218,22 +249,29 @@ export async function provisionSandbox(
 export async function teardownSandbox(
 	auth: PortainerAuthConfig,
 	environment: number,
-	record: { container: string; workload: string; ownerHash: string },
+	record: { host: SandboxHost; container: string; workload: string; ownerHash: string },
 	signal: AbortSignal,
 ): Promise<"removed" | "gone"> {
 	const route = dockerRoute(environment);
 	const id = fullId(record.container);
+	const verify = () => verifySandboxHost(auth, environment, record.host, signal);
+	await verify();
 	const inspected = await dockerRequest(auth, signal, `${route}/containers/${id}/json`);
-	if (inspected.status === 404) return "gone";
+	if (inspected.status === 404) {
+		await verify();
+		return "gone";
+	}
 	if (inspected.status !== 200)
 		throw refused(`the sandbox container could not be inspected (HTTP ${inspected.status})`);
 	if (!mayDeleteSandbox(inspected.value, record))
 		throw refused(
 			"the container with the recorded ID is not the sandbox Pi Roam created (workload or owner label mismatch), so it was left alone. Remove it in Portainer if it is yours.",
 		);
+	await verify();
 	const stopped = await dockerRequest(auth, signal, `${route}/containers/${id}/stop?t=5`, "POST", undefined, OP_MS);
 	if (stopped.status !== 204 && stopped.status !== 304 && stopped.status !== 404)
 		throw refused(`the sandbox container could not be stopped (HTTP ${stopped.status})`);
+	await verify();
 	const removed = await dockerRequest(
 		auth,
 		signal,
@@ -242,39 +280,42 @@ export async function teardownSandbox(
 		undefined,
 		OP_MS,
 	);
-	if (removed.status === 404) return "gone";
-	if (removed.status !== 204) throw refused(`the sandbox container could not be deleted (HTTP ${removed.status})`);
-	return "removed";
+	if (removed.status !== 204 && removed.status !== 404)
+		throw refused(`the sandbox container could not be deleted (HTTP ${removed.status})`);
+	await verify();
+	if (removed.status === 204) return "removed";
+	const remaining = await dockerRequest(auth, signal, `${route}/containers/${id}/json`);
+	await verify();
+	if (remaining.status === 404) return "gone";
+	throw refused("Docker did not confirm that the sandbox container is gone");
 }
 
-/** Labelled sandbox containers on one environment, for orphan reporting. Never deletes. */
-export async function listSandboxContainers(
+/** Look for possible orphans on the reviewed host. Labels never confer deletion authority. */
+export async function findSandboxCandidates(
 	auth: PortainerAuthConfig,
 	environment: number,
-	ownerHash: string,
+	record: { host: SandboxHost; ownerHash: string; workload: string },
 	signal: AbortSignal,
-): Promise<Array<{ id: string; workload: string; expires: string }>> {
+): Promise<string[]> {
+	const verify = () => verifySandboxHost(auth, environment, record.host, signal);
+	await verify();
 	const route = dockerRoute(environment);
-	const filters = encodeURIComponent(
-		JSON.stringify({ label: [`${SANDBOX_LABEL}=1`, `${SANDBOX_OWNER_LABEL}=${ownerHash}`] }),
-	);
+	const labels = {
+		[SANDBOX_LABEL]: "1",
+		[SANDBOX_OWNER_LABEL]: record.ownerHash,
+		[WORKLOAD_LABEL]: record.workload,
+	};
+	const filters = encodeURIComponent(JSON.stringify({ label: Object.entries(labels).map(([k, v]) => `${k}=${v}`) }));
 	const listed = await dockerRequest(auth, signal, `${route}/containers/json?all=1&filters=${filters}`);
-	if (listed.status !== 200 || !Array.isArray(listed.value)) return [];
-	return listed.value.flatMap((entry) => {
-		if (entry === null || typeof entry !== "object") return [];
-		const record = entry as Record<string, unknown>;
-		const labels = (record.Labels ?? {}) as Record<string, unknown>;
-		return typeof record.Id === "string"
-			? [
-					{
-						id: record.Id,
-						workload: typeof labels["dev.pi-roam.workload"] === "string" ? labels["dev.pi-roam.workload"] : "",
-						expires:
-							typeof labels["dev.pi-roam.sandbox.expires"] === "string"
-								? labels["dev.pi-roam.sandbox.expires"]
-								: "",
-					},
-				]
-			: [];
+	if (listed.status !== 200 || !Array.isArray(listed.value))
+		throw refused("Docker did not return a valid list of possible sandbox containers");
+	const candidates = listed.value.map((entry) => {
+		const container = field(entry);
+		const actual = field(container.Labels);
+		if (Object.entries(labels).some(([label, expected]) => actual[label] !== expected))
+			throw refused("Docker returned an unexpected container in the sandbox search");
+		return fullId(container.Id);
 	});
+	await verify();
+	return candidates;
 }

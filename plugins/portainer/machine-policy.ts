@@ -153,8 +153,8 @@ export interface ContainerProfile {
 	privileged: boolean;
 	/** Exact HostConfig.ReadonlyRootfs; omitted means unchecked (enrolled containers). */
 	readonlyRootfs?: boolean;
-	/** Exact tmpfs destinations allowed (and required); empty means no mounts at all. */
-	tmpfs: readonly string[];
+	/** Exact HostConfig.Tmpfs destinations and options. */
+	tmpfs: Readonly<Record<string, string>>;
 	/** Expected HostConfig.StorageOpt.size, when the writable layer is quota-capped. */
 	storageOptSize?: string;
 	/** Expected resource limits; verified exactly when present. */
@@ -175,7 +175,7 @@ export interface ContainerProfile {
 export const ENROLLED_PROFILE: ContainerProfile = {
 	network: "none",
 	privileged: false,
-	tmpfs: [],
+	tmpfs: {},
 };
 
 export function inspectContainer(value: unknown, expected: string, profile: ContainerProfile = ENROLLED_PROFILE) {
@@ -219,26 +219,14 @@ export function inspectContainer(value: unknown, expected: string, profile: Cont
 	const user = nonRoot(c.User);
 	const network = field(NetworkSettings);
 	const networks = Object.keys(field(network.Networks));
-	const tmpfsMounts = Array.isArray(Mounts) ? Mounts : null;
-	const tmpfsOk =
-		(Mounts === null && profile.tmpfs.length === 0) ||
-		(tmpfsMounts !== null &&
-			tmpfsMounts.length === profile.tmpfs.length &&
-			tmpfsMounts.every((mount) => {
-				const m = field(mount);
-				return (
-					m.Type === "tmpfs" &&
-					typeof m.Destination === "string" &&
-					profile.tmpfs.includes(m.Destination) &&
-					(m.Source === "" || m.Source === undefined) &&
-					m.RW === true
-				);
-			}) &&
-			profile.tmpfs.every((path) => tmpfsMounts.some((mount) => field(mount).Destination === path)));
-	const tmpfsConfig = h.Tmpfs === undefined || h.Tmpfs === null ? {} : field(h.Tmpfs);
+	// Docker reports --tmpfs mounts in HostConfig.Tmpfs, not the top-level Mounts list.
+	const tmpfsConfig = h.Tmpfs == null ? {} : field(h.Tmpfs);
 	const tmpfsConfigOk =
-		Object.keys(tmpfsConfig).length === profile.tmpfs.length &&
-		profile.tmpfs.every((path) => typeof tmpfsConfig[path] === "string" && tmpfsConfig[path].includes("size="));
+		Object.keys(tmpfsConfig).length === Object.keys(profile.tmpfs).length &&
+		Object.entries(profile.tmpfs).every(([path, options]) => tmpfsConfig[path] === options);
+	const pathPolicy = (paths: unknown, required: string) =>
+		(profile.privileged && (paths === undefined || EMPTY(paths))) ||
+		(Array.isArray(paths) && paths.includes(required));
 	const limits = profile.limits;
 	const logConfig = limits ? field(h.LogConfig) : {};
 	const logOptions = limits ? field(logConfig.Config ?? {}) : {};
@@ -251,7 +239,7 @@ export function inspectContainer(value: unknown, expected: string, profile: Cont
 		networks[0] !== profile.network ||
 		!NO_MAP(h.PortBindings) ||
 		(network.Ports !== null && Object.values(field(network.Ports)).some((port) => port !== null)) ||
-		!tmpfsOk ||
+		!EMPTY(Mounts) ||
 		!EMPTY(h.Binds) ||
 		!EMPTY(h.VolumesFrom) ||
 		!EMPTY(h.Devices) ||
@@ -295,16 +283,14 @@ export function inspectContainer(value: unknown, expected: string, profile: Cont
 		h.CgroupnsMode !== "private" ||
 		h.CgroupParent !== "" ||
 		h.Runtime !== "runc" ||
-		(AppArmorProfile !== "" && AppArmorProfile !== "docker-default") ||
+		(AppArmorProfile !== "" &&
+			AppArmorProfile !== "docker-default" &&
+			!(profile.privileged && AppArmorProfile === "unconfined")) ||
 		typeof ProcessLabel !== "string" ||
-		/unconfined|spc_t/i.test(ProcessLabel) ||
+		(!profile.privileged && /unconfined|spc_t/i.test(ProcessLabel)) ||
 		(h.Sysctls !== undefined && !NO_MAP(h.Sysctls)) ||
-		h.MaskedPaths === null ||
-		!Array.isArray(h.MaskedPaths) ||
-		!h.MaskedPaths.includes("/proc/kcore") ||
-		h.ReadonlyPaths === null ||
-		!Array.isArray(h.ReadonlyPaths) ||
-		!h.ReadonlyPaths.includes("/proc/sys")
+		!pathPolicy(h.MaskedPaths, "/proc/kcore") ||
+		!pathPolicy(h.ReadonlyPaths, "/proc/sys")
 	)
 		throw refused("the container is outside the isolated execution profile");
 	return { workload, image: Image, user, started: time(state.StartedAt), created: time(Created) };

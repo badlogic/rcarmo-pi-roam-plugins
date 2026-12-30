@@ -11,6 +11,7 @@ import {
 	oneOf,
 	opt,
 	Server,
+	type Static,
 	str,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -58,8 +59,8 @@ export const MachineDraft = portainerPlugin.remote("machine-draft", {
 });
 
 // A provisioned sandbox: the person chooses source, environment and an owner-reviewed image;
-// the server creates the container to the reviewed plan when the Machine is made. Agents have
-// no sandbox tool and cannot create, enable Docker support, or destroy a sandbox.
+// the server creates the container to the reviewed plan when the Machine is made. The sandbox
+// workflow is people-only; the source endpoint has separate raw management permissions.
 export const SandboxRequest = obj({
 	source: str<EndpointId>({ min: 1, max: 200 }),
 	environment: int({ min: 1, max: 2147483647 }),
@@ -93,6 +94,7 @@ export const SandboxCleanup = obj({
 	removed: int({ min: 0 }),
 	kept: int({ min: 0 }),
 	blocked: int({ min: 0 }),
+	manual: int({ min: 0 }),
 });
 
 // Visible to a person opening the Make form. Every method checks the person's grants first.
@@ -108,6 +110,13 @@ export const SandboxDraft = portainerPlugin.remote("sandbox-draft", {
 	},
 });
 
+export const SandboxHost = obj({
+	instance: str({ min: 1, max: 128 }),
+	engine: str({ min: 1, max: 128 }),
+	backend: str({ min: 1, max: 300 }),
+});
+export type SandboxHost = Static<typeof SandboxHost>;
+
 /** What a sandbox Machine was provisioned as; stored beside the enrolment, never agent-visible. */
 export const SandboxRecord = obj({
 	machine: str({ min: 1, max: 200 }),
@@ -115,6 +124,8 @@ export const SandboxRecord = obj({
 	source: str({ min: 1, max: 200 }),
 	environment: int({ min: 1, max: 2147483647 }),
 	container: str({ max: 64 }),
+	// Older records have no reviewed host. Cleanup cannot use them to authorise a deletion.
+	host: opt(SandboxHost),
 	workload: str({ min: 36, max: 36 }),
 	ownerHash: str({ min: 16, max: 16 }),
 	image: str({ min: 1, max: 255 }),

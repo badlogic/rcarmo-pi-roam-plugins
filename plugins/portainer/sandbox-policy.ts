@@ -10,7 +10,7 @@
 // tmpfs home on a read-only rootfs (works everywhere, counts toward RAM) or a writable layer
 // capped with storage_opt where the host supports quotas (overlay2 on xfs with pquota, btrfs,
 // zfs). A sandbox is never silently unlimited: if the chosen cap cannot be applied and verified
-// on inspect, creation fails closed and the container is removed.
+// on inspect, enrolment fails closed and the sandbox is queued for cleanup.
 
 import { createHash } from "node:crypto";
 import { type ContainerProfile, PI_ENV, refused, WORKLOAD_LABEL } from "./machine-policy.ts";
@@ -164,9 +164,15 @@ export function planSandbox(
 		[SANDBOX_PRESET_LABEL]: request.preset,
 		[SANDBOX_DOCKER_LABEL]: request.docker ? "1" : "0",
 	};
-	const tmpfs: string[] = [];
-	if (request.storage === "tmpfs") tmpfs.push(SANDBOX_HOME, "/tmp");
-	if (request.docker && request.storage === "tmpfs") tmpfs.push("/var/lib/docker", "/run");
+	const tmpfs: Record<string, string> = {};
+	if (request.storage === "tmpfs") {
+		tmpfs[SANDBOX_HOME] = tmpfsOption(limits.homeBytes, request.user, true);
+		tmpfs["/tmp"] = tmpfsOption(limits.tmpBytes, request.user, false);
+		if (request.docker) {
+			tmpfs["/var/lib/docker"] = tmpfsOption(limits.diskBytes, request.user, true);
+			tmpfs["/run"] = tmpfsOption(256 * MiB, request.user, false);
+		}
+	}
 	const profile: ContainerProfile = {
 		network: request.network === "egress" ? "bridge" : "none",
 		privileged: request.docker,
@@ -199,7 +205,7 @@ export function planSandbox(
 		);
 	else
 		warnings.push(
-			`Storage is the writable container layer capped at ${formatBytes(limits.diskBytes)} with storage_opt. That needs a quota-capable Docker storage driver (overlay2 on xfs with pquota, btrfs or zfs); if the host cannot apply it, creation fails and nothing is left running.`,
+			`Storage is the writable container layer capped at ${formatBytes(limits.diskBytes)} with storage_opt. That needs a quota-capable Docker storage driver (overlay2 on xfs with pquota, btrfs or zfs); if the host cannot apply it, Pi Roam refuses to enrol the sandbox.`,
 		);
 	return {
 		request,
@@ -233,15 +239,7 @@ function tmpfsOption(bytes: number, user: string, exec: boolean): string {
  */
 export function sandboxCreateBody(plan: SandboxPlan, imageId: string): Record<string, unknown> {
 	const { request, limits } = plan;
-	const tmpfs: Record<string, string> = {};
-	if (request.storage === "tmpfs") {
-		tmpfs[SANDBOX_HOME] = tmpfsOption(limits.homeBytes, request.user, true);
-		tmpfs["/tmp"] = tmpfsOption(limits.tmpBytes, request.user, false);
-		if (request.docker) {
-			tmpfs["/var/lib/docker"] = tmpfsOption(limits.diskBytes, request.user, true);
-			tmpfs["/run"] = tmpfsOption(256 * MiB, request.user, false);
-		}
-	}
+	const { tmpfs } = plan.profile;
 	return {
 		Image: imageId,
 		User: request.user,
@@ -309,12 +307,7 @@ export function sandboxCompose(plan: SandboxPlan, imageId: string): string {
 		`    read_only: ${request.storage === "tmpfs"}`,
 	];
 	if (request.storage === "tmpfs") {
-		lines.push(
-			"    tmpfs:",
-			`      - ${SANDBOX_HOME}:size=${limits.homeBytes},uid=${request.user.split(":")[0]},gid=${request.user.split(":")[1]},mode=700`,
-			`      - /tmp:size=${limits.tmpBytes},noexec,nosuid,nodev`,
-		);
-		if (request.docker) lines.push(`      - /var/lib/docker:size=${limits.diskBytes}`, "      - /run:size=268435456");
+		lines.push("    tmpfs:", ...Object.entries(plan.profile.tmpfs).map(([path, opts]) => `      - ${path}:${opts}`));
 	} else {
 		lines.push("    storage_opt:", `      size: "${limits.diskBytes}"`);
 	}
@@ -370,7 +363,7 @@ export interface SandboxRecordLike {
 	state: SandboxState;
 }
 
-const live = (record: SandboxRecordLike) => record.state === "provisioning" || record.state === "active";
+const unresolved = (record: SandboxRecordLike) => record.state !== "gone";
 const weight = (record: SandboxRecordLike) => (record.docker ? 2 : 1);
 
 /** Refuses when a new sandbox would exceed a quota; returns nothing when it fits. */
@@ -378,14 +371,14 @@ export function checkSandboxQuota(
 	records: readonly SandboxRecordLike[],
 	candidate: { source: string; environment: number; workspace: string; createdBy: string; docker: boolean },
 ): void {
-	const active = records.filter(live);
+	const active = records.filter(unresolved);
 	const onSource = active.filter((r) => r.source === candidate.source && r.environment === candidate.environment);
 	if (
 		onSource.reduce((sum, r) => sum + weight(r), 0) + (candidate.docker ? 2 : 1) >
 		SANDBOX_QUOTAS.perSourceEnvironment
 	)
 		throw refused(
-			`this Docker environment already has its quota of ${SANDBOX_QUOTAS.perSourceEnvironment} sandboxes (Docker support counts double). Delete or let one expire first.`,
+			`this Docker environment already has its quota of ${SANDBOX_QUOTAS.perSourceEnvironment} sandboxes (Docker support counts double). Free a slot by completing teardown on this environment.`,
 		);
 	if (candidate.docker && onSource.filter((r) => r.docker).length >= SANDBOX_QUOTAS.dockerPerSourceEnvironment)
 		throw refused(
@@ -399,6 +392,9 @@ export function checkSandboxQuota(
 		);
 }
 
+// Allow an interrupted create time to settle before looking for an untracked container.
+export const SANDBOX_RECOVERY_DELAY_MS = 15 * 60_000;
+
 export type SweepAction =
 	| { kind: "teardown"; record: SandboxRecordLike; reason: "expired" | "retry" | "stale-provisioning" }
 	| { kind: "keep"; record: SandboxRecordLike };
@@ -406,10 +402,10 @@ export type SweepAction =
 /** What the periodic sweep should do with each recorded sandbox. Pure; the caller acts. */
 export function planSweep(records: readonly SandboxRecordLike[], now: number): SweepAction[] {
 	return records.map((record) => {
-		if (record.state === "active" && record.expiresAt <= now)
+		if (record.state === "expired" || (record.state === "active" && record.expiresAt <= now))
 			return { kind: "teardown", record, reason: "expired" } as const;
 		if (record.state === "teardown-failed") return { kind: "teardown", record, reason: "retry" } as const;
-		if (record.state === "provisioning" && now - record.createdAt > 15 * 60_000)
+		if (record.state === "provisioning" && now - record.createdAt > SANDBOX_RECOVERY_DELAY_MS)
 			return { kind: "teardown", record, reason: "stale-provisioning" } as const;
 		return { kind: "keep", record } as const;
 	});
@@ -437,6 +433,17 @@ export function mayDeleteSandbox(
 	);
 }
 
+function ociArchitecture(architecture: string): string {
+	switch (architecture) {
+		case "x86_64":
+			return "amd64";
+		case "aarch64":
+			return "arm64";
+		default:
+			return architecture;
+	}
+}
+
 /** Image and engine preflight problems, in plain English with the fix. */
 export function imageProblems(image: unknown, engineArchitecture: unknown): string[] {
 	const problems: string[] = [];
@@ -449,7 +456,7 @@ export function imageProblems(image: unknown, engineArchitecture: unknown): stri
 	if (
 		typeof record.Architecture === "string" &&
 		typeof engineArchitecture === "string" &&
-		record.Architecture !== engineArchitecture
+		ociArchitecture(record.Architecture) !== ociArchitecture(engineArchitecture)
 	)
 		problems.push(
 			`The image is for ${record.Architecture} but the Docker host is ${engineArchitecture}. Pull or build the image for the host architecture.`,

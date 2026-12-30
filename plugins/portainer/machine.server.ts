@@ -58,6 +58,7 @@ import {
 	type ContainerMachineId,
 	MachineDraft,
 	SandboxDraft,
+	type SandboxHost,
 	SandboxRecord,
 } from "./machine-contract.ts";
 import { fullId, PI_ENV, refused, sameTarget, TargetPin } from "./machine-policy.ts";
@@ -65,13 +66,23 @@ import { watchStanding } from "./machine-standing.server.ts";
 import { MachineTargets } from "./machine-targets.ts";
 import { asTransport, DockerUpgradeGatewayError, dockerChannel } from "./machine-wire.server.ts";
 import { portainerPlugin } from "./plugin.ts";
-import { listSandboxContainers, preflightSandbox, provisionSandbox, teardownSandbox } from "./sandbox-client.server.ts";
+import {
+	createSandbox,
+	findSandboxCandidates,
+	preflightSandbox,
+	SandboxCreateRejected,
+	sameSandboxHost,
+	startSandbox,
+	teardownSandbox,
+	verifySandboxHost,
+} from "./sandbox-client.server.ts";
 import {
 	checkSandboxQuota,
 	formatBytes,
 	planSandbox,
 	planSweep,
 	SANDBOX_PRESETS,
+	SANDBOX_RECOVERY_DELAY_MS,
 	type SandboxPlan,
 	sandboxCompose,
 	sandboxOwnerHash,
@@ -193,6 +204,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				revision: string;
 				plan: SandboxPlan;
 				imageId: string;
+				host: SandboxHost;
 				expires: number;
 		  };
 	const reviews = new Map<string, Review>();
@@ -230,10 +242,11 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 			.catch(() => undefined);
 	}
 	async function updateRecord(machine: string, patch: Partial<SandboxRecordValue>, ctx: Context = BACKGROUND_CONTEXT) {
-		if (!registry) return;
+		if (!registry) throw RESTRICT();
 		await registry.change((draft) => {
 			const record = draft.records.find((entry) => entry.machine === machine);
-			if (record) Object.assign(record, patch);
+			if (!record) throw RESTRICT();
+			Object.assign(record, patch);
 			// Gone records stay only while recent, for orphan reporting and audit context.
 			const cutoff = Date.now() - 7 * 24 * 3600_000;
 			draft.records = draft.records.filter((entry) => entry.state !== "gone" || entry.expiresAt > cutoff);
@@ -501,73 +514,80 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		}
 	};
 
-	/** Stops and deletes one recorded sandbox container through its source connection. */
-	async function teardownRecord(record: SandboxRecordValue, actor: string): Promise<boolean> {
+	type TeardownResult = "gone" | "blocked" | "manual";
+	const teardowns = new Map<string, Promise<TeardownResult>>();
+	const provisioning = new Set<string>();
+
+	/** One cleanup at a time per record, through the reviewed Docker host. */
+	function teardownRecord(machine: string, actor: string): Promise<TeardownResult> {
+		const inflight = teardowns.get(machine);
+		if (inflight) return inflight;
+		const record = records().find((entry) => entry.machine === machine);
+		if (!record || record.state === "gone") return Promise.resolve("gone");
+		const task = finishTeardown(record, actor).finally(() => teardowns.delete(machine));
+		teardowns.set(machine, task);
+		return task;
+	}
+
+	async function finishTeardown(record: SandboxRecordValue, actor: string): Promise<TeardownResult> {
 		retire((grant) => grant.machine === record.machine);
 		void drop(record.machine as ContainerMachineId);
-		try {
-			await owner().root(
-				async (ctx) => {
-					await withSource(record.source as EndpointId, ctx, ctx, async (auth, _revision, signal) => {
-						let container = record.container;
-						if (!container) {
-							// Crashed between recording and creating: find it by its labels, if it exists.
-							const found = (
-								await listSandboxContainers(auth, record.environment, record.ownerHash, signal)
-							).find((entry) => entry.workload === record.workload);
-							if (!found) return;
-							container = found.id;
-							await updateRecord(record.machine, { container }, ctx);
-						}
-						await teardownSandbox(
-							auth,
-							record.environment,
-							{ container, workload: record.workload, ownerHash: record.ownerHash },
-							signal,
-						);
-					});
-				},
-				withAbortSignal(AbortSignal.timeout(60_000), BACKGROUND_CONTEXT),
-			);
-			await updateRecord(record.machine, { state: "gone" });
-			await audit(record.expiresAt <= Date.now() ? "expired" : "torn-down", record, actor);
-			return true;
-		} catch {
+		const failed = async (result: "blocked" | "manual") => {
 			await updateRecord(record.machine, { state: "teardown-failed" });
 			await audit("teardown-failed", record, actor);
-			return false;
+			return result;
+		};
+		const { host } = record;
+		if (!host) return failed("manual");
+		if (!record.container && Date.now() - record.createdAt <= SANDBOX_RECOVERY_DELAY_MS) return failed("blocked");
+		try {
+			const candidates = await owner().root(
+				(ctx) =>
+					withSource(record.source as EndpointId, ctx, ctx, async (auth, _revision, signal) => {
+						if (!record.container)
+							return findSandboxCandidates(auth, record.environment, { ...record, host }, signal);
+						await teardownSandbox(auth, record.environment, { ...record, host }, signal);
+						return [];
+					}),
+				withAbortSignal(AbortSignal.timeout(60_000), BACKGROUND_CONTEXT),
+			);
+			if (candidates.length) {
+				for (const container of candidates.slice(0, 10))
+					await audit("orphan-reported", { ...record, container }, actor);
+				return failed("manual");
+			}
+		} catch {
+			return failed("blocked");
 		}
+		await updateRecord(record.machine, { state: "gone" });
+		await audit(record.expiresAt <= Date.now() ? "expired" : "torn-down", record, actor);
+		return "gone";
 	}
 
 	let sweeping = false;
-	/**
-	 * Deletes expired sandboxes, retries failed teardowns and clears stale provisioning
-	 * records. Unknown labelled containers are reported by cleanup, never deleted: only a
-	 * recorded immutable ID plus workload and owner labels authorise deletion.
-	 */
-	async function sweepSandboxes(
-		filter?: (record: SandboxRecordValue) => boolean,
-		actor = "server",
-	): Promise<{ removed: number; kept: number; blocked: number }> {
-		if (sweeping || stopped) return { removed: 0, kept: 0, blocked: 0 };
+	/** Deletes expired sandboxes, retries failed teardowns and checks stale provisioning records. */
+	async function sweepSandboxes(filter?: (record: SandboxRecordValue) => boolean, actor = "server") {
+		const result = { removed: 0, kept: 0, blocked: 0, manual: 0 };
+		if (sweeping || stopped) return result;
 		sweeping = true;
-		let removed = 0;
-		let kept = 0;
-		let blocked = 0;
 		try {
 			for (const action of planSweep(records(), Date.now())) {
 				if (filter && !filter(action.record as SandboxRecordValue)) continue;
-				if (action.kind === "keep") {
-					if (action.record.state === "active" || action.record.state === "provisioning") kept++;
+				if (action.kind === "keep" || provisioning.has(action.record.machine)) {
+					if (action.record.state === "active" || action.record.state === "provisioning") result.kept++;
 					continue;
 				}
-				if (await teardownRecord(action.record as SandboxRecordValue, actor)) removed++;
-				else blocked++;
+				const outcome = await teardownRecord(action.record.machine, actor);
+				if (outcome === "gone") result.removed++;
+				else {
+					result.blocked++;
+					if (outcome === "manual") result.manual++;
+				}
 			}
 		} finally {
 			sweeping = false;
 		}
-		return { removed, kept, blocked };
+		return result;
 	}
 
 	// The runtime root owns references, while the saved endpoint guard owns dispatch.
@@ -815,7 +835,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 						` · network ${request.network}` +
 						(request.docker ? " · privileged Docker support" : "") +
 						` · expires ${new Date(plan.expiresAt).toISOString()}. ` +
-						"Limits are verified against the created container; a mismatch deletes it.";
+						"Limits are verified against the created container. A mismatch triggers cleanup.";
 					const compose = sandboxCompose(plan, preflight.imageId || request.image);
 					if (preflight.problems.length) {
 						await audit(
@@ -856,6 +876,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 						revision,
 						plan,
 						imageId: preflight.imageId,
+						host: { instance: preflight.instance, engine: preflight.engine, backend: preflight.backend },
 						expires: performance.now() + REVIEW_MS,
 					});
 					return {
@@ -927,9 +948,8 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				);
 				return;
 			}
-			// Provisioned sandbox: record first (quota + orphan binding), then create, verify
-			// desired against applied, and enrol the immutable container ID. Any failure after
-			// create tears the container down; the deleted hook retries from the registry.
+			// Reserve quota before creation. Journal Docker’s full ID before any start or exec,
+			// so rollback, deletion and recovery all use the same record.
 			const { plan, source } = pending;
 			const bounded = withAbortSignal(AbortSignal.timeout(90_000), ctx);
 			await reviewAuthority(by.person, workspace, source, ctx, bounded);
@@ -941,6 +961,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				source,
 				environment: plan.request.environment,
 				container: "",
+				host: pending.host,
 				workload: plan.workload,
 				ownerHash: plan.ownerHash,
 				image: plan.request.image,
@@ -966,6 +987,9 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				draft.records = draft.records.filter((entry) => entry.machine !== thing);
 				draft.records.push(record);
 			}, ctx);
+			let createAttempted = false;
+			let createdId = "";
+			provisioning.add(thing);
 			try {
 				await withSource(
 					source,
@@ -982,15 +1006,27 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 						);
 						if (preflight.problems.length || preflight.imageId !== pending.imageId)
 							throw refused(preflight.problems[0] ?? "the reviewed image changed before the sandbox was made");
-						const made = await provisionSandbox(auth, plan, pending.imageId, signal);
-						await updateRecord(thing, { container: made.container }, ctx);
+						if (!sameSandboxHost(preflight, pending.host)) throw DRIFT();
+						await verifySandboxHost(auth, plan.request.environment, pending.host, signal);
+						createAttempted = true;
+						createdId = await createSandbox(auth, plan, pending.imageId, signal);
+						// Use the runtime context so loss of the Make request does not lose Docker's ID.
+						await updateRecord(thing, { container: createdId });
+						await startSandbox(auth, plan, pending.host, pending.imageId, createdId, signal);
 						const selection = {
 							source,
 							environment: plan.request.environment,
-							container: made.container,
+							container: createdId,
 							verifiedHttp1: true as const,
 						};
 						const pin = await inspectTarget(auth, revision, selection, signal, plan.profile);
+						if (
+							!sameSandboxHost(pin, pending.host) ||
+							pin.workload !== plan.workload ||
+							pin.image !== pending.imageId ||
+							pin.user !== plan.request.user
+						)
+							throw DRIFT();
 						return pin;
 					},
 					async (pin) => {
@@ -1008,10 +1044,27 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 					},
 				);
 			} catch (error) {
-				const current = records().find((entry) => entry.machine === thing);
-				if (current?.container) await teardownRecord(current, by.person).catch(() => undefined);
-				else await updateRecord(thing, { state: "gone" }, ctx).catch(() => undefined);
-				throw error;
+				if (!createAttempted || error instanceof SandboxCreateRejected) {
+					await updateRecord(thing, { state: "gone" });
+					throw error;
+				}
+				// If the initial journal write failed, retry it before leaving the record to cleanup.
+				let result: TeardownResult;
+				try {
+					if (createdId && !records().find((entry) => entry.machine === thing)?.container)
+						await updateRecord(thing, { container: createdId });
+					result = await teardownRecord(thing, by.person);
+				} catch {
+					throw refused(
+						"sandbox setup failed and its cleanup could not be recorded. Check the reviewed host in Portainer.",
+					);
+				}
+				if (result === "gone") throw error;
+				throw refused(
+					"sandbox setup failed and cleanup is pending. Use Clean up expired sandboxes or check the reviewed host in Portainer.",
+				);
+			} finally {
+				provisioning.delete(thing);
 			}
 		},
 		implement: ({ thing, self }) => ({ status: machineStatus(self, thing) }),
@@ -1021,7 +1074,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 			// Removing a sandbox Machine destroys its container. Enrolled containers are
 			// never touched: they have no registry record.
 			const record = records().find((entry) => entry.machine === thing && entry.state !== "gone");
-			if (record) await teardownRecord(record, "server").catch(() => undefined);
+			if (record && !provisioning.has(thing)) await teardownRecord(thing, "server").catch(() => undefined);
 		},
 	});
 

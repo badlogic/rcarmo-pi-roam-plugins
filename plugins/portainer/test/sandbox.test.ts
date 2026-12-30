@@ -27,6 +27,7 @@ import { endpointProblems, inspectContainer, WORKLOAD_LABEL } from "../machine-p
 import {
 	checkSandboxQuota,
 	DOCKER_CONFIRM,
+	imageProblems,
 	mayDeleteSandbox,
 	planSandbox,
 	planSweep,
@@ -66,43 +67,38 @@ const plan = (patch: Partial<SandboxRequest> = {}) =>
 		createdAt: Date.parse(WHEN),
 	});
 
-/** The inspect document Docker would return for a container created from this plan. */
-function inspected(
-	p: ReturnType<typeof plan>,
-	id = "a".repeat(64),
-): {
-	Id: string;
-	Mounts: Array<Record<string, unknown>>;
-	Config: { User: string; Labels: Record<string, string>; Env: string[]; Cmd: string[] };
+type CreateBody = {
+	User: string;
+	Env: string[];
+	Cmd: string[];
+	Labels: Record<string, string>;
 	HostConfig: Record<string, unknown>;
-	[key: string]: unknown;
-} {
-	const body = sandboxCreateBody(p, IMAGE_ID) as {
-		User: string;
-		Env: string[];
-		Cmd: string[];
-		Labels: Record<string, string>;
-		HostConfig: Record<string, unknown>;
-	};
-	const host = { ...body.HostConfig };
+};
+
+// Docker's --tmpfs mounts are represented in HostConfig.Tmpfs only. Privileged Docker
+// returns null masked/read-only paths and can report unconfined AppArmor/SELinux labels.
+function dockerInspect(body: CreateBody, id: string, running: boolean) {
+	const host = structuredClone(body.HostConfig);
+	const privileged = host.Privileged === true;
 	return {
 		Id: id,
 		Image: IMAGE_ID,
 		Platform: "linux",
 		Created: WHEN,
-		Name: `/${p.name}`,
-		Mounts: Object.keys((host.Tmpfs as Record<string, string>) ?? {}).map((Destination) => ({
-			Type: "tmpfs",
-			Source: "",
-			Destination,
-			RW: true,
-		})),
-		AppArmorProfile: "",
-		ProcessLabel: "",
-		State: { Status: "running", Running: true, Paused: false, Restarting: false, Dead: false, StartedAt: WHEN },
-		Config: { User: body.User, Labels: body.Labels, Env: body.Env, Cmd: body.Cmd },
+		Mounts: [] as Array<Record<string, unknown>>,
+		AppArmorProfile: privileged ? "unconfined" : "docker-default",
+		ProcessLabel: privileged ? "system_u:system_r:spc_t:s0" : "",
+		State: {
+			Status: running ? "running" : "exited",
+			Running: running,
+			Paused: false,
+			Restarting: false,
+			Dead: false,
+			StartedAt: WHEN,
+		},
+		Config: { User: body.User, Labels: { ...body.Labels }, Env: body.Env, Cmd: body.Cmd },
 		HostConfig: {
-			Binds: null as unknown,
+			Binds: null,
 			VolumesFrom: null,
 			Devices: [],
 			DeviceRequests: null,
@@ -113,16 +109,22 @@ function inspected(
 			CapAdd: null,
 			CapDrop: null,
 			CgroupParent: "",
-			MaskedPaths: ["/proc/kcore"],
-			ReadonlyPaths: ["/proc/sys"],
+			MaskedPaths: privileged ? null : ["/proc/kcore", "/proc/keys"],
+			ReadonlyPaths: privileged ? null : ["/proc/sys", "/proc/sysrq-trigger"],
 			...host,
-		},
-		NetworkSettings: {
-			Ports: {},
-			Networks: { [p.request.network === "egress" ? "bridge" : "none"]: {} },
-		},
+		} as Record<string, unknown>,
+		NetworkSettings: { Ports: {}, Networks: { [host.NetworkMode as string]: {} } },
 	};
 }
+
+const inspected = (p: ReturnType<typeof plan>, id = "a".repeat(64)) =>
+	dockerInspect(sandboxCreateBody(p, IMAGE_ID) as CreateBody, id, true);
+
+it("normalises Docker and OCI architecture names without accepting mismatches", () => {
+	assert.deepEqual(imageProblems({ Id: IMAGE_ID, Os: "linux", Architecture: "amd64" }, "x86_64"), []);
+	assert.deepEqual(imageProblems({ Id: IMAGE_ID, Os: "linux", Architecture: "arm64" }, "aarch64"), []);
+	assert.match(imageProblems({ Id: IMAGE_ID, Os: "linux", Architecture: "arm64" }, "x86_64").join(), /Pull or build/);
+});
 
 it("plans safe defaults: non-root, no network, capped CPU/RAM/PIDs/storage/logs, no socket or mounts", () => {
 	const p = plan();
@@ -183,6 +185,43 @@ it("refuses root, bad lifetimes, unconfirmed Docker support and silent egress/st
 	assert.ok(docker.warnings.some((warning) => warning.includes("Egress is on")));
 	assert.equal(inspectContainer(inspected(docker), "a".repeat(64), docker.profile).user, "1000:1000");
 	assert.match(sandboxCompose(docker, IMAGE_ID), /privileged: true/);
+});
+
+it("verifies Docker tmpfs caps and flags exactly and uses the same options in Compose", () => {
+	const id = "a".repeat(64);
+	for (const p of [plan({ user: "1200:1300" }), plan({ docker: true, dockerConfirm: DOCKER_CONFIRM })]) {
+		const inspect = inspected(p, id);
+		assert.equal(inspectContainer(inspect, id, p.profile).user, p.request.user);
+		const opts = inspect.HostConfig.Tmpfs as Record<string, string>;
+		for (const [path, value] of Object.entries(opts))
+			assert.ok(sandboxCompose(p, IMAGE_ID).includes(`- ${path}:${value}\n`));
+		assert.match(opts["/home/sandbox"]!, /rw,exec,nosuid,nodev,size=1073741824,uid=\d+,gid=\d+,mode=700/);
+		assert.match(opts["/tmp"]!, /rw,noexec,nosuid,nodev,size=536870912/);
+		for (const [from, to] of [
+			["size=1073741824", "size=2147483648"],
+			["exec", "noexec"],
+			["nosuid", "suid"],
+			["nodev", "dev"],
+			["uid=", "gid="],
+			["mode=700", "mode=777"],
+		]) {
+			const drift = inspected(p, id);
+			const changed = drift.HostConfig.Tmpfs as Record<string, string>;
+			changed["/home/sandbox"] = changed["/home/sandbox"]!.replace(from!, to!);
+			assert.throws(() => inspectContainer(drift, id, p.profile), /outside the isolated execution profile/);
+		}
+	}
+	const p = plan({ docker: true, dockerConfirm: DOCKER_CONFIRM });
+	const docker = inspected(p, id);
+	delete docker.HostConfig.MaskedPaths;
+	delete docker.HostConfig.ReadonlyPaths;
+	assert.equal(inspectContainer(docker, id, p.profile).user, p.request.user);
+	docker.HostConfig.Binds = ["/:/host"];
+	assert.throws(() => inspectContainer(docker, id, p.profile), /outside the isolated execution profile/);
+	const unprivileged = inspected(plan(), id);
+	unprivileged.HostConfig.MaskedPaths = null;
+	unprivileged.HostConfig.ReadonlyPaths = [];
+	assert.throws(() => inspectContainer(unprivileged, id, plan().profile), /outside the isolated execution profile/);
 });
 
 it("fails closed when the applied container drifts from the reviewed plan", () => {
@@ -253,17 +292,18 @@ it("enforces quotas, expiry sweep decisions and deployment preflight explanation
 	const candidate = { source: "s1", environment: ENV, workspace: "w1", createdBy: "person-1", docker: false };
 	checkSandboxQuota([base], candidate);
 	assert.throws(
-		() => checkSandboxQuota([base, { ...base, machine: "m2" }], candidate),
+		() => checkSandboxQuota([base, { ...base, machine: "m2", state: "teardown-failed" }], candidate),
 		/you already have 2 sandboxes/,
 	);
 	assert.throws(
 		() =>
-			checkSandboxQuota([{ ...base, docker: true, createdBy: "other", workspace: "w2" }], {
+			checkSandboxQuota([{ ...base, state: "teardown-failed", docker: true, createdBy: "other", workspace: "w2" }], {
 				...candidate,
 				docker: true,
 			}),
 		/already has a privileged Docker sandbox/,
 	);
+	checkSandboxQuota([base, { ...base, machine: "m2", state: "gone" }], candidate);
 	assert.deepEqual(
 		planSweep(
 			[base, { ...base, machine: "m2", state: "teardown-failed" }, { ...base, machine: "m3", state: "gone" }],
@@ -321,7 +361,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 	const cert = await readFile(certPath, "utf8");
 	const ca = getCACertificates("default");
 	setDefaultCACertificates([...ca, cert]);
-	const containers = new Map<string, { name: string; body: unknown; running: boolean }>();
+	const containers = new Map<string, { name: string; body: CreateBody; running: boolean }>();
 	const execs = new Map<string, { container: string; exit: number }>();
 	const record = {
 		containers,
@@ -329,63 +369,19 @@ async function fakePortainer(t: TestContext, dir: string) {
 		deletes: 0,
 		requests: 0,
 		endpointType: 1,
+		instance: "fixture-portainer",
+		engine: "fixture-engine",
+		backend: "tcp://engine.invalid:2376",
+		containerInspects: 0,
+		listStatus: 200,
+		listMalformed: false,
+		createLosesId: false,
+		stopFails: false,
+		deleteFails: false,
 		imageMissing: false,
 		startFails: false,
 		probeFails: false,
 		driftMemory: false,
-	};
-	const inspectOf = (id: string) => {
-		const entry = containers.get(id)!;
-		const body = entry.body as {
-			User: string;
-			Env: string[];
-			Cmd: string[];
-			Labels: Record<string, string>;
-			HostConfig: Record<string, unknown>;
-		};
-		const host = { ...body.HostConfig };
-		if (record.driftMemory) host.Memory = (host.Memory as number) / 2;
-		return {
-			Id: id,
-			Image: IMAGE_ID,
-			Platform: "linux",
-			Created: WHEN,
-			Name: `/${entry.name}`,
-			Mounts: Object.keys((host.Tmpfs as Record<string, string>) ?? {}).map((Destination) => ({
-				Type: "tmpfs",
-				Source: "",
-				Destination,
-				RW: true,
-			})),
-			AppArmorProfile: "",
-			ProcessLabel: "",
-			State: {
-				Status: entry.running ? "running" : "exited",
-				Running: entry.running,
-				Paused: false,
-				Restarting: false,
-				Dead: false,
-				StartedAt: WHEN,
-			},
-			Config: { User: body.User, Labels: body.Labels, Env: body.Env, Cmd: body.Cmd },
-			HostConfig: {
-				Binds: null,
-				VolumesFrom: null,
-				Devices: [],
-				DeviceRequests: null,
-				DeviceCgroupRules: null,
-				GroupAdd: null,
-				Links: null,
-				SecurityOpt: null,
-				CapAdd: null,
-				CapDrop: null,
-				CgroupParent: "",
-				MaskedPaths: ["/proc/kcore"],
-				ReadonlyPaths: ["/proc/sys"],
-				...host,
-			},
-			NetworkSettings: { Ports: {}, Networks: { [host.NetworkMode as string]: {} } },
-		};
 	};
 	const server = createServer({ cert, key: await readFile(keyPath) }, async (request, res) => {
 		record.requests++;
@@ -397,28 +393,27 @@ async function fakePortainer(t: TestContext, dir: string) {
 		const chunks: Buffer[] = [];
 		for await (const chunk of request) chunks.push(chunk as Buffer);
 		const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
-		if (request.method === "GET" && path === "/prefix/api/status")
-			return void send({ InstanceID: "fixture-portainer" });
+		if (request.method === "GET" && path === "/prefix/api/status") return void send({ InstanceID: record.instance });
 		if (request.method === "GET" && path === `/prefix/api/endpoints/${ENV}`)
 			return void send({
 				Id: ENV,
 				Type: record.endpointType,
 				Status: 1,
 				ContainerEngine: "docker",
-				URL: "tcp://engine.invalid:2376",
+				URL: record.backend,
 				TLSConfig: { TLS: true, TLSSkipVerify: false, TLSCACert: "ca", TLSCert: "cert", TLSKey: "key" },
 			});
 		if (request.method === "GET" && path === `${ROUTE}/info`)
 			return void send({
 				OSType: "linux",
-				ID: "fixture-engine",
+				ID: record.engine,
 				Architecture: "x86_64",
 				Driver: "overlay2",
 				NCPU: 8,
 			});
 		if (request.method === "GET" && path === `${ROUTE}/images/${IMAGE}/json`) {
 			if (record.imageMissing) return void send({ message: "no such image" }, 404);
-			return void send({ Id: IMAGE_ID, Os: "linux", Architecture: "x86_64", Config: { User: "1000:1000" } });
+			return void send({ Id: IMAGE_ID, Os: "linux", Architecture: "amd64", Config: { User: "1000:1000" } });
 		}
 		if (request.method === "POST" && path === `${ROUTE}/containers/create`) {
 			const name = url.searchParams.get("name") ?? "";
@@ -427,19 +422,26 @@ async function fakePortainer(t: TestContext, dir: string) {
 			const id = createHash("sha256").update(`${name}:${record.creates}`).digest("hex");
 			record.creates++;
 			containers.set(id, { name, body, running: false });
-			return void send({ Id: id }, 201);
+			return void send(record.createLosesId ? {} : { Id: id }, 201);
 		}
 		const containerMatch = path.match(new RegExp(`^${ROUTE}/containers/([a-f0-9]{64})/(json|start|stop|exec)$`));
 		if (containerMatch) {
 			const [, id, action] = containerMatch as unknown as [string, string, string];
-			if (!containers.has(id)) return void send({ message: "no such container" }, 404);
-			if (request.method === "GET" && action === "json") return void send(inspectOf(id));
+			if (request.method === "GET" && action === "json") record.containerInspects++;
+			const entry = containers.get(id);
+			if (!entry || record.engine !== "fixture-engine") return void send({ message: "no such container" }, 404);
+			if (request.method === "GET" && action === "json") {
+				const inspected = dockerInspect(entry.body, id, entry.running);
+				if (record.driftMemory) inspected.HostConfig.Memory = (inspected.HostConfig.Memory as number) / 2;
+				return void send(inspected);
+			}
 			if (request.method === "POST" && action === "start") {
 				if (record.startFails) return void send({ message: "cannot start" }, 500);
 				containers.get(id)!.running = true;
 				return void res.writeHead(204).end();
 			}
 			if (request.method === "POST" && action === "stop") {
+				if (record.stopFails) return void send({ message: "cannot stop" }, 500);
 				containers.get(id)!.running = false;
 				return void res.writeHead(204).end();
 			}
@@ -460,18 +462,25 @@ async function fakePortainer(t: TestContext, dir: string) {
 				return void send({ ID: id, ContainerID: exec.container, Running: false, ExitCode: exec.exit });
 		}
 		if (request.method === "DELETE") {
+			if (record.deleteFails) return void send({ message: "cannot delete" }, 500);
 			const id = path.slice(`${ROUTE}/containers/`.length);
 			if (!containers.delete(id)) return void send({ message: "no such container" }, 404);
 			record.deletes++;
 			return void res.writeHead(204).end();
 		}
 		if (request.method === "GET" && path === `${ROUTE}/containers/json`) {
-			return void send(
-				[...containers.entries()].map(([Id, entry]) => ({
-					Id,
-					Labels: (entry.body as { Labels: Record<string, string> }).Labels,
-				})),
-			);
+			if (record.listStatus !== 200) return void send({}, record.listStatus);
+			if (record.listMalformed) return void send([{}]);
+			const { label } = JSON.parse(url.searchParams.get("filters") ?? "{}");
+			const matches = [...containers.entries()]
+				.map(([Id, entry]) => ({ Id, Labels: entry.body.Labels }))
+				.filter(({ Labels }) =>
+					(label as string[]).every((filter) => {
+						const [key, value] = filter.split("=");
+						return Labels[key!] === value;
+					}),
+				);
+			return void send(matches);
 		}
 		return void res.writeHead(404).end();
 	});
@@ -547,6 +556,9 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 						.thing as ContainerMachineId;
 				});
 
+			const cleanup = () =>
+				run(by, async (c) => (await c.get(SandboxDraft, { workspace: h.workspace })).cleanup({}, c));
+
 			// Agents and viewers cannot create sandboxes; nothing reaches Portainer.
 			await assert.rejects(review(viewer));
 			await assert.rejects(review({ kind: "worker", session: h.session } as PiRoamPrincipal));
@@ -564,6 +576,20 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			fixture.record.imageMissing = false;
 			assert.equal(fixture.record.containers.size, 0);
 			assert.ok(!JSON.stringify(missing).includes(KEY));
+
+			// Portainer may retarget an environment without editing the saved Pi Roam source.
+			for (const [field, other] of Object.entries({
+				instance: "other-portainer",
+				engine: "other-engine",
+				backend: "tcp://other.invalid:2376",
+			}) as Array<["instance" | "engine" | "backend", string]>) {
+				const reviewed = await review(by);
+				const previous = fixture.record[field];
+				fixture.record[field] = other;
+				await assert.rejects(make(by, reviewed.review, `Changed ${field}`), /changed/);
+				fixture.record[field] = previous;
+			}
+			assert.equal(fixture.record.creates, 0);
 
 			// A start failure mid-create removes the container again.
 			fixture.record.startFails = true;
@@ -592,13 +618,39 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			assert.equal(firstBody.HostConfig.Memory, SANDBOX_PRESETS.medium.memory);
 			assert.equal(firstBody.HostConfig.NetworkMode, "none");
 
+			// A failed probe and rollback leave a running container with a recoverable ID.
+			fixture.record.probeFails = true;
+			fixture.record.stopFails = true;
+			const failed = await review(by);
+			await assert.rejects(make(by, failed.review, "Unfinished sandbox"), /cleanup is pending/);
+			const [failedId, failedContainer] = [...fixture.record.containers][1]!;
+			assert.ok(failedContainer.running);
+			await assert.rejects(review(by), /already have 2 sandboxes/);
+			fixture.record.probeFails = false;
+			fixture.record.stopFails = false;
+			fixture.record.deleteFails = true;
+			assert.deepEqual(await cleanup(), { removed: 0, kept: 1, blocked: 1, manual: 0 });
+			assert.equal(fixture.record.containers.get(failedId)?.running, false);
+			fixture.record.deleteFails = false;
+
+			// On a different Docker Engine this ID would return 404. Do not query it there
+			// or release the quota; restore the original engine and retry the recorded ID.
+			fixture.record.engine = "other-engine";
+			const beforeInspect = fixture.record.containerInspects;
+			assert.deepEqual(await cleanup(), { removed: 0, kept: 1, blocked: 1, manual: 0 });
+			assert.equal(fixture.record.containerInspects, beforeInspect);
+			await assert.rejects(review(by), /already have 2 sandboxes/);
+			fixture.record.engine = "fixture-engine";
+			assert.deepEqual(await cleanup(), { removed: 1, kept: 1, blocked: 0, manual: 0 });
+			assert.equal(fixture.record.containers.has(failedId), false);
+
 			// Docker support needs the confirm step, then provisions privileged with egress.
 			await assert.rejects(review(by, { docker: true }), /privileged/);
 			const dockerChecked = await review(by, {
 				docker: true,
 				dockerConfirm: DOCKER_CONFIRM,
 				network: "egress",
-				storage: "layer",
+				storage: "tmpfs",
 				preset: "large",
 			});
 			assert.ok(dockerChecked.warnings.some((warning) => warning.includes("negates container isolation")));
@@ -622,15 +674,42 @@ it("provisions, quotas, tears down and expires sandboxes through a fake Portaine
 			mock.timers.enable({ apis: ["Date"], now: Date.now() });
 			try {
 				mock.timers.tick(16 * 60_000);
-				const cleaned = await run(by, async (c) =>
-					(await c.get(SandboxDraft, { workspace: h.workspace })).cleanup({}, c),
-				);
+				const cleaned = await cleanup();
 				assert.equal(cleaned.removed, 1, JSON.stringify({ cleaned, containers: fixture.record.containers.size }));
 			} finally {
 				mock.timers.reset();
 			}
 			assert.equal(fixture.record.containers.size, 0, "expired sandbox container deleted");
 			assert.ok(dockerMachine);
+
+			// A successful create without a valid ID must never let a label match acquire
+			// deletion authority. Simulate a foreign container with the exact same labels/name.
+			fixture.record.createLosesId = true;
+			const uncertain = await review(by);
+			await assert.rejects(make(by, uncertain.review, "Lost create response"), /cleanup is pending/);
+			const [lostId, sameLabels] = [...fixture.record.containers][0]!;
+			assert.equal(sameLabels.running, false, "Docker did not start a container without recording its ID");
+			fixture.record.containers.delete(lostId);
+			const foreignId = "e".repeat(64);
+			fixture.record.containers.set(foreignId, sameLabels);
+			const beforeDelete = fixture.record.deletes;
+			mock.timers.enable({ apis: ["Date"], now: Date.now() });
+			try {
+				mock.timers.tick(16 * 60_000);
+				fixture.record.listStatus = 503;
+				assert.deepEqual(await cleanup(), { removed: 0, kept: 0, blocked: 1, manual: 0 });
+				fixture.record.listStatus = 200;
+				fixture.record.listMalformed = true;
+				assert.deepEqual(await cleanup(), { removed: 0, kept: 0, blocked: 1, manual: 0 });
+				fixture.record.listMalformed = false;
+				assert.deepEqual(await cleanup(), { removed: 0, kept: 0, blocked: 1, manual: 1 });
+				assert.ok(fixture.record.containers.has(foreignId));
+				assert.equal(fixture.record.deletes, beforeDelete);
+				fixture.record.containers.delete(foreignId); // operator reconciliation on the original host
+				assert.deepEqual(await cleanup(), { removed: 1, kept: 0, blocked: 0, manual: 0 });
+			} finally {
+				mock.timers.reset();
+			}
 		} finally {
 			await h.close(ctx).catch(() => undefined);
 		}

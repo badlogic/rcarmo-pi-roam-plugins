@@ -59,8 +59,9 @@ export const messages = portainerPlugin.messages({
 		sandboxProblems: "Fix these before making the sandbox:",
 		sandboxCompose: "Generated Compose (audit copy; provisioning binds to the container ID)",
 		sandboxCleanup: "Clean up expired sandboxes",
-		sandboxCleaned: (removed: number, kept: number, blocked: number) =>
-			`Removed ${removed} · kept ${kept} · blocked ${blocked}`,
+		sandboxCleaned: (removed: number, kept: number, blocked: number, manual: number) =>
+			`Removed ${removed} · kept ${kept} · blocked ${blocked}` +
+			(manual ? `. Check ${manual} unresolved sandbox record(s) manually on the original host in Portainer.` : ""),
 		viewTitle: "Containers & stacks",
 		paneTitle: "Portainer",
 		sectionTitle: "Portainer",
