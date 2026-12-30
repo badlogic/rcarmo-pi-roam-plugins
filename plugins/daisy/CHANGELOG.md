@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0] - 2026-12-30
+
+- Use **Files and folders** to find and select individual files, folders and links in a scan, including entries too small to draw. Filter by name or page through the results.
+- Show individual files in GNU `du` results and report allocated bytes without rounding each entry up to a KiB. Warn when only folders or partial results are available.
+- Put the selectable path below the chart instructions and add **Open in Ghostty** beside it. Keep the toolbar actions, breadcrumbs and path sharing.
+
 ## [1.1.0] - 2026-12-30
 
 - Add **Include Pi files** to **Scan setup → Advanced scan options** (and `includePiFiles` to the agent scan tool), off by default. When on, Pi Roam's managed folders are scanned and shown like any other folder — including as the scan root — instead of being skipped and refused. Live updates for these folders, their parents, subfolders and aliases use polling only.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -68,22 +68,22 @@ describe("du parsing", () => {
 
 	it("parses GNU du output with spaces in paths, root last", () => {
 		const parsed = parseDuOutput(gnu, "/home/rui");
-		assert.equal(parsed.totalBytes, 8192 * 1024);
+		assert.equal(parsed.totalBytes, 8192);
 		const tree = flatToTree(parsed.nodes)!;
 		assert.equal(tree.path, "/home/rui");
 		assert.deepEqual(
 			tree.children.map((c) => c.name),
 			["Videos", "Projects", "(other)"],
 		);
-		// Remainder: 8192 - 4096 - 2048 = 2048 KiB of the root's own files.
-		assert.equal(tree.children[2]!.size, 2048 * 1024);
+		// Remainder: 8192 - 4096 - 2048 = 2048 bytes not listed.
+		assert.equal(tree.children[2]!.size, 2048);
 		const videos = tree.children[0]!;
 		assert.deepEqual(videos.children.map((c) => c.name).sort(), ["(other)", "holiday clips"]);
 	});
 
 	it("tolerates partial output and junk lines", () => {
 		const parsed = parseDuOutput(`du: cannot read directory\n512\t/srv/data\n`, "/srv/data");
-		assert.equal(parsed.totalBytes, 512 * 1024);
+		assert.equal(parsed.totalBytes, 512);
 		assert.equal(parsed.nodes.length, 1);
 		assert.deepEqual(parseDuOutput("", "/x").nodes, []);
 	});
@@ -92,7 +92,7 @@ describe("du parsing", () => {
 		const parsed = parseDuOutput("21\t/usr/bin\n24\t/usr\n8\t/var\n40\t/\n", "/");
 		assertParentFirst(parsed.nodes);
 		const tree = flatToTree(parsed.nodes)!;
-		assert.equal(tree.size, 40 * 1024);
+		assert.equal(tree.size, 40);
 		assert.deepEqual(
 			tree.children.map((child) => child.path),
 			["/usr", "/var", "/(other)"],
@@ -308,6 +308,134 @@ it(
 );
 
 it(
+	"keeps exact allocated weights, links and zero-byte names without counting hard links twice",
+	{ skip: !gnuDuAvailable },
+	async (t) => {
+		const root = await realpath(await mkdtemp(join(tmpdir(), "daisy-all-")));
+		t.after(() => rm(root, { recursive: true }));
+		const folder = join(root, "folder");
+		await mkdir(folder);
+		await mkdir(join(root, "empty-folder"));
+		const file = join(folder, "data\n\t.bin");
+		await writeFile(file, Buffer.alloc(5001, 1));
+		await link(file, join(folder, "hard-link"));
+		await symlink(folder, join(root, "alias"));
+		await writeFile(join(root, "(other)"), "");
+		await writeFile(join(root, "omit.iso"), Buffer.alloc(32768, 1));
+		await mkdir(join(root, "dist"));
+		await writeFile(join(root, "dist", "ignored"), Buffer.alloc(32768, 1));
+		const host: ScanHost = { env: new NodeExecutionEnv({ cwd: root }), hidden: [], home: root, platform: "posix" };
+		const options = { ...opts(root), extraIgnores: ["*.iso"], oneFileSystem: true };
+		const scan = await scanHost(host, options, BACKGROUND_CONTEXT);
+		assert.equal(scan.method, "du");
+		assert.equal(scan.truncated, false);
+		const files = scan.nodes.filter((n) => n.kind === "file");
+		assert.equal(files.length, 2);
+		assert.equal(files.find((n) => n.name === "(other)")?.size, 0);
+		assert.equal(files.find((n) => n.depth === 2)?.size, (await lstat(file)).blocks * 512);
+		assert.equal(scan.nodes.find((n) => n.name === "alias")?.kind, "link");
+		assert.equal(scan.nodes.find((n) => n.name === "empty-folder")?.kind, "dir");
+		assert.equal(new Set(scan.nodes.map((n) => n.path)).size, scan.nodes.length);
+		assert.equal(
+			scan.nodes.some((n) => n.path.startsWith(`${join(root, "alias")}/`) || n.name === "dist"),
+			false,
+		);
+		const total = spawnSync("du", ["-B1", "-s", "-x", "--exclude=dist", "--exclude=*.iso", "--", root], {
+			encoding: "utf8",
+		});
+		assert.equal(scan.totalBytes, Number(total.stdout.split("\t")[0]));
+		for (const [i, node] of scan.nodes.entries()) {
+			const children = scan.nodes.filter((n) => n.parent === i);
+			if (children.length)
+				assert.equal(
+					children.reduce((sum, n) => sum + n.size, 0),
+					node.size,
+				);
+		}
+		const shallow = await scanHost(host, { ...options, depth: 1 }, BACKGROUND_CONTEXT);
+		assert.equal(shallow.totalBytes, scan.totalBytes);
+		assert.equal(shallow.nodes.find((n) => n.path === folder)?.kind, "dir");
+		assert.ok(shallow.nodes.every((n) => n.depth <= 1));
+	},
+);
+
+it("classifies du leaves by exact path in bounded batches and omits vanished leaves without changing totals", async () => {
+	const { host } = fixture();
+	const names = Array.from({ length: 600 }, (_, i) => `/root/entry-${i}`);
+	const calls: number[] = [];
+	const env: ScanEnv = {
+		...host.env,
+		exec: async (argv, options, ctx) => {
+			let output = "";
+			if (argv.includes("--version")) output = "du (GNU coreutils)";
+			else if (argv[0] === "du")
+				output = `${names.map((name) => `512\t${name}\0`).join("")}${512 * names.length}\t/root\0`;
+			else if (argv[0] === "stat") {
+				assert.equal(argv[2], "--");
+				const batch = argv.slice(3);
+				calls.push(batch.length);
+				output = batch
+					.reverse()
+					.filter((path) => path !== names[1])
+					.map((path) => `${path === names[3] ? "a1ff" : "81a4"}\t${path}\0`)
+					.join("");
+			}
+			options.onOutput?.(output, ctx, { stream: "stdout" });
+			return ok({ exitCode: argv[0] === "stat" ? 1 : 0 });
+		},
+	};
+	const scan = await scanHost({ ...host, env, hidden: [] }, opts(), BACKGROUND_CONTEXT);
+	assert.deepEqual(calls, [512, 88]);
+	assert.equal(scan.nodes.find((n) => n.path === names[3])?.kind, "link");
+	assert.equal(
+		scan.nodes.find((n) => n.path === names[1]),
+		undefined,
+	);
+	assert.equal(scan.nodes.find((n) => n.kind === "other")?.size, 512);
+	assert.equal(scan.totalBytes, 512 * names.length);
+	assert.equal(scan.truncated, true);
+	assert.ok(scan.warnings.includes(SCAN_WARNINGS.duUntyped));
+});
+
+for (const reason of ["output limit", "missing stat", "stat transport failure"])
+	it(`retains guarded directory totals on ${reason}`, async () => {
+		const { host } = fixture();
+		const passes: (readonly string[])[] = [];
+		const env: ScanEnv = {
+			...host.env,
+			exec: async (argv, options, ctx) => {
+				if (argv[0] === "stat" && reason === "stat transport failure") throw new Error("unavailable");
+				if (argv[0] !== "du") return { ok: false, error: { code: "spawn_error", message: "unavailable" } };
+				let output = "du (GNU coreutils)";
+				if (!argv.includes("--version")) {
+					passes.push(argv);
+					output = argv.includes("--all")
+						? reason === "output limit"
+							? "x".repeat(8 * 1024 * 1024 + 1)
+							: "512\t/root/data\0"
+						: "";
+					output += "4096\t/root/folder\0" + "8192\t/root\0";
+				}
+				options.onOutput?.(output, ctx, { stream: "stdout" });
+				return ok({ exitCode: 0 });
+			},
+		};
+		const scan = await scanHost({ ...host, env, hidden: [] }, { ...opts(), oneFileSystem: true }, BACKGROUND_CONTEXT);
+		assert.equal(scan.totalBytes, 8192);
+		assert.equal(scan.truncated, true);
+		assert.ok(scan.warnings.includes(SCAN_WARNINGS.duFoldersOnly));
+		assert.equal(scan.nodes.find((n) => n.name === "folder")?.kind, "dir");
+		assert.ok(!scan.nodes.some((n) => n.name === "data"));
+		assert.equal(passes.length, 2);
+		assert.ok(passes[0]?.includes("--all"));
+		assert.ok(passes[1]?.includes("-x") && passes[1]?.includes("--exclude=dist"));
+		assert.deepEqual(
+			passes[0]?.filter((flag) => flag !== "--all"),
+			passes[1],
+		);
+	});
+
+it(
 	"refuses an actual symlink alias of the hidden directory before scanning",
 	{ skip: process.platform === "win32" },
 	async () => {
@@ -331,6 +459,34 @@ it(
 );
 
 describe("walk scanning", () => {
+	it("keeps zero-byte files, link metadata and apparent sizes after managed and ignore exclusions", async () => {
+		const { host, opened } = fixture(
+			{
+				"/root": [
+					file("empty", 0),
+					file("tiny", 1),
+					file("skip.tmp", 70),
+					directory("secret"),
+					{ name: "alias", kind: "symlink", size: 9 },
+				],
+			},
+			{ "/root/.gitignore": "*.tmp" },
+		);
+		const result = await scanHost(host, { ...opts(), gitignore: true }, BACKGROUND_CONTEXT);
+		assert.equal(result.method, "walk");
+		assert.deepEqual(
+			result.nodes.slice(1).map((n) => [n.name, n.kind, n.size]),
+			[
+				["empty", "file", 0],
+				["tiny", "file", 1],
+				["alias", "link", 9],
+			],
+		);
+		assert.equal(result.totalBytes, 10);
+		assert.equal(result.skipped, 2);
+		assert.deepEqual(opened, ["/root"]);
+	});
+
 	it("does not invoke du or open hidden descendants, with visible sizes and links retained", async () => {
 		const { host, opened, execArgv } = fixture();
 		const outcome = await scanHost(host, { ...opts(), depth: 1 }, BACKGROUND_CONTEXT);
@@ -422,7 +578,7 @@ describe("walk scanning", () => {
 					capacityTimeoutMs: 25,
 				});
 				assert.equal(outcome.method, gitignore ? "walk" : "du");
-				assert.equal(outcome.totalBytes, gitignore ? 12 : 10 * 1024);
+				assert.equal(outcome.totalBytes, gitignore ? 12 : 10);
 				assert.equal(outcome.capacity, undefined);
 			}
 		} finally {

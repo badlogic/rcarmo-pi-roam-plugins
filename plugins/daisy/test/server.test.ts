@@ -80,6 +80,17 @@ test("isolates retained IDs, latest, diffs and shared view across workspaces on 
 		const scan = { scanId: "same-id", machine, root: folder, ...options };
 		const a = await admin.scan({ ...scan, workspace: here }, ctx);
 		assert.equal(a.previousScanId, null);
+		const segmentId = join(a.root, "small.txt");
+		const data = { workspace: here, machine, scanId: a.scanId };
+		const entry = (await admin.segments({ ...data, parentPath: a.root }, ctx))?.segments.find(
+			(item) => item.path === segmentId,
+		);
+		assert.equal(entry?.kind, "file");
+		const detail = await admin.segment({ ...data, segmentId }, ctx);
+		assert.equal(detail?.segment.sizeBytes, a.nodes.find((n) => n.path === segmentId)?.size);
+		assert.equal(detail?.parent?.path, a.root);
+		assert.equal(await admin.segment({ ...data, workspace: there, segmentId }, ctx), null);
+		assert.ok(!JSON.stringify(detail).includes("fixture data"));
 		assert.equal(await admin.lastResult({ machine, workspace: there }, ctx), null);
 		assert.equal(await admin.result({ machine, workspace: there, scanId: scan.scanId }, ctx), null);
 		assert.equal(
@@ -129,6 +140,10 @@ test("isolates retained IDs, latest, diffs and shared view across workspaces on 
 		);
 		await assert.rejects(admin.result({ workspace: there, machine, scanId: "same-id" }, ctx), /noUse/);
 		await assert.rejects(admin.lastResult({ workspace: there, machine }, ctx), /noUse/);
+		await assert.rejects(
+			admin.segments({ workspace: there, machine, scanId: "same-id", parentPath: folder }, ctx),
+			/noUse/,
+		);
 		const shared = await ctx.get(DaisySession, { session: there });
 		const value = await until(shared.shared, (shared) => shared.view !== null, within("redacted view", ctx));
 		assert.equal(value.view?.root, "");

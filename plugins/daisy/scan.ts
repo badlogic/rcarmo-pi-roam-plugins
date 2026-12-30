@@ -249,6 +249,48 @@ async function probeCapacity(
 	return undefined;
 }
 
+/** du --all gives weights, not types. A parent is a directory; identify retained
+ * leaves with GNU stat in bounded argv batches. Never dereference a link, infer a
+ * type from size, or pair by position (an entry can vanish between commands). */
+async function identifyDuLeaves(env: ScanEnv, nodes: FlatNode[], ctx: Context): Promise<FlatNode[] | undefined> {
+	const parents = new Set(nodes.map((node) => node.parent));
+	const leaves = nodes.filter((_, index) => index > 0 && !parents.has(index));
+	const kinds = new Map<string, FlatNode["kind"]>();
+	for (let start = 0; start < leaves.length; ) {
+		const paths: string[] = [];
+		let bytes = 0;
+		while (start < leaves.length && paths.length < 512) {
+			const path = leaves[start]!.path;
+			const length = Buffer.byteLength(path) + 1;
+			if (paths.length && bytes + length > 48 * 1024) break;
+			paths.push(path);
+			bytes += length;
+			start++;
+		}
+		const run = await capture(env, ["stat", "--printf=%f\\t%n\\0", "--", ...paths], 15_000, ctx).catch(
+			() => undefined,
+		);
+		ctx.abortSignal?.throwIfAborted();
+		if (!run || "errorCode" in run || run.outputTruncated) return undefined;
+		const expected = new Set(paths);
+		const records = run.stdout.split("\0");
+		records.pop();
+		if (!records.length) return undefined;
+		for (const record of records) {
+			const tab = record.indexOf("\t");
+			const path = record.slice(tab + 1);
+			if (tab < 1 || !expected.has(path)) continue;
+			const type = Number(`0x${record.slice(0, tab)}`) & 0xf000;
+			if (type === 0x4000) kinds.set(path, "dir");
+			if (type === 0x8000) kinds.set(path, "file");
+			if (type === 0xa000) kinds.set(path, "link");
+		}
+	}
+	return retainFlatSubtree(nodes, (node, index) => index === 0 || parents.has(index) || kinds.has(node.path)).map(
+		(node) => ({ ...node, kind: kinds.get(node.path) ?? "dir" }),
+	);
+}
+
 async function scanWithDu(
 	host: ScanHost,
 	options: ScanOptions,
@@ -261,33 +303,47 @@ async function scanWithDu(
 		return undefined;
 	}
 
-	const argv = ["du", "-0", "-k", "-d", String(options.depth)];
-	if (options.oneFileSystem) argv.push("-x");
+	const flags = ["-B1", "-d", String(options.depth)];
+	if (options.oneFileSystem) flags.push("-x");
 	for (const pattern of ignores) {
-		if (pattern) argv.push(`--exclude=${duExclude(pattern)}`);
+		if (pattern) flags.push(`--exclude=${duExclude(pattern)}`);
 	}
-	argv.push("--", options.root);
-	const run = await capture(host.env, argv, SCAN_TIMEOUT_MS, ctx, (entries) =>
-		options.onProgress?.("Scanning with du", entries),
-	);
-	if ("errorCode" in run) {
-		if (run.errorCode === "aborted" || run.errorCode === "timeout") throw new Error(run.message);
-		return undefined;
+	flags.push("--", options.root);
+	// Keep the directory-only result available on hosts without GNU stat or
+	// when --all exhausts the output budget. Both passes keep all scan guards.
+	for (const all of [true, false]) {
+		const run = await capture(
+			host.env,
+			["du", "-0", ...(all ? ["--all"] : []), ...flags],
+			SCAN_TIMEOUT_MS,
+			ctx,
+			(entries) => options.onProgress?.("Scanning with du", entries),
+		);
+		if ("errorCode" in run) {
+			if (run.errorCode === "aborted" || run.errorCode === "timeout") throw new Error(run.message);
+			return undefined;
+		}
+		if (all && run.outputTruncated) continue;
+		const parsed = parseDuOutput(run.stdout, options.root, { nulTerminated: true });
+		if (!parsed.nodes.length) return undefined;
+		const raw = retainFlatSubtree(parsed.nodes, (node) => node.kind !== "other" && node.depth <= options.depth);
+		const limited = capFlatNodes(raw, LIMITS.walkNodes);
+		const typed = all ? await identifyDuLeaves(host.env, limited, ctx) : limited;
+		if (!typed) continue;
+		const withOther = withRemainders(typed);
+		const nodes = capFlatNodes(withOther);
+		const skipped = run.stderr.split("\n").filter((line) => /permission denied|not permitted/i.test(line)).length;
+		const warnings: string[] = [];
+		if (run.exitCode !== 0) warnings.push(SCAN_WARNINGS.duPartial);
+		if (!all) warnings.push(SCAN_WARNINGS.duFoldersOnly);
+		if (typed.length < limited.length) warnings.push(SCAN_WARNINGS.duUntyped);
+		const limitedOutput =
+			parsed.truncated || run.outputTruncated || raw.length > limited.length || withOther.length > MAX_NODES;
+		if (limitedOutput) warnings.push(SCAN_WARNINGS.duLimited);
+		const truncated = limitedOutput || !all || typed.length < limited.length;
+		return { method: "du", nodes, totalBytes: parsed.totalBytes, truncated, skipped, warnings };
 	}
-
-	const parsed = parseDuOutput(run.stdout, options.root, { nulTerminated: true });
-	if (parsed.nodes.length === 0) return undefined; // Never retry du without its guards.
-	const raw = retainFlatSubtree(parsed.nodes, (node) => node.kind !== "other" && node.depth <= options.depth);
-	const withOther = withRemainders(capFlatNodes(raw, LIMITS.walkNodes));
-	const nodes = capFlatNodes(withOther);
-	const skipped = run.stderr.split("\n").filter((line) => /permission denied|not permitted/i.test(line)).length;
-	const warnings: string[] = [];
-	if (run.exitCode !== 0) warnings.push(SCAN_WARNINGS.duPartial);
-	const truncated =
-		parsed.truncated || run.outputTruncated || raw.length > LIMITS.walkNodes || withOther.length > MAX_NODES;
-	if (truncated) warnings.push(SCAN_WARNINGS.duLimited);
-
-	return { method: "du", nodes, totalBytes: parsed.totalBytes, truncated, skipped, warnings };
+	return undefined;
 }
 
 type WalkNode = { -readonly [Key in keyof FlatNode]: FlatNode[Key] };
