@@ -94,6 +94,46 @@ test("navigation is local, respects domain handlers and detaches listeners", () 
 		fire("wheel", { ...at, deltaY: -5 });
 		assert.deepEqual(moves, ["pan:-5,0", "zoom:0.549,30,30", "zoom:1.500,30,30", "pan:0,5"]);
 		grid();
+
+		// Match Kurowire's Finger on the same input trace. A late move after a short swipe cannot turn it into a hold.
+		const contact = (name: string, at: number, y: number, id = 1) => {
+			const event = new Event(`pointer${name}`, { cancelable: true });
+			Object.defineProperty(event, "timeStamp", { value: at });
+			Object.assign(event, { pointerType: "touch", pointerId: id, button: 0, clientX: 0, clientY: y });
+			(name === "down" ? stage : stage.ownerDocument.defaultView).dispatchEvent(event);
+		};
+		const trace: string[] = [];
+		const stop = attachGestures(stage as unknown as HTMLElement, {
+			wheel: "grid",
+			camera: { panBy: (_x, y) => trace.push(`pan:${y}`), zoomBy: () => trace.push("pinch") },
+			touchDrag: () => () => {
+				trace.push("hold");
+				return true;
+			},
+			onStart: () => trace.push("navigation"),
+			onEnd: (cancelled) => trace.push(cancelled ? "cancel" : "end"),
+		});
+		contact("down", 0, 0);
+		contact("move", 6, -6);
+		contact("move", 32, -32);
+		contact("move", 60, -60);
+		contact("move", 460, -90);
+		contact("up", 560, -90);
+		assert.deepEqual(trace.splice(0), ["navigation", "pan:-28", "pan:-30", "end"]);
+		contact("down", 600, 0);
+		contact("move", 950, 8);
+		assert.deepEqual(trace, []);
+		contact("move", 951, 9);
+		contact("cancel", 969, 9);
+		assert.deepEqual(trace.splice(0), ["hold", "cancel"]);
+		contact("down", 1000, 0);
+		contact("move", 1360, 18);
+		contact("down", 1400, 36, 2);
+		contact("move", 1416, 64, 2);
+		contact("up", 1420, 64, 2);
+		contact("up", 1450, 18);
+		assert.deepEqual(trace, ["hold", "navigation", "pan:14", "pinch", "end"]);
+		stop();
 	} finally {
 		globalThis.Element = original;
 	}

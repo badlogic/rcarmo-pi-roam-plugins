@@ -701,6 +701,10 @@
 	}
 }
 @media (pointer: coarse) {
+	.dock > :is(button[aria-pressed], .divider),
+	.dock[data-readonly] {
+		display: none;
+	}
 	.dock button {
 		min-inline-size: 44px;
 		min-block-size: 44px;

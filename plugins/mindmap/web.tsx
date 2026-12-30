@@ -25,6 +25,7 @@ import { MindmapPane, mindmapPaneKey, mindmapPaneRoute } from "./contract.web.ts
 import { MindmapFilePreview } from "./file-preview.tsx";
 import { MindmapIcon } from "./icon.tsx";
 import { MindmapSidePane } from "./mindmap-view.tsx";
+import { navigationCommands } from "./navigation-keys.ts";
 import { mindmapPlugin } from "./plugin.ts";
 
 export { MindmapIcon } from "./icon.tsx";
@@ -125,4 +126,5 @@ export default defineFacet((host, self) => {
 		partSelf.contribute(SessionParts, [MINDMAP_PART]);
 	});
 	command(self, OpenMindmapPaneCommand);
+	for (const binding of Object.values(navigationCommands)) command(self, binding);
 });

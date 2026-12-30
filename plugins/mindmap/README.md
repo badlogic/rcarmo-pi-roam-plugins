@@ -8,7 +8,7 @@ Open `.myaml`, `.mindmap.yaml` and `.mindmap.yml` files in the **Mindmap** sessi
 
 Choose **Mindmap** from a session pane’s **+** menu, run **Open mind map**, or enter the map path in the top bar. Opening a target that already has a **Mindmap** tab in the area focuses that tab instead of creating a duplicate.
 
-**Files** recognises the last extension. Use `.myaml` for a read-only diagram in Files. Choose **Source** in the viewer menu to inspect the YAML, including when a preview fails. Files opens `.mindmap.yaml` and `.mindmap.yml` as general YAML. All three names work in Mindmap regardless of case. The format is the same. No rename is required.
+**Files** recognises the last extension. Use `.myaml` for a read-only diagram in Files. Pi Roam 1.12 supplies text up to 1 MiB (1,048,576 bytes, including any UTF-8 byte order mark). Choose **Source** to inspect that text even if the diagram fails. For larger maps up to 2 MiB, open the path directly in Mindmap. Files opens `.mindmap.yaml` and `.mindmap.yml` as general YAML. All three names work in Mindmap regardless of case. The format is the same. No rename is required.
 
 Stock Pi Roam 1.12 does not identify a file’s machine and session to the preview. To edit, open the same path on the correct machine in **Mindmap**. Hosts with the optional [Files patch](https://github.com/rcarmo/pi-roam-plugins/blob/main/PATCHES.md) can also show **Edit in Mindmap** for a writable, canonical `.myaml` file. The button checks the saved file again before opening the editor. The preview never opens an editor automatically.
 
@@ -18,9 +18,10 @@ In Mindmap, **YAML source** shows the current YAML. **Open in Files** opens the 
 
 The map fits the pane until you pan or zoom. At small scales, Mindmap shortens labels. Choose **Find visible nodes** to search the expanded tree, or select the node name above the map to centre it at 100%. Search does not expand folded branches.
 
-- Use **Select** (`V`) to select a node or drag a box to choose the node nearest the release point. Use **Move around** (`H`) or hold `Space` to pan by dragging. Scroll to pan, or hold `Shift` to scroll sideways. On a touchscreen, drag the background or pinch with two fingers.
+- Use **Select** (`V`) to select a node. Drag a box to select intersecting nodes, hold `Shift` to extend the box selection or `Shift`-click to toggle a node. `Ctrl+A` or `Cmd+A` selects all visible nodes. `Escape` returns to the primary node. Only the primary node, shown above the map, is used for editing, presence and Send to Agent. Use **Move around** (`H`) or hold `Space` to pan by dragging. Scroll to pan, or hold `Shift` to scroll sideways.
+- On a touchscreen, swipe over the background or a node to pan. Pinch with two fingers to zoom. To move a writable node, hold it still for 350 ms before dragging. Touch devices with a coarse primary pointer hide the Select and Move around buttons.
 - Hold `Ctrl` or `Cmd` and scroll to zoom at the pointer. The **−** and **+** controls zoom around the centre. Select the percentage for 100%. The range is 0.1% to 400% so large maps still fit.
-- Choose **Fit** (`Shift+1` or `F`) for the whole map or **Fit branch** (`Shift+2` or `B`) for the selected node and its visible descendants. With a node focused, `0`, `+` and `-` change the zoom. **Keyboard shortcuts** lists the commands.
+- Choose **Fit** (`Shift+1` or `F`) for the whole map or **Fit branch** (`Shift+2` or `B`) for the selected node and its visible descendants. With several nodes selected, the latter fits just those nodes. Both fits leave the floating controls clear. With a node focused, `0`, `+` and `-` change the zoom. **Keyboard shortcuts** lists the defaults. In Pi Roam’s keys editor, search for Mindmap to change single-step canvas shortcuts. Button hints show the first active binding. Text fields keep their editing keys.
 - **Toggle map overview** shows or hides the minimap. It appears by default for two or more visible nodes on canvases at least 780 pixels wide. Click or drag inside it to move. Its arrow keys pan and `Enter` or `Space` centres the map.
 
 ## Edit nodes, layouts and cross-references

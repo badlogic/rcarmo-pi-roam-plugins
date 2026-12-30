@@ -27,6 +27,7 @@ import {
 	tabArea,
 } from "../../../shared/pane-close/test/tabs.tsx";
 import { fixturePage, type StandIn, standIn, standInValue } from "../../../shared/test/component.ts";
+import { writePreference } from "../../../shared/test/preferences.node.ts";
 import {
 	MINDMAP_MAX_DEPTH,
 	type MindmapMotion,
@@ -42,6 +43,7 @@ import {
 } from "../contract.ts";
 import { MindmapPane, mindmapPaneRoute } from "../contract.web.ts";
 import { MindmapFilePreview } from "../file-preview.tsx";
+import { navigationCommands } from "../navigation-keys.ts";
 import mindmapWeb, { MindmapIcon, MindmapSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -675,6 +677,33 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 			});
 		await centred();
 		const wide = camera();
+		const first = stage.querySelector<HTMLElement>("[role=treeitem]")!;
+		first.focus();
+		await page.user.keyboard("h");
+		await waitFor(() => assert.ok(stage.hasAttribute("data-moving")));
+		await page.user.keyboard("v");
+		await waitFor(() => assert.ok(!stage.hasAttribute("data-moving")));
+		await writePreference({ person: page.person, name: page.name }, "pi.commands.keys", {
+			version: 1,
+			value: { [navigationCommands.hand.id]: { remove: ["h"], add: ["alt+q"] } },
+		});
+		await waitFor(() => {
+			fireEvent.keyDown(first, { key: "q", code: "KeyQ", altKey: true });
+			assert.ok(stage.hasAttribute("data-moving"));
+		});
+		await page.user.keyboard("vh");
+		assert.ok(!stage.hasAttribute("data-moving"));
+		const picked = () => stage.querySelectorAll("[role=treeitem][aria-selected=true]").length;
+		const second = stage.querySelectorAll<HTMLElement>("[role=treeitem]")[1];
+		fireEvent.pointerDown(second, { button: 0, pointerId: 100, pointerType: "mouse", shiftKey: true });
+		await waitFor(() => assert.equal(picked(), 2));
+		assert.ok(page.screen.getByRole("button", { name: "Fit 2 selected nodes" }));
+		assert.equal(stage.querySelectorAll('[role=treeitem][tabindex="0"]').length, 1);
+		await page.user.keyboard("{Control>}a{/Control}");
+		await waitFor(() => assert.equal(picked(), stage.querySelectorAll("[role=treeitem]").length));
+		await page.user.keyboard("{Escape}");
+		await waitFor(() => assert.equal(picked(), 1));
+		first.focus();
 		const tools = () => document.querySelector("[data-mindmap-tools]")!.getBoundingClientRect();
 		const dock = () => document.querySelector("[data-mindmap-zoom-controls]")!.getBoundingClientRect();
 		const mini = () => document.querySelector('[aria-label="Map overview"]')?.getBoundingClientRect();
@@ -2696,6 +2725,7 @@ it("handles '->' node IDs & reciprocal links, endpoint-bound link drafts with Di
 it("binds Edit to the Files area, machine and canonical snapshot, and drops late reads after a tab switch", async () => {
 	const path = "/workspace/shared.myaml";
 	const source = 'title: "<script>bad()</script>"\n';
+	let saved = source;
 	const calls: { machine: string }[] = [];
 	const opened: unknown[] = [];
 	const side: SessionSide = {
@@ -2750,8 +2780,8 @@ it("binds Edit to the Files area, machine and canonical snapshot, and drops late
 									return {
 										path,
 										machine,
-										content: source,
-										size: source.length,
+										content: saved,
+										size: new TextEncoder().encode(saved).length,
 										mtimeMs: 0,
 										revision: makeRev(revision),
 										valid: true,
@@ -2798,6 +2828,22 @@ it("binds Edit to the Files area, machine and canonical snapshot, and drops late
 		await sleep(50);
 		assert.ok(!edit());
 		writable = true;
+		// Same size is insufficient. Neither a content change nor a BOM appearing after Files read is a match.
+		for (const mismatch of [source.replace("bad", "new"), `\uFEFF${source}`]) {
+			saved = mismatch;
+			const count = calls.length;
+			render(location, { ...file });
+			await waitFor(() => assert.ok(calls.length > count));
+			await sleep(50);
+			assert.ok(!edit());
+		}
+		render(location, { ...file, size: file.size + 3 });
+		await ready();
+		saved = `\uFEFF${source.replace("bad", "new")}`;
+		fireEvent.click(edit()!);
+		await waitFor(() => assert.ok(!edit()));
+		assert.equal(opened.length, 0);
+		saved = source;
 		render(undefined);
 		render(location, { ...file });
 		await ready();

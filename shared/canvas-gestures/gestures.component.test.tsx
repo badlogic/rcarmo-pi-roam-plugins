@@ -38,3 +38,41 @@ it("keeps node clicks and controls separate from local canvas navigation", async
 	node.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 10 }));
 	assert.equal(zooms, 1);
 });
+
+it("keeps grid swipes with their first scroll owner until a 200 ms pause", async () => {
+	const page = await componentPage({ builtIns: [], viewport: { width: 800, height: 600, phone: false } });
+	page.render(
+		<div data-stage>
+			<div style={{ height: 32, width: 80, overflowY: "auto" }}>
+				<div style={{ height: 160 }}>Scroll</div>
+			</div>
+		</div>,
+	);
+	const target = await page.screen.findByText("Scroll");
+	const scroller = target.parentElement!,
+		stage = scroller.parentElement!;
+	const moves: number[] = [];
+	const detach = attachGestures(stage, { wheel: "grid", camera: { panBy: (_x, y) => moves.push(y), zoomBy() {} } });
+	const wheel = (el: HTMLElement, at: number) => {
+		const event = new WheelEvent("wheel", { deltaY: 14, bubbles: true, cancelable: true });
+		Object.defineProperty(event, "timeStamp", { value: at });
+		el.dispatchEvent(event);
+		return event.defaultPrevented;
+	};
+	try {
+		scroller.scrollTop = scroller.scrollHeight;
+		assert.equal(wheel(target, 10), false);
+		assert.equal(wheel(stage, 100), true);
+		assert.deepEqual(moves, []);
+		assert.equal(wheel(stage, 320), true);
+		let hits = 0;
+		target.addEventListener("wheel", () => hits++);
+		assert.equal(wheel(target, 400), true);
+		assert.equal(hits, 0);
+		assert.deepEqual(moves, [-14, -14]);
+		assert.equal(wheel(target, 620), false);
+		assert.equal(hits, 1);
+	} finally {
+		detach();
+	}
+});

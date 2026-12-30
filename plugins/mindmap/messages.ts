@@ -4,12 +4,16 @@ import { mindmapPlugin } from "./plugin.ts";
 export const messages = mindmapPlugin.messages({
 	en: {
 		preview: "Mind map preview",
+		previewLarge: "Files previews text up to 1 MiB. Open this path in Mindmap instead.",
 		previewFailed: "Cannot preview this map. Check the YAML in Source.",
 		previewOnly: "Read-only preview. Open this path in the Mindmap pane to edit.",
 		previewChanged: "This map changed or is no longer available. Reopen it in Files.",
 		openEditor: "Edit in Mindmap",
 		hand: "Move around",
 		select: "Select",
+		selectAll: "Select all visible nodes",
+		fitGroup: (count: number) => `Fit ${count} selected nodes`,
+		groupPrimary: (count: number, title: string) => `${count} selected · Editing ${title}`,
 		tidy: "Tidy up",
 		foldAll: "Collapse every branch",
 		expandAll: "Open every branch",
@@ -61,7 +65,7 @@ export const messages = mindmapPlugin.messages({
 		focusSelected: (name: string) => `Centre ${name} at 100%`,
 		shortcuts: "Keyboard shortcuts",
 		navigationHint:
-			"V selects, H or held Space pans. Scroll to pan, Shift-scroll sideways, Ctrl/⌘-scroll or pinch to zoom. Use arrows to navigate, C to fold, Shift+C for all branches, Shift+T to tidy up, + or − to zoom, 0 for 100%, Shift+1 or F to fit, Shift+2 or B to fit the branch.",
+			"Default keys: V selects, H or held Space pans. Scroll to pan, Shift-scroll sideways, Ctrl/⌘-scroll or pinch to zoom. Use arrows to navigate, C to fold, Shift+C for all branches, Shift+T to tidy up, + or − to zoom, 0 for 100%, Shift+1 or F to fit, Shift+2 or B to fit the branch or selection. Shift-click to toggle a node, Ctrl/⌘+A to select all. Only the primary node is edited.",
 		zoomControls: "Map zoom",
 		fitBranch: "Fit branch",
 		overviewLabel: "Map overview",

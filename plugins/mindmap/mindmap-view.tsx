@@ -67,7 +67,7 @@ import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import { CameraStore } from "../../shared/viewport/camera.ts";
-import { boundsOf, viewOf, zoomedTo } from "../../shared/viewport/geometry.ts";
+import { boundsOf, fitted, viewOf, zoomedTo } from "../../shared/viewport/geometry.ts";
 import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
 import {
 	type MindmapChangeRecord,
@@ -87,7 +87,6 @@ import {
 import { MindmapPane, mindmapPaneKey, mindmapPaneRoute } from "./contract.web.ts";
 import {
 	cameraOf,
-	computeFitTransform,
 	computeMindmapLayout,
 	ensureNodeVisibleTransform,
 	estimateTextLinePx,
@@ -136,28 +135,31 @@ import {
 	updateNodeText,
 	validReparentTargets,
 } from "./mindmap-model.ts";
+import { useNavigationKeys } from "./navigation-keys.ts";
 import { MindmapPresencePublisher, useMindmapRoom } from "./presence.web.tsx";
 import { type MindmapColorScheme, rasterizeMindmapSvgToPng, renderMindmapExportSvg } from "./svg-export.ts";
 
 const EMPTY_READ = [] as const;
 const AUTOSAVE_DEBOUNCE_MS = 220;
 const ZOOM_FACTOR = 1.25;
-// Compare fits above and beside the floating minimap. Keep a centred fit when it is hidden.
-function fitCanvas(layout: MindmapLayoutResult, size: { width: number; height: number }, overview: boolean) {
-	const { width, height } = size;
-	const fit = (right: number, bottom: number) => {
-		const view = computeFitTransform(layout, width - right, height - bottom, 18);
-		if (view.zoom <= 1) return view;
-		return {
-			zoom: 1,
-			panX: (width - right - layout.bounds.minX - layout.bounds.maxX) / 2,
-			panY: (height - bottom - layout.bounds.minY - layout.bounds.maxY) / 2,
-		};
-	};
-	const above = fit(0, overview ? 190 : width < 780 ? 126 : 70);
-	if (!overview || width < 580) return above;
-	const beside = fit(222, 70);
-	return beside.zoom > above.zoom ? beside : above;
+// Reserve the actual rendered trays, including touch targets, wrapping, and the raised phone overview.
+const EMPTY_STAGE = { width: 0, height: 0, tools: 0, tray: 0, side: 0, rtl: false };
+function fitCanvas({ bounds }: MindmapLayoutResult, size: typeof EMPTY_STAGE) {
+	const { width, height, tools, tray, side, rtl } = size;
+	const pad = Math.min(18, width * 0.1, Math.max(1, (height - tray) * 0.1));
+	const fit = (bottom: number, left: number, right: number) =>
+		fitted(
+			[{ x: bounds.minX, y: bounds.minY, w: bounds.width, h: bounds.height }],
+			size,
+			{ left: left + pad, right: right + pad, top: pad, bottom: bottom + pad },
+			1,
+			MIN_ZOOM,
+			MAX_ZOOM,
+		);
+	const above = fit(Math.max(tools, tray), 0, 0);
+	const beside = fit(tools, rtl ? side : 0, rtl ? 0 : side);
+	const chosen = beside && (!above || beside.zoom > above.zoom) ? beside : above;
+	return chosen ? transformOf(chosen) : { panX: 0, panY: 0, zoom: 1 };
 }
 const GLANCE_ZOOM = 0.7;
 
@@ -1145,11 +1147,10 @@ function MindmapEditorSurface({
 
 interface ActiveDragState {
 	readonly kind: "node" | "select" | "crosslink";
+	readonly extend?: boolean;
 	readonly pointerId: number;
 	readonly startClientX: number;
 	readonly startClientY: number;
-	readonly startPanX: number;
-	readonly startPanY: number;
 	readonly nodeId?: string | undefined;
 	readonly startNodeX?: number | undefined;
 	readonly startNodeY?: number | undefined;
@@ -1157,6 +1158,27 @@ interface ActiveDragState {
 	currentWorldY: number;
 	moved: boolean;
 	hoverTargetId: string | null;
+}
+
+// Shared by immediate mouse gestures and a touch the adapter has classified as a hold.
+function startDrag(
+	event: Pick<PointerEvent, "pointerId" | "clientX" | "clientY" | "shiftKey">,
+	item?: PositionedMindmapNode,
+): ActiveDragState {
+	return {
+		kind: item ? "node" : "select",
+		extend: event.shiftKey,
+		pointerId: event.pointerId,
+		startClientX: event.clientX,
+		startClientY: event.clientY,
+		nodeId: item?.id,
+		startNodeX: item?.x,
+		startNodeY: item?.y,
+		currentWorldX: item?.x ?? 0,
+		currentWorldY: item?.y ?? 0,
+		moved: false,
+		hoverTargetId: null,
+	};
 }
 
 function ReloadDiskControl({
@@ -1286,8 +1308,11 @@ function MindmapValidCanvas({
 	const [previewBranches, setPreviewBranches] = useState<ReadonlyMap<string, boolean>>(() => new Map());
 	const [history, setHistory] = useState<MindmapHistory>(EMPTY_MINDMAP_HISTORY);
 	const [requestedSelection, setSelectedNodeIdState] = useState<string | null>(initialDoc.root.id);
+	// Only the primary node is editable and published. A group is local navigation state for this projection.
+	const [group, setGroup] = useState<{ layout: MindmapLayoutResult; ids: ReadonlySet<string> }>();
 	const selectedNodeIdRef = useRef<string | null>(initialDoc.root.id);
 	const setSelectedNodeId = useCallback((next: string | null) => {
+		setGroup(undefined);
 		selectedNodeIdRef.current = next;
 		setSelectedNodeIdState(next);
 	}, []);
@@ -1318,6 +1343,7 @@ function MindmapValidCanvas({
 	const viewportRef = useRef<HTMLDivElement>(null);
 	const editorRootRef = useRef<HTMLDivElement>(null);
 	const overviewRef = useRef<HTMLDivElement>(null);
+	const toolsRef = useRef<HTMLDivElement>(null);
 	const nodeElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
 	const focusedTreeCard = useRef<HTMLElement | null>(null);
 	const inlineTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1357,6 +1383,14 @@ function MindmapValidCanvas({
 	while (visibleSelection && !layoutResult.nodeById.has(visibleSelection))
 		visibleSelection = findParent(doc.root, visibleSelection)?.parent.id ?? null;
 	const selectedNodeId = visibleSelection ?? doc.root.id;
+	const selection = group?.layout === layoutResult ? group.ids : undefined;
+	const selectGroup = useCallback(
+		(ids: Set<string>, primary: string) => {
+			setSelectedNodeId(primary);
+			if (ids.size > 1) setGroup({ ids, layout: layoutResult });
+		},
+		[setSelectedNodeId, layoutResult],
+	);
 	useEffect(() => {
 		function trackCard(event: Event) {
 			const el =
@@ -1402,18 +1436,18 @@ function MindmapValidCanvas({
 	const moving = (hand || space) && !editingNodeId;
 	const touchNavigation = useRef(false);
 	const [showOverview, setShowOverview] = useState<boolean>();
-	const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+	const [viewportSize, setViewportSize] = useState(EMPTY_STAGE);
 	const overviewOpen = showOverview ?? (layoutResult.nodes.length > 1 && viewportSize.width >= 780);
-	const fittedView = useMemo(
-		() => fitCanvas(layoutResult, viewportSize, overviewOpen),
-		[layoutResult, viewportSize, overviewOpen],
-	);
+	const overviewVisible = overviewOpen && viewportSize.width > 0 && viewportSize.height > 0 && !editingNodeId;
+	const fittedView = useMemo(() => fitCanvas(layoutResult, viewportSize), [layoutResult, viewportSize]);
 	const transform = manualView ?? fittedView;
 	// Continue Kurowire’s 20-unit dot lattice below 10% without turning it into a solid fill.
 	let gridSpacing = 20 * transform.zoom * (transform.zoom < 0.35 ? 4 : transform.zoom < 0.7 ? 2 : 1);
 	while (gridSpacing > 0 && gridSpacing < 8) gridSpacing *= 2;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new layout or editor invalidates the animation destination.
-	useLayoutEffect(() => stopMotion, [stopMotion, fittedView, editingNodeId]);
+	// Do not cancel a glide when the changing percentage reflows the tray. A completed whole-map fit
+	// returns to the live measured camera. A stage resize stops motion via setTransform below.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: changing the map, editor or overview invalidates the gesture.
+	useLayoutEffect(() => stopMotion, [stopMotion, layoutResult, editingNodeId, overviewVisible]);
 	const glide = (to: MindmapViewportTransform | null) => {
 		stopMotion();
 		const camera = new CameraStore(
@@ -1449,18 +1483,39 @@ function MindmapValidCanvas({
 		camera.glide(target, "auto-fit");
 	};
 	const measuredSize = useRef(viewportSize);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: measure the newly mounted tray before paint, not one ResizeObserver frame later.
 	useLayoutEffect(() => {
 		const el = viewportRef.current;
 		if (!el) return;
 		const measure = () => {
-			const { width, height } = el.getBoundingClientRect();
+			const view = el.getBoundingClientRect(),
+				{ width, height } = view;
+			if (width <= 0 || height <= 0) return;
 			const before = measuredSize.current;
-			if (width <= 0 || height <= 0 || (width === before.width && height === before.height)) return;
-			const next = { width, height };
+			const dock = toolsRef.current?.getBoundingClientRect(),
+				tray = overviewRef.current?.getBoundingClientRect();
+			const rtl = !!tray && tray.left - view.left < view.right - tray.right;
+			const next = {
+				width,
+				height,
+				tools: dock?.height ? Math.max(0, view.bottom - dock.top) : 0,
+				tray: tray?.height ? Math.max(0, view.bottom - tray.top) : 0,
+				side: tray?.width ? Math.max(0, rtl ? tray.right - view.left : view.right - tray.left) : 0,
+				rtl,
+			};
+			if (
+				before.width === width &&
+				before.height === height &&
+				before.tools === next.tools &&
+				before.tray === next.tray &&
+				before.side === next.side &&
+				before.rtl === rtl
+			)
+				return;
 			measuredSize.current = next;
 			setViewportSize(next);
 			// Retain the same world point at the centre when resizing a manually chosen view.
-			if (before.width && before.height)
+			if (before.width && before.height && (before.width !== width || before.height !== height))
 				setTransform(
 					(prev) =>
 						prev && {
@@ -1473,8 +1528,10 @@ function MindmapValidCanvas({
 		measure();
 		const observer = new ResizeObserver(measure);
 		observer.observe(el);
+		if (toolsRef.current) observer.observe(toolsRef.current);
+		if (overviewRef.current) observer.observe(overviewRef.current);
 		return () => observer.disconnect();
-	}, [setTransform]);
+	}, [setTransform, overviewVisible]);
 
 	// Retain close protection for any unfinished new or existing link label draft even if the Popover closes.
 	const hasPendingLinkDraft =
@@ -1572,7 +1629,7 @@ function MindmapValidCanvas({
 
 	function revealFocus(card: HTMLElement, target: Element = card) {
 		const stage = viewportRef.current?.getBoundingClientRect();
-		const view = stage && new DOMRect(stage.x, stage.y, stage.width, Math.max(1, stage.height - 66));
+		const view = stage && new DOMRect(stage.x, stage.y, stage.width, Math.max(1, stage.height - viewportSize.tools));
 		if (!view || view.width <= 0 || view.height <= 0) return;
 		const bounds = card.getBoundingClientRect();
 		const box =
@@ -2535,10 +2592,13 @@ function MindmapValidCanvas({
 			setMarquee(undefined);
 
 			if (drag.kind === "select") {
-				if (!drag.moved) return;
+				if (!drag.moved) {
+					if (!drag.extend) setGroup(undefined);
+					return;
+				}
 				const start = clientToWorld(drag.startClientX, drag.startClientY, transform),
 					end = clientToWorld(ev.clientX, ev.clientY, transform);
-				const hit = layoutResult.nodes
+				const hits = layoutResult.nodes
 					.filter(
 						(n) =>
 							n.x + n.width / 2 >= Math.min(start.x, end.x) &&
@@ -2546,8 +2606,12 @@ function MindmapValidCanvas({
 							n.y + n.height / 2 >= Math.min(start.y, end.y) &&
 							n.y - n.height / 2 <= Math.max(start.y, end.y),
 					)
-					.sort((a, b) => Math.hypot(a.x - end.x, a.y - end.y) - Math.hypot(b.x - end.x, b.y - end.y))[0];
-				if (hit) setSelectedNodeId(hit.id);
+					.sort((a, b) => Math.hypot(a.x - end.x, a.y - end.y) - Math.hypot(b.x - end.x, b.y - end.y));
+				if (hits.length) {
+					const ids = new Set(drag.extend ? (selection ?? [selectedNodeId]) : []);
+					for (const hit of hits) ids.add(hit.id);
+					selectGroup(ids, hits[0].id);
+				} else if (!drag.extend) setGroup(undefined);
 				return;
 			}
 			if (drag.kind === "crosslink" && drag.nodeId && drag.hoverTargetId && writable) {
@@ -2602,46 +2666,29 @@ function MindmapValidCanvas({
 			window.removeEventListener("pointerup", onPointerUp);
 			window.removeEventListener("pointercancel", onPointerCancel);
 		};
-	}, [applyMutation, doc, layoutResult, pendingNewLinkDrafts, transform, writable, setSelectedNodeId]);
+	}, [
+		applyMutation,
+		doc,
+		layoutResult,
+		pendingNewLinkDrafts,
+		transform,
+		writable,
+		selectGroup,
+		selection,
+		selectedNodeId,
+	]);
 
-	const handleViewportPointerDown = useCallback(
-		(event: ReactPointerEvent<HTMLDivElement>) => {
-			if (
-				event.button !== 0 ||
-				reloading ||
-				moving ||
-				touchNavigation.current ||
-				(!event.isPrimary && event.pointerType === "touch")
-			)
-				return;
-			const targetEl = event.target as HTMLElement | null;
-			if (event.pointerType === "touch" || targetEl?.closest("[data-node-id]")) return;
-			if (editingNodeId && !commitInlineEdit()) return;
-			dragRef.current = {
-				kind: "select",
-				pointerId: event.pointerId,
-				startClientX: event.clientX,
-				startClientY: event.clientY,
-				startPanX: transform.panX,
-				startPanY: transform.panY,
-				currentWorldX: 0,
-				currentWorldY: 0,
-				moved: false,
-				hoverTargetId: null,
-			};
-		},
-		[moving, commitInlineEdit, editingNodeId, reloading, transform.panX, transform.panY],
-	);
+	const handleViewportPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+		if (event.pointerType === "touch" || event.button !== 0 || reloading || moving || touchNavigation.current) return;
+		if (event.target instanceof Element && event.target.closest("[data-node-id]")) return;
+		if (editingNodeId && !commitInlineEdit()) return;
+		dragRef.current = startDrag(event);
+	};
 
 	const handleNodePointerDown = useCallback(
 		(event: ReactPointerEvent<HTMLDivElement>, item: PositionedMindmapNode) => {
-			if (
-				event.button !== 0 ||
-				reloading ||
-				moving ||
-				touchNavigation.current ||
-				(!event.isPrimary && event.pointerType === "touch")
-			)
+			// A touch belongs to the shared adapter until it explicitly yields a held card.
+			if (event.pointerType === "touch" || event.button !== 0 || reloading || moving || touchNavigation.current)
 				return;
 			const targetEl = event.target as HTMLElement | null;
 			if (targetEl?.closest("textarea, input, button, a") || editingNodeId === item.id) {
@@ -2650,6 +2697,19 @@ function MindmapValidCanvas({
 			event.stopPropagation();
 			if (editingNodeId && editingNodeId !== item.id) {
 				if (!commitInlineEdit()) return;
+			}
+			if (event.shiftKey && !event.ctrlKey && !event.metaKey) {
+				event.preventDefault();
+				const ids = new Set(selection ?? [selectedNodeId]);
+				if (!ids.delete(item.id)) ids.add(item.id);
+				const primary = ids.has(item.id)
+					? item.id
+					: ids.has(selectedNodeId)
+						? selectedNodeId
+						: (ids.values().next().value ?? item.id);
+				selectGroup(ids, primary);
+				nodeElementsRef.current.get(primary)?.focus({ preventScroll: true });
+				return;
 			}
 			setSelectedNodeId(item.id);
 			nodeElementsRef.current.get(item.id)?.focus({ preventScroll: true });
@@ -2663,8 +2723,6 @@ function MindmapValidCanvas({
 					pointerId: event.pointerId,
 					startClientX: event.clientX,
 					startClientY: event.clientY,
-					startPanX: transform.panX,
-					startPanY: transform.panY,
 					nodeId: item.id,
 					currentWorldX: item.x,
 					currentWorldY: item.y,
@@ -2681,23 +2739,19 @@ function MindmapValidCanvas({
 				return;
 			}
 
-			dragRef.current = {
-				kind: "node",
-				pointerId: event.pointerId,
-				startClientX: event.clientX,
-				startClientY: event.clientY,
-				startPanX: transform.panX,
-				startPanY: transform.panY,
-				nodeId: item.id,
-				startNodeX: item.x,
-				startNodeY: item.y,
-				currentWorldX: item.x,
-				currentWorldY: item.y,
-				moved: false,
-				hoverTargetId: null,
-			};
+			dragRef.current = startDrag(event, item);
 		},
-		[moving, commitInlineEdit, editingNodeId, reloading, transform.panX, transform.panY, writable, setSelectedNodeId],
+		[
+			moving,
+			commitInlineEdit,
+			editingNodeId,
+			reloading,
+			writable,
+			setSelectedNodeId,
+			selection,
+			selectedNodeId,
+			selectGroup,
+		],
 	);
 
 	const handleNodeBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
@@ -2942,12 +2996,13 @@ function MindmapValidCanvas({
 				y: node.y - node.height / 2,
 				w: node.width,
 				h: node.height,
-				selected: node.id === selectedNodeId,
+				selected: node.id === selectedNodeId || !!selection?.has(node.id),
 			})),
-		[layoutResult.nodes, selectedNodeId],
+		[layoutResult.nodes, selectedNodeId, selection],
 	);
+	const fitLabel = selection ? t("fitGroup", selection.size) : t("fitBranch");
 	const fitBranch = () => {
-		if (selectedNodeId === displayDoc.root.id) {
+		if (!selection && selectedNodeId === displayDoc.root.id) {
 			setFollowing(null);
 			guided.navigated();
 			glide(null);
@@ -2955,7 +3010,7 @@ function MindmapValidCanvas({
 		}
 		const branch = findNode(displayDoc.root, selectedNodeId);
 		if (!branch) return;
-		const branchIds = new Set(flattenAllNodes(branch).map((item) => item.node.id));
+		const branchIds = selection ?? new Set(flattenAllNodes(branch).map((item) => item.node.id));
 		const box = boundsOf(mapMarks.filter((mark) => branchIds.has(mark.id)));
 		if (!box) return;
 		setFollowing(null);
@@ -2971,12 +3026,12 @@ function MindmapValidCanvas({
 				height: Math.max(1, box.h),
 			},
 		};
-		glide(fitCanvas(next, viewportSize, overviewOpen));
+		glide(fitCanvas(next, viewportSize));
 	};
 	// Read current participants and fit without restarting a captured gesture on every frame.
-	const navigation = useRef({ guided, fittedView, moving, reloading });
+	const navigation = useRef({ guided, fittedView, moving, reloading, layoutResult, writable, editingNodeId });
 	useLayoutEffect(() => {
-		navigation.current = { guided, fittedView, moving, reloading };
+		navigation.current = { guided, fittedView, moving, reloading, layoutResult, writable, editingNodeId };
 	});
 	useEffect(() => {
 		const el = viewportRef.current;
@@ -3011,14 +3066,35 @@ function MindmapValidCanvas({
 			allowCtrlWheel: true,
 			pointerAccepts: (e) =>
 				!navigation.current.reloading && (e.pointerType === "touch" || navigation.current.moving),
-			pinchOnly: (e) =>
-				!navigation.current.moving && e.target instanceof Element && !!e.target.closest("[data-node-id]"),
+			touchDrag(event) {
+				const start = navigation.current;
+				const card = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-node-id]") : null;
+				const id = card?.dataset.nodeId;
+				const item = id ? start.layoutResult.nodeById.get(id) : undefined;
+				if (start.moving || start.editingNodeId || (card && (!item || !start.writable))) return;
+				return () => {
+					const now = navigation.current;
+					if (
+						now.moving ||
+						now.reloading ||
+						now.editingNodeId ||
+						now.layoutResult !== start.layoutResult ||
+						(item && (!now.writable || nodeElementsRef.current.get(item.id) !== card))
+					)
+						return false;
+					begin();
+					if (item) setSelectedNodeId(item.id);
+					dragRef.current = startDrag(event, item);
+					return true;
+				};
+			},
 			onStart() {
 				begin();
 				cancelActiveDrag();
 				touchNavigation.current = true;
 			},
-			onEnd() {
+			onEnd(cancelled) {
+				if (cancelled) cancelActiveDrag();
 				touchNavigation.current = false;
 			},
 			onRelease({ x, y }) {
@@ -3059,7 +3135,7 @@ function MindmapValidCanvas({
 			window.removeEventListener("keyup", up);
 			window.removeEventListener("blur", clear);
 		};
-	}, [cancelActiveDrag, stopMotion]);
+	}, [cancelActiveDrag, stopMotion, setSelectedNodeId]);
 	const followed = following ? people.find((viewer) => viewerKey(viewer) === following) : undefined;
 	useEffect(() => {
 		if (following && (!followed || !viewMatchesFile || !room.read || connection !== "connected")) {
@@ -3175,6 +3251,7 @@ function MindmapValidCanvas({
 		setTransform(null);
 	};
 	const selected = layoutResult.nodeById.get(selectedNodeId)!;
+	const keys = useNavigationKeys();
 	const title = selected.lines.join(" ").slice(0, 256) || describeNodeTitle(selected.node);
 	const navigate = (action: () => void) => {
 		setFollowing(null);
@@ -3205,13 +3282,14 @@ function MindmapValidCanvas({
 			onKeyDownCapture={(e) => {
 				if (
 					!actionsBlocked &&
-					!e.altKey &&
+					!e.nativeEvent.isComposing &&
 					e.target instanceof HTMLElement &&
+					viewportRef.current?.contains(e.target) &&
 					!e.target.closest("input,textarea,select,button,a,[contenteditable=true]")
 				) {
 					const key = e.key.toLowerCase();
 					const mod = e.ctrlKey || e.metaKey;
-					if (!mod && key === " ") {
+					if (!mod && !e.altKey && key === " ") {
 						if (!e.repeat) {
 							setSpace(true);
 							tapSpace.current = e.target;
@@ -3221,16 +3299,20 @@ function MindmapValidCanvas({
 						return;
 					}
 					let action: (() => void) | undefined;
-					if (["+", "=", "-", "0"].includes(key))
-						action = () => handleZoomStep(key === "0" ? null : key === "-" ? 1 / ZOOM_FACTOR : ZOOM_FACTOR);
-					else if (!mod) {
-						if (key === "h" || key === "v") action = () => setHand(key === "h");
-						else if (key === "c") action = e.shiftKey ? foldAll : () => handleToggleCollapsed(selectedNodeId);
-						else if (e.shiftKey && key === "t" && writable) action = tidy;
-						else if (e.shiftKey && (e.code === "Digit1" || key === "!")) action = () => glide(null);
-						else if ((e.shiftKey && (e.code === "Digit2" || key === "@")) || key === "b") action = fitBranch;
-						else if (key === "f") action = () => glide(null);
-					}
+					const press = e.nativeEvent;
+					if (keys.zoomIn.match(press)) action = () => handleZoomStep(ZOOM_FACTOR);
+					else if (keys.zoomOut.match(press)) action = () => handleZoomStep(1 / ZOOM_FACTOR);
+					else if (keys.reset.match(press)) action = () => handleZoomStep(null);
+					else if (keys.hand.match(press)) action = () => setHand(true);
+					else if (keys.select.match(press)) action = () => setHand(false);
+					else if (keys.foldAll.match(press)) action = foldAll;
+					else if (keys.fold.match(press)) action = () => handleToggleCollapsed(selectedNodeId);
+					else if (keys.tidy.match(press) && writable) action = tidy;
+					else if (keys.fit.match(press)) action = () => glide(null);
+					else if (keys.branch.match(press)) action = fitBranch;
+					else if (keys.all.match(press))
+						action = () => selectGroup(new Set(layoutResult.nodeById.keys()), selectedNodeId);
+					else if (selection && key === "escape") action = () => setGroup(undefined);
 					if (action) {
 						e.preventDefault();
 						e.stopPropagation();
@@ -3751,8 +3833,8 @@ function MindmapValidCanvas({
 				>
 					<VisibilityIcon />
 				</IconButton>
-				<NavigationHint label={t("fitBranch")} keys="⇧ 2">
-					<IconButton aria-label={t("fitBranch")} onClick={fitBranch} disabled={actionsBlocked}>
+				<NavigationHint label={fitLabel} keys={keys.branch.label}>
+					<IconButton aria-label={fitLabel} onClick={fitBranch} disabled={actionsBlocked}>
 						<OpenInFullIcon />
 					</IconButton>
 				</NavigationHint>
@@ -3817,7 +3899,7 @@ function MindmapValidCanvas({
 					disabled={actionsBlocked}
 				>
 					<OpenInFullIcon />
-					<span>{title}</span>
+					<span>{selection ? t("groupPrimary", selection.size, title) : title}</span>
 				</Button>
 				{statusText ? (
 					<span
@@ -3962,13 +4044,14 @@ function MindmapValidCanvas({
 							aria-label={t("paneTitle")}
 							className={styles.nodeLayer}
 							role="tree"
+							aria-multiselectable="true"
 							style={{
 								transform: `translate(${transform.panX}px, ${transform.panY}px) scale(${transform.zoom})`,
 								...{ "--mm-inverse": Math.min(8, 1 / transform.zoom) },
 							}}
 						>
 							{layoutResult.nodes.map((item) => {
-								const isSelected = selectedNodeId === item.id;
+								const isSelected = selectedNodeId === item.id || !!selection?.has(item.id);
 								const isEditing = editingNodeId === item.id;
 								const isRoot = item.depth === 0;
 								const hasChildren = item.node.children.length > 0;
@@ -4002,6 +4085,7 @@ function MindmapValidCanvas({
 										key={item.id}
 										onClick={(e) => {
 											handleNodeBodyClick(e);
+											if (e.shiftKey) return;
 											const targetEl = e.target as HTMLElement | null;
 											if (
 												editingNodeId !== null ||
@@ -4048,7 +4132,7 @@ function MindmapValidCanvas({
 														minHeight: item.height,
 													}),
 										}}
-										tabIndex={isSelected || (!selectedNodeId && isRoot) ? 0 : -1}
+										tabIndex={selectedNodeId === item.id ? 0 : -1}
 									>
 										{isEditing ? (
 											<div className={styles.inlineEditorWrap}>
@@ -4162,7 +4246,7 @@ function MindmapValidCanvas({
 
 					{marquee && <div className={styles.marquee} style={marquee} />}
 					<div className={styles.overview} ref={overviewRef} data-mindmap-zoom-controls="">
-						{overviewOpen && viewportSize.width > 0 && viewportSize.height > 0 && !editingNodeId ? (
+						{overviewVisible ? (
 							<OverviewMap
 								grid
 								marks={mapMarks}
@@ -4201,11 +4285,16 @@ function MindmapValidCanvas({
 							onReset={() => navigate(() => handleZoomStep(null))}
 							onFit={() => navigate(() => glide(null))}
 							grid={{
-								keys: { in: "=", out: "−", reset: "0", fit: "⇧ 1" },
+								keys: {
+									in: keys.zoomIn.label,
+									out: keys.zoomOut.label,
+									reset: keys.reset.label,
+									fit: keys.fit.label,
+								},
 								actions: (
 									<>
 										{writable && (
-											<NavigationHint label={t("tidy")} keys="⇧ T">
+											<NavigationHint label={t("tidy")} keys={keys.tidy.label}>
 												<IconButton
 													aria-label={t("tidy")}
 													aria-description={t("resetPositions")}
@@ -4217,7 +4306,7 @@ function MindmapValidCanvas({
 												</IconButton>
 											</NavigationHint>
 										)}
-										<NavigationHint label={foldLabel} keys="⇧ C">
+										<NavigationHint label={foldLabel} keys={keys.foldAll.label}>
 											<IconButton
 												aria-label={foldLabel}
 												aria-pressed={folded}
@@ -4242,8 +4331,8 @@ function MindmapValidCanvas({
 							}}
 						/>
 					</div>
-					<div className={styles.dock} data-mindmap-tools="">
-						<NavigationHint label={t("select")} keys="V">
+					<div className={styles.dock} ref={toolsRef} data-mindmap-tools="" data-readonly={!writable || undefined}>
+						<NavigationHint label={t("select")} keys={keys.select.label}>
 							<IconButton
 								density="default"
 								aria-label={t("select")}
@@ -4255,7 +4344,7 @@ function MindmapValidCanvas({
 								</svg>
 							</IconButton>
 						</NavigationHint>
-						<NavigationHint label={t("hand")} keys="H">
+						<NavigationHint label={t("hand")} keys={keys.hand.label}>
 							<IconButton
 								density="default"
 								aria-label={t("hand")}

@@ -222,11 +222,9 @@ it(
 		const betaBefore = before.document.root.children[1]!.id;
 		await browser.evaluate(`document.querySelector('[aria-label="Beta"][role="treeitem"]').focus()`);
 		await press(browser, "ArrowUp", 1);
-		let saved = initial;
-		for (let tryNo = 0; tryNo < 20 && saved.revision === initial.revision; tryNo++) {
-			await delay(150);
-			saved = await read();
-		}
+		// The server correctly rejects reads that race a file replacement. Wait for this editor’s save acknowledgement.
+		await browser.wait(`document.querySelector('[data-mindmap-status="saved"]')`);
+		const saved = await read();
 		assert.notEqual(saved.revision, initial.revision);
 		const reopened = parseMindmapYaml(saved.content);
 		assert.ok(reopened.ok);
@@ -800,7 +798,10 @@ it(
 		await browser.wait(
 			`document.querySelector('${stage}').clientWidth < 390 && document.querySelector('${previous}')`,
 		);
-		await browser.click('[aria-label="Move around"]');
+		await browser.evaluate(`document.querySelector('${root}').focus()`);
+		for (const type of ["keyDown", "keyUp"])
+			await browser.call("Input.dispatchKeyEvent", { type, key: "h", code: "KeyH", windowsVirtualKeyCode: 72 });
+		await browser.wait(`document.querySelector('${stage}').hasAttribute('data-moving')`);
 		await browser.click(previous);
 		const view = await box(stage);
 		await pan(view.width - 20, 0);
@@ -851,7 +852,8 @@ it(
 	async (t) => {
 		const { browser, path, openFile } = await sharedMindmap(t, starter);
 		const file = path.replace(".mindmap.yaml", ".MYAML");
-		await writeFile(file, starter.replace("Plan", "Preview"));
+		const previewBytes = `\uFEFF${starter.replace("Plan", "Preview")}`;
+		await writeFile(file, previewBytes);
 		await openFile(file);
 		await browser.wait(`document.querySelector('[data-mindmap-preview] img[alt="Preview"]')?.naturalWidth > 0`);
 		// openFile navigates the test browser. Start the private edit only once both splits have mounted.
@@ -882,7 +884,12 @@ it(
 			`document.querySelector('[data-files-status=failed]')?.textContent.includes('Check the YAML')`,
 		);
 		assert.ok(await browser.evaluate(`document.querySelector('${edit}')===null`));
-		assert.equal(await readFile(file, "utf8"), starter.replace("Plan", "Preview"));
+		assert.equal(await readFile(file, "utf8"), previewBytes);
+		const large = `${file}.large.myaml`;
+		await writeFile(large, starter.padEnd(1100000, "\n"));
+		await openFile(large);
+		await browser.wait(`document.querySelector('[data-files-status=failed]')?.textContent.includes('1 MiB')`);
+		assert.ok(await browser.evaluate(`document.querySelector('${edit}')===null`));
 	},
 );
 
@@ -912,4 +919,75 @@ it("uses two real touch contacts for navigation, never a node edit", browserCase
 	await browser.wait(`${scale}>${zoom * 1.5}`);
 	await delay(500);
 	assert.equal((await read()).revision, before);
+});
+
+it("pans a short swipe over a card and moves it only after a hold", browserCase, async (t) => {
+	const { browser, read } = await sharedMindmap(t, starter);
+	const before = (await read()).revision;
+	await browser.size({ width: 390, height: 840, phone: true });
+	await browser.call("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 3 });
+	await browser.wait(`document.querySelector('[data-mindmap-viewport]').clientWidth<390`);
+	await delay(350);
+	const centre = () =>
+		browser.evaluate<{ x: number; y: number }>(
+			`(()=>{const r=document.querySelector('[role=treeitem]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+		);
+	const swipe = async (hold: number) => {
+		const { x, y } = await centre();
+		const touch = (type: string, dy: number) =>
+			browser.call("Input.dispatchTouchEvent", {
+				type,
+				touchPoints: type === "touchEnd" ? [] : [{ id: 1, x: x + dy / 2, y: y - dy }],
+			});
+		await touch("touchStart", 0);
+		if (hold) await delay(hold);
+		await touch("touchMove", 32);
+		await touch("touchMove", 60);
+		await delay(100);
+		await touch("touchEnd", 0);
+		await delay(650);
+	};
+	assert.ok(
+		await browser.evaluate(
+			`matchMedia('(pointer:coarse)').matches && !document.querySelector('[aria-label="Move around"]').getClientRects().length && document.querySelector('[data-mindmap-edit-node]').getClientRects().length>0`,
+		),
+	);
+	const start = await centre();
+	await swipe(0);
+	assert.equal((await read()).revision, before, "a card swipe must never persist a position");
+	assert.ok((await centre()).y < start.y - 20, "the card moved with the camera");
+	await browser.click('[aria-label="Fit to view"]');
+	await delay(450);
+	await swipe(450);
+	const after = await read();
+	assert.notEqual(after.revision, before);
+	const parsed = parseMindmapYaml(after.content);
+	assert.ok(parsed.ok && parsed.document.root.position);
+});
+
+it("fits all cards clear of the measured overview and tools on a phone", browserCase, async (t) => {
+	const yaml = `title: Plan\nchildren:\n${Array.from({ length: 14 }, (_, i) => `  - title: Card ${i}`).join("\n")}\n`;
+	const { browser } = await sharedMindmap(t, yaml);
+	await browser.size({ width: 390, height: 840, phone: true });
+	await browser.wait(`document.querySelector('[data-mindmap-viewport]').clientWidth<390`);
+	await browser.click('[aria-label="Toggle map overview"]');
+	await browser.wait(`document.querySelector('[aria-label="Map overview"]')`);
+	for (const width of [390, 2640]) {
+		if (width > 390) {
+			await browser.size({ width, height: 840, phone: false });
+			await browser.wait(`document.querySelector('[data-mindmap-viewport]').clientWidth>780`);
+		}
+		for (const scheme of ["dark", "light"] as const) {
+			await browser.colorScheme(scheme);
+			await browser.wait(`document.querySelector('[data-mindmap-scheme="${scheme}"]')`);
+			await browser.click('[aria-label="Fit to view"]');
+			await delay(550);
+			assert.equal(await browser.evaluate(`document.querySelectorAll('[role=treeitem][data-node-id]').length`), 15);
+			const clipped = await browser.evaluate<string[]>(`(()=>{
+ const rect=s=>document.querySelector(s).getBoundingClientRect();
+ const v=rect('[data-mindmap-viewport]'),bars=[rect('[data-mindmap-zoom-controls]'),rect('[data-mindmap-tools]')];
+ return [...document.querySelectorAll('[role=treeitem][data-node-id]')].filter(e=>{const r=e.getBoundingClientRect();return r.top<v.top||r.left<v.left||r.right>v.right||r.bottom>v.bottom||bars.some(b=>r.right>b.left&&r.left<b.right&&r.bottom>b.top&&r.top<b.bottom)}).map(e=>e.getAttribute('aria-label'))})()`);
+			assert.deepEqual(clipped, []);
+		}
+	}
 });

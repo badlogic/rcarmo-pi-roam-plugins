@@ -1,6 +1,7 @@
 import { Button } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT, isFullPath, type SessionId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { FILES_TEXT_MAX } from "@earendil-works/pi-roam/v1/files";
 import { useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import type { FileViewerProps } from "@earendil-works/pi-roam/v1/web/files";
 import { useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
@@ -36,6 +37,10 @@ export function MindmapFilePreview({
 	const [result, setResult] = useState<{ file: typeof file; map: NonNullable<ReturnType<typeof preview>> }>();
 	useEffect(() => {
 		const abort = new AbortController();
+		if (file.size > FILES_TEXT_MAX) {
+			onStatus({ kind: "failed", text: t("previewLarge") });
+			return;
+		}
 		onStatus({ kind: "loading" });
 		setResult(undefined);
 		const read = async () => {
@@ -70,6 +75,7 @@ export function MindmapFilePreview({
 			{fileLocation && fileLocation.path === file.path && isFullPath(file.path) && file.path === file.path.trim() ? (
 				<OpenEditor
 					key={JSON.stringify([fileLocation.area, fileLocation.session, fileLocation.machine, file.path])}
+					size={file.size}
 					location={fileLocation}
 					text={map.text}
 				/>
@@ -83,7 +89,7 @@ export function MindmapFilePreview({
 
 // The Files read authorises only the preview. Require the exact same bytes and a writable,
 // canonical Mindmap snapshot both before offering Edit and again at the actual click.
-function OpenEditor({ location, text }: { location: Location; text: string }) {
+function OpenEditor({ location, text, size }: { location: Location; text: string; size: number }) {
 	const { t } = useMessages(messages);
 	const side = useSessionSide();
 	const hold = useHeld(MindmapService, {}, EMPTY);
@@ -105,7 +111,9 @@ function OpenEditor({ location, text }: { location: Location; text: string }) {
 				snapshot.writable &&
 				snapshot.machine === machine &&
 				snapshot.path === path &&
-				snapshot.content === text
+				snapshot.size === size &&
+				// Files decodes with TextDecoder, which consumes exactly one initial UTF-8 BOM.
+				(snapshot.content.startsWith("\uFEFF") ? snapshot.content.slice(1) : snapshot.content) === text
 				? snapshot.revision
 				: undefined;
 		};
@@ -141,7 +149,7 @@ function OpenEditor({ location, text }: { location: Location; text: string }) {
 			controller.abort();
 			open.current = undefined;
 		};
-	}, [area, client, machine, path, session, side, text]);
+	}, [area, client, machine, path, session, side, text, size]);
 	if (state === "preview" || state === "changed")
 		return <span>{t(state === "changed" ? "previewChanged" : "previewOnly")}</span>;
 	return (

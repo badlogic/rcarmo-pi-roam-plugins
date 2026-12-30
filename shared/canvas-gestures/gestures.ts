@@ -15,8 +15,9 @@ export interface GestureOptions {
 	threshold?: number;
 	/** Opt in to intercepting Ctrl-wheel, which may otherwise be browser zoom. */
 	allowCtrlWheel?: boolean;
-	/** A touch starting over a draggable item can join a pinch without taking its one-finger drag. */
-	pinchOnly?(event: PointerEvent): boolean;
+	/** Defer a possible item drag until the finger has held for 350 ms and moved over 8 px.
+	 * Return a function at contact time; it must recheck the target before claiming the drag. */
+	touchDrag?(event: PointerEvent): (() => boolean) | undefined;
 	onRelease?(velocity: Point): void;
 	onStart?(): void;
 	onEnd?(cancelled: boolean): void;
@@ -26,6 +27,21 @@ const protectedTarget = (target: EventTarget | null) =>
 	!!target.closest(
 		'input,textarea,select,button,a,[contenteditable]:not([contenteditable="false"]),[data-canvas-gesture-ignore]',
 	);
+// Kurowire 0.17 grid/finger.ts and grid/stage.ts. Gesture ownership is local to this stage.
+const HOLD_MS = 350,
+	TOUCH_SLOP = 8,
+	SWIPE_MS = 200;
+function scrollOwner(path: EventTarget[], stage: HTMLElement, horizontal: boolean) {
+	for (const el of path) {
+		if (el === stage) break;
+		if (typeof HTMLElement === "undefined" || !(el instanceof HTMLElement)) continue;
+		const extra = horizontal ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight;
+		if (extra <= 1) continue;
+		const style = getComputedStyle(el);
+		if (["scroll", "auto"].includes(horizontal ? style.overflowX : style.overflowY)) return el;
+	}
+	return undefined;
+}
 /** Attach only to the stage; dispose on unmount. No content edit callbacks are owned here. */
 export function attachGestures(element: HTMLElement, options: GestureOptions): () => void {
 	const points = new Map<number, Point>();
@@ -36,16 +52,21 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		return { x: x - r.left, y: y - r.top };
 	};
 	let origin: Point | undefined;
-	let pinchOnly = false;
+	let contact: { at: number; path: EventTarget[]; claim: (() => boolean) | undefined } | undefined;
+	let dragging = false;
+	let scrolling: HTMLElement | undefined;
+	let swipe: { owner: EventTarget; time: number } | undefined;
 	let sample: { x: number; y: number; at: number } | undefined;
 	let velocity: Point | undefined;
 	const finish = (cancelled: boolean) => {
-		const had = started;
+		const had = started || (cancelled && dragging);
 		started = false;
 		origin = undefined;
 		sample = undefined;
 		velocity = undefined;
-		pinchOnly = false;
+		contact = undefined;
+		dragging = false;
+		scrolling = undefined;
 		const ids = [...points.keys()];
 		points.clear();
 		for (const id of ids) {
@@ -66,11 +87,15 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		points.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (points.size === 1) {
 			origin = { x: e.clientX, y: e.clientY };
-			pinchOnly = e.pointerType === "touch" && !!options.pinchOnly?.(e);
+			if (e.pointerType === "touch" && options.wheel === "grid")
+				contact = { at: e.timeStamp, path: e.composedPath(), claim: options.touchDrag?.(e) };
 			if (e.pointerType === "touch") sample = { ...origin, at: e.timeStamp };
 		}
 
 		if (points.size === 2) {
+			contact = undefined;
+			scrolling = undefined;
+			dragging = false;
 			sample = undefined;
 			velocity = undefined;
 			for (const id of points.keys()) {
@@ -105,10 +130,28 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 			e.preventDefault();
 			return;
 		}
-		if (pinchOnly) return;
+		if (dragging) return;
+		if (contact && origin && !started && !scrolling) {
+			const dx = e.clientX - origin.x,
+				dy = e.clientY - origin.y;
+			if (Math.hypot(dx, dy) <= TOUCH_SLOP) return;
+			// Classify by input timestamps, not timer delivery: queued moves can predate a long main-thread pause.
+			if (e.timeStamp - contact.at >= HOLD_MS && contact.claim?.()) {
+				dragging = true;
+				return;
+			}
+			scrolling = scrollOwner(contact.path, element, Math.abs(dx) > Math.abs(dy));
+			contact = undefined;
+		}
+		if (scrolling) {
+			scrolling.scrollBy(before.x - e.clientX, before.y - e.clientY);
+			e.preventDefault();
+			return;
+		}
 		if (sample && e.timeStamp > sample.at) {
-			const elapsed = Math.max(8, e.timeStamp - sample.at);
-			velocity = { x: (e.clientX - sample.x) / elapsed, y: (e.clientY - sample.y) / elapsed };
+			const elapsed = Math.max(1, e.timeStamp - sample.at);
+			const blend = (delta: number, last = 0) => (0.8 * delta) / elapsed + 0.2 * last;
+			velocity = { x: blend(e.clientX - sample.x, velocity?.x), y: blend(e.clientY - sample.y, velocity?.y) };
 			sample = { x: e.clientX, y: e.clientY, at: e.timeStamp };
 		}
 		if (!started && origin && Math.hypot(e.clientX - origin.x, e.clientY - origin.y) >= (options.threshold ?? 4)) {
@@ -120,7 +163,11 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 			}
 			started = true;
 			options.onStart?.();
-			options.camera.panBy(e.clientX - origin.x, e.clientY - origin.y);
+			if (e.pointerType === "touch" && options.wheel === "grid") {
+				// A swipe starts here. The movement that disambiguated it is not part of the pan or throw.
+				sample = { x: e.clientX, y: e.clientY, at: e.timeStamp };
+				velocity = undefined;
+			} else options.camera.panBy(e.clientX - origin.x, e.clientY - origin.y);
 		} else if (started) options.camera.panBy(e.clientX - before.x, e.clientY - before.y);
 		if (started) e.preventDefault();
 	};
@@ -150,6 +197,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	let pinch: { scale: number; at: Point } | undefined;
 	const blur = () => {
 		tail = undefined;
+		swipe = undefined;
 		pinch = undefined;
 		finish(true);
 	};
@@ -161,6 +209,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 			pinch = undefined;
 			return;
 		}
+		swipe = undefined;
 		if (e.type === "gesturestart" && [e.clientX, e.clientY].every(Number.isFinite))
 			pinch = { scale: 1, at: local(e.clientX, e.clientY) };
 		if (pinch && Number.isFinite(e.scale) && e.scale > 0) {
@@ -174,8 +223,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	for (const name of pinchEvents) element.addEventListener(name, nativePinch, { passive: false });
 	const wheel = (e: WheelEvent) => {
 		if (
-			e.defaultPrevented ||
-			protectedTarget(e.target) ||
+			(options.wheel !== "grid" && (e.defaultPrevented || protectedTarget(e.target))) ||
 			!(options.wheelAccepts?.(e) ?? options.accepts?.(e) ?? true) ||
 			(e.metaKey && options.wheel !== "grid") ||
 			((e.ctrlKey || e.metaKey) && !options.allowCtrlWheel)
@@ -207,12 +255,29 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 				}
 			}
 			if (e.ctrlKey || e.metaKey) {
-				if (!dy) return;
+				swipe = undefined;
+				if (!dy || protectedTarget(e.target) || e.defaultPrevented) return;
 				tail = e.ctrlKey && Math.abs(dy) < 60 ? { time: e.timeStamp, dx: 0, dy: 0 } : undefined;
 				options.camera.zoomBy(Math.exp(-Math.max(-60, Math.min(60, dy)) * 0.01), local(e.clientX, e.clientY));
-			} else if (e.shiftKey && !dx) options.camera.panBy(-dy, 0);
-			else if (dx || dy) options.camera.panBy(-dx, -dy);
-			else return;
+			} else {
+				if (!dx && !dy) return;
+				const path = e.composedPath();
+				// The first wheel event decides for the entire swipe, including when a card moves beneath the pointer.
+				if (!swipe || e.timeStamp - swipe.time > SWIPE_MS) {
+					const owner =
+						e.defaultPrevented || protectedTarget(e.target)
+							? e.target
+							: scrollOwner(path, element, (e.shiftKey && !dx) || Math.abs(dx) > Math.abs(dy));
+					swipe = { owner: owner ?? element, time: e.timeStamp };
+				}
+				swipe.time = e.timeStamp;
+				if (swipe.owner !== element) {
+					if (!path.includes(swipe.owner)) e.preventDefault();
+					return;
+				}
+				if (e.shiftKey && !dx) options.camera.panBy(-dy, 0);
+				else options.camera.panBy(-dx, -dy);
+			}
 		} else if (options.wheel === "trackpad" && !e.ctrlKey) {
 			if (dx === 0 && dy === 0) return;
 			options.camera.panBy(-dx, -dy);
@@ -224,10 +289,25 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	};
 	element.addEventListener("pointerdown", down);
 	const win = element.ownerDocument.defaultView;
-	win?.addEventListener("pointermove", move);
+	// Resolve hold vs pan before the consumer handles the first drag move on window bubble.
+	win?.addEventListener("pointermove", move, options.wheel === "grid");
 	win?.addEventListener("pointerup", up);
 	win?.addEventListener("pointercancel", cancel);
 	element.addEventListener("lostpointercapture", lost);
+	// An already owned swipe must pass over embedded controls before their own wheel handlers run.
+	const passing = (e: WheelEvent) => {
+		if (
+			e.target !== element &&
+			!e.ctrlKey &&
+			!e.metaKey &&
+			swipe?.owner === element &&
+			e.timeStamp - swipe.time <= SWIPE_MS
+		) {
+			wheel(e);
+			if (e.defaultPrevented) e.stopPropagation();
+		}
+	};
+	if (options.wheel === "grid") element.addEventListener("wheel", passing, { capture: true, passive: false });
 	element.addEventListener("wheel", wheel, { passive: false });
 	element.addEventListener("keydown", key);
 	element.ownerDocument.defaultView?.addEventListener("blur", blur);
@@ -236,10 +316,11 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		disposed = true;
 		finish(true);
 		element.removeEventListener("pointerdown", down);
-		win?.removeEventListener("pointermove", move);
+		win?.removeEventListener("pointermove", move, options.wheel === "grid");
 		win?.removeEventListener("pointerup", up);
 		win?.removeEventListener("pointercancel", cancel);
 		element.removeEventListener("lostpointercapture", lost);
+		element.removeEventListener("wheel", passing, true);
 		element.removeEventListener("wheel", wheel);
 		for (const name of pinchEvents) element.removeEventListener(name, nativePinch);
 		element.removeEventListener("keydown", key);

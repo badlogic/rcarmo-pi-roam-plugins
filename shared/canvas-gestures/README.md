@@ -17,6 +17,10 @@ Adapted from Kurowire v0.16.1 commit `869974225e197ad592db5c8f6eea120a32da1650`:
 
 ## Grid interaction
 
-Mindmap passes `wheel: "grid", allowCtrlWheel: true`. Ordinary deltas pan. Shift turns a vertical delta sideways. Ctrl or Cmd zooms at the pointer, with a 60-pixel cap and a 0.01 exponential step. The adapter also recognises WebKit gesture events and filters pinch momentum. `pinchOnly` retains the first contact on a draggable card for a second-finger takeover. Cancel the card drag in `onStart`. `onRelease` reports a recent one-finger velocity in pixels per millisecond. The consumer must stop motion on new input, blur and teardown and respect reduced motion. System Map keeps its original wheel policy.
+Mindmap passes `wheel: "grid", allowCtrlWheel: true`. Ordinary deltas pan. Shift turns a vertical delta sideways. Ctrl or Cmd zooms at the pointer, with a 60-pixel cap and a 0.01 exponential step. The adapter also recognises WebKit gesture events and filters pinch momentum. A scrollable child keeps its wheel swipe, even at its limit. A swipe that starts on the canvas stays there when a card passes under the pointer. A pause of more than 200 ms starts a new swipe.
 
-The grid option follows Kurowire 0.17.0 `grid/stage.ts` and `stores/camera.ts` under the same MIT notice. Run `bun test shared/canvas-gestures/gestures.test.ts` and the Mindmap and System Map browser suites.
+For hold-to-drag, return a claim function from `touchDrag(event)` and skip immediate touch edits in the consumer’s pointer-down handler. The adapter waits until movement exceeds 8 CSS pixels. Before 350 ms this starts scrolling or panning, never editing. After 350 ms the claim may start a domain drag if the same item is still writable. Return `false` for a stale target. Recheck permissions before commit. A second finger can take over for pinch: cancel the domain drag in `onStart` and on cancellation. See `plugins/mindmap/mindmap-view.tsx` for an example.
+
+`onRelease` reports a recent one-finger velocity in pixels per millisecond. The consumer must stop motion on new input, blur and teardown and respect reduced motion. System Map keeps its original wheel policy.
+
+The grid option follows Kurowire 0.17.0 `grid/finger.ts`, `grid/stage.ts` and `stores/camera.ts` under the same MIT notice. Run `bun test shared/canvas-gestures/gestures.test.ts` and the Mindmap and System Map browser suites.
