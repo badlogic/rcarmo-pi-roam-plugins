@@ -62,11 +62,10 @@ export function editorPaneKey(spot: EditorSpot | undefined): string {
 	return spot ? encodeShowPartSpot(spot) : "";
 }
 
-/** The closest kept tab owns its own route even inside a different active tab's body.
- * FileViewerProps has no machine. Never infer one from the page address or a sibling. */
+/** SessionArea identifies each view on both phone and desktop. The surrounding
+ * layout group may instead identify a sibling, or have no pane marker at all. */
 export function filePaneTarget(element: HTMLElement | null, path: string) {
-	const pane = element?.closest<HTMLElement>("[data-pane-kept], [data-pane-body]");
-	const id = pane?.dataset.paneKept ?? pane?.dataset.pane;
+	const id = element?.closest<HTMLElement>("[data-coding-view]")?.dataset.codingView;
 	const workspace = element?.closest<HTMLElement>("[data-coding-session]")?.dataset.codingSession as
 		| WorkspaceId
 		| undefined;

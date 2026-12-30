@@ -72,6 +72,7 @@ function ViewerTestHarness({
 			<span data-editor-registered={String(registered)} hidden />
 			<div
 				data-pane-kept={kept}
+				data-coding-view={kept ?? pane ?? sidePaneId(FilePane.part, [testMachine, ...pathSegments(path)])}
 				data-files-file={path}
 				data-files-pane-file={path}
 				data-files-shown="rcarmo.editor.edit"

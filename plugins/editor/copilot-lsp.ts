@@ -1,5 +1,14 @@
 import { PassThrough, Writable } from "node:stream";
-import { CancellationTokenSource, createMessageConnection, type MessageConnection } from "vscode-jsonrpc/node";
+import {
+	CancellationStrategy,
+	CancellationTokenSource,
+	createMessageConnection,
+	type DataCallback,
+	type MessageConnection,
+	type ResponseMessage,
+	StreamMessageReader,
+	StreamMessageWriter,
+} from "vscode-jsonrpc/node";
 import type { Status, Suggestion } from "./copilot.ts";
 
 export interface Pipe {
@@ -71,11 +80,46 @@ export function suggestion(item: Item, source: string, cursor: number, id: numbe
 		return null;
 	return { id, from, to, text };
 }
+// vscode-jsonrpc retains each outgoing request until it reads a matching reply.
+// Deliver a local cancellation reply through the public reader as well as sending
+// $/cancelRequest. A late server reply has no pending id and is ignored.
+class CopilotReader extends StreamMessageReader {
+	private deliver: DataCallback | undefined;
+	override listen(callback: DataCallback) {
+		this.deliver = callback;
+		return super.listen(callback);
+	}
+	cancel(id: number | string) {
+		const reply: ResponseMessage = {
+			jsonrpc: "2.0",
+			id,
+			error: { code: -32800, message: "Request cancelled" },
+		};
+		this.deliver?.(reply);
+	}
+}
+
+async function bounded<T>(pending: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			pending,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error("Copilot timeout")), ms);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 export class CopilotLsp {
 	private rpc: MessageConnection;
 	private initialized = false;
 	private closed = false;
 	private closing: Promise<void> | undefined;
+	private opening: Promise<Pipe> | undefined;
+	private launchAbort = new AbortController();
 	private doc: string | undefined;
 	private version = 0;
 	private active: CancellationTokenSource | undefined;
@@ -100,7 +144,20 @@ export class CopilotLsp {
 	constructor(uri: string, update: (status: Status) => void, notice: (message: string) => void) {
 		this.uri = uri;
 		this.update = update;
-		this.rpc = createMessageConnection(this.input, this.output);
+		const reader = new CopilotReader(this.input);
+		const defaults = CancellationStrategy.Message;
+		this.rpc = createMessageConnection(reader, new StreamMessageWriter(this.output), undefined, {
+			cancellationStrategy: {
+				receiver: defaults.receiver,
+				sender: {
+					...defaults.sender,
+					sendCancellation(conn, id) {
+						reader.cancel(id);
+						return defaults.sender.sendCancellation(conn, id);
+					},
+				},
+			},
+		});
 		this.rpc.onNotification("didChangeStatus", ({ kind, busy }: { kind: string; busy: boolean }) => {
 			if (busy) return;
 			if (kind === "Normal") this.set({ kind: "ready" });
@@ -145,9 +202,8 @@ export class CopilotLsp {
 			return await Promise.race([
 				this.rpc.sendRequest<T>(method, params, token.token),
 				new Promise<never>((_, reject) => {
-					// Sending $/cancelRequest does not guarantee a response. Stop waiting locally
-					// and disarm the timeout; the connection can still serve the next request.
-					token.token.onCancellationRequested(() => reject(new Error("Copilot request cancelled")));
+					// The reader settles the RPC on the next dispatch turn.
+					token.token.onCancellationRequested(() => clearTimeout(timer));
 					timer = setTimeout(() => {
 						reject(new Error("Copilot timeout"));
 						token.cancel();
@@ -160,17 +216,32 @@ export class CopilotLsp {
 			token.dispose();
 		}
 	}
-	async start(open: (stdout: (bytes: Uint8Array) => void) => Promise<Pipe>) {
-		this.pipe = await open((bytes) => {
+	async start(open: (stdout: (bytes: Uint8Array) => void, signal: AbortSignal) => Promise<Pipe>) {
+		if (this.closed || this.opening) return;
+		const { signal } = this.launchAbort;
+		this.opening = open((bytes) => {
 			if (!this.input.destroyed) this.input.write(bytes);
-		});
-		void this.pipe.exited.then(
-			() => this.fail(),
-			() => this.fail(),
-		);
-		if (this.closed) {
-			this.pipe.close();
-			return;
+		}, signal);
+		try {
+			const pipe = await bounded(
+				Promise.race([
+					this.opening,
+					new Promise<undefined>((resolve) =>
+						signal.addEventListener("abort", () => resolve(undefined), { once: true }),
+					),
+				]),
+				12000,
+			);
+			if (!pipe || this.closed) return this.closing;
+			this.pipe = pipe;
+			void pipe.exited.then(
+				() => this.fail(),
+				() => this.fail(),
+			);
+		} catch (error) {
+			if (this.closed) return this.closing;
+			this.fail();
+			throw error;
 		}
 		this.rpc.listen();
 		await this.request("initialize", {
@@ -218,7 +289,16 @@ export class CopilotLsp {
 		const command = this.command;
 		this.command = undefined;
 		this.set({ ...this.status, kind: "waiting" });
-		await this.request("workspace/executeCommand", command, 900000);
+		const result = await this.request<{ status?: string } | null>("workspace/executeCommand", command, 900000);
+		this.finish(result?.status);
+	}
+	private finish(status: string | undefined) {
+		// The command is terminal, even when didChangeStatus sent an Error while
+		// the code was still displayed. Never keep a completed flow in waiting.
+		if (status === "OK" || status === "AlreadySignedIn") {
+			if (this.status.kind !== "inactive") this.set({ kind: "ready" });
+		} else if (status === "NotSignedIn") this.set({ kind: "login" });
+		else if (status !== undefined || this.status.code) this.set({ kind: "error" });
 	}
 	async complete(source: string, cursor: number, language: string, tabSize: number, signal?: AbortSignal) {
 		if (
@@ -305,6 +385,7 @@ export class CopilotLsp {
 	close(): Promise<void> {
 		if (this.closing) return this.closing;
 		this.closed = true;
+		this.launchAbort.abort();
 		this.active?.cancel();
 		this.current = undefined;
 		this.command = undefined;
@@ -316,14 +397,19 @@ export class CopilotLsp {
 				await this.rpc.sendNotification("exit");
 			}
 		};
-		this.closing = shutdown()
+		this.closing = bounded(shutdown(), 1500)
 			.catch(() => {})
 			.finally(async () => {
 				this.rpc.dispose();
 				this.input.destroy();
 				this.output.destroy();
-				this.pipe?.close();
-				await this.pipe?.exited.catch(() => {});
+				// Keep the handler attached even after the deadline: an unresponsive
+				// transport must not strand the profile or leak a late, uninitialised child.
+				const retired = this.opening?.then(async (pipe) => {
+					pipe.close();
+					await pipe.exited;
+				});
+				if (retired) await bounded(retired, 3000).catch(() => {});
 			});
 		return this.closing;
 	}

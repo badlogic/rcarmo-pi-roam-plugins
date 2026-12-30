@@ -35,7 +35,7 @@ import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { EditorCopilotPreference } from "../contract.ts";
 import { launch } from "../copilot.server.ts";
 import { Copilot, canSuggest } from "../copilot.ts";
-import { CopilotLsp, change, position, suggestion } from "../copilot-lsp.ts";
+import { CopilotLsp, change, type Pipe, position, suggestion } from "../copilot-lsp.ts";
 import { editorPlugin } from "../plugin.ts";
 
 it("bounds private source and preserves UTF-16 ranges, CRLF and suffixes", () => {
@@ -90,7 +90,7 @@ const fs=require('node:fs');
 assert.deepEqual(process.argv.slice(2),['--stdio']);
 assert.ok(process.env.HOME.includes('rcarmo-editor'));
 require('node:fs').writeFileSync('started',String(process.pid));
-let data=Buffer.alloc(0), shown=false, accepted=false, opened=false, changed=false;
+let version=0,data=Buffer.alloc(0), shown=false, accepted=false, opened=false, changed=false;
 function send(frame){const json=JSON.stringify({jsonrpc:'2.0',...frame});process.stdout.write('Content-Length: '+Buffer.byteLength(json)+'\\r\\n\\r\\n'+json);}
 process.stdin.on('data',bytes=>{
  data=Buffer.concat([data,bytes]);
@@ -107,12 +107,16 @@ process.stdin.on('data',bytes=>{
   }
   if(method==='signIn')send({id,result:{userCode:'A123-B456',command:{command:'github.copilot.finishDeviceFlow',arguments:[]}}});
   if(method==='workspace/executeCommand'){
+   if(params.command==='github.copilot.finishDeviceFlow'&&fs.existsSync('denied')){
+    send({method:'didChangeStatus',params:{kind:'Error',busy:false}});
+    send({id,result:{status:'NotAuthorized'}});continue;
+   }
    if(params.command==='github.copilot.finishDeviceFlow'&&fs.existsSync('hold')){
     fs.writeFileSync('flow',String(process.pid));continue;
    }
    if(params.command==='github.copilot.finishDeviceFlow')send({id:'open',method:'window/showDocument',params:{uri:'https://github.com/login/device',external:true}});
    else{assert.ok(shown);assert.equal(params.command,'github.copilot.didAcceptCompletionItem');accepted=true;}
-   send({id,result:null});
+   send({id,result:params.command==='github.copilot.finishDeviceFlow'?{status:'OK'}:null});
   }
   if(method==='textDocument/didOpen'){assert.equal(params.textDocument.text,'a🚴');opened=true;}
   if(method==='textDocument/didChange'){assert.equal(params.contentChanges[0].range.start.character,3);changed=true;}
@@ -120,10 +124,11 @@ process.stdin.on('data',bytes=>{
    fs.writeFileSync('cancelled','done');continue;
   }
   if(method==='textDocument/inlineCompletion'){
+   assert.equal(params.textDocument.version,++version);
    if(params.formattingOptions.tabSize===8){
     send({id:'notice',method:'window/showMessageRequest',params:{message:'Waiting'}});continue;
    }
-   assert.ok(opened);assert.equal(params.position.character,changed?4:3);assert.equal(params.textDocument.version,changed?2:1);
+   assert.ok(opened);assert.equal(params.position.character,changed?4:3);
    send({id,result:{items:[{insertText:changed&&accepted?'second':'first',command:{command:'github.copilot.didAcceptCompletionItem',arguments:['fixture']}}]}});
   }
   if(method==='textDocument/didShowCompletion')shown=true;
@@ -244,9 +249,23 @@ it(
 					const sibling = await call.get(Copilot, { workspace, machine, path, buffer: "another" });
 					const siblingStatus = await sibling.status.watch(call);
 					try {
-						await writeFile(join(server.home, "already"), "");
-						await sibling.control({ action: "signIn" }, call);
-						assert.equal(sibling.status.value.kind, "ready");
+						// An unsuccessful terminal command must release the profile for a different tab.
+						const denied = await call.get(Copilot, { workspace, machine, path, buffer: "denied" });
+						const deniedStatus = await denied.status.watch(call);
+						try {
+							await writeFile(join(server.home, "denied"), "");
+							await denied.control({ action: "signIn" }, call);
+							assert.equal(denied.status.value.kind, "device");
+							await denied.control({ action: "confirm" }, call);
+							assert.equal(denied.status.value.kind, "error");
+							assert.equal(denied.status.value.code, undefined);
+							await rm(join(server.home, "denied"));
+							await writeFile(join(server.home, "already"), "");
+							await sibling.control({ action: "signIn" }, call);
+							assert.equal(sibling.status.value.kind, "ready");
+						} finally {
+							await deniedStatus.stop();
+						}
 						await sibling.control({ action: "stop" }, call);
 						await rm(join(server.home, "already"));
 						await writeFile(join(server.home, "hold"), "");
@@ -316,7 +335,7 @@ it(
 				/No machine process transport/,
 			);
 			const ready = Promise.withResolvers<void>();
-			const asked = Promise.withResolvers<void>();
+			let asked = Promise.withResolvers<void>();
 			const lsp = new CopilotLsp(
 				"file:///draft.ts",
 				(state) => {
@@ -337,11 +356,20 @@ it(
 				await lsp.auth("confirm");
 				await ready.promise;
 				test.mock.timers.enable({ apis: ["setTimeout"] });
-				const cancel = new AbortController();
-				const pending = lsp.complete("a🚴", 3, "ts", 8, cancel.signal);
-				await asked.promise;
-				cancel.abort();
-				assert.equal(await Promise.race([pending, delay(1000, "still waiting")]), null);
+				// Verify the underlying library promise, not just complete()'s local race.
+				// biome-ignore lint/complexity/useLiteralKeys: Observe private RPC promises without exposing a production API.
+				const requests = test.mock.method(lsp["rpc"], "sendRequest");
+				for (let i = 0; i < 32; i++) {
+					asked = Promise.withResolvers<void>();
+					const cancel = new AbortController();
+					const pending = lsp.complete("a🚴", 3, "ts", 8, cancel.signal);
+					await asked.promise;
+					cancel.abort();
+					assert.equal(await Promise.race([pending, delay(1000, "still waiting")]), null);
+					const rpc = requests.mock.calls.at(-1)!;
+					assert.equal(rpc.arguments[0], "textDocument/inlineCompletion");
+					await assert.rejects(Promise.race([rpc.result, delay(1000, "leaked")]), { code: -32800 });
+				}
 				test.mock.timers.tick(10001);
 				test.mock.timers.reset();
 				assert.equal((await lsp.complete("a🚴b", 4, "ts", 2))?.text, "first");
@@ -359,3 +387,67 @@ it(
 		}
 	},
 );
+
+function deferredLaunch() {
+	const open = Promise.withResolvers<Pipe>();
+	const exit = Promise.withResolvers<number>();
+	const closed = Promise.withResolvers<void>();
+	const lsp = new CopilotLsp(
+		"file:///test.ts",
+		() => {},
+		() => {},
+	);
+	const start = lsp.start(() => open.promise);
+	const arrive = () =>
+		open.resolve({
+			write: () => assert.fail("late child received input"),
+			close: () => closed.resolve(),
+			exited: exit.promise,
+		});
+	return { lsp, arrive, start, exit, closed };
+}
+
+it("keeps the profile retirement barrier until a late child exits", async () => {
+	const { lsp, arrive, start, exit, closed } = deferredLaunch();
+	const barrier = Promise.all([lsp.close(), start]);
+	arrive();
+	await closed.promise;
+	assert.equal(await Promise.race([barrier, delay(10, "pending")]), "pending");
+	exit.resolve(0);
+	await barrier;
+});
+
+it("bounds a stalled launch and still disposes a child arriving after the deadline", async (test) => {
+	test.mock.timers.enable({ apis: ["setTimeout"] });
+	const { lsp, arrive, start, exit, closed } = deferredLaunch();
+	const timeout = assert.rejects(start, /timeout/);
+	test.mock.timers.tick(12001);
+	await timeout;
+	assert.ok(lsp.stopped);
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	test.mock.timers.tick(3001);
+	await lsp.close();
+	arrive();
+	await closed.promise;
+	exit.resolve(0);
+});
+
+it("bounds sign-out retirement during a hung launch or a hung exit", async (test) => {
+	test.mock.timers.enable({ apis: ["setTimeout"] });
+	for (const hangs of ["open", "exit"]) {
+		const { lsp, arrive, start, exit, closed } = deferredLaunch();
+		const barrier = Promise.all([lsp.close(), start]);
+		if (hangs === "exit") {
+			arrive();
+			await closed.promise;
+		}
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		test.mock.timers.tick(3001);
+		await barrier;
+		if (hangs === "open") {
+			arrive();
+			await closed.promise;
+		}
+		exit.resolve(0);
+	}
+});

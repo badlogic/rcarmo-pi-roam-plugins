@@ -11,6 +11,7 @@ import {
 	forbidden,
 	type PiRoamPrincipal,
 	untilAborted,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
@@ -60,6 +61,8 @@ export async function launch(
 	const release = () => {
 		void owned?.close().catch(() => {});
 	};
+	// Only an owned daemon may be interrupted if the launch stalls.
+	ctx.abortSignal?.addEventListener("abort", release, { once: true });
 	try {
 		const child = await openProcess(connection, {
 			argv: [program, "--stdio"],
@@ -82,6 +85,8 @@ export async function launch(
 	} catch {
 		release();
 		throw new Error("Cannot start Copilot");
+	} finally {
+		ctx.abortSignal?.removeEventListener("abort", release);
 	}
 }
 
@@ -201,7 +206,7 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 								if (
 									group.owner === session &&
 									authenticating !== session &&
-									(state.kind === "ready" || state.kind === "inactive")
+									(state.kind === "ready" || state.kind === "inactive" || state.kind === "error")
 								)
 									group.owner = undefined;
 							},
@@ -213,7 +218,7 @@ export function serveCopilot(host: FacetHost<PiRoamPrincipal>) {
 						environment = at.env;
 						status.set({ kind: "starting" });
 						pending = session
-							.start((stdout) => launch(at, local, path, profile, stdout, ctx))
+							.start((stdout, signal) => launch(at, local, path, profile, stdout, withAbortSignal(signal, ctx)))
 							.catch(() => {
 								if (lsp === session) stop("error");
 							});
