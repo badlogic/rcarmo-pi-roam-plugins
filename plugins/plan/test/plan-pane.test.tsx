@@ -184,8 +184,13 @@ async function openWritablePlan(
 	});
 	let pushPlanUpdate: ((next: StructuredSessionPlan, publish?: boolean) => void) | undefined;
 	const submittedPrompts: string[] = [];
-	const submittedRequests: { conversation: ConversationKey; expectedRevision?: number; markdown?: string }[] = [];
-	const writes: { markdown: string; expectedRevision?: number }[] = [];
+	const submittedRequests: {
+		conversation: ConversationKey;
+		expectedRevision?: number;
+		expectedMarkdown?: string;
+		markdown?: string;
+	}[] = [];
+	const writes: { markdown: string; expectedRevision?: number; expectedMarkdown?: string }[] = [];
 	let requestClose: (() => void) | undefined;
 	const resetRevisions: (number | undefined)[] = [];
 
@@ -243,8 +248,21 @@ async function openWritablePlan(
 								return {
 									plan: () => self.derive([cell], ([p]) => p),
 									readPlan: async () => currentPlan,
-									write: async ({ markdown, expectedRevision }) => {
-										writes.push({ markdown, expectedRevision });
+									write: async ({ markdown, expectedRevision, expectedMarkdown }) => {
+										writes.push({
+											markdown,
+											expectedRevision,
+											...(expectedMarkdown === undefined ? {} : { expectedMarkdown }),
+										});
+										if (expectedMarkdown !== undefined && expectedMarkdown !== currentPlan.markdown) {
+											cell.set(currentPlan);
+											return {
+												ok: false as const,
+												conflict: true as const,
+												current: currentPlan,
+												error: "Conflict",
+											};
+										}
 										return mutate(expectedRevision, () => normalizeStoredPlanMarkdown(markdown));
 									},
 									edit: async () => ({ ok: true as const, plan: currentPlan }),
@@ -257,8 +275,13 @@ async function openWritablePlan(
 										await beforeReset?.();
 										return mutate(expectedRevision, () => DEFAULT_PLAN);
 									},
-									submit: async ({ conversation, markdown, expectedRevision }) => {
-										submittedRequests.push({ conversation, expectedRevision, markdown });
+									submit: async ({ conversation, markdown, expectedRevision, expectedMarkdown }) => {
+										submittedRequests.push({
+											conversation,
+											expectedRevision,
+											markdown,
+											...(expectedMarkdown === undefined ? {} : { expectedMarkdown }),
+										});
 										await beforeSubmit?.();
 										if (expectedRevision !== undefined && expectedRevision !== currentPlan.revision) {
 											return {
@@ -448,12 +471,27 @@ it("reviews one agent proposal independently per area and never replaces an open
 	await page.user.click(await second.findByRole("radio", { name: "Proposed order" }));
 	await page.user.click(second.getByRole("button", apply));
 	assert.deepEqual([writes, submittedRequests], [[], []]);
+	const replaced = structuredPlanDetails({
+		...original,
+		markdown: original.markdown.replace("Audit", "Hidden update"),
+	});
+	pushPlanUpdate(replaced, false);
+	await page.user.click(second.getByRole("button", { name: "Done" }));
+	await second.findByRole("button", { name: "Overwrite remote" });
+	const expected = { expectedRevision: original.revision, expectedMarkdown: original.markdown, markdown: proposed };
+	assert.deepEqual(writes, [expected]);
+	assert.equal(plan().markdown, replaced.markdown);
+	assert.deepEqual(submittedRequests, []);
+	assert.equal(EditorView.findFromDOM(source(1)!)!.state.doc.toString(), proposed);
+	pushPlanUpdate(original);
+	// The asynchronously reverified cards move both panes. Wait for their return before aiming the pointer.
+	await waitFor(() => assert.equal(page.screen.queryAllByRole("button", review).length, 2));
+	await waitFor(() => assert.ok(!second.getByRole<HTMLButtonElement>("button", { name: "Save and send" }).disabled));
 	await page.user.click(second.getByRole("button", { name: "Save and send" }));
 	await waitFor(() => assert.equal(plan().revision, original.revision + 1));
-	assert.deepEqual(submittedRequests, [
-		{ conversation: ROOT_CONVERSATION, expectedRevision: original.revision, markdown: proposed },
-	]);
-	assert.deepEqual([writes, page.errors], [[], []]);
+	assert.deepEqual(submittedRequests, [{ conversation: ROOT_CONVERSATION, ...expected }]);
+	assert.deepEqual(writes, [expected]);
+	assert.deepEqual(page.errors, []);
 });
 
 it("reviews draft order locally and disarms on edits, lost access or a new revision", async (t) => {

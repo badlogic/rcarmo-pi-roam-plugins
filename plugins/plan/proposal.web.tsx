@@ -1,8 +1,8 @@
 import { Button } from "@earendil-works/elanor-react";
-import type { SessionId } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
-import { PageConnection, useHeld, useMe, useMessages, useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { PageConnection, useHeld, useHost, useMe, useMessages, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { SessionParts, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -14,6 +14,7 @@ import styles from "./plan.module.css";
 import { type Proposal, proposalBasis } from "./result-subject.ts";
 
 export type Offer = {
+	readonly session: SessionId;
 	readonly proposal: Proposal;
 	readonly plan: StructuredSessionPlan;
 	readonly person: string;
@@ -21,10 +22,20 @@ export type Offer = {
 type Target = { session: string; conversation: ConversationKey; blocked: boolean };
 
 // A card and the single Plan tab share the host's area ref. No URL, session broadcast or cross-window state.
-// Only the mounted, admitted card owns an offer. The pane owns all edits and answers.
+// Opening a side tab can unmount the originating transcript. The area owns the short handoff,
+// then the destination keeps its own admission live for the duration of the review.
 function createSlot() {
 	let snapshot: { target?: Target; offer?: Offer } = {};
 	const listeners = new Set<() => void>();
+	let timer: number | undefined;
+	let connection: { detach(): void } | undefined;
+	function close(offer: Offer) {
+		if (snapshot.offer !== offer) return;
+		window.clearTimeout(timer);
+		connection?.detach();
+		connection = undefined;
+		publish(snapshot.target ? { target: snapshot.target } : {});
+	}
 	function publish(next: typeof snapshot) {
 		snapshot = next;
 		for (const listener of listeners) listener();
@@ -43,14 +54,34 @@ function createSlot() {
 				if (snapshot.target === target) publish(snapshot.offer ? { offer: snapshot.offer } : {});
 			};
 		},
-		open(offer: Offer, target: Target | undefined) {
+		open(candidate: Offer, target: Target | undefined, host: ReturnType<typeof useHost>) {
 			if (snapshot.offer || snapshot.target !== target || target?.blocked) return false;
+			const offer = { ...candidate };
+			// Cover even the gap between the card's unmount and the new tab's first render.
+			const cancel = () => queueMicrotask(() => close(offer));
+			const link = host.usableRegistry(PageConnection);
+			if (link && link.value !== "connected") return false;
+			connection = link?.observe(
+				{
+					advance(call) {
+						if (call.kind !== "value" || call.value !== "connected") cancel();
+					},
+					end: cancel,
+				},
+				BACKGROUND_CONTEXT,
+			);
+			timer = window.setTimeout(() => close(offer), 5000);
 			publish({ ...snapshot, offer });
 			return true;
 		},
-		close(offer: Offer) {
-			if (snapshot.offer === offer) publish(snapshot.target ? { target: snapshot.target } : {});
+		claim(offer: Offer) {
+			if (timer === undefined || snapshot.offer !== offer || !snapshot.target || snapshot.target.blocked)
+				return false;
+			window.clearTimeout(timer);
+			timer = undefined;
+			return true;
 		},
+		close,
 	};
 }
 
@@ -69,10 +100,31 @@ function useSlot() {
 	return { area, slot, ...useSyncExternalStore(slot.subscribe, slot.get) };
 }
 
+function usePlanEnabled() {
+	const parts = useRegistry(SessionParts);
+	return parts?.some((part) => part.slot === "side" && part.part === PlanPane.part && part.opens === "menu");
+}
+
 function usePerson() {
 	const me = useMe();
 	const connection = useRegistry(PageConnection);
 	return me?.kind === "person" && (connection === undefined || connection === "connected") ? me.person : undefined;
+}
+
+/** A refused or closed tab may never mount the checklist. Do not leave an offer for a later open. */
+export function usePlanDestination(session: SessionId, conversation: ConversationKey, refused: boolean) {
+	const { slot, offer } = useSlot();
+	useLayoutEffect(() => {
+		if (offer && (refused || offer.session !== session || offer.proposal.conversation !== conversation))
+			slot.close(offer);
+	}, [slot, offer, refused, session, conversation]);
+	useLayoutEffect(
+		() => () => {
+			const pending = slot.get().offer;
+			if (pending) slot.close(pending);
+		},
+		[slot],
+	);
 }
 
 export function usePlanOffer(plan: StructuredSessionPlan, conversation: ConversationKey, blocked: boolean) {
@@ -82,24 +134,24 @@ export function usePlanOffer(plan: StructuredSessionPlan, conversation: Conversa
 	useLayoutEffect(() => {
 		if (area) return slot.register({ session, conversation, blocked });
 	}, [slot, area, session, conversation, blocked]);
-	const current =
+	const enabled = usePlanEnabled();
+	// The source verified the digest. Require that exact snapshot, person and origin here too,
+	// without relying on the continued presence of the source card or its holds.
+	const matches =
 		offer &&
+		enabled &&
 		person === offer.person &&
 		offer.proposal.conversation === conversation &&
 		plan.adopted &&
+		offer.session === session &&
 		offer.plan.session === session &&
 		offer.plan.revision === plan.revision &&
 		offer.plan.markdown === plan.markdown;
+	const origin = useHeld(AgentConversation, matches ? { session: offer.session, conversation } : undefined, []);
+	const current = matches && origin.kind === "ready" && !!origin.held.can.read;
 	useLayoutEffect(() => {
-		if (offer && !current) slot.close(offer);
-	}, [slot, offer, current]);
-	useLayoutEffect(
-		() => () => {
-			const pending = slot.get().offer;
-			if (pending) slot.close(pending);
-		},
-		[slot],
-	);
+		if (offer && !current && (!matches || blocked || origin.kind !== "loading")) slot.close(offer);
+	}, [slot, offer, current, matches, blocked, origin.kind]);
 	return { offer: current ? offer : undefined, slot };
 }
 
@@ -121,8 +173,8 @@ export function ProposalCard({ proposal: subject, session }: { proposal: Proposa
 	const person = usePerson();
 	const side = useSessionSide();
 	const tabs = useSessionTabs();
-	const parts = useRegistry(SessionParts);
-	const enabled = parts?.some((part) => part.slot === "side" && part.part === PlanPane.part && part.opens === "menu");
+	const host = useHost();
+	const enabled = usePlanEnabled();
 	const hold = useHeld(SessionPlan, { session }, ["plan"] as const);
 	const origin = useHeld(AgentConversation, { session, conversation: proposal.conversation }, []);
 	const live = hold.kind === "ready" && hold.held.can.read && hold.held.can.send ? hold.held.data.plan : undefined;
@@ -139,17 +191,11 @@ export function ProposalCard({ proposal: subject, session }: { proposal: Proposa
 			? live
 			: undefined;
 	const [verified, setVerified] = useState<Offer>();
-	// A failed or interrupted open must not arm a future unrelated tab.
-	useLayoutEffect(() => {
-		if (!offer || offer !== verified || target) return;
-		const timeout = window.setTimeout(() => slot.close(offer), 5000);
-		return () => window.clearTimeout(timeout);
-	}, [slot, target, offer, verified]);
 	// Never rely on the revision alone: replacements, stale cards and copied subjects must not retarget a move.
 	useLayoutEffect(() => {
 		if (!plan || !person || !crypto.subtle || !proposedOrder(plan.markdown, proposal.order)) return;
 		let disposed = false;
-		const candidate = { proposal, plan, person };
+		const candidate = { proposal, session, plan, person };
 		void proposalBasis(plan, conversation, proposal.order).then(
 			(actual) => {
 				if (!disposed && actual === basis) setVerified(candidate);
@@ -158,10 +204,9 @@ export function ProposalCard({ proposal: subject, session }: { proposal: Proposa
 		);
 		return () => {
 			disposed = true;
-			slot.close(candidate);
 			setVerified(undefined);
 		};
-	}, [plan, person, proposal, basis, conversation, slot]);
+	}, [plan, person, proposal, basis, conversation, session]);
 
 	if (!verified || verified.plan !== plan || verified.person !== person || verified.proposal !== proposal || !side)
 		return null;
@@ -177,7 +222,7 @@ export function ProposalCard({ proposal: subject, session }: { proposal: Proposa
 				hierarchy="secondary"
 				disabled={blocked}
 				onClick={() => {
-					if (blocked || !slot.open(verified, target)) return;
+					if (blocked || !slot.open(verified, target, host)) return;
 					// Never pass a new route to an existing tab, even for an apparently clean editor.
 					side.open(PlanPane, target ? undefined : conversation);
 				}}

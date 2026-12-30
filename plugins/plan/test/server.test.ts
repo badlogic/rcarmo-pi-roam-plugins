@@ -430,6 +430,60 @@ it("bounds new writes but keeps all statuses and the existing shared read schema
 	assert.equal(parsePlanMarkdown(repaired).plan.length, MAX_PLAN_ITEMS);
 });
 
+it("refuses Done and Save and send after an unseen same-revision replacement", async (test) => {
+	const isolated = await mkdtemp(join(tmpdir(), "plan-source-race-"));
+	test.after(() => rm(isolated, { recursive: true, force: true }));
+	const plugin = await stagePlugin(isolated, "plan", ["@lezer/markdown", "@lezer/common", "@lezer/highlight"]);
+	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER] }, context);
+	test.after(() => server.close(context));
+	const harness = await testHarness(server, { plugins: [plugin] }, context);
+	try {
+		const sender = await owner(server, context);
+		const open = await harness.harness(context);
+		const conv = (await open.durable.conversation(conversationId(ROOT_CONVERSATION), context))!;
+		await harness.host.root(
+			async (call) => {
+				const plan = await call.get(SessionPlan, { session: harness.session });
+				assert.ok(plan.write && plan.submit && plan.readPlan);
+				const original = await plan.write({ markdown: "- [ ] Alpha\n- [ ] Bravo", expectedRevision: 0 }, call);
+				assert.ok(original.ok);
+				const guard = { expectedRevision: original.plan.revision, expectedMarkdown: original.plan.markdown };
+				const draft = { ...guard, markdown: "- [ ] Bravo\n- [ ] Alpha" };
+				const replacement = "- [ ] Charlie\n- [ ] Delta";
+				// Replace the underlying doc without publishing a change to the editor's live watch.
+				await open.durable.commit(async (tx) => {
+					(await tx.doc(SessionPlanDoc)).markdown = replacement;
+				}, context);
+				const send = { conversation: ROOT_CONVERSATION, requestId: "stale-proposal" };
+				for (const result of [
+					await plan.write(draft, call),
+					await plan.submit({ ...draft, ...send }, call),
+					await plan.submit({ ...guard, ...send }, call),
+				]) {
+					assert.ok(!result.ok && result.conflict);
+					assert.equal(result.current.markdown, replacement);
+					assert.equal(result.current.revision, guard.expectedRevision);
+				}
+				const submitted = await conv.commit(
+					(tx) => tx.submissionByRequest(conv.id, `rcarmo.plan:${sender.person}:${send.requestId}`),
+					context,
+				);
+				assert.equal(submitted, undefined);
+				const saved = await plan.readPlan({}, call);
+				assert.equal(saved.markdown, replacement);
+				assert.equal(saved.revision, guard.expectedRevision);
+				const accepted = await plan.write({ ...draft, expectedMarkdown: replacement }, call);
+				assert.ok(accepted.ok);
+				assert.equal(accepted.plan.revision, guard.expectedRevision + 1);
+			},
+			context,
+			{ principal: sender },
+		);
+	} finally {
+		await harness.close(context);
+	}
+});
+
 it("persists session plan across turns, guards revision conflicts, and deduplicates unchanged context snapshots", async (test) => {
 	const isolated = await mkdtemp(join(tmpdir(), "plan-isolated-"));
 	test.after(() => rm(isolated, { recursive: true, force: true }));

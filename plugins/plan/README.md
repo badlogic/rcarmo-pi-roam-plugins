@@ -23,7 +23,7 @@ The agent continues with the next step, and each status change appears in the pa
 - Choose **Send** to ask the agent in the pane’s conversation to continue with the next relevant step. In edit mode, **Save and send** publishes your draft and submits the continuation request together. If the agent is busy, the request can steer its current turn at the next step.
 - To restore the five starter items for everyone, choose **Reset** and confirm the change. Resetting the conversation leaves the plan intact.
 
-Drafts stay in your pane until you save or send them. A newer shared edit can block saving or sending; your draft stays open. Use **Cancel** to discard it or **Overwrite remote** to review and replace the shared plan. If the pane receives a different revision or different Markdown while you confirm an overwrite or reset, cancel and review the plan again. The worker checks only the revision. It cannot detect a replacement with the same revision that the pane has not yet received.
+Drafts stay in your pane until you save or send them. A newer shared edit can block saving or sending; your draft stays open. Use **Cancel** to discard it or **Overwrite remote** to review and replace the shared plan. If the pane receives a different revision or different Markdown while you confirm an overwrite or reset, cancel and review the plan again. For ordinary edits the worker checks the revision. For drafts opened from an agent proposal it also checks the exact saved Markdown, even if a replacement kept the same revision. An explicit overwrite checks the replacement you confirmed.
 
 Switching tabs keeps your draft. An agent’s close request skips panes with unsaved edits or a draft being saved. Closing the tab yourself discards the draft.
 
@@ -41,7 +41,7 @@ Choose **Open Plan** to see the full checklist. This focuses an existing Plan ta
 
 Ask the agent to propose a new order without changing the saved checklist. Choose **Review in Plan** on the proposal in the conversation. Compare **Proposed order** and **Saved order**, select one and choose **Use in draft**. The options show emphasis, strikethrough and inline code. Links and pictures are text only.
 
-Each person reviews privately. The proposal stays in the conversation, but its button requires a matching saved plan, access to the conversation, Send access to Plan and **Enable plan pane**. Finish any open edit first, even if the buffer is unchanged. An existing Plan tab must point to the same conversation.
+Each person reviews privately. The proposal stays in the conversation, but its button requires a matching saved plan, access to the conversation, Send access to Plan and **Enable plan pane**. Finish any open edit first, even if the buffer is unchanged. An existing Plan tab must point to the same conversation. You can also review a proposal from a subagent’s conversation. The new tab targets that subagent, even when it covers the conversation.
 
 Choosing an order does not save it, tell the agent your choice or start a turn. Use **Done** to save or **Save and send** to save and ask the agent to continue. If two people edit at once, check the shared revision before replacing anyone’s changes.
 

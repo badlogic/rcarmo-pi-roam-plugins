@@ -146,14 +146,20 @@ function revisionConflict(
 	session: string,
 	doc: Readonly<StoredSessionPlan>,
 	expectedRevision: number | undefined,
+	expectedMarkdown?: string,
 ): Extract<PlanMutationResult, { ok: false }> | undefined {
 	const revision = doc.adopted ? doc.revision : 0;
-	if (expectedRevision === undefined || expectedRevision === revision) return undefined;
+	const replaced =
+		expectedMarkdown !== undefined &&
+		(expectedRevision === undefined || !doc.adopted || doc.markdown !== expectedMarkdown);
+	if (!replaced && (expectedRevision === undefined || expectedRevision === revision)) return undefined;
 	return {
 		ok: false,
 		conflict: true,
 		current: toStructuredPlan(session, doc),
-		error: `Plan changed remotely (expected revision ${expectedRevision}, current is ${revision}).`,
+		error: replaced
+			? "The reviewed Plan source changed. Review it again."
+			: `Plan changed remotely (expected revision ${expectedRevision}, current is ${revision}).`,
 	};
 }
 
@@ -200,13 +206,14 @@ class WorkerPlanCoordinator {
 		session: string,
 		options: {
 			readonly expectedRevision?: number;
+			readonly expectedMarkdown?: string;
 			readonly transform: (baseMarkdown: string) => string;
 		},
 		ctx: Context,
 	): Promise<PlanMutationResult> {
 		const result = await open.durable.commit(async (tx): Promise<PlanMutationResult> => {
 			const doc = await tx.doc(SessionPlanDoc);
-			const conflict = revisionConflict(session, doc, options.expectedRevision);
+			const conflict = revisionConflict(session, doc, options.expectedRevision, options.expectedMarkdown);
 			if (conflict) return conflict;
 
 			let nextMarkdown: string;
@@ -678,17 +685,21 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					const open = await requireOpen(ctx);
 					return refreshPlan(open, ctx);
 				},
-				write: async ({ markdown, expectedRevision }, ctx) => {
+				write: async ({ markdown, expectedRevision, expectedMarkdown }, ctx) => {
 					const open = await requireOpen(ctx);
-					return coordinator.mutate(
+					const result = await coordinator.mutate(
 						open,
 						session,
 						{
 							...(expectedRevision !== undefined ? { expectedRevision } : {}),
+							...(expectedMarkdown !== undefined ? { expectedMarkdown } : {}),
 							transform: () => normalizeStoredPlanMarkdown(markdown),
 						},
 						ctx,
 					);
+					// A replaced document may have bypassed the live watch. Re-read rather than publish a late conflict.
+					if (!result.ok && expectedMarkdown !== undefined) await refreshPlan(open, ctx);
+					return result;
 				},
 				edit: async ({ edits, expectedRevision }, ctx) => {
 					const open = await requireOpen(ctx);
@@ -750,7 +761,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 						ctx,
 					);
 				},
-				submit: async ({ conversation, markdown, expectedRevision, requestId }, ctx) => {
+				submit: async ({ conversation, markdown, expectedRevision, expectedMarkdown, requestId }, ctx) => {
 					const principal = ctx.principal;
 					if (principal?.kind !== "person") {
 						throw forbidden("rcarmo.plan: only a signed-in person may submit the plan prompt");
@@ -772,7 +783,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 							return { ok: true, plan: toStructuredPlan(session, doc) };
 						if (!(await tx.conversation(convId))) throw noConversation();
 
-						const conflict = revisionConflict(session, doc, expectedRevision);
+						const conflict = revisionConflict(session, doc, expectedRevision, expectedMarkdown);
 						if (conflict) return conflict;
 						const saved = doc.adopted ? doc.markdown : DEFAULT_PLAN;
 						let nextMarkdown: string;
@@ -793,6 +804,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 						return { ok: true, plan: toStructuredPlan(session, doc) };
 					}, ctx);
 					if (result.ok) coordinator.notify(result.plan);
+					else if (expectedMarkdown !== undefined) await refreshPlan(open, ctx);
 					return result;
 				},
 			};

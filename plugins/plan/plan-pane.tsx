@@ -35,7 +35,7 @@ import { messages } from "./messages.ts";
 import { OrderReview } from "./order-review.tsx";
 import styles from "./plan.module.css";
 import { PlanSource } from "./plan-source.tsx";
-import { type Offer, usePlanOffer } from "./proposal.web.tsx";
+import { type Offer, usePlanDestination, usePlanOffer } from "./proposal.web.tsx";
 
 const PLAN_STATE_READ = ["plan"] as const;
 
@@ -50,9 +50,16 @@ type Confirmation = {
 	readonly plan: StructuredSessionPlan;
 };
 
-// A replacement can reuse a revision. Only unchanged base text or an already saved draft is safe.
+// A confirmed overwrite pins the newly reviewed remote source instead of the original draft base.
+function writeGuard(draft: Draft | null, plan: StructuredSessionPlan, overwrite = false) {
+	if (!draft?.origin) return { expectedRevision: plan.revision };
+	const base = overwrite ? plan : draft.base;
+	return { expectedRevision: base.revision, expectedMarkdown: base.markdown };
+}
+
 function hasDraftConflict(draft: Draft, current: StructuredSessionPlan, markdown = draft.markdown): boolean {
-	if (draft.origin && current.revision !== draft.base.revision) return true;
+	// A replacement can reuse a revision. A proposal always requires its exact reviewed base.
+	if (draft.origin) return current.revision !== draft.base.revision || current.markdown !== draft.base.markdown;
 	return current.markdown !== draft.base.markdown && current.markdown !== markdown;
 }
 
@@ -70,6 +77,13 @@ function PlanSessionHost({
 }) {
 	const { t } = useMessages(messages);
 	const hold = useHeld(SessionPlan, { session }, PLAN_STATE_READ);
+	usePlanDestination(
+		session,
+		conversation,
+		hold.kind === "ready"
+			? !hold.held.can.read || !hold.held.can.send || hold.held.data.plan.session !== session
+			: hold.kind !== "loading",
+	);
 
 	if (hold.kind === "loading") {
 		return (
@@ -96,6 +110,7 @@ function PlanSessionHost({
 		);
 	}
 
+	if (hold.held.data.plan.session !== session || !hold.held.can.read) return <NotAvailable />;
 	const writer = hold.held.can.send;
 
 	return <PlanChecklistView conversation={conversation} livePlan={hold.held.data.plan} writer={writer} />;
@@ -145,7 +160,7 @@ export function PlanChecklistView({
 	const { slot, offer } = usePlanOffer(currentPlan, conversation, blocked);
 	useLayoutEffect(() => {
 		if (!offer || review?.agent === offer) return;
-		if (blocked || editor.current || slot.get().offer !== offer) {
+		if (blocked || editor.current || !slot.claim(offer)) {
 			slot.close(offer);
 			return;
 		}
@@ -244,7 +259,7 @@ export function PlanChecklistView({
 				setDraft(null);
 				return;
 			}
-			const result = await writer.write({ markdown, expectedRevision: currentPlan.revision }, ctx);
+			const result = await writer.write({ markdown, ...writeGuard(draft, currentPlan) }, ctx);
 			applyMutationOutcome(result, t("statusSaved"));
 		});
 	}
@@ -273,7 +288,7 @@ export function PlanChecklistView({
 			const result =
 				kind === "reset"
 					? await writer.reset({ expectedRevision: revision }, ctx)
-					: await writer.write({ markdown: draft!.markdown, expectedRevision: revision }, ctx);
+					: await writer.write({ markdown: draft!.markdown, ...writeGuard(draft, plan, true) }, ctx);
 			if (ctx.abortSignal?.aborted) return;
 			if (!result.ok) {
 				setResponsePlan((previous) =>
@@ -293,7 +308,7 @@ export function PlanChecklistView({
 			const result = await writer.submit(
 				{
 					conversation,
-					expectedRevision: currentPlan.revision,
+					...writeGuard(draft, currentPlan),
 					...(activeMarkdown !== currentPlan.markdown ? { markdown: activeMarkdown } : {}),
 					requestId: uuidv7(),
 				},

@@ -31,7 +31,7 @@ return tools.rcarmo__plan__plan({
 
 Supply only these three fields. Use the proposed sequence of 2–6 consecutive one-based indices. Omit unchanged ends. Each task must be a single top-level dash task with a distinct title of at most 120 characters, no attached notes or children and no blank lines between tasks. Do not copy checklist text into the call. If refused, read again. Do not substitute a write.
 
-The receipt and transcript subject contain the revision, order, originating conversation and a fingerprint, not task text. Each eligible person can choose **Review in Plan** in that conversation. **Use in draft** is private. There is no reply, vote, automatic save or resume. Read the shared plan again after the person saves. People can also review their own reorders with **Review order**.
+The receipt and transcript subject contain the revision, order, originating conversation and a fingerprint, not task text. Each eligible person can choose **Review in Plan** in that conversation, including a subagent’s. The pane checks the saved revision and exact Markdown when saving or submitting a proposal draft. The worker refuses a stale draft before changing the checklist or queuing a message. **Use in draft** is private. There is no reply, vote, automatic save or resume. Read the shared plan again after the person saves. People can also review their own reorders with **Review order**.
 
 ## Replace or share
 
