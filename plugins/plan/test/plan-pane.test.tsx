@@ -27,7 +27,7 @@ import {
 	normalizeStoredPlanMarkdown,
 	PlanPaneClose,
 	PlanPanePreference,
-	SessionPlan,
+	SessionPlanV2,
 	type StructuredSessionPlan,
 	structuredPlanDetails,
 	toggleChecklistItemStatus,
@@ -54,7 +54,7 @@ function StandalonePlanPane({ piece = EMPTY_PIECE }: { piece?: readonly string[]
 
 // Exercise a change of write access without dropping the live read or remounting the draft.
 function AccessFixture({ writable }: { writable: boolean }) {
-	const hold = useHeld(SessionPlan, { session: testSession }, ["plan"]);
+	const hold = useHeld(SessionPlanV2, { session: testSession }, ["plan"]);
 	if (hold.kind !== "ready") return null;
 	return (
 		<div
@@ -218,7 +218,7 @@ async function openWritablePlan(
 							{ admit: () => constant(allow({ granted: ["read"] as const })) },
 						);
 						host.serve(
-							SessionPlan,
+							SessionPlanV2,
 							(_params, _principal, _admitted, self) => {
 								const cell = self.writable(currentPlan);
 								pushPlanUpdate = (next, publish = true) => {
@@ -1092,7 +1092,7 @@ it("shows determinate progress for an empty read-only plan and updates when all 
 					session: testSession,
 					serve: (host) => {
 						host.serve(
-							SessionPlan,
+							SessionPlanV2,
 							(_params, _principal, _admitted, self) => {
 								const cell = self.writable(readOnlyPlan);
 								pushPlanUpdate = (next) => {

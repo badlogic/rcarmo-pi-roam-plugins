@@ -84,6 +84,8 @@ Use `rcarmo__plan__read` to inspect the checklist, `rcarmo__plan__patch` to add,
 
 `rcarmo__plan__plan` also accepts `action: "propose"` with the saved `expectedRevision` and `order` (for example, `[3, 2]` to swap tasks 2 and 3). The same task limits apply as for **Review order**. It accepts the ordinary Plan actions, including `get` for `read` and `set` for `write`. Pass `expectedRevision` from your read to guard a change against concurrent edits. `rcarmo__plan__pane__open` opens the pane (`~side/rcarmo.plan.pane`); `rcarmo__plan__pane__close` requests a close in current viewers’ panes. Its `closed: true` result acknowledges the request, even if a pane keeps an unsaved draft open.
 
+The worker still accepts the original `SessionPlan` v1 calls from Goals and older panes. Proposal drafts use v2 of the same service. They never fall back to a revision-only save.
+
 Other plugins can inspect progress through `./contract.server`, which exports `SessionPlan`, `readActiveSessionPlan`, `hasIncompletePlanWork` and `nextActivePlanItem`.
 
 ## Installation

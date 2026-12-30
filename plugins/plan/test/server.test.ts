@@ -24,6 +24,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { SessionPlan as ReleasedPlan } from "../../../shared/plan-contract.ts";
 import { hasIncompletePlanWork, nextActivePlanItem, readActiveSessionPlan } from "../contract.server.ts";
 import {
 	applyPlanEdits,
@@ -43,6 +44,7 @@ import {
 	parsePlanMarkdown,
 	preparePlanArguments,
 	SessionPlan,
+	SessionPlanV2,
 	StructuredSessionPlanSchema,
 	structuredPlanDetails,
 	summarisePlan,
@@ -430,7 +432,12 @@ it("bounds new writes but keeps all statuses and the existing shared read schema
 	assert.equal(parsePlanMarkdown(repaired).plan.length, MAX_PLAN_ITEMS);
 });
 
-it("refuses Done and Save and send after an unseen same-revision replacement", async (test) => {
+it("keeps the released Plan client live while refusing stale v2 Done and Save and send", async (test) => {
+	// Measured from the unchanged shared/plan-contract.ts at 7d26d626. Do not derive this from the provider.
+	assert.equal(ReleasedPlan.version, 1);
+	assert.equal(ReleasedPlan.fingerprint, "0c386a2fa8355ce2");
+	assert.equal(SessionPlanV2.name, ReleasedPlan.name);
+	assert.equal(SessionPlanV2.version, 2);
 	const isolated = await mkdtemp(join(tmpdir(), "plan-source-race-"));
 	test.after(() => rm(isolated, { recursive: true, force: true }));
 	const plugin = await stagePlugin(isolated, "plan", ["@lezer/markdown", "@lezer/common", "@lezer/highlight"]);
@@ -443,10 +450,15 @@ it("refuses Done and Save and send after an unseen same-revision replacement", a
 		const conv = (await open.durable.conversation(conversationId(ROOT_CONVERSATION), context))!;
 		await harness.host.root(
 			async (call) => {
-				const plan = await call.get(SessionPlan, { session: harness.session });
+				const params = { session: harness.session };
+				const legacy = await call.get(ReleasedPlan, params);
+				const plan = await call.get(SessionPlanV2, params);
+				assert.ok(legacy.readPlan && legacy.write && legacy.plan);
 				assert.ok(plan.write && plan.submit && plan.readPlan);
-				const original = await plan.write({ markdown: "- [ ] Alpha\n- [ ] Bravo", expectedRevision: 0 }, call);
+				const original = await legacy.write({ markdown: "- [ ] Alpha\n- [ ] Bravo", expectedRevision: 0 }, call);
 				assert.ok(original.ok);
+				assert.deepEqual(await plan.readPlan({}, call), original.plan);
+				assert.deepEqual(await legacy.readPlan({}, call), original.plan);
 				const guard = { expectedRevision: original.plan.revision, expectedMarkdown: original.plan.markdown };
 				const draft = { ...guard, markdown: "- [ ] Bravo\n- [ ] Alpha" };
 				const replacement = "- [ ] Charlie\n- [ ] Delta";
@@ -472,9 +484,21 @@ it("refuses Done and Save and send after an unseen same-revision replacement", a
 				const saved = await plan.readPlan({}, call);
 				assert.equal(saved.markdown, replacement);
 				assert.equal(saved.revision, guard.expectedRevision);
-				const accepted = await plan.write({ ...draft, expectedMarkdown: replacement }, call);
-				assert.ok(accepted.ok);
-				assert.equal(accepted.plan.revision, guard.expectedRevision + 1);
+				const watch = await legacy.plan.watch(call);
+				try {
+					const accepted = await plan.write({ ...draft, expectedMarkdown: replacement }, call);
+					assert.ok(accepted.ok);
+					assert.equal(accepted.plan.revision, guard.expectedRevision + 1);
+					await until(
+						legacy.plan,
+						(live) => live.revision === accepted.plan.revision,
+						withAbortSignal(AbortSignal.timeout(3000), call),
+					);
+					assert.deepEqual(legacy.plan.value, accepted.plan);
+					assert.deepEqual(await legacy.readPlan({}, call), accepted.plan);
+				} finally {
+					await watch.stop();
+				}
 			},
 			context,
 			{ principal: sender },
@@ -665,6 +689,10 @@ it("persists session plan across turns, guards revision conflicts, and deduplica
 							assert.deepEqual(await plan.readPlan?.({}, call), finalPlan);
 							assert.equal(plan.submit, undefined);
 							assert.equal(plan.write, undefined);
+							const guarded = await call.get(SessionPlanV2, { session: harness.session });
+							assert.deepEqual(await guarded.readPlan?.({}, call), finalPlan);
+							assert.equal(guarded.submit, undefined);
+							assert.equal(guarded.write, undefined);
 						},
 						context,
 						{ principal: viewer },

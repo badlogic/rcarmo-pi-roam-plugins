@@ -97,5 +97,5 @@ When you extract a component, document which permissions and actions the consume
 
 ## Shared wire contracts
 
-- [`plan-contract.ts`](plan-contract.ts) defines `SessionPlan` for the [Plan](../plugins/plan/) worker and [Goals](../plugins/goals/) reader. Goals uses the same wire contract without loading Plan as a runtime dependency. Reload both peers together when the wire declaration changes. Plan owns access checks. Proposal drafts pass `expectedMarkdown` alongside `expectedRevision` on `write` and `submit`. Other callers can omit it.
+- [`plan-contract.ts`](plan-contract.ts) defines `SessionPlan` for the [Plan](../plugins/plan/) worker and [Goals](../plugins/goals/) reader. Goals and earlier panes use the released v1 declaration without loading Plan as a runtime dependency. The Plan worker accepts v1 and [v2](../plugins/plan/contract.ts) on the same service with the same access checks. The new pane uses v2 to pass `expectedMarkdown` alongside `expectedRevision` for proposal drafts.
 - [`usage-contract.ts`](usage-contract.ts) defines the Usage v1 session feed and its schemas. [Dream](../plugins/dream/) can report consolidation tokens when [Usage](../plugins/usage/) is running without requiring it to load. Usage owns feed admission.

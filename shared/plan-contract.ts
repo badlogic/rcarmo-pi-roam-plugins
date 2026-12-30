@@ -96,11 +96,9 @@ export const SessionPlan = planPlugin.remote("session-plan", {
 	},
 	methods: {
 		readPlan: method(obj({}), StructuredSessionPlanSchema),
-		// A proposal-origin draft also pins the exact saved text. Document replacement can reuse a revision.
 		write: method(
 			obj({
 				markdown: str({ max: MAX_PLAN_BYTES }),
-				expectedMarkdown: opt(str({ max: MAX_PLAN_BYTES })),
 				expectedRevision: opt(int({ min: 0 })),
 			}),
 			PlanMutationResultSchema,
@@ -147,7 +145,6 @@ export const SessionPlan = planPlugin.remote("session-plan", {
 			obj({
 				conversation: ConversationKey,
 				markdown: opt(str({ max: MAX_PLAN_BYTES })),
-				expectedMarkdown: opt(str({ max: MAX_PLAN_BYTES })),
 				expectedRevision: opt(int({ min: 0 })),
 				requestId: str({ min: 1, max: 200 }),
 			}),

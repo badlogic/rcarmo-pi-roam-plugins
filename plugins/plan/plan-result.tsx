@@ -4,7 +4,7 @@ import { useHeld, useMessages, useRegistry } from "@earendil-works/pi-roam/v1/we
 import { SessionParts, type ToolCall, type ToolCard, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useMemo } from "react";
 import { ChecklistPreview } from "./checklist-preview.tsx";
-import { SessionPlan } from "./contract.ts";
+import { SessionPlanV2 } from "./contract.ts";
 import { PlanPane } from "./contract.web.ts";
 import { previewPlanMarkdown } from "./markdown.ts";
 import { messages } from "./messages.ts";
@@ -32,7 +32,7 @@ export const planResultCard: ToolCard = {
 };
 
 function PlanResult({ revision, session }: { readonly revision: number; readonly session: SessionId }) {
-	const hold = useHeld(SessionPlan, { session }, PLAN_READ);
+	const hold = useHeld(SessionPlanV2, { session }, PLAN_READ);
 	const plan = hold.kind === "ready" && hold.held.can.read ? hold.held.data.plan : undefined;
 	if (!plan?.adopted || plan.revision !== revision || plan.session !== session || plan.plan.length === 0) return null;
 	return <PlanPreview markdown={plan.markdown} />;

@@ -3,7 +3,7 @@
 ## [1.2.0] - 2026-12-30
 
 - An agent can propose a short task reorder without editing the shared plan. Choose **Review in Plan** in the conversation to compare the two orders. The options show inline Markdown without opening links or loading images.
-- **Use in draft** stages the order locally. Each editor reviews independently, including from a subagent’s conversation. Saving or submitting a proposal draft checks both the saved revision and the exact source in the same transaction.
+- **Use in draft** stages the order locally. Each editor reviews independently, including from a subagent’s conversation. Saving or submitting a proposal draft checks both the saved revision and the exact source in the same transaction. The worker accepts v1 calls from Goals and older panes alongside v2 calls from the new pane.
 
 ## [1.1.1] - 2026-12-30
 

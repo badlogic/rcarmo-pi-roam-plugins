@@ -66,7 +66,7 @@ import {
 	PlanPatchBlockSchema,
 	preparePlanArguments,
 	renderPlanContextText,
-	SessionPlan,
+	SessionPlanV2,
 	type StructuredSessionPlan,
 	StructuredSessionPlanSchema,
 	structuredPlanDetails,
@@ -611,7 +611,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 	// 2. Serve `SessionPlan` on the session worker (`admitBySessionAccess` for RBAC `read` vs `send` ticks).
 	host.serve(
-		SessionPlan,
+		SessionPlanV2,
 		(params, _principal, _admitted, self) => {
 			const harness = self.registry(SessionHarness);
 			const session = params.session;
@@ -809,6 +809,10 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				},
 			};
 		},
-		{ admit: admitBySessionAccess(SessionPlan) },
+		{
+			admit: admitBySessionAccess(SessionPlanV2),
+			// Chord validates v1 calls against the released schema before forwarding them.
+			accepts: { 1: { methods: { write: { args: (old) => old }, submit: { args: (old) => old } } } },
+		},
 	);
 });

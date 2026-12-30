@@ -6,7 +6,7 @@ import { PageConnection, useHeld, useHost, useMe, useMessages, useRegistry } fro
 import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { SessionParts, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { SessionPlan, type StructuredSessionPlan } from "./contract.ts";
+import { SessionPlanV2, type StructuredSessionPlan } from "./contract.ts";
 import { PlanPane } from "./contract.web.ts";
 import { proposedOrder } from "./markdown.ts";
 import { messages } from "./messages.ts";
@@ -175,7 +175,7 @@ export function ProposalCard({ proposal: subject, session }: { proposal: Proposa
 	const tabs = useSessionTabs();
 	const host = useHost();
 	const enabled = usePlanEnabled();
-	const hold = useHeld(SessionPlan, { session }, ["plan"] as const);
+	const hold = useHeld(SessionPlanV2, { session }, ["plan"] as const);
 	const origin = useHeld(AgentConversation, { session, conversation: proposal.conversation }, []);
 	const live = hold.kind === "ready" && hold.held.can.read && hold.held.can.send ? hold.held.data.plan : undefined;
 	const plan =

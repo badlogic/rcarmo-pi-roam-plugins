@@ -25,7 +25,7 @@ import {
 	type PlanItemStatus,
 	type PlanMutationResult,
 	parsePlanMarkdown,
-	SessionPlan,
+	SessionPlanV2,
 	type StructuredSessionPlan,
 	summarisePlan,
 } from "./contract.ts";
@@ -76,7 +76,7 @@ function PlanSessionHost({
 	readonly conversation: ConversationKey;
 }) {
 	const { t } = useMessages(messages);
-	const hold = useHeld(SessionPlan, { session }, PLAN_STATE_READ);
+	const hold = useHeld(SessionPlanV2, { session }, PLAN_STATE_READ);
 	usePlanDestination(
 		session,
 		conversation,
@@ -123,7 +123,7 @@ export function PlanChecklistView({
 }: {
 	readonly conversation: ConversationKey;
 	readonly livePlan: StructuredSessionPlan;
-	readonly writer: Access<typeof SessionPlan, "send"> | undefined;
+	readonly writer: Access<typeof SessionPlanV2, "send"> | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const canWrite = writer !== undefined;
