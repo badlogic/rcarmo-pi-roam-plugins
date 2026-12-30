@@ -86,6 +86,14 @@
 	padding: var(--semantic-dimension-space-padding-medium, 12px);
 }
 
+/* Reserve a full page while paging and filtering. Otherwise a short page can
+   flip the popover across its trigger between pointer movement and a press. */
+.setup[data-paged] {
+	block-size: 32rem;
+	grid-auto-rows: max-content;
+	align-content: start;
+}
+
 /* Keep the matches inside the popover without covering the scan options. */
 .setup [data-workspace-finder-list] {
 	position: static;

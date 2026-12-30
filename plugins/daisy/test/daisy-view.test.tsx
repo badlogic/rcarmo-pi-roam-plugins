@@ -1377,6 +1377,84 @@ it("uses WorkspacePathFinder to complete folders on the chosen machine, and only
 	await waitFor(() => assert.equal(scans[0]?.root, nested));
 });
 
+const nextPaint = () =>
+	new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+it("keeps the file picker and keyboard focus in place on a short last page", async (t) => {
+	const { screen, user, behavior } = await mountDaisy(t, {
+		scan: (args) => {
+			const scan = resultFor(args.scanId, args.root, args.machine);
+			return {
+				...scan,
+				method: "walk",
+				nodes: [
+					scan.nodes[0]!,
+					...Array.from({ length: 10 }, (_, i) => ({
+						...scan.nodes[1]!,
+						name: `item-${i}`,
+						path: `${scan.root}/item-${i}`,
+						kind: "file" as const,
+						size: 0,
+					})),
+				],
+			};
+		},
+	});
+	await user.click(await screen.findByRole("button", { name: "Scan" }));
+	const trigger = await screen.findByRole("button", { name: "Files and folders" });
+	for (const width of [390, 1280]) {
+		for (const scheme of ["light", "dark"] as const) {
+			await behavior.setViewport({ width, height: 900, phone: width < 600 }, scheme);
+			trigger.focus();
+			await user.keyboard("{Enter}");
+			const next = await screen.findByRole("button", { name: "Next entries" });
+			const previous = screen.getByRole("button", { name: "Previous entries" });
+			const search = screen.getByPlaceholderText<HTMLInputElement>("Filter by name");
+			await user.hover(next);
+			const position = (element: Element) => {
+				const { x, y } = element.getBoundingClientRect();
+				return [Math.round(x), Math.round(y)];
+			};
+			const controls = () => [search, previous, next].map(position);
+			const before = controls();
+			await user.tab();
+			assert.ok(document.activeElement === search);
+			await user.tab();
+			await user.tab();
+			assert.ok(document.activeElement === next);
+			await user.keyboard("{Enter}");
+			await screen.findByRole("button", { name: "File: item-9, 0 B" });
+			await nextPaint();
+			assert.deepEqual(controls(), before, `short page at ${width}px in ${scheme}`);
+			assert.ok(document.activeElement === next);
+			assert.equal(next.getAttribute("aria-disabled"), "true");
+			await user.keyboard("{Shift>}{Tab}{/Shift}");
+			assert.ok(document.activeElement === previous);
+			await user.keyboard("{Enter}");
+			await screen.findByRole("button", { name: "File: item-0, 0 B" });
+			await nextPaint();
+			assert.ok(document.activeElement === previous);
+			assert.equal(previous.getAttribute("aria-disabled"), "true");
+			assert.deepEqual(controls(), before);
+			await user.click(next);
+			await screen.findByRole("button", { name: "File: item-9, 0 B" });
+			await user.type(search, "item-9");
+			assert.ok(document.activeElement === search);
+			assert.equal(search.value, "item-9");
+			await nextPaint();
+			assert.deepEqual(position(search), before[0]);
+			// SearchField consumes the first Escape to clear its query.
+			await user.keyboard("{Escape}");
+			await waitFor(() => assert.equal(search.value, ""), { timeout: 2000 });
+			assert.ok(document.activeElement === search);
+			await nextPaint();
+			assert.deepEqual(position(search), before[0]);
+			await user.keyboard("{Escape}");
+			await waitFor(() => assert.ok(document.activeElement === trigger), { timeout: 2000 });
+		}
+	}
+});
+
 for (const method of ["du", "walk"] as const) {
 	it(`selects tiny and empty ${method} files, shares the file and opens either terminal at its parent`, async (t) => {
 		const terminals: { session: string; machine: string; folder: string }[] = [];

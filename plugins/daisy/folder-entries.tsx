@@ -14,6 +14,8 @@ import styles from "./daisy.module.css";
 import { messages } from "./messages.ts";
 import { formatBytes, SCAN_WARNINGS } from "./model.ts";
 
+const PAGE_SIZE = 8;
+
 /** Only the current snapshot's direct children. A file selection keeps its siblings in reach. */
 export function FolderEntries({
 	result,
@@ -39,7 +41,11 @@ export function FolderEntries({
 			</Popover.Trigger>
 			<Popover.Portal>
 				<Popover.Positioner align="start" sideOffset={4}>
-					<Popover.Popup aria-label={t("folderEntries")} className={styles.setup}>
+					<Popover.Popup
+						aria-label={t("folderEntries")}
+						className={styles.setup}
+						data-paged={items.length > PAGE_SIZE || undefined}
+					>
 						{popup.open && (
 							<>
 								<p className={styles.meta}>
@@ -72,7 +78,8 @@ export function FolderEntries({
 										placeholder={t("filterEntries")}
 										clearLabel={t("clearFilter")}
 										empty={t("noMatches")}
-										pageSize={8}
+										pageSize={PAGE_SIZE}
+										stablePaging={items.length > PAGE_SIZE}
 										render={(item) => (
 											<Entry
 												key={item.id}
