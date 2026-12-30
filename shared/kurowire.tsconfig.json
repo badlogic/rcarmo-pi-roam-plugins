@@ -8,6 +8,8 @@
 		"navigation-controls/**/*.ts",
 		"navigation-controls/**/*.tsx",
 		"guided-navigation/**/*.ts",
-		"guided-navigation/**/*.tsx"
+		"guided-navigation/**/*.tsx",
+		"decision-form/**/*.ts",
+		"decision-form/**/*.tsx"
 	]
 }
