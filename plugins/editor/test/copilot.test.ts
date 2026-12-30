@@ -147,7 +147,8 @@ process.stdin.on('data',bytes=>{
   if(method==='signOut'||method==='shutdown')send({id,result:null});
   if(method==='exit'){
    if(!fs.existsSync('stall-'+process.pid))process.exit(0);
-   setInterval(()=>{if(!fs.existsSync('stall-'+process.pid))process.exit(0);},10);
+   // Ignore graceful exit: only the daemon can terminate this child.
+   setInterval(()=>{},1000);
   }
  }
 });`;
@@ -175,8 +176,17 @@ export default defineFacet((host,self)=>{
  serveCopilot(host,async (...args)=>{
   const pipe=await launch(...args);
   const stalled=join(args[0].home,"stall-"+pipe.pid);
-  return {write:bytes=>pipe.write(bytes),exited:pipe.exited,close(){
-   if(!existsSync(stalled))pipe.close();
+  const uncertain=join(args[0].home,"uncertain-"+pipe.pid);
+  const exited=pipe.exited.then(code=>{
+   if(existsSync(uncertain))throw Object.assign(new Error("aborted"),{code:"aborted"});
+   return code;
+  });
+  return {write:bytes=>pipe.write(bytes),exited,close(){
+   if(!existsSync(stalled))return pipe.close();
+   const check=setInterval(()=>{
+    if(existsSync(stalled))return;
+    clearInterval(check);pipe.close();
+   },10);
   }};
  });
 });`,
@@ -324,7 +334,8 @@ export default defineFacet((host,self)=>{
 							await delay(20);
 						}
 						await access(flow);
-						const stalled = join(server.home, `stall-${await readFile(flow, "utf8")}`);
+						const pid = Number(await readFile(flow, "utf8"));
+						const stalled = join(server.home, `stall-${pid}`);
 						const signedOut = join(server.home, "signed-out");
 						await writeFile(stalled, "");
 						try {
@@ -332,6 +343,7 @@ export default defineFacet((host,self)=>{
 							await confirming;
 							assert.equal(service.status.value.kind, "signOutFailed");
 							await assert.rejects(access(signedOut));
+							assert.doesNotThrow(() => process.kill(pid, 0));
 							const lastProcess = await readFile(join(server.home, "started"), "utf8");
 							await sibling.control({ action: "signIn" }, call);
 							assert.equal(sibling.status.value.kind, "error");
@@ -349,6 +361,7 @@ export default defineFacet((host,self)=>{
 						}
 						assert.equal(service.status.value.kind, "idle");
 						await access(signedOut);
+						assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 						await sibling.control({ action: "stop" }, call);
 						assert.equal(sibling.status.value.kind, "idle");
 					} finally {
@@ -360,6 +373,28 @@ export default defineFacet((host,self)=>{
 					for (let i = 0; i < 50 && String(service.status.value.kind) !== "idle"; i++) await delay(20);
 					assert.equal(service.status.value.kind, "idle");
 					await assert.rejects(ask("a🚴b"), /opt-in/);
+					// Even a dead PID is not evidence available to the remote client. Suppress
+					// the daemon's result and report the same ambiguous abort as a local timeout.
+					await rm(join(server.home, "signed-out"));
+					await settings.set({ version: 1, value: true }, call);
+					await service.control({ action: "start" }, call);
+					const uncertain = await call.get(Copilot, { workspace, machine, path, buffer: "uncertain" });
+					const watched = await uncertain.status.watch(call);
+					try {
+						await uncertain.control({ action: "signIn" }, call);
+						assert.equal(uncertain.status.value.kind, "device");
+						const pid = await readFile(join(server.home, "started"), "utf8");
+						await writeFile(join(server.home, `uncertain-${pid}`), "");
+						for (let retry = 0; retry < 2; retry++) {
+							await service.control({ action: "signOut" }, call);
+							assert.equal(service.status.value.kind, "signOutFailed");
+							await assert.rejects(access(join(server.home, "signed-out")));
+						}
+						await uncertain.control({ action: "signIn" }, call);
+						assert.equal(uncertain.status.value.kind, "error");
+					} finally {
+						await watched.stop();
+					}
 				} finally {
 					await status.stop();
 				}
@@ -453,11 +488,18 @@ it(
 				assert.equal(requests.mock.calls.length, count);
 				await access(join(dir, "cancelled"));
 				assert.equal(lsp.stopped, false);
+				// The fake will ignore exit indefinitely. Kill through the borrowed
+				// daemon and require its terminal result, not a local cancellation.
+				const pid = Number(await readFile(join(dir, "started"), "utf8"));
+				await writeFile(join(dir, `stall-${pid}`), "");
+				await lsp.close();
+				assert.ok(exit);
+				assert.equal(await exit, 137);
+				assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+				assert.equal(await Promise.race([lsp.retired, delay(500, "blocked")]), undefined);
 			} finally {
-				lsp.close();
+				await lsp.close();
 			}
-			assert.ok(exit);
-			await exit.catch(() => {});
 			assert.equal((await env.fileInfo(bin, ctx)).ok, true);
 		} finally {
 			await connection.close();
@@ -536,13 +578,20 @@ it("bounds unresolved borrowed process starts across repeated timeouts and kills
 	const at = { env, home: "/work" as FolderPath, platform: "posix" as const };
 	type Options = NonNullable<Parameters<Connection["request"]>[2]>;
 	const opens: Options[] = [];
+	const killed: Array<ReturnType<typeof Promise.withResolvers<void>>> = [];
+	test.mock.method(connection, "kill", (id: number, session: number) => {
+		assert.equal(session, 1);
+		killed[id - 1]!.resolve();
+	});
 	test.mock.method(env, "createDir", async () => ({ ok: true }));
 	test.mock.method(connection, "info", async () => ({ features: ["process"] }));
 	test.mock.method(connection, "request", async (op: string, _params: unknown, options: Options) => {
 		assert.equal(op, "process");
 		opens.push(options);
 		options.onStart?.(opens.length, 1);
-		await new Promise<void>((resolve) => options.signal!.addEventListener("abort", () => resolve(), { once: true }));
+		const result = Promise.withResolvers<void>();
+		killed.push(result);
+		await result.promise;
 		return { json: { exitCode: 0 }, session: 1, payload: new Uint8Array() };
 	});
 	test.mock.timers.enable({ apis: ["setTimeout"] });
@@ -570,10 +619,10 @@ it("bounds unresolved borrowed process starts across repeated timeouts and kills
 	assert.equal(opens.length, 1);
 	const arrive = async (index: number, lsp: CopilotLsp) => {
 		const opening = opens[index]!;
-		assert.equal(opening.signal?.aborted, false);
+		assert.equal(opening.signal, undefined);
 		opening.onEvent?.({ kind: "started", pid: 42 }, new Uint8Array());
 		await lsp.retired;
-		assert.equal(opening.signal?.aborted, true);
+		await killed[index]!.promise;
 	};
 	await arrive(0, first);
 	const retry = await attempt();

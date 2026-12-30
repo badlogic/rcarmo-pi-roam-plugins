@@ -404,8 +404,8 @@ export class CopilotLsp {
 				await this.request("workspace/executeCommand", command);
 		}
 	}
-	// This continues even if close() times out. pi-env may report an abort
-	// without a daemon reply. After initialisation only a confirmed exit is safe.
+	// This continues even if close() times out. After initialisation only a
+	// daemon exit result (normal or forced), never an abort, clears the fence.
 	private async retire() {
 		const child = await this.opening?.catch(() => undefined);
 		if (child && this.initialized) {

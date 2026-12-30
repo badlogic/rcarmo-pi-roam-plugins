@@ -18,7 +18,6 @@ import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/p
 import {
 	Connection,
 	callerOfPrincipal,
-	openProcess,
 	piEnvDaemons,
 	RemoteExecutionEnv,
 	Things,
@@ -30,7 +29,55 @@ import { Copilot, canSuggest, type Status } from "./copilot.ts";
 import { CopilotLsp, type Pipe } from "./copilot-lsp.ts";
 import { canWriteEditorFile } from "./file-ops.ts";
 
-// openProcess cannot cancel a borrowed connection's pending start. Serialise
+// pi-env protocol.md: cancelling a process with mode "kill" preserves its
+// terminal result. RemoteProcess.close() instead aborts the request and its
+// local timeout is indistinguishable from an acknowledged abort. Keep the
+// original request alive and pin writes and termination to its daemon session.
+async function processPipe(
+	connection: Connection,
+	options: { argv: string[]; cwd: string; env: Record<string, string>; inheritEnv: false },
+	onStdout: (data: Uint8Array) => void,
+	signal: AbortSignal | undefined,
+): Promise<Pipe & { pid: number }> {
+	if (!(await connection.info(signal)).features?.includes("process")) throw new Error("No machine process transport");
+	signal?.throwIfAborted();
+	const started = Promise.withResolvers<number>();
+	let target: number, session: number;
+	const exited = connection
+		.request("process", options, {
+			onStart(id, owner) {
+				target = id;
+				session = owner;
+			},
+			onEvent(event, bytes) {
+				if (event.kind === "started" && typeof event.pid === "number") started.resolve(event.pid);
+				else if (event.kind === "output" && event.stream === "stdout") onStdout(bytes);
+			},
+		})
+		.then((reply) => {
+			const code = reply.json.exitCode;
+			if (reply.session !== session || typeof code !== "number" || !Number.isSafeInteger(code))
+				throw new Error("Unconfirmed Copilot exit");
+			return code;
+		});
+	void exited.then(() => started.reject(new Error("Copilot exited before starting")), started.reject);
+	const pid = await started.promise;
+	return {
+		pid,
+		exited,
+		close: () => connection.kill(target, session),
+		write(data) {
+			// Keep requests within pi-env's frame limit, including large UTF-8 edits.
+			const chunk = 1024 * 1024;
+			for (let offset = 0; offset < data.length; offset += chunk) {
+				const payload = data.subarray(offset, offset + chunk);
+				void connection.request("processWrite", { target }, { session, payload }).catch(() => {});
+			}
+		},
+	};
+}
+
+// A borrowed connection's pending start must not be aborted. Serialise
 // starts per transport and profile. A timed-out waiter detaches without adding
 // a continuation to the stalled request or closing the machine connection.
 const launching = new WeakMap<Connection, Map<string, AbortController>>();
@@ -88,22 +135,26 @@ export async function launch(
 	ctx.abortSignal?.addEventListener("abort", release, { once: true });
 	try {
 		ctx.abortSignal?.throwIfAborted();
-		const child = await openProcess(connection, {
-			argv: [program, "--stdio"],
-			cwd: paths.dirname(path),
-			inheritEnv: false,
-			env: {
-				HOME: home,
-				USERPROFILE: home,
-				XDG_CONFIG_HOME: paths.join(home, ".config"),
-				XDG_CACHE_HOME: paths.join(home, ".cache"),
-				XDG_DATA_HOME: paths.join(home, ".local", "share"),
-				APPDATA: paths.join(home, "AppData", "Roaming"),
-				LOCALAPPDATA: paths.join(home, "AppData", "Local"),
-				...(windows ? {} : { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" }),
+		const child = await processPipe(
+			connection,
+			{
+				argv: [program, "--stdio"],
+				cwd: paths.dirname(path),
+				inheritEnv: false,
+				env: {
+					HOME: home,
+					USERPROFILE: home,
+					XDG_CONFIG_HOME: paths.join(home, ".config"),
+					XDG_CACHE_HOME: paths.join(home, ".cache"),
+					XDG_DATA_HOME: paths.join(home, ".local", "share"),
+					APPDATA: paths.join(home, "AppData", "Roaming"),
+					LOCALAPPDATA: paths.join(home, "AppData", "Local"),
+					...(windows ? {} : { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" }),
+				},
 			},
 			onStdout,
-		});
+			ctx.abortSignal,
+		);
 		void child.exited.then(release, release);
 		return child;
 	} catch {
