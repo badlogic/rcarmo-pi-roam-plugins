@@ -64,21 +64,19 @@ function defaultRedact(text: string, secret: string): string {
 
 // Copy only public account fields. A resolved credential can also contain a bearer token,
 // and its aliases are a server-side selection detail that must not reach the wire.
-function accountIdentity(cred: ResolvedSubscriptionAccount, includeSelectors = false) {
+function accountIdentity(cred: ResolvedSubscriptionAccount, includeSelectors = false, access?: UsageAccess) {
+	const usable = ({ stewardId }: { stewardId: ProviderId }) => !access || access.allows(stewardId);
+	const labels = cred.viaSteward?.filter(usable);
+	const selectors = includeSelectors ? cred.additionalStewards?.filter(usable) : undefined;
 	return {
 		providerId: cred.providerId,
 		...(cred.thingKind !== undefined ? { thingKind: cred.thingKind } : {}),
 		accountName: cred.accountName,
 		provider: cred.provider,
-		...(includeSelectors && cred.additionalStewards?.length
-			? {
-					additionalStewards: cred.additionalStewards.map(({ stewardId, stewardName }) => ({
-						stewardId,
-						stewardName,
-					})),
-				}
+		...(selectors?.length
+			? { additionalStewards: selectors.map(({ stewardId, stewardName }) => ({ stewardId, stewardName })) }
 			: {}),
-		...(cred.viaSteward !== undefined ? { viaSteward: cred.viaSteward.map((label) => ({ ...label })) } : {}),
+		...(labels?.length ? { viaSteward: labels.map((label) => ({ ...label })) } : {}),
 	};
 }
 
@@ -278,6 +276,7 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 				}),
 			);
 			// No more awaits: Use can change while another binding is checked.
+			if (filterProviderId !== undefined && access && !access.allows(filterProviderId)) return [];
 			const accounts: SubscriptionAccount[] = [];
 			for (const [index, check] of verified.entries()) {
 				if (check.status !== "fulfilled" || !check.value) continue;
@@ -286,7 +285,7 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 				if (access && cred.verifyDelegation && cred.aliases?.some((id) => !access.allows(id))) continue;
 				if (cred.provider === "openai") {
 					accounts.push({
-						...accountIdentity(cred, options.includeStewardSelectors),
+						...accountIdentity(cred, options.includeStewardSelectors, access),
 						usage: null,
 						stale: false,
 						error: cred.status === "signInAgain" ? "Sign in to OpenAI again with ChatGPT." : null,
@@ -296,7 +295,7 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 				const result = settled[index];
 				if (!result || result.key !== credentialDigest(cred)) continue;
 				if (readings[index] instanceof Promise) cache.set(cred.providerId, result);
-				accounts.push({ ...accountIdentity(cred, options.includeStewardSelectors), ...result.reading });
+				accounts.push({ ...accountIdentity(cred, options.includeStewardSelectors, access), ...result.reading });
 			}
 			return accounts;
 		} finally {

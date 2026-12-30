@@ -341,6 +341,66 @@ it("does not publish a cached reading after a secondary Steward loses Use during
 	assert.equal(fetches, 1);
 });
 
+it("keeps direct usage and publishes only Steward metadata allowed at the end of the batch", async () => {
+	const revokedLabel = { ...label, stewardId: steward2, stewardName: "Second" };
+	const keptSelector = { stewardId: "steward-33" as ProviderId, stewardName: "Steward 33" };
+	const revokedSelector = { stewardId: "steward-34" as ProviderId, stewardName: "Steward 34" };
+	const direct = {
+		...groupedCredential([label, revokedLabel]),
+		providerId: upstream,
+		aliases: [steward, steward2, keptSelector.stewardId, revokedSelector.stewardId],
+		additionalStewards: [keptSelector, revokedSelector],
+	};
+	const denied = new Set<ProviderId>();
+	let discoveries = 0;
+	const service = createSubscriptionService({
+		includeStewardSelectors: true,
+		fetcher: async () => Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } }),
+		listAccounts: async () => {
+			const final = ++discoveries === 2;
+			return [
+				direct,
+				{
+					providerId: other,
+					provider: "openai",
+					status: "signedIn",
+					accountName: "Status",
+					verifyDelegation: async () => {
+						if (final) {
+							denied.add(steward2);
+							denied.add(revokedSelector.stewardId);
+						}
+						return true;
+					},
+				},
+			];
+		},
+	});
+	const result = await service(undefined, false, undefined, { allows: (id) => !denied.has(id) });
+	const account = result.find((row) => row.providerId === upstream);
+	assert.equal(account?.usage?.balance?.available, 35);
+	assert.deepEqual(account?.viaSteward, [label]);
+	assert.deepEqual(account?.additionalStewards, [keptSelector]);
+});
+
+it("does not return a directly usable account through a Steward that lost Use during refresh", async () => {
+	let discoveries = 0;
+	let stewardAllowed = true;
+	const direct = { ...groupedCredential([label]), providerId: upstream, aliases: [steward] };
+	const service = createSubscriptionService({
+		fetcher: async () => Response.json({ data: { usage: 15, limit: 50, limit_remaining: 35 } }),
+		listAccounts: async () => {
+			if (++discoveries === 2) stewardAllowed = false;
+			return [direct];
+		},
+	});
+	const access = { allows: (id: ProviderId) => id !== steward || stewardAllowed };
+	assert.deepEqual(await service(steward, false, undefined, access), []);
+	const [account] = await service(upstream, false, undefined, access);
+	assert.equal(account?.usage?.balance?.available, 35);
+	assert.equal(account?.viaSteward, undefined);
+});
+
 it("keeps a completed request joinable while its discovery is rechecked", async () => {
 	const rechecking = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
