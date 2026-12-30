@@ -248,6 +248,35 @@ function findHitNode(
 	return best;
 }
 
+// The stage is clipped, not scrollable. Measure the rendered focus target (Markdown can
+// grow beyond its layout box) and leave room for its focus ring. Never change the zoom.
+function focusPan(view: DOMRect, card: DOMRect, overview?: DOMRect) {
+	const gap = 12;
+	function shift(start: number, end: number, min: number, max: number) {
+		const pad = Math.max(0, Math.min(gap, (max - min - (end - start)) / 2));
+		if (end - start > max - min) return (min + max - start - end) / 2;
+		return Math.max(min + pad - start, Math.min(0, max - pad - end));
+	}
+	let x = shift(card.left, card.right, view.left, view.right);
+	let y = shift(card.top, card.bottom, view.top, view.bottom);
+	if (
+		overview &&
+		card.right + x > overview.left - gap &&
+		card.left + x < overview.right + gap &&
+		card.bottom + y > overview.top - gap
+	) {
+		// The overview occupies the bottom inline-end corner. Prefer the smaller pan
+		// that fits the whole card, including when inline-end is on the left.
+		const above = overview.top - gap - card.bottom;
+		const onRight = overview.left > view.left + view.width / 2;
+		const beside = onRight ? overview.left - gap - card.right : overview.right + gap - card.left;
+		const fitsBeside = card.left + beside >= view.left && card.right + beside <= view.right;
+		if (fitsBeside && (card.top + above < view.top || Math.abs(beside) < Math.abs(above))) x = beside;
+		else y = Math.max(view.top - card.top, above);
+	}
+	return { x, y };
+}
+
 // Keep the editor at reading size and inside the stage even when a large map fits at 10%.
 function editorPlacement(
 	node: PositionedMindmapNode,
@@ -1274,6 +1303,7 @@ function MindmapValidCanvas({
 
 	const viewportRef = useRef<HTMLDivElement>(null);
 	const editorRootRef = useRef<HTMLDivElement>(null);
+	const overviewRef = useRef<HTMLDivElement>(null);
 	const nodeElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
 	const focusedTreeCard = useRef<HTMLElement | null>(null);
 	const inlineTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1467,6 +1497,22 @@ function MindmapValidCanvas({
 		linksPopup.onOpenChange(false);
 	}, [linksPopup, movePopup, reloading]);
 
+	function revealFocus(card: HTMLElement, target: Element = card) {
+		const view = viewportRef.current?.getBoundingClientRect();
+		if (!view || view.width <= 0 || view.height <= 0) return;
+		const bounds = card.getBoundingClientRect();
+		const box =
+			target !== card && (bounds.width > view.width || bounds.height > view.height)
+				? target.getBoundingClientRect()
+				: bounds;
+		const { x, y } = focusPan(view, box, overviewRef.current?.getBoundingClientRect());
+		if (!x && !y) return;
+		// A search result may already have queued a new, centred camera before focus fires.
+		setTransform((current) =>
+			current === manualView ? { ...transform, panX: transform.panX + x, panY: transform.panY + y } : current,
+		);
+	}
+
 	// Restore focus to a target node card (or enabled Undo/Redo toolbar button when the clicked one became disabled)
 	// AND pan the viewport if the focused node is clipped.
 	useLayoutEffect(() => {
@@ -1494,17 +1540,10 @@ function MindmapValidCanvas({
 		const focusId = pendingNodeFocusRef.current;
 		if (!focusId) return;
 		const el = nodeElementsRef.current.get(focusId);
-		const positioned = layoutResult.nodeById.get(focusId);
 		pendingNodeFocusRef.current = null;
-		if (positioned && viewportRef.current) {
-			const rect = viewportRef.current.getBoundingClientRect();
-			if (rect.width > 40 && rect.height > 40) {
-				const visible = ensureNodeVisibleTransform(transform, positioned, rect.width, rect.height, 14);
-				if (visible !== transform) setTransform(visible);
-			}
-		}
 		if (el) {
 			el.focus({ preventScroll: true });
+			revealFocus(el);
 		}
 	});
 
@@ -3692,17 +3731,8 @@ function MindmapValidCanvas({
 											if (writable) startEditing(item.id);
 										}}
 										onFocus={(e) => {
-											// The clipped stage cannot scroll nested controls into view on Tab.
-											if (!isEditing && e.target !== e.currentTarget && e.target.matches(":focus-visible")) {
-												const next = ensureNodeVisibleTransform(
-													transform,
-													item,
-													viewportSize.width,
-													viewportSize.height,
-													14,
-												);
-												if (next !== transform) setTransform(next);
-											}
+											if (!isEditing && e.target.matches(":focus-visible"))
+												revealFocus(e.currentTarget, e.target);
 											if (e.target === e.currentTarget && selectedNodeIdRef.current !== item.id) {
 												setSelectedNodeId(item.id);
 											}
@@ -3837,7 +3867,7 @@ function MindmapValidCanvas({
 					</div>
 
 					{overviewOpen && viewportSize.width > 0 && viewportSize.height > 0 && !editingNodeId ? (
-						<div className={styles.overview}>
+						<div className={styles.overview} ref={overviewRef}>
 							<OverviewMap
 								marks={mapMarks}
 								visible={viewOf(cameraOf(transform), viewportSize)}

@@ -8,7 +8,7 @@ Open `.mindmap.yaml` and `.mindmap.yml` files in the **Mindmap** session pane to
 
 Choose **Mindmap** from a session pane’s **+** menu, run **Open mind map**, or enter a `.mindmap.yaml` or `.mindmap.yml` path in the top bar. Opening a target that already has a **Mindmap** tab in the area focuses that tab instead of creating a duplicate.
 
-General `.yaml` and `.yml` files keep their normal **Files** viewers. Selecting a non-mindmap file in the **Mindmap** path bar opens it in **Files**. At any time, choose **YAML source** to inspect the current YAML in a selectable pane or **Open in Files** to open the underlying file in **Files**.
+Pi Roam 1.12 opens files from **Files** and chat links by their last extension. This includes mind maps, which open as YAML. To see the map, use the **Mindmap** pane. It recognises both suffixes regardless of case. Selecting a non-mindmap file in the **Mindmap** path bar opens it in **Files**. At any time, choose **YAML source** to inspect the current YAML in a selectable pane or **Open in Files** to open the underlying file in **Files**.
 
 ## Navigate the map
 
@@ -20,7 +20,7 @@ The map fits the pane until you pan or zoom. At small scales, Mindmap shortens l
 
 ## Edit nodes, layouts and cross-references
 
-- Press `Tab` and `Shift+Tab` to move keyboard focus into and out of the tree without modifying the file. Inside the tree, press the arrow keys to move between nodes; if a focused node sits outside the visible viewport, the canvas pans to keep it in view.
+- Press `Tab` and `Shift+Tab` to move keyboard focus into and out of the tree without modifying the file. Inside the tree, press the arrow keys to move between nodes; the canvas pans to reveal keyboard focus, including when the overview covers a node.
 - Select **Add child** (`Ctrl+Enter` / `Cmd+Enter`) or **Add sibling** (`Shift+Enter`) to insert nodes, **Edit node** (`Enter`, `F2`, or double-click) to edit Markdown text (`Enter` applies, `Shift+Enter` adds a line break, `Escape` cancels), and **Delete node** (`Delete` or `Backspace`) to remove a branch and its incident cross-references.
 - Press `Alt+Left` to promote a node one level, `Alt+Up` or `Alt+Down` to reorder siblings, `Space` to collapse or expand a branch, and `Ctrl+Z` / `Ctrl+Shift+Z` (or **Undo** and **Redo**) to step through edit history. `Ctrl+X`, `Ctrl+C` and `Ctrl+V` cut, copy and paste subtrees with fresh node IDs while preserving collapsed branches and subtree cross-references.
 - Drag a node onto another node or open **Move to…** from the toolbar to reparent it with the pointer or keyboard. Reparenting refuses moves that would place a node inside its own subtree, and cancelled pointer gestures (`Escape` or `pointercancel`) leave the map unchanged. Dragging a node onto empty canvas stores manual coordinates; **Reset positions** clears manual overrides.

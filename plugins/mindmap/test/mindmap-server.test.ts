@@ -128,6 +128,24 @@ it("enforces RBAC, suffix canonicalization, BOM/byte safety, optimistic conflict
 				assert.equal(homeStep.rootFolder, folder);
 				assert.ok(homeStep.items.some(({ path }) => path.endsWith("roadmap.mindmap.yml")));
 
+				// The Mindmap picker checks the full requested and resolved suffixes, not just the final extension.
+				for (const [name, kind] of [
+					["Plan.MINDMAP.YAML", "mindmap"],
+					["Plan.MindMap.YmL", "mindmap"],
+					["settings.YML", "other-file"],
+					["plain.YAML", "other-file"],
+					["map.mindmap.yaml.bak", "other-file"],
+				] as const) {
+					const path = join(folder, name);
+					await writeFile(path, sampleYaml);
+					const resolved = await svc.resolveTarget({ workspace, machine, folder, path: name }, call);
+					assert.equal(resolved.kind, kind);
+					assert.equal(resolved.resolvedPath, path);
+				}
+				const alias = join(folder, "ordinary.yml");
+				await symlink(yamlPath, alias);
+				assert.equal((await svc.resolveTarget({ workspace, machine, path: alias }, call)).kind, "other-file");
+
 				// Plain YAML resolves to "other-file" and refuses readFile / saveFile
 				const plainResolved = await svc.resolveTarget(
 					{ workspace, machine, folder, path: "docker-compose.yaml" },

@@ -740,3 +740,98 @@ children:
 			);
 		}
 	});
+
+it(
+	"Tab reveals a panned card and clears the overview without losing zoom or a private draft",
+	browserCase,
+	async (t) => {
+		const { browser, read } = await sharedMindmap(t, starter);
+		const revision = (await read()).revision;
+		await browser.size({ width: 390, height: 740, phone: true });
+		const stage = "[data-mindmap-viewport]";
+		const root = `${stage} [data-node-id="root"]`;
+		const overview = '[aria-label="Map overview"]';
+		const previous = '[aria-label="Centre Plan at 100%"]';
+		const box = (selector: string) =>
+			browser.evaluate<{ left: number; top: number; right: number; bottom: number; width: number; height: number }>(
+				`document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`,
+			);
+		const pan = async (dx: number, dy: number) => {
+			const view = await box(stage);
+			const start = { x: view.left + 8, y: view.top + 8 };
+			assert.ok(await browser.evaluate(`document.elementFromPoint(${start.x},${start.y}).matches('${stage}')`));
+			await browser.call("Input.dispatchMouseEvent", {
+				type: "mousePressed",
+				...start,
+				button: "left",
+				buttons: 1,
+				clickCount: 1,
+			});
+			const end = { x: start.x + dx, y: start.y + dy };
+			await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", ...end, button: "left", buttons: 1 });
+			await browser.call("Input.dispatchMouseEvent", {
+				type: "mouseReleased",
+				...end,
+				button: "left",
+				buttons: 0,
+				clickCount: 1,
+			});
+		};
+		const tabToRoot = async () => {
+			await browser.evaluate(`document.querySelector('${previous}').focus()`);
+			await press(browser, "Tab");
+			await browser.wait(`document.activeElement?.matches('${root}:focus-visible')`);
+			const view = await box(stage),
+				card = await box(root);
+			assert.ok(
+				card.left >= view.left && card.top >= view.top && card.right <= view.right && card.bottom <= view.bottom,
+				`Tab left card ${JSON.stringify(card)} outside ${JSON.stringify(view)}`,
+			);
+			return card;
+		};
+		await browser.wait(
+			`document.querySelector('${stage}').clientWidth < 390 && document.querySelector('${previous}')`,
+		);
+		await browser.click(previous);
+		const view = await box(stage);
+		await pan(view.width - 20, 0);
+		assert.ok((await box(root)).left > view.right);
+		await tabToRoot();
+		await browser.click(previous);
+		await browser.click('[aria-label="Toggle map overview"]');
+		await browser.wait(`document.querySelector('${overview}')`);
+		const map = await box(overview),
+			before = await box(root);
+		await pan(
+			(map.left + map.right - before.left - before.right) / 2,
+			(map.top + map.bottom - before.top - before.bottom) / 2,
+		);
+		const hidden = await box(root);
+		assert.ok(
+			hidden.right > map.left &&
+				hidden.bottom > map.top &&
+				hidden.right <= view.right &&
+				hidden.bottom <= view.bottom,
+		);
+		const revealed = await tabToRoot();
+		assert.ok(
+			revealed.right <= map.left || revealed.bottom <= map.top,
+			`Tab left card ${JSON.stringify(revealed)} behind ${JSON.stringify(map)}`,
+		);
+		assert.equal(revealed.width, before.width);
+		const camera = () =>
+			browser.evaluate(`document.querySelector('[data-mindmap-zoom-layer]').getAttribute('transform')`);
+		const held = await camera();
+		await press(browser, "Enter");
+		await browser.wait(`document.activeElement?.hasAttribute('data-node-editor')`);
+		await browser.call("Input.insertText", { text: "Private draft" });
+		for (const scheme of ["dark", "light"] as const) {
+			await browser.colorScheme(scheme);
+			await browser.wait(`document.querySelector('[data-mindmap-scheme="${scheme}"]')`);
+			assert.equal(await camera(), held);
+			assert.equal(await browser.evaluate(`document.activeElement?.value`), "Private draft");
+		}
+		await press(browser, "Escape");
+		assert.equal((await read()).revision, revision);
+	},
+);
