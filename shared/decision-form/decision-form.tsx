@@ -74,6 +74,8 @@ export interface DecisionFormProps {
 	readonly mode?: "compact" | "full";
 	/** Whether the first question takes the keys as it appears. Default false: never steals focus. */
 	readonly autoFocus?: boolean;
+	/** For decisions with predefined choices only. Never display or submit free text. */
+	readonly choicesOnly?: boolean;
 	readonly labels: DecisionLabels;
 }
 
@@ -90,6 +92,7 @@ export function DecisionForm({
 	explanation,
 	mode = "full",
 	autoFocus = false,
+	choicesOnly = false,
 	labels,
 }: DecisionFormProps) {
 	const { questions } = decision;
@@ -99,7 +102,7 @@ export function DecisionForm({
 	const open = questions.flatMap((one, at) => (left.includes(one.id) ? [{ one, at }] : []));
 	const multiple = questions.length > 1;
 	const numbered = multiple && mode === "full";
-	const showGeneral = open.length > 1 && mode === "full";
+	const showGeneral = !choicesOnly && open.length > 1 && mode === "full";
 	// A reply that was accepted is final for this person: a quorum request may stay open, but nothing is sent twice.
 	const canWrite = status.kind === "open" || status.kind === "stale";
 	const disabled = !canWrite;
@@ -111,7 +114,15 @@ export function DecisionForm({
 	}, [autoFocus, canWrite, first]);
 	// What was typed here is private: a form that is read-only or settled shows the questions, never a draft.
 	const shown = status.kind === "read-only" || status.kind === "settled" ? EMPTY_REPLY : reply;
-	const answered = open.filter(({ one }) => isSaid(saidAt(shown.each, one.id))).length;
+	const answer = choicesOnly
+		? {
+				each: Object.fromEntries(
+					open.map(({ one }) => [one.id, { picks: saidAt(shown.each, one.id)?.picks ?? [], words: "" }]),
+				),
+				all: "",
+			}
+		: shown;
+	const answered = open.filter(({ one }) => isSaid(saidAt(answer.each, one.id))).length;
 	const say = (id: string, said: Said) => {
 		setIssue(undefined);
 		onReply({ ...reply, each: { ...reply.each, [id]: said } });
@@ -120,7 +131,7 @@ export function DecisionForm({
 		if (!canSend) {
 			return;
 		}
-		const checked = prepareSubmission(decision, reply, left, showGeneral);
+		const checked = prepareSubmission(decision, answer, left, showGeneral);
 		if (!checked.ok) {
 			setIssue(checked.issue);
 			if (checked.issue === "empty") {
@@ -161,6 +172,7 @@ export function DecisionForm({
 					{open.map(({ one, at }, n) => (
 						<Row
 							at={at}
+							choicesOnly={choicesOnly}
 							disabled={disabled}
 							key={one.id}
 							labels={labels}
@@ -259,6 +271,7 @@ function statusNote(status: FormStatus, labels: DecisionLabels): string {
 
 function Row({
 	at,
+	choicesOnly,
 	one: { id: questionId, question, because, choices, several = false, suggested = [] },
 	said,
 	many,
@@ -268,6 +281,7 @@ function Row({
 	onNext,
 }: {
 	readonly at: number;
+	readonly choicesOnly: boolean;
 	readonly one: DecisionQuestion;
 	readonly said: Said;
 	readonly many: boolean;
@@ -278,7 +292,7 @@ function Row({
 }) {
 	const id = useId();
 	const [writing, setWriting] = useState(false);
-	const { pick, key } = questionActions(said, choices, several, onSay, onNext, () => setWriting(true));
+	const { pick, key } = questionActions(said, choices, several, onSay, onNext, () => setWriting(!choicesOnly));
 	return (
 		<li className={styles.question} data-question={at} data-question-id={questionId}>
 			<fieldset aria-labelledby={id} onKeyDown={disabled ? undefined : key}>
@@ -312,7 +326,7 @@ function Row({
 							) : null}
 						</label>
 					))}
-					{writing || choices === undefined || !many || said.words !== "" ? (
+					{choicesOnly ? null : writing || choices === undefined || !many || said.words !== "" ? (
 						<Words
 							disabled={disabled}
 							focus={writing}

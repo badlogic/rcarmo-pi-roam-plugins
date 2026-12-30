@@ -29,6 +29,7 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 					Change review
 				</button>
 				<DecisionForm
+					choicesOnly={limited}
 					decision={CHECKLIST}
 					labels={labels}
 					{...(limited ? { left: ["first"] } : {})}
@@ -38,7 +39,17 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 						outgoing.push(reply);
 						setPending(true);
 					}}
-					reply={reply}
+					reply={
+						limited
+							? {
+									...reply,
+									each: {
+										...reply.each,
+										first: { picks: reply.each.first?.picks ?? [], words: "Hidden note" },
+									},
+								}
+							: reply
+					}
 					status={{ kind: pending ? "pending" : "open" }}
 				/>
 			</div>
@@ -74,6 +85,8 @@ it("uses Kurowire’s row keys and focus without sending hidden values or changi
 	assert.equal(form.querySelector("[data-decision-general]") === null, true);
 	const remaining = row("first").querySelector<HTMLInputElement>("input")!;
 	remaining.focus();
+	press(remaining, "A");
+	assert.ok(!form.querySelector("textarea"), "choices-only rows cannot reveal a hidden note");
 	press(remaining, "Enter");
 	assert.equal(document.activeElement === form.querySelector("[data-kurowire-send]"), true);
 	assert.deepEqual(outgoing, [], "a partial multi-question decision still requires explicit Send");
