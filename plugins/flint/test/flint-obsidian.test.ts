@@ -346,3 +346,17 @@ it("updates qualified image paths on folder moves without touching still-valid r
 	assert.equal(plan.totalReplacements, 1);
 	assert.equal(plan.changes[0]?.content, "![[archive/assets/image.png]]");
 });
+
+it("does not guess between case-insensitive attachment matches or rewrite unrelated embeds", () => {
+	const plan = planLinkRewrite(
+		[{ path: "/v/Page.md", content: "![[Pictures/Old.png]] ![[pictures/old.png]] ![[Pictures/Other.png]]" }],
+		{
+			vaultRoot: "/v",
+			attachments: ["/v/pictures/old.png", "/v/second/OLD.PNG", "/v/pictures/other.png"],
+			mapPath: (path) => (path === "/v/pictures/old.png" ? "/v/pictures/new.png" : null),
+			resolveNote: () => null,
+		},
+	);
+	assert.equal(plan.changes[0]?.content, "![[Pictures/Old.png]] ![[pictures/new.png]] ![[Pictures/Other.png]]");
+	assert.equal(plan.totalReplacements, 1);
+});

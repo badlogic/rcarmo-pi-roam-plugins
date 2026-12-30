@@ -64,7 +64,7 @@ export interface RenameLinkOptions {
 }
 
 // Match loadImage: image embeds try the source folder first, then the
-// exact vault path. Keep qualified links exact even when the basename is unique.
+// exact vault path. Only trust the viewer’s basename fallback if unique.
 function attachmentResolver(root: string, paths: readonly string[]) {
 	const exact = new Set(paths);
 	const bare = new Map<string, string | null>();
@@ -72,13 +72,15 @@ function attachmentResolver(root: string, paths: readonly string[]) {
 		const key = path.split("/").at(-1)!.toLowerCase();
 		bare.set(key, bare.has(key) ? null : path);
 	}
-	return (name: string, source: string | undefined) => {
+	return (name: string, source: string | undefined, allowQualifiedFallback = false) => {
 		const relative = source && resolveRelativeMarkdownImagePath(source, name);
 		if (relative && exact.has(relative)) return relative;
 		const key = name.replace(/^\/+/, "");
 		const absolute = `${root.replace(/\/+$/, "")}/${key}`;
 		if (exact.has(absolute)) return absolute;
-		return key.includes("/") ? undefined : bare.get(key.toLowerCase());
+		if (key.includes("/") && (!allowQualifiedFallback || key.startsWith("~/") || key.split(/[\\/]/).includes("..")))
+			return undefined;
+		return bare.get(key.split("/").at(-1)!.toLowerCase());
 	};
 }
 
@@ -108,13 +110,16 @@ function rewriteLine(
 			const note = hash >= 0 ? target.slice(0, hash) : target;
 			const fragment = hash >= 0 ? target.slice(hash) : "";
 			if (!note) return whole;
-			const attachment = before(note, bang ? fromPath : undefined);
+			const attachment = before(note, bang ? fromPath : undefined, true);
 			let newNote: string | undefined;
 			if (attachment !== undefined) {
 				if (!attachment) return whole;
 				const destination = options.mapPath(attachment) ?? attachment;
 				const source = bang ? effectiveFromPath : undefined;
-				if (after(note, source) === destination) return whole;
+				// Do not keep a stale qualified path after a move just because
+				// the old basename still finds the asset somewhere in the vault.
+				const unchanged = destination === attachment && folderOf(fromPath) === folderOf(effectiveFromPath);
+				if (after(note, source, unchanged) === destination) return whole;
 				const vaultPath = vaultRelative(destination, options.vaultRoot);
 				const relative = relativePathFrom(folderOf(effectiveFromPath), destination);
 				const wasRelative = bang && resolveRelativeMarkdownImagePath(fromPath, note) === attachment;

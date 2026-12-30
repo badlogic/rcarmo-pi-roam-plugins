@@ -163,7 +163,23 @@ it("runs vault operations through the native machine, including missing targets,
 						await flint.writeAsset({ ...image, path: join(root, path) }, call);
 					for (const path of ["refs/pictures/new.png", "assets/inserted.png"])
 						await flint.writeAsset({ ...image, path: join(root, path), base64: "BAUG" }, call);
+					const variant = await flint.createNote(
+						{ ...at, path: "Case.md", content: "![[Pictures/Old.png]]" },
+						call,
+					);
+					const loadVariant = async () => {
+						const embed = await readFile(variant.path, "utf8");
+						const target = await flint.resolveWikilink({ ...at, note: embed.slice(3, -2) }, call);
+						assert.equal(target.kind, "file");
+						assert.equal(
+							(await flint.readAsset({ ...at, path: target.resolvedPath }, call)).base64,
+							image.base64,
+						);
+						return embed;
+					};
+					assert.equal(await loadVariant(), "![[Pictures/Old.png]]");
 					await flint.renameEntry({ ...rename, from: "pictures/old.png", to: "pictures/new.png" }, call);
+					assert.equal(await loadVariant(), "![[pictures/new.png]]");
 					await flint.renameEntry(
 						{ ...rename, from: "refs/assets/inserted.png", to: "refs/assets/renamed.png" },
 						call,
