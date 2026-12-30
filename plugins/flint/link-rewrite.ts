@@ -78,9 +78,13 @@ function attachmentResolver(root: string, paths: readonly string[]) {
 		const key = name.replace(/^\/+/, "");
 		const absolute = `${root.replace(/\/+$/, "")}/${key}`;
 		if (exact.has(absolute)) return absolute;
-		if (key.includes("/") && (!allowQualifiedFallback || key.startsWith("~/") || key.split(/[\\/]/).includes("..")))
-			return undefined;
-		return bare.get(key.split("/").at(-1)!.toLowerCase());
+		const match = bare.get(key.split("/").at(-1)!.toLowerCase());
+		if (!match || !name.includes("/")) return match;
+		// A same-named asset in an excluded folder can still be displayed.
+		// Recover casing only when the full source or vault path agrees.
+		if (!allowQualifiedFallback || key.startsWith("~/") || key.split(/[\\/]/).includes("..")) return null;
+		const folded = match.toLowerCase();
+		return folded === absolute.toLowerCase() || folded === relative?.toLowerCase() ? match : null;
 	};
 }
 

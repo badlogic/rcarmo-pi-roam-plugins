@@ -360,3 +360,17 @@ it("does not guess between case-insensitive attachment matches or rewrite unrela
 	assert.equal(plan.changes[0]?.content, "![[Pictures/Old.png]] ![[pictures/new.png]] ![[Pictures/Other.png]]");
 	assert.equal(plan.totalReplacements, 1);
 });
+
+it("requires a full local or vault path for qualified case recovery", () => {
+	const plan = planLinkRewrite(
+		[{ path: "/v/refs/Page.md", content: "![[Assets/Old.png]] ![[Refs/Assets/Old.png]] ![[elsewhere/Old.png]]" }],
+		{
+			vaultRoot: "/v",
+			attachments: ["/v/refs/assets/old.png"],
+			mapPath: (path) => (path === "/v/refs/assets/old.png" ? "/v/refs/assets/new.png" : null),
+			resolveNote: () => null,
+		},
+	);
+	assert.equal(plan.totalReplacements, 2);
+	assert.equal(plan.changes[0]?.content, "![[refs/assets/new.png]] ![[refs/assets/new.png]] ![[elsewhere/Old.png]]");
+});

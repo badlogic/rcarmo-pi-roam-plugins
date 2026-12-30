@@ -192,6 +192,25 @@ it("runs vault operations through the native machine, including missing targets,
 					for (const path of targets)
 						assert.equal((await flint.readAsset({ ...at, path: path! }, call)).base64, image.base64);
 					assert.equal(content, "![[../pictures/new.png|200]] ![[assets/renamed.png]]");
+					// The viewer can load a local image even when its folder is not indexed.
+					const hidden = await flint.createNote(
+						{ ...at, path: "refs/Local.md", content: "![[.attachments/diagram.png]]" },
+						call,
+					);
+					const hiddenPath = join(root, "refs/.attachments/diagram.png");
+					await mkdir(join(root, "refs/.attachments"));
+					await writeFile(hiddenPath, Buffer.from("BAUG", "base64"));
+					await flint.writeAsset({ ...image, path: join(root, "shared/diagram.png") }, call);
+					const checkLocalImage = async () => {
+						const embed = await readFile(hidden.path, "utf8");
+						assert.equal(embed, "![[.attachments/diagram.png]]");
+						const path = resolveRelativeMarkdownImagePath(hidden.path, embed.slice(3, -2));
+						assert.equal(path, hiddenPath);
+						assert.equal((await flint.readAsset({ ...at, path }, call)).base64, "BAUG");
+					};
+					await checkLocalImage();
+					await flint.renameEntry({ ...rename, from: "shared/diagram.png", to: "shared/renamed.png" }, call);
+					await checkLocalImage();
 					assert.equal((await flint.setPropertyType({ ...nested, key: "cost", type: "number" }, call)).ok, true);
 					const types = join(root, ".obsidian/types.json");
 					await writeFile(types, "[]");
