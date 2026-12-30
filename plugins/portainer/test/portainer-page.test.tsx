@@ -1189,6 +1189,8 @@ it("reviews a container only after explicit transport confirmation, with live so
 		/>,
 	);
 	const { screen, user } = page;
+	// The Make form opens on Create sandbox; this test covers enrolment of an existing container.
+	await user.click(await screen.findByRole("button", { name: "Enrol existing container" }));
 	const picker = await screen.findByRole("combobox", { name: "Source Portainer endpoint" });
 	await user.click(picker);
 	assert.equal(screen.queryByRole("option", { name: "Use only Portainer" }), null);
