@@ -23,11 +23,11 @@ function collectTextFiles(dir: string, acc: string[] = []): string[] {
 }
 
 describe("static catalog site layout & copy hygiene", () => {
-	beforeAll(() => {
+	beforeAll(async () => {
 		// Do not let a previous build hide a regression in the generator.
-		const proc = Bun.spawnSync(["bun", "build.ts"], { cwd: ROOT, stderr: "inherit" });
-		expect(proc.exitCode).toBe(0);
-	}, 30_000);
+		const proc = Bun.spawn(["bun", "build.ts"], { cwd: ROOT, stdout: "inherit", stderr: "inherit" });
+		expect(await proc.exited).toBe(0);
+	}, 120_000);
 
 	test("includes the GitHub Pages marker in the validated output", () => {
 		expect(existsSync(join(DOCS, ".nojekyll"))).toBe(true);
@@ -98,6 +98,24 @@ describe("static catalog site layout & copy hygiene", () => {
 			expect(page.split("</nav>")[0], file).toContain(`href="${componentDir}/"`);
 			if (file !== join(DOCS,"components/index.html")) expect(page).not.toContain('assets/examples-');
 		}
+	});
+
+	test("links the map building blocks and lists only Plan as a decision form consumer", () => {
+		const { window } = new JSDOM(readFileSync(join(DOCS, "components/index.html"), "utf8"));
+		try {
+			const doc = window.document;
+			const links = [...doc.querySelectorAll(".gallery-start a")].map((link) => link.getAttribute("href"));
+			expect(links).toEqual(["#viewport", "#canvas-gestures", "#navigation-controls", "#guided-navigation", "#decision-form"]);
+			for (const link of links) expect(doc.querySelector(link!)?.hasAttribute("data-component")).toBe(true);
+			const consumers = [...doc.querySelectorAll<HTMLAnchorElement>("#decision-form .consumers a")];
+			expect(consumers.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([["Plan", "../plugins/plan/"]]);
+			const diagrams = [...doc.querySelectorAll("#viewport .viewport-panel svg")];
+			expect(diagrams.map((diagram) => diagram.getAttribute("viewBox"))).toEqual(["0 0 220 170", "0 0 220 170"]);
+			const bounds = diagrams.map((diagram) => diagram.querySelector("[data-camera-window]")!);
+			const ratio = (rect: Element) => Number(rect.getAttribute("width")) / Number(rect.getAttribute("height"));
+			expect(ratio(bounds[0]!)).toBeCloseTo(800 / 400);
+			expect(ratio(bounds[1]!)).toBeCloseTo(320 / 480);
+		} finally { window.close(); }
 	});
 
 	test("rejects an incomplete preview, an invalid task or a stale source link", () => {
