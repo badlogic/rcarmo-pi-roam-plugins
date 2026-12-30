@@ -136,3 +136,66 @@ it("arbitrates a second finger before a control and drops edits even on capture 
 		detach();
 	}
 });
+
+it("cancels a held grid drag before a focused control handles Escape, but leaves idle inputs alone", async () => {
+	const page = await componentPage({ builtIns: [], viewport: { width: 800, height: 600, phone: false } });
+	page.render(
+		<>
+			<div data-stage>Stage</div>
+			<input aria-label="Outside" defaultValue="draft" />
+		</>,
+	);
+	const stage = await page.screen.findByText("Stage"),
+		field = await page.screen.findByLabelText("Outside");
+	const trace: string[] = [];
+	const detach = attachGestures(stage, {
+		wheel: "grid",
+		camera: { panBy() {}, zoomBy() {} },
+		touchDrag: () => () => {
+			trace.push("drag");
+			return true;
+		},
+		onEnd: (cancelled) => trace.push(cancelled ? "cancel" : "end"),
+	});
+	const contact = (type: string, ms: number, y: number) => {
+		const e = new PointerEvent(`pointer${type}`, {
+			bubbles: true,
+			cancelable: true,
+			pointerType: "touch",
+			pointerId: 1,
+			isPrimary: true,
+			clientY: y,
+		});
+		Object.defineProperty(e, "timeStamp", { value: ms });
+		stage.dispatchEvent(e);
+	};
+	const pressEscape = (isComposing = false) =>
+		field.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "Escape", isComposing, bubbles: true, cancelable: true }),
+		);
+	field.addEventListener("keydown", (e) => {
+		trace.push(e.defaultPrevented ? "handled" : "native");
+		e.stopPropagation();
+	});
+	try {
+		field.focus();
+		assert.ok(pressEscape());
+		assert.deepEqual(trace.splice(0), ["native"]);
+		contact("down", 0, 0);
+		contact("move", 400, 40);
+		assert.equal(pressEscape(), false);
+		contact("up", 500, 40);
+		assert.deepEqual(trace.splice(0), ["drag", "cancel", "handled"]);
+		assert.equal(stage.dispatchEvent(new Event("touchend", { bubbles: true, cancelable: true })), false);
+		assert.ok(pressEscape());
+		contact("down", 600, 0);
+		contact("move", 1000, 40);
+		assert.ok(pressEscape(true), "composition keeps Escape even when the drop is disarmed");
+		contact("up", 1100, 40);
+		assert.deepEqual(trace.splice(0), ["native", "drag", "cancel", "native"]);
+		assert.ok(document.activeElement === field);
+	} finally {
+		detach();
+	}
+	assert.ok(pressEscape());
+});

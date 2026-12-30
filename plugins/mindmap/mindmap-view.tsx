@@ -3029,6 +3029,16 @@ function MindmapValidCanvas({
 			cancelActiveDrag();
 			stopMotion();
 		};
+		// A held pointer still owns its drop after Tab moves focus to a control or out of the pane.
+		// Disarm it before the target handles Escape. Let Pi see the prevented key to clear any chord.
+		const cancelOnEscape = (e: KeyboardEvent) => {
+			if (e.key !== "Escape" || !dragRef.current) return;
+			cancelActiveDrag();
+			ignoreDragClick.current = true;
+			tapSpace.current = null;
+			setGroup(undefined);
+			if (!e.isComposing && e.keyCode !== 229) e.preventDefault();
+		};
 		const up = (e: KeyboardEvent) => {
 			if (e.code === "Space" || e.key === " ") {
 				setSpace(false);
@@ -3036,6 +3046,7 @@ function MindmapValidCanvas({
 				tapSpace.current = null;
 			}
 		};
+		window.addEventListener("keydown", cancelOnEscape, true);
 		window.addEventListener("keyup", up);
 		window.addEventListener("blur", clear);
 		const detach = attachGestures(el, {
@@ -3138,6 +3149,7 @@ function MindmapValidCanvas({
 		});
 		return () => {
 			detach();
+			window.removeEventListener("keydown", cancelOnEscape, true);
 			window.removeEventListener("keyup", up);
 			window.removeEventListener("blur", clear);
 		};
@@ -3368,6 +3380,7 @@ function MindmapValidCanvas({
 					handleToggleCollapsed(selectedNodeId);
 			}}
 			onKeyDownCapture={(e) => {
+				if (e.defaultPrevented) return;
 				if (
 					!actionsBlocked &&
 					!e.nativeEvent.isComposing &&
@@ -3378,12 +3391,7 @@ function MindmapValidCanvas({
 					!e.target.closest("input,textarea,select,button,a")
 				) {
 					const key = e.key.toLowerCase();
-					// Disarm pointer-up before a remap or pending chord can take Escape.
-					// Let the prevented event reach Pi so it also clears the pending step.
-					if (key === "escape" && dragRef.current) {
-						cancelActiveDrag();
-						e.preventDefault();
-					} else if (commandTakes(e.nativeEvent)) return;
+					if (commandTakes(e.nativeEvent)) return;
 					const mod = e.ctrlKey || e.metaKey;
 					if (!mod && !e.altKey && key === " ") {
 						if (!e.repeat) {

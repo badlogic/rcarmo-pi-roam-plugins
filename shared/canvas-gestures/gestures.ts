@@ -287,8 +287,10 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	};
 	const key = (e: KeyboardEvent) => {
 		if (e.key === "Escape" && points.size) {
+			// A cancelled hold must not become a tap or open the release menu.
+			if (grid && touching) suppressMouse = true;
 			finish(true);
-			e.preventDefault();
+			if (!grid || (!e.isComposing && e.keyCode !== 229)) e.preventDefault();
 		}
 	};
 	// A trackpad can send the end of a pinch as an ordinary wheel swipe. Keep
@@ -411,7 +413,9 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	};
 	if (options.wheel === "grid") element.addEventListener("wheel", passing, { capture: true, passive: false });
 	element.addEventListener("wheel", wheel, { passive: false });
-	element.addEventListener("keydown", key);
+	// A grid can still own a held contact after focus leaves the stage.
+	if (grid) win?.addEventListener("keydown", key, true);
+	else element.addEventListener("keydown", key);
 	element.ownerDocument.defaultView?.addEventListener("blur", blur);
 	return () => {
 		if (disposed) return;
@@ -427,7 +431,8 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		element.removeEventListener("wheel", passing, true);
 		element.removeEventListener("wheel", wheel);
 		for (const name of pinchEvents) element.removeEventListener(name, nativePinch);
-		element.removeEventListener("keydown", key);
+		if (grid) win?.removeEventListener("keydown", key, true);
+		else element.removeEventListener("keydown", key);
 		element.ownerDocument.defaultView?.removeEventListener("blur", blur);
 	};
 }

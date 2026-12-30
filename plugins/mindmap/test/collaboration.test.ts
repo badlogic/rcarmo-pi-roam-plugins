@@ -1154,6 +1154,113 @@ for (const pending of [true, false]) {
 	);
 }
 
+it("Escape disarms held edits after Tab to a branch button or outside the canvas", browserCase, async (t) => {
+	const raw = "title: Plan\nchildren:\n  - title: Branch\n    children:\n      - title: Leaf\n  - title: Beta\n";
+	const { browser, read, path, second } = await sharedMindmap(t, raw);
+	await browser.size({ width: 2640, height: 840, phone: false });
+	await browser.wait(`document.querySelector('[data-mindmap-viewport]').clientWidth>780`);
+	await delay(350);
+	const start = await read(),
+		stamp = await stat(path, { bigint: true });
+	const plan = '[role=treeitem][aria-label="Plan"]';
+	const centre = (title: string) =>
+		browser.evaluate<{ x: number; y: number }>(
+			`(()=>{const r=document.querySelector('[role=treeitem][aria-label="${title}"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+		);
+	const mouse = (type: string, p: { x: number; y: number }, modifiers = 0) =>
+		browser.call("Input.dispatchMouseEvent", {
+			type,
+			...p,
+			button: "left",
+			buttons: type === "mouseReleased" ? 0 : 1,
+			modifiers,
+			clickCount: 1,
+		});
+	const preview = `document.querySelector('[data-moving-group],[data-snap-guide],[data-creating-link=true],[data-link-target]')`;
+	const begin = async () => {
+		await browser.click(plan);
+		await press(browser, "a", 2);
+		await browser.wait(`document.querySelectorAll('[role=treeitem][aria-selected=true]').length===4`);
+		const from = await centre("Plan");
+		const to = { x: from.x + 40, y: from.y - 46 };
+		await mouse("mousePressed", from);
+		await mouse("mouseMoved", to);
+		await browser.wait(`document.querySelector('[data-moving-group="4"]')`);
+		return to;
+	};
+	const cancel = async (to: { x: number; y: number }, focus: "button" | "toolbar" | "field") => {
+		// A separate input models a sibling pane that handles its own Escape events.
+		if (focus === "field")
+			await browser.evaluate(
+				`(()=>{const input=document.createElement('input'); input.id='outside-draft';input.value='draft'; input.addEventListener('keydown',e=>{input.dataset.prevented=String(e.defaultPrevented);e.stopPropagation()});document.body.append(input);input.focus()})()`,
+			);
+		else await press(browser, "Tab", focus === "toolbar" ? 8 : 0);
+		const focused =
+			focus === "field"
+				? `document.activeElement.id==='outside-draft'`
+				: focus === "toolbar"
+					? `document.activeElement!==document.body&&!document.activeElement.closest('[data-mindmap-viewport]')`
+					: `document.activeElement.matches('[data-node-collapse][aria-label="Collapse branch"]')`;
+		assert.ok(await browser.evaluate(focused), `focus reaches the ${focus} during the drag`);
+		await press(browser, "Escape");
+		const cleared = await browser.evaluate(`!${preview}`);
+		// The button is still down. A later move must not restart the cancelled drop.
+		await mouse("mouseMoved", { ...to, y: to.y + 2 });
+		await mouse("mouseReleased", to);
+		await delay(600);
+		assert.equal((await read()).revision, start.revision, "release after moving focus must not save");
+		assert.equal(await readFile(path, "utf8"), raw);
+		const after = await stat(path, { bigint: true });
+		assert.equal(after.mtimeNs, stamp.mtimeNs);
+		assert.equal(after.ino, stamp.ino);
+		assert.ok(cleared, "Escape clears the preview before pointer-up");
+		assert.ok(await browser.evaluate(focused), "cancellation leaves focus on the control");
+		assert.ok(await browser.evaluate(`!${preview}&&!document.querySelector('[data-mindmap-context-menu]')`));
+	};
+	await cancel(await begin(), "button");
+	await cancel(await begin(), "toolbar");
+	// A link with a valid target must not survive the same focus change either.
+	await mouse("mousePressed", await centre("Plan"), 2);
+	const target = await centre("Leaf");
+	await mouse("mouseMoved", target, 2);
+	await browser.wait(`document.querySelector('[data-link-target=true]')`);
+	await cancel(target, "field");
+	assert.ok(
+		await browser.evaluate(
+			`document.activeElement.dataset.prevented==='true'&&document.activeElement.value==='draft'`,
+		),
+	);
+	await press(browser, "Escape");
+	assert.ok(
+		await browser.evaluate(`document.activeElement.dataset.prevented==='false'`),
+		"idle input receives its own Escape",
+	);
+	await browser.evaluate(`document.getElementById('outside-draft').remove()`);
+	// The next deliberate drag still commits, reaches the other viewer and can be undone.
+	const peerLeft = `document.querySelector('${plan}').style.left`;
+	const peerBefore = await second.evaluate(peerLeft);
+	await mouse("mouseReleased", await begin());
+	await browser.wait(`document.querySelector('[data-mindmap-status=saved]')`);
+	const saved = await read();
+	assert.notEqual(saved.revision, start.revision);
+	const parsed = parseMindmapYaml(saved.content);
+	assert.ok(parsed.ok);
+	const { root } = parsed.document;
+	assert.ok(
+		root.position &&
+			root.children[0]?.position &&
+			root.children[0]?.children[0]?.position &&
+			root.children[1]?.position,
+	);
+	assert.equal(parsed.document.links.length, 0);
+	await second.wait(`${peerLeft}!==${JSON.stringify(peerBefore)}`);
+	await browser.click("[data-mindmap-undo]");
+	await second.wait(`${peerLeft}===${JSON.stringify(peerBefore)}`);
+	await delay(650);
+	assert.equal(await readFile(path, "utf8"), raw);
+	assert.ok(await second.evaluate(`document.querySelector('[aria-label="Leaf"][role=treeitem]')&&!${preview}`));
+});
+
 it("pans by middle button and moves only a deliberate selection in one undoable save", browserCase, async (t) => {
 	const { browser, read, readRoom, path } = await sharedMindmap(t, starter);
 	await browser.size({ width: 2640, height: 840, phone: false });
@@ -1357,6 +1464,25 @@ it("lifts on a stationary hold, opens the card menu only on release and never sa
 	await hold();
 	await touch("touchCancel");
 	await delay(250);
+	assert.ok(await browser.evaluate(`!${held}&&!${menu}`));
+	// A held contact can outlive keyboard focus. Escape cancels the lift and its release menu.
+	const outside = '[aria-label="Fit to view"]';
+	await browser.evaluate(`document.querySelector('${outside}').focus()`);
+	await hold();
+	await press(browser, "Escape");
+	await touch("touchEnd");
+	await delay(250);
+	assert.ok(await browser.evaluate(`!${held}&&!${menu}`), "no menu after Escape outside the stage");
+	const drag = await hold();
+	await touch("touchMove", { ...drag, y: drag.y - 40 });
+	await browser.wait(`(()=>{const r=${held}.getBoundingClientRect();return r.top+r.height/2 < ${drag.y - 20}})()`);
+	await browser.evaluate(`document.querySelector('${outside}').focus()`);
+	assert.ok(await browser.evaluate(`document.activeElement.matches('${outside}')`));
+	await press(browser, "Escape");
+	assert.ok(await browser.evaluate(`!${held}`), "Escape drops the card before touch release");
+	await touch("touchEnd");
+	await delay(500);
+	assert.equal((await read()).revision, start.revision, "no move after Escape outside the stage");
 	assert.ok(await browser.evaluate(`!${held}&&!${menu}`));
 	const first = await hold();
 	const second = await centre("Beta", 2);
