@@ -357,6 +357,7 @@ const DEFAULT_TARGET: TargetInput = {
 	extraIgnores: "",
 	oneFileSystem: false,
 	gitignore: false,
+	includePiFiles: false,
 };
 function scanOptions(input: TargetInput, defaultDepth: number) {
 	return {
@@ -370,6 +371,7 @@ function scanOptions(input: TargetInput, defaultDepth: number) {
 			.slice(0, 50),
 		oneFileSystem: input.oneFileSystem,
 		gitignore: input.gitignore,
+		includePiFiles: input.includePiFiles,
 	};
 }
 
@@ -487,6 +489,7 @@ export function DaisyPaneView({
 		extraIgnores: extraList,
 		oneFileSystem,
 		gitignore,
+		includePiFiles,
 	} = options;
 	const viewKey = selectedMachine ? watchKey(selectedMachine, rawRoot, options) : "";
 	// Use a new identity on every visit, including A → B → A. A previous visit's reply is not a cache.
@@ -600,7 +603,8 @@ export function DaisyPaneView({
 				next.ignoreDefaults === ignoreDefaults &&
 				next.extraIgnores === committedTarget.extraIgnores &&
 				next.oneFileSystem === oneFileSystem &&
-				next.gitignore === gitignore
+				next.gitignore === gitignore &&
+				next.includePiFiles === includePiFiles
 				? undefined
 				: next;
 		});
@@ -711,6 +715,7 @@ export function DaisyPaneView({
 						extraIgnores: source ? extraList : [],
 						oneFileSystem,
 						gitignore,
+						includePiFiles,
 						zoomPath: [...zoomPath],
 						selectedPath,
 						hoverPath: hover?.id ?? null,
@@ -739,6 +744,7 @@ export function DaisyPaneView({
 		extraList,
 		oneFileSystem,
 		gitignore,
+		includePiFiles,
 		zoomPath,
 		selectedPath,
 		hover,
@@ -806,6 +812,7 @@ export function DaisyPaneView({
 					extraIgnores: extraList,
 					oneFileSystem,
 					gitignore,
+					includePiFiles,
 				},
 				BACKGROUND_CONTEXT,
 			);
@@ -830,6 +837,7 @@ export function DaisyPaneView({
 		extraList,
 		oneFileSystem,
 		gitignore,
+		includePiFiles,
 		keepResult,
 		t,
 	]);

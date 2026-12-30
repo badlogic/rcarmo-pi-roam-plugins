@@ -80,6 +80,9 @@ export const messages = daisyPlugin.messages({
 		gitignoreLabel: "Respect .gitignore files",
 		gitignoreDescription:
 			"Skip what .gitignore files in the scanned folder ignore. Uses the walk (apparent sizes), so ignored entries are excluded from the total.",
+		includePiFilesLabel: "Include Pi files",
+		includePiFilesDescription:
+			"Show Pi Roam's own managed folders in the scan instead of skipping them. Off by default.",
 		scanAction: "Scan",
 		rescanAction: "Rescan",
 		cancelAction: "Cancel scan",

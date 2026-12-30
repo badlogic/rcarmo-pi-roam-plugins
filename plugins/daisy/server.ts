@@ -204,6 +204,7 @@ function optionsOf(args: {
 	extraIgnores?: readonly string[] | undefined;
 	oneFileSystem?: boolean | undefined;
 	gitignore?: boolean | undefined;
+	includePiFiles?: boolean | undefined;
 }): WatchOptions {
 	return {
 		depth: clampDepth(args.depth),
@@ -211,6 +212,7 @@ function optionsOf(args: {
 		extraIgnores: [...(args.extraIgnores ?? [])].slice(0, 50),
 		oneFileSystem: args.oneFileSystem ?? false,
 		gitignore: args.gitignore ?? false,
+		includePiFiles: args.includePiFiles ?? false,
 	};
 }
 
@@ -501,6 +503,7 @@ export default defineFacet((host, self) => {
 					extraIgnores: options.extraIgnores,
 					oneFileSystem: options.oneFileSystem,
 					gitignore: options.gitignore,
+					includePiFiles: options.includePiFiles,
 					signal,
 					onProgress: (phase, entries) => {
 						scan.phase = phase;
@@ -877,6 +880,7 @@ export default defineFacet((host, self) => {
 			machine,
 			expandRoot(entry.root, machine.home, machine.platform),
 			attempt,
+			entry.options.includePiFiles,
 		);
 		if (containsHidden) {
 			entry.watchFailed = true;
@@ -1299,6 +1303,7 @@ export default defineFacet((host, self) => {
 						extraIgnores: args.extraIgnores,
 						oneFileSystem: args.oneFileSystem,
 						gitignore: args.gitignore,
+						includePiFiles: args.includePiFiles,
 						zoomPath: args.zoomPath,
 						selectedPath: args.selectedPath,
 						byName: ctx.principal.name ?? "",

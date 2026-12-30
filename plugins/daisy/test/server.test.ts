@@ -13,7 +13,14 @@ import { DaisyAdmin, DaisyFolderFinder, DaisySession } from "../contract.ts";
 import { daisyPlugin } from "../plugin.ts";
 import { watchKey } from "../updates.ts";
 
-const options = { depth: 2, ignoreDefaults: false, extraIgnores: [], oneFileSystem: false, gitignore: false };
+const options = {
+	depth: 2,
+	ignoreDefaults: false,
+	extraIgnores: [],
+	oneFileSystem: false,
+	gitignore: false,
+	includePiFiles: false,
+};
 const view = { ...options, zoomPath: [], selectedPath: null };
 
 async function fixtures(t: import("node:test").TestContext) {

@@ -85,6 +85,8 @@ export interface ScanOptions {
 	readonly oneFileSystem: boolean;
 	/** Respect `.gitignore` files below the root; forces the walk (see `scanHost`). */
 	readonly gitignore: boolean;
+	/** Include Pi-managed folders instead of excluding/refusing them. Default off upstream. */
+	readonly includePiFiles: boolean;
 	readonly signal: AbortSignal;
 	readonly onProgress?: ((phase: string, entries: number) => void) | undefined;
 }
@@ -128,9 +130,11 @@ export async function admitScanRoot(
 	host: ScanHost,
 	root: string,
 	ctx: Context,
+	includePiFiles = false,
 ): Promise<{ readonly root: string; readonly containsHidden: boolean }> {
 	const refuseHidden = (path: string) => {
-		if (isHidden(host, path)) throw new Error("Daisy does not scan Pi-managed folders.");
+		if (!includePiFiles && isHidden(host, path))
+			throw new Error("Daisy does not scan Pi-managed folders. Turn on ‘Include Pi files’ to scan them.");
 	};
 	ctx.abortSignal?.throwIfAborted();
 	refuseHidden(root);
@@ -458,7 +462,7 @@ async function scanWithWalk(
 					}
 					const path = join(directory.path, entry.name);
 					if (
-						isHidden(host, path) ||
+						(!options.includePiFiles && isHidden(host, path)) ||
 						shouldIgnore(entry.name, ignores) ||
 						(options.gitignore &&
 							rules.length > 0 &&
@@ -536,14 +540,15 @@ export async function scanHost(
 	const scanCtx = withAbortSignal(AbortSignal.any([options.signal, AbortSignal.timeout(limits.timeoutMs)]), ctx);
 	scanCtx.abortSignal?.throwIfAborted();
 	const scan = async () => {
-		const { root, containsHidden } = await admitScanRoot(host, options.root, scanCtx);
+		const { root, containsHidden } = await admitScanRoot(host, options.root, scanCtx, options.includePiFiles);
+		const excludesHidden = containsHidden && !options.includePiFiles;
 		const resolved = { ...options, root };
 		const ignores = [...(options.ignoreDefaults ? DEFAULT_IGNORES : []), ...options.extraIgnores];
 		// `du --exclude` cannot express .gitignore semantics, and post-filtering
 		// its nodes would leave ignored weight in the totals. Respecting
 		// .gitignore therefore forces the walk, whose total excludes ignored
 		// entries outright; the result says so.
-		if (host.platform === "posix" && !containsHidden && !options.gitignore) {
+		if (host.platform === "posix" && !excludesHidden && !options.gitignore) {
 			const outcome = await scanWithDu(host, resolved, ignores, scanCtx);
 			if (outcome) return outcome;
 		}
@@ -562,7 +567,7 @@ export async function scanHost(
 				: await probePosixCapacity(host, root, scanCtx);
 		const warnings: string[] = [];
 		if (options.gitignore) warnings.push(SCAN_WARNINGS.gitignoreWalk);
-		if (containsHidden) {
+		if (excludesHidden) {
 			warnings.push(
 				"This folder contains Pi-managed folders. The walk excluded them and measured apparent file sizes.",
 			);

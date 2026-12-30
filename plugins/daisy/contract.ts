@@ -161,6 +161,8 @@ export const ScanArgsSchema = obj({
 	oneFileSystem: opt(bool()),
 	/** Respect `.gitignore` files below the root; forces the apparent-size walk. */
 	gitignore: opt(bool()),
+	/** Include Pi-managed folders; omitted/false excludes and refuses them. */
+	includePiFiles: opt(bool()),
 });
 export type ScanArgs = Static<typeof ScanArgsSchema>;
 
@@ -345,6 +347,7 @@ const ScanOptionsShape = {
 	extraIgnores: arr(str({ min: 1, max: 200 }), { max: 50 }),
 	oneFileSystem: bool(),
 	gitignore: bool(),
+	includePiFiles: bool(),
 };
 
 /** The shared view one session's Daisy panes can follow. */

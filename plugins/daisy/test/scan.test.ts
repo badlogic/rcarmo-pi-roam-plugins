@@ -205,6 +205,7 @@ const opts = (root = "/root", signal = new AbortController().signal) => ({
 	extraIgnores: [],
 	oneFileSystem: false,
 	gitignore: false,
+	includePiFiles: false,
 	signal,
 });
 const limits = { timeoutMs: 2_000, walkEntries: 100, walkPages: 100, walkNodes: 100 };
@@ -321,6 +322,8 @@ it(
 			const host: ScanHost = { env, hidden: [hidden], home: root, platform: "posix" };
 			await assert.rejects(scanHost(host, opts(alias), BACKGROUND_CONTEXT), /Pi-managed folders/);
 			assert.deepEqual(await admitScanRoot(host, root, BACKGROUND_CONTEXT), { root, containsHidden: true });
+			const included = await scanHost(host, { ...opts(alias), includePiFiles: true }, BACKGROUND_CONTEXT);
+			assert.equal(included.nodes[0]?.path, hidden);
 		} finally {
 			await rm(scratch, { recursive: true });
 		}
@@ -345,6 +348,20 @@ describe("walk scanning", () => {
 		assert.equal(outcome.nodes.find((n) => n.name === "link")?.kind, "link");
 		assert.equal(outcome.skipped, 2);
 		assertParentFirst(outcome.nodes);
+	});
+
+	it("includes Pi-managed folders when asked, nested and as the root, without the exclusion warning", async () => {
+		const { host, opened, execArgv } = fixture();
+		const outcome = await scanHost(host, { ...opts(), depth: 1, includePiFiles: true }, BACKGROUND_CONTEXT);
+		assert.ok(opened.includes("/root/secret"));
+		assert.equal(outcome.totalBytes, 1500 + 250 + 500 + 12 + 777);
+		assert.equal(outcome.nodes.find((n) => n.name === "secret")?.size, 777);
+		assert.ok(!outcome.warnings.some((warning) => warning.includes("excluded them")));
+		// du may be probed again once nothing needs excluding (fixture refuses it).
+		assert.equal(execArgv[0]?.[0], "du");
+		const direct = await scanHost(host, { ...opts("/root/secret"), includePiFiles: true }, BACKGROUND_CONTEXT);
+		assert.equal(direct.totalBytes, 777);
+		await assert.rejects(scanHost(host, opts("/root/secret"), BACKGROUND_CONTEXT), /Pi-managed folders/);
 	});
 
 	it("falls back to the walk when POSIX exec fails, with a warning", async () => {
