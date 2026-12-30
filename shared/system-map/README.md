@@ -4,7 +4,7 @@
 
 ## Use in a web facet
 
-Render the map inside a container with a defined height. Elanor supplies the controls and the host supplies the theme. Pass translated `labels` for controls and the agent name. Use `heading` and `actions` to put pane controls in the map toolbar.
+Render the map inside a container with a defined height. Elanor supplies the controls and the host supplies the theme. Pass translated `labels` for controls and the agent name. The renderer uses the shared viewport and navigation controls. The overview fits local content and the visible world; optional peer outlines do not change its bounds. Use `heading` and `actions` to put pane controls in the map toolbar.
 
 ```tsx
 import { SystemMap } from "../../shared/system-map/system-map.tsx";
@@ -15,7 +15,7 @@ import { SystemMap } from "../../shared/system-map/system-map.tsx";
 
 Omit `focus` for local selection. Pass `null` to show all connections. `onPointer` reports map coordinates and a card ID, or `null` when the pointer leaves. `onViewChange` reports pan and zoom. A `MapHandle` ref exposes `fit()`, `reveal(id)`, `view()` and `zoom(factor)`.
 
-Supply `cursors` in map coordinates. Each entry has a per-view `key`, optional participant `identity`, `name`, `x`, `y`, and optional `shape`, `glide` or `pulseKey`. Use `shape: "arrow"` for streamed agent pointers to match the resting arrow. The map positions a [presence cursor](../presence-cursor/README.md) for each view and uses `agentIdentity` (default label `"Agent"`) for `pointAt`, deduplicating when a live streamed cursor is already present for `agentIdentity`. In-place spec updates animate added cards and connections in, smoothly glide shifted cards and zones, and fade removed items out while respecting `prefers-reduced-motion: reduce`. The plugin owns authorisation, transport and expiry.
+Supply `cursors` in map coordinates. Each entry has a per-view `key`, optional participant `identity`, `name`, `x`, `y`, and optional `shape`, `glide` or `pulseKey`. Use `shape: "arrow"` for streamed agent pointers to match the resting arrow. The map positions a [presence cursor](../presence-cursor/README.md) for each view. For `pointAt`, it adds a cursor with `agentIdentity` (default `"agent"`) and the label `labels.agent` (default `"Agent"`). It skips that cursor if a streamed cursor's identity, or its key when no identity is set, matches `agentIdentity`. In-place spec updates animate added cards and connections in, smoothly glide shifted cards and zones, and fade removed items out while respecting `prefers-reduced-motion: reduce`. The plugin owns authorisation, transport and expiry.
 
 Validate external specs with `SystemMapSpecSchema`. For server and worker code, use [layoutSystemMap](layout.ts) and [renderSystemMapSvg](svg.ts). The standalone SVG has its own palette and accepts `theme: "auto"`, `"dark"` or `"light"`.
 

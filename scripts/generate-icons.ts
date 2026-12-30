@@ -169,6 +169,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("notify"),
 	},
 	{
+		slug: "webhooks",
+		title: "Webhooks",
+		pluginName: "rcarmo.webhooks",
+		issueNumber: null,
+		tier: "tier5",
+		tierLabel: "BRIDGE",
+		roamManifestIcon: "subdirectory_arrow_right",
+		subtitle: "Incoming Requests",
+		summary: "Token-gated incoming webhooks that run an optional sandboxed script and start work in their session.",
+		...itemPaths("webhooks"),
+	},
+	{
 		slug: "github",
 		title: "GitHub Tracker",
 		pluginName: "rcarmo.github",
@@ -203,6 +215,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		subtitle: "Tokens & Cost Burn",
 		summary: "Per-provider token accounting, cache-hit efficiency, budget burn charts, and workspace cost rollups.",
 		...itemPaths("usage"),
+	},
+	{
+		slug: "daisy",
+		title: "Daisy",
+		pluginName: "rcarmo.daisy",
+		issueNumber: null,
+		tier: "tier2",
+		tierLabel: "OBS",
+		roamManifestIcon: "folder_open",
+		subtitle: "Storage Sunburst",
+		summary: "Scan storage use on This device and every connected machine, drawn as an interactive sunburst.",
+		...itemPaths("daisy"),
 	},
 	{
 		slug: "subscriptions",
@@ -325,6 +349,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("themes"),
 	},
 	{
+		slug: "steward",
+		title: "Steward",
+		pluginName: "rcarmo.steward",
+		issueNumber: null,
+		tier: "tier3",
+		tierLabel: "STUDIO",
+		roamManifestIcon: "visibility_off",
+		subtitle: "Whitelist & Auto Routing",
+		summary: "Wrap an upstream model provider in a place, hide it there, and expose only a whitelist of its models, with optional Auto routing.",
+		...itemPaths("steward"),
+	},
+	{
 		slug: "powertoys",
 		title: "PowerToys",
 		pluginName: "rcarmo.powertoys",
@@ -411,6 +447,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("portainer"),
 	},
 	{
+		slug: "syncthing",
+		title: "Syncthing",
+		pluginName: "rcarmo.syncthing",
+		issueNumber: null,
+		tier: "tier4",
+		tierLabel: "INFRA",
+		roamManifestIcon: "folder",
+		subtitle: "Folder synchronisation",
+		summary: "Pair devices, share local folders and keep earlier versions with a managed Syncthing daemon.",
+		...itemPaths("syncthing"),
+	},
+	{
 		slug: "restic",
 		title: "Restic",
 		pluginName: "rcarmo.restic",
@@ -469,6 +517,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		subtitle: "Forum Topic Bridge",
 		summary: "Bidirectional Telegram Bot & supergroup forum-topic bridge mapping threads cleanly to Pi Roam sessions.",
 		...itemPaths("telegram"),
+	},
+	{
+		slug: "crm",
+		title: "CRM",
+		pluginName: "rcarmo.crm",
+		issueNumber: 360,
+		tier: "tier5",
+		tierLabel: "BRIDGE",
+		roamManifestIcon: "group",
+		subtitle: "Contacts & Email Archive",
+		summary: "Workspace-scoped contacts, organisations and pipelines with original MIME and bounded attachment downloads.",
+		...itemPaths("crm"),
 	},
 	{
 		slug: "mail",
@@ -737,6 +797,26 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 			},
 		],
 	},
+	webhooks: {
+		wire: [
+			`<path d="M13 41C13 31 20 24 30 24H35"/>`,
+			`<polyline points="31,19 36,24 31,29"/>`,
+			`<circle cx="44" cy="24" r="5.5"/>`,
+			`<path d="M44 29.5V39C44 44.5 40 48 35 48C30 48 27 45 27 41"/>`,
+		],
+		groups: [
+			{
+				originX: 13,
+				originY: 44,
+				cellSize: 4.2,
+				cells: [
+					[0, 0, "violet"],
+					[0, 1, "coral"],
+					[1, 0, "yellow"],
+				],
+			},
+		],
+	},
 	github: {
 		wire: [
 			`<path d="M20 22V42M20 38C20 29 44 37 44 24V22"/>`,
@@ -796,6 +876,24 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 					[3, 3, "coral"],
 				],
 			},
+		],
+	},
+	daisy: {
+		wire: [
+			`<circle cx="32" cy="32" r="20"/>`,
+			`<circle cx="32" cy="32" r="13"/>`,
+			`<circle cx="32" cy="32" r="6"/>`,
+			`<path d="M32 12V26M52 32H39M22 49L25 44M15 22L20 25"/>`,
+		],
+		groups: [],
+		polygons: [
+			["32,12 42,15 49,22 52,32 49,42 44,39 46,32 44,25 39,20 32,18", "coral"],
+			["49,42 42,49 32,52 22,49 25,44 32,46 39,44 44,39", "yellow"],
+			["22,49 15,42 12,32 15,22 20,25 18,32 20,39 25,44", "green"],
+			["15,22 22,15 32,12 32,18 25,20 20,25", "blue"],
+			["32,19 38,21 43,26 45,32 39,32 38,28 36,26 32,25", "cyan"],
+			["45,32 43,38 38,43 32,45 26,43 28,38 32,39 36,38 38,36 39,32", "violet"],
+			["26,43 21,38 19,32 21,26 25,21 32,19 32,25 28,26 26,28 25,32 26,36 28,38", "coral"],
 		],
 	},
 	subscriptions: {
@@ -1015,6 +1113,14 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 			},
 		],
 	},
+	steward: {
+		wire: [
+			`<path d="M14 32c5-8 11-12 18-12s13 4 18 12c-5 8-11 12-18 12S19 40 14 32Z"/>`,
+			`<circle cx="32" cy="32" r="5"/>`,
+			`<path d="M16 48L48 16"/>`,
+		],
+		groups: [{ originX: 27, originY: 27, cellSize: 4.5, cells: [[0, 0, "coral"], [1, 1, "blue"]] }],
+	},
 	powertoys: {
 		wire: [
 			`<path d="M39.5 16.5A9.5 9.5 0 0 0 28.2 28.8L17.8 39.2A3.8 3.8 0 0 0 23.2 44.6L33.6 34.2A9.5 9.5 0 0 0 45.9 22.9L40.6 28.2L36.2 27.2L35.2 22.8Z"/>`,
@@ -1163,6 +1269,26 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 			},
 		],
 	},
+	syncthing: {
+		wire: [
+			`<path d="M14 30A18 18 0 0 1 47 22L49 25M49 16V25H40"/>`,
+			`<path d="M50 34A18 18 0 0 1 17 42L15 39M15 48V39H24"/>`,
+		],
+		groups: [
+			{
+				originX: 24,
+				originY: 24,
+				cellSize: 4.7,
+				cells: [
+					[0, 0, "green"],
+					[0, 1, "green"],
+					[1, 1, "cyan"],
+					[2, 1, "blue"],
+					[2, 2, "blue"],
+				],
+			},
+		],
+	},
 	restic: PACKAGE_CUBE_SPEC,
 	keepass: {
 		wire: [`<path d="M22 27V21A10 10 0 0 1 42 21V27"/>`, `<rect x="16" y="27" width="32" height="22" rx="4"/>`],
@@ -1223,6 +1349,27 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 					[0, 1, "blue"],
 					[1, 0, "coral"],
 					[1, 1, "yellow"],
+				],
+			},
+		],
+	},
+	crm: {
+		wire: [
+			`<rect x="15" y="16" width="34" height="32" rx="4"/>`,
+			`<circle cx="25" cy="26" r="4"/>`,
+			`<path d="M19 36C19 31 22 29 25 29C28 29 31 31 31 36"/>`,
+			`<path d="M36 25H44M36 32H44M36 39H44"/>`,
+		],
+		groups: [
+			{
+				originX: 23.5,
+				originY: 44,
+				cellSize: 4,
+				cells: [
+					[0, 0, "coral"],
+					[0, 1, "blue"],
+					[0, 2, "yellow"],
+					[0, 3, "cyan"],
 				],
 			},
 		],

@@ -1,0 +1,250 @@
+/* The chart owns the first content row. Status and details cannot resize it. */
+.pane {
+	container: daisy / inline-size;
+	block-size: 100%;
+	min-block-size: 0;
+	min-inline-size: 0;
+	overflow: auto;
+	overflow-anchor: none;
+	scrollbar-gutter: stable;
+	background: var(--semantic-color-background-canvas);
+	color: var(--semantic-color-text-primary);
+	--daisy-gap: var(--semantic-dimension-space-gap-small, 8px);
+	--daisy-rule: var(--semantic-dimension-border-width-default, 1px) solid var(--semantic-color-border-secondary);
+}
+
+.bar {
+	position: sticky;
+	inset-block-start: 0;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--daisy-gap);
+	padding: var(--daisy-gap);
+	border-block-end: var(--daisy-rule);
+	background: var(--semantic-color-background-canvas);
+}
+
+.bar > :first-child {
+	min-inline-size: 0;
+}
+
+.barTools,
+.detailHeader,
+.pathRow {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small, 4px);
+}
+
+.barTools {
+	flex: none;
+}
+
+.chartColumn {
+	display: grid;
+	gap: var(--daisy-gap);
+	min-inline-size: 0;
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.pathTools {
+	/* Anchor the optional terminal action’s error to this row, as in the sticky toolbar. */
+	position: relative;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--daisy-gap);
+	inline-size: 100%;
+}
+
+.pathRow {
+	max-inline-size: 100%;
+	min-inline-size: 0;
+}
+
+.selection {
+	min-inline-size: 0;
+	white-space: pre-wrap;
+}
+
+.detailHeader {
+	justify-content: space-between;
+	inline-size: 100%;
+}
+
+.setup {
+	box-sizing: border-box;
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+	inline-size: 24rem;
+	max-inline-size: var(--available-width);
+	max-block-size: var(--available-height);
+	overflow: auto;
+	padding: var(--semantic-dimension-space-padding-medium, 12px);
+}
+
+/* Reserve a full page while paging and filtering. Otherwise a short page can
+   flip the popover across its trigger between pointer movement and a press. */
+.setup[data-paged] {
+	block-size: 32rem;
+	grid-auto-rows: max-content;
+	align-content: start;
+}
+
+/* Keep the matches inside the popover without covering the scan options. */
+.setup [data-workspace-finder-list] {
+	position: static;
+	margin-inline: var(--semantic-dimension-space-padding-small);
+	box-shadow: none;
+}
+
+.setupTrigger {
+	position: relative;
+}
+
+.setupTrigger[data-daisy-draft]::after {
+	content: "";
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline-end: 0;
+	inline-size: 0.4rem;
+	block-size: 0.4rem;
+	border-radius: 50%;
+	background: var(--semantic-color-background-fill-primary-information);
+	pointer-events: none;
+}
+
+.advancedTrigger[data-panel-open] svg {
+	transform: rotate(90deg);
+}
+
+.paneInner {
+	max-inline-size: 54rem;
+	margin-inline: auto;
+	padding: var(--daisy-gap);
+}
+
+.result {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-items: start;
+	gap: var(--semantic-dimension-space-gap-medium, 12px);
+	min-inline-size: 0;
+}
+
+.details,
+.detailGroup,
+.capacity {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--semantic-dimension-space-gap-x-small, 4px);
+	min-inline-size: 0;
+}
+
+.result > .details {
+	border-block-start: var(--daisy-rule);
+	padding-block-start: var(--daisy-gap);
+}
+
+.details {
+	gap: var(--daisy-gap);
+}
+
+.detailGroup,
+.capacity {
+	inline-size: 100%;
+}
+
+.heading,
+.selection,
+.meta,
+.hoverDetail,
+.warnings {
+	margin: 0;
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+}
+
+.heading,
+.selection {
+	font: var(--semantic-typography-ui-primary);
+	font-weight: 600;
+}
+
+.meta,
+.hoverDetail,
+.warnings {
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.hoverDetail {
+	max-inline-size: 100%;
+	min-block-size: 1lh;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+
+.warnings {
+	padding-inline-start: 1.15em;
+}
+
+.capacityBar {
+	block-size: 4px;
+	inline-size: 100%;
+	border-radius: 999px;
+	background: var(--semantic-color-background-fill-secondary);
+	overflow: hidden;
+}
+
+.capacityUsed {
+	block-size: 100%;
+	background: var(
+		--semantic-color-background-fill-data-viz-100,
+		var(--semantic-color-background-fill-primary-information)
+	);
+}
+
+@container daisy (min-width: 43rem) {
+	.paneInner {
+		padding: var(--semantic-dimension-space-padding-medium, 12px);
+	}
+
+	.result {
+		grid-template-columns: minmax(0, 1fr) minmax(13rem, 31%);
+	}
+
+	.result > .details {
+		border-block-start: 0;
+		padding-block-start: 0;
+		border-inline-start: var(--daisy-rule);
+		padding-inline-start: var(--semantic-dimension-space-padding-medium, 12px);
+	}
+}
+
+.entry,
+.entry > button,
+.entryRow {
+	min-inline-size: 0;
+	inline-size: 100%;
+}
+
+.entryRow {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small, 8px);
+	font-variant-numeric: tabular-nums;
+	text-align: start;
+}
+
+.entryRow bdi {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: pre;
+}

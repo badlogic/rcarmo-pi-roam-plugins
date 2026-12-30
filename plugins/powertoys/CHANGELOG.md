@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.2.1] - 2026-12-30
+
+- Keep the latest 400 nested tool observations per parent. Wait for saved preferences before enabling controls, and show the solo invite only when presence and access are known.
+
+## [1.2.0] - 2026-12-30
+
+- Fix the compose box location icon. **Show the machine icon in the compose box** now uses the icon for each supported machine type. It keeps your previous Hydra setting.
+
+## [1.1.0] - 2026-12-29
+
+- Add an optional **Remind me of questions waiting in this chat** setting in **Your preferences → PowerToys**. It is off by default. When on, one page-wide read of your Pi Inbox follows its revision and shows a note under the message box when an agent in that exact chat has a Question waiting for you. The note links to the existing form when Pi has a committed transcript entry. The reminder does not copy the draft or submit an answer. A page that hits the read cap says “at least” instead of giving a count. It shows nothing when the Inbox, the connection or your access to the conversation is lost.
+
+## [1.0.0] - 2026-12-29
+
+- Mark the preferences, session diagnostics and system meters as the 1.0 release.
+
+## [0.7.34] - 2026-12-29
+
+- Fix falsely high macOS RAM readings in the System meter by counting reclaimable pages. The `vm_stat` probe runs asynchronously and falls back to the OS counters if it fails.
+
+## [0.7.33] - 2026-12-29
+
+- Restore the seeded **Settings → PowerToys** Global item. It shows the existing preferences and uses the PowerToys icon, and is created only when missing.
+
 ## [0.7.32] - 2026-12-28
 
 - Keep the plain-draft Scribble caret in sync between recognised words without waiting for a selection-change notification.

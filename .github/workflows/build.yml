@@ -23,7 +23,8 @@ jobs:
       actions: read # Look up guarded main push attempts, never cancel or rerun them.
     outputs:
       plugins: ${{ steps.route.outputs.plugins }}
-      site_only: ${{ steps.route.outputs.site_only }}
+      site_only: ${{ steps.route.outputs.site_only }} # No plugin suites; repository and catalogue checks still run.
+      shared_checks: ${{ steps.route.outputs.shared_checks }}
       test_matrix: ${{ steps.route.outputs.test_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -50,7 +51,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-pinned-bun
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: needs.routes.outputs.site_only != 'true' # The site and repository tests run on Bun.
+        if: needs.routes.outputs.site_only != 'true' || needs.routes.outputs.shared_checks == 'true'
         with:
           node-version-file: NODE_VERSION
       - name: Install workspace devDependencies
@@ -65,6 +66,9 @@ jobs:
         run: bun run check:catalog
       - name: Build the catalogue and run repository and site tests
         run: bun run test:repo
+      - name: Run shared component tests
+        if: needs.routes.outputs.shared_checks == 'true'
+        run: bun run test:shared
       # site-layout.test.ts rebuilds docs/ from scratch. Publish the exact output it checked.
       - name: Upload the publication build
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -80,7 +84,8 @@ jobs:
   plugin-tests:
     name: Plugin tests (shard ${{ matrix.shard }})
     needs: routes
-    if: needs.routes.outputs.site_only != 'true'
+    # An empty selection never reaches test:plugins, where an empty env means all.
+    if: needs.routes.outputs.plugins != ''
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

@@ -14,11 +14,11 @@ Select a card to highlight its immediate neighbours, or choose a path above the 
 
 [![The Billing map highlights the webhook consumer, the row lock on the primary database and the dead-letter queue.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/systemmap-billing.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/systemmap-billing.png)
 
-Drag to pan and scroll to zoom. Double-click the background or choose **Fit** (`0`) to see the whole map. From the keyboard, use `+` and `-` to zoom, then tab to a card and press `Enter` or `Space` to select it. **Export SVG** saves the diagram with the selected card or path.
+Drag to pan and scroll to zoom. Double-click the background or choose **Fit** (`0`) to see the whole map. From the keyboard, use `+` and `-` to zoom, then tab to a card and press `Enter` or `Space` to select it. Choose **Find a card** to bring it into view, and **Fit path** to frame the selected path without clearing it. On a wider pane, drag the overview or focus it and use the arrow keys to pan. **Export SVG** saves the diagram with the selected card or path.
 
 ## Share and edit a map
 
-Use Pi Roam’s **Share** controls to grant access. Viewers can inspect the map and see each other’s cursors. Select a person’s name to follow their selection and view. Pan or zoom to stop following. Participants can also edit the map.
+Use Pi Roam’s **Share** controls to grant access. Viewers can inspect the map and see each other’s cursors. Select a person’s name to follow their selection and view. Pan or zoom to stop following. A view following someone else does not lead another viewer. **Show guide** frames an agent's marked cards, and **Back to previous view** restores your earlier view. Participants can also edit the map.
 
 Open **Map spec** to edit the JSON. A map can contain up to 128 KiB of JSON, 20 zones, 64 cards and 100 connections. Choose **Save** (`Cmd/Ctrl+S`) to publish a new revision.
 

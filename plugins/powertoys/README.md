@@ -2,6 +2,10 @@
 
 Use PowerToys to find slow steps in a session, monitor the Pi server or preview links and images beside messages. In **Your preferences → PowerToys**, you can also filter the model picker and customise panes, terminals and the compose box.
 
+## Global settings
+
+The seeded **Settings → PowerToys** item opens the same preferences as **Your preferences → PowerToys**. Pi creates the Global item only when it is missing; existing preferences and their values are unchanged.
+
 ## Preview links and images
 
 Local and remote previews are separate settings. Both are off by default. Previews sit side by side and wrap to fit the pane. If a preview fails, you can still open the original link or file.
@@ -20,7 +24,7 @@ A web page can supply an Open Graph title, description and image. Direct image l
 
 Pi sends no cookies, credentials or referrer. It connects only on standard HTTP and HTTPS ports and checks for public addresses on each redirect and image request.
 
-PowerToys accepts static PNG, JPEG and WebP files up to 512 KiB from remote sites or 5 MiB through Files. Pi’s `pi-images` library fits remote page artwork within 240 × 126 pixels and direct images within 96 × 64 pixels. It never enlarges them. Transparent thumbnails use PNG. For opaque images the server sends whichever is smaller: PNG or JPEG at quality 80. If encoding fails, the server omits the image.
+PowerToys accepts static PNG, JPEG and WebP files up to 512 KiB from remote sites or 5 MiB through Files. Pi’s `pi-images` library fits remote page artwork within 240 × 126 pixels and direct images within 96 × 64 pixels. It never enlarges them. Transparent thumbnails use PNG. For opaque images the server sends whichever is smaller: PNG or JPEG at quality 80. If encoding fails or the thumbnail exceeds 128 KiB, the server omits the image.
 
 The Pi server saves remote preview metadata and thumbnails in a private SQLite cache in its data directory. It uses a hash of the reader and URL as the lookup key, so each person has separate entries. If the cache is unavailable, the server fetches previews without saving them.
 
@@ -56,6 +60,12 @@ Turn on **Show active agents in the sidebar footer** in **Your preferences → P
 Each agent has one row. Select the machine icon beside the chat name to read its working folder and machine, if you have access. The compact **Last confirmed context** meter sits at the right and matches the one below the composer. Hover over it to see the last committed response’s token count and the model’s context capacity. The meter keeps that reading while tools run or new messages arrive. A model change, reset or compaction clears it until another response confirms both values. It does not estimate the next request’s size.
 
 The indicator updates as work starts or stops and disappears when no readable chats are working. It requires access to the Pi-wide session list. A sign-in with access only to an individual session can still open that session, but won’t see the indicator.
+
+## Be reminded of waiting questions
+
+Turn on **Remind me of questions waiting in this chat** in **Your preferences → PowerToys**. The setting is off by default and is personal. When an agent in the chat you are in asks you a Pi Question, a note under the message box says so and links to the question in the conversation. Answer it there, with the form Pi already shows. The note does not copy or send your draft.
+
+With the setting on, PowerToys reads one page of your actionable Pi Inbox requests at a time, up to five pages of 100, and again whenever Pi reports that the Inbox changed. It keeps only Questions that name this readable chat. It links to a Question once Pi has a committed transcript entry. Requests from other plugins, approvals and chats you can't read are ignored. If more than the cap is waiting, the note says “at least” and gives the count it found. The note disappears when you sign out, disconnect or lose access to the conversation. It sends nothing, polls nothing and adds no agent tool.
 
 ## Find slow steps in a session
 
@@ -127,8 +137,8 @@ Double-click the handle to restore automatic sizing. With the handle focused, us
 
 - **Show quick pane zoom and split controls** adds buttons to desktop pane tabs. Use `Shift+Mod+Enter` to zoom or restore a pane. Use the arrows to move a pane. You can split a group to the right or below when it contains at least two tabs.
 - **Hide "Invite people" from the compose box** removes the invitation when you work alone. You still see who is present in shared sessions.
-- **Use the Hydra icon in the compose box** replaces the computer glyph when the open conversation works on a Hydra machine. It leaves the native location button and its tooltip in place. Off by default.
-- **Update browser title with current focus** puts the session name and focused pane in the browser tab. It also shows the parent project where applicable, the active view or dialog and the turn status: `⟳` working, `●` needs attention or `!` failed. Turn it off to restore Pi Roam’s title.
+- **Show the machine icon in the compose box** puts the machine type’s icon in the location button, for example Hydra or Portainer. SSH uses a terminal and Radius uses a cloud. The computer icon stays in forced colours mode, on **This device**, and for machines you cannot read or that have no distinct icon. The tooltip and location picker work as before. Off by default.
+- **Update browser title with current focus** puts the session name and focused pane in the browser tab. It also shows the parent project where applicable, the active view or dialog and the turn status: a six-position Braille spinner for working (updated every half second), `●` needs attention or `!` failed. Turn it off to restore Pi Roam’s title.
 
 ## Drop files or paste images into a terminal
 

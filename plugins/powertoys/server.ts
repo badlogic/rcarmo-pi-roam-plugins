@@ -38,6 +38,7 @@ import {
 	serveSelections,
 	Things,
 	thingAs,
+	thingServer,
 } from "@earendil-works/pi-roam/v1/server";
 import {
 	checkMachine,
@@ -55,17 +56,19 @@ import {
 	FocusTitlePreference,
 	HideInvitePreference,
 	HorizontalTerminalTabsPreference,
-	HydraLocationIconPreference,
 	IPadScribblePreference,
 	LinkPreviewsPreference,
 	LocalImagesPreference,
+	MachineLocationIconPreference,
 	ModelAllowlistPreference,
 	messages,
 	PaneControlsPreference,
 	PowertoysLinkPreviews,
 	PowertoysModelCatalog,
+	PowertoysSettingsKind,
 	PowertoysSystemMetrics,
 	PowertoysTerminalUpload,
+	QuestionReminderPreference,
 	quoteTerminalUploadPaths,
 	SystemMetersPreference,
 	type SystemMetricsSnapshot,
@@ -121,10 +124,12 @@ export default defineFacet((host, self) => {
 	serveSelections(host, [ActiveAgentSessions]);
 	serveAgentContext(host);
 	serveSubagentModelSelection(host);
+	thingServer(host, PowertoysSettingsKind, { implement: () => ({}) });
 	self.contribute(Preferences, [
 		TimingPanePreference,
 		SystemMetersPreference,
 		ActiveAgentsPreference,
+		QuestionReminderPreference,
 		ComposerResizePreference,
 		VoiceDictationPreference,
 		IPadScribblePreference,
@@ -135,7 +140,7 @@ export default defineFacet((host, self) => {
 		PaneControlsPreference,
 		TerminalDropPastePreference,
 		HorizontalTerminalTabsPreference,
-		HydraLocationIconPreference,
+		MachineLocationIconPreference,
 		ModelAllowlistPreference,
 	]);
 
@@ -264,6 +269,7 @@ export default defineFacet((host, self) => {
 							return sampler.read(
 								server.machine.hostname,
 								runner ? { states: runner.state(), pids: runner.pids() } : undefined,
+								signal,
 							);
 						},
 						{ expiresAt: (at, sample) => at + Math.min(1_000, sample.sampleIntervalMs / 2) },

@@ -66,7 +66,10 @@ export function validateExample(name: string, example: Example) {
 export async function collectComponents(plugins: Catalog["plugins"]) {
 	const usage = consumers(plugins);
 	const names = readdirSync(shared, { withFileTypes: true })
-		.filter((item) => item.isDirectory() && !item.name.startsWith(".") && item.name !== "node_modules" && item.name !== "test")
+		.filter(
+			(item) =>
+				item.isDirectory() && !item.name.startsWith(".") && item.name !== "node_modules" && item.name !== "test",
+		)
 		.map((item) => item.name)
 		.sort();
 	const entries = await Promise.all(
@@ -126,6 +129,7 @@ export async function publishExamples(gallery: Gallery, out: string) {
 		},
 		target: "browser",
 		format: "iife",
+		banner: `/*!\n${readFileSync(join(shared, "kurowire-MIT.txt"), "utf8")}*/`,
 		minify: true,
 		naming: "examples-[hash].[ext]",
 		outdir: join(out, "assets"),

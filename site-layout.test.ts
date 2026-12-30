@@ -23,11 +23,11 @@ function collectTextFiles(dir: string, acc: string[] = []): string[] {
 }
 
 describe("static catalog site layout & copy hygiene", () => {
-	beforeAll(() => {
+	beforeAll(async () => {
 		// Do not let a previous build hide a regression in the generator.
-		const proc = Bun.spawnSync(["bun", "build.ts"], { cwd: ROOT, stderr: "inherit" });
-		expect(proc.exitCode).toBe(0);
-	}, 30_000);
+		const proc = Bun.spawn(["bun", "build.ts"], { cwd: ROOT, stdout: "inherit", stderr: "inherit" });
+		expect(await proc.exited).toBe(0);
+	}, 120_000);
 
 	test("includes the GitHub Pages marker in the validated output", () => {
 		expect(existsSync(join(DOCS, ".nojekyll"))).toBe(true);
@@ -98,6 +98,24 @@ describe("static catalog site layout & copy hygiene", () => {
 			expect(page.split("</nav>")[0], file).toContain(`href="${componentDir}/"`);
 			if (file !== join(DOCS,"components/index.html")) expect(page).not.toContain('assets/examples-');
 		}
+	});
+
+	test("links the map building blocks and lists only Plan as a decision form consumer", () => {
+		const { window } = new JSDOM(readFileSync(join(DOCS, "components/index.html"), "utf8"));
+		try {
+			const doc = window.document;
+			const links = [...doc.querySelectorAll(".gallery-start a")].map((link) => link.getAttribute("href"));
+			expect(links).toEqual(["#viewport", "#canvas-gestures", "#navigation-controls", "#guided-navigation", "#decision-form"]);
+			for (const link of links) expect(doc.querySelector(link!)?.hasAttribute("data-component")).toBe(true);
+			const consumers = [...doc.querySelectorAll<HTMLAnchorElement>("#decision-form .consumers a")];
+			expect(consumers.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([["Plan", "../plugins/plan/"]]);
+			const diagrams = [...doc.querySelectorAll("#viewport .viewport-panel svg")];
+			expect(diagrams.map((diagram) => diagram.getAttribute("viewBox"))).toEqual(["0 0 220 170", "0 0 220 170"]);
+			const bounds = diagrams.map((diagram) => diagram.querySelector("[data-camera-window]")!);
+			const ratio = (rect: Element) => Number(rect.getAttribute("width")) / Number(rect.getAttribute("height"));
+			expect(ratio(bounds[0]!)).toBeCloseTo(800 / 400);
+			expect(ratio(bounds[1]!)).toBeCloseTo(320 / 480);
+		} finally { window.close(); }
 	});
 
 	test("rejects an incomplete preview, an invalid task or a stale source link", () => {
@@ -357,6 +375,35 @@ describe("static catalog site layout & copy hygiene", () => {
 			const href = relative(dirname(file), join(DOCS, "assets/style.css")).replaceAll("\\", "/");
 			expect(readFileSync(file, "utf8")).toContain(`<link rel="stylesheet" href="${href}?v=${hash}"`);
 		}
+	});
+
+	test("uses the audited green tint on the plugin detail version badge", () => {
+		const html = readFileSync(join(DOCS, "plugins/powertoys/index.html"), "utf8");
+		const { window } = new JSDOM(html);
+		try {
+			expect(window.document.querySelector(".hero .hero-badges .version-pill")?.textContent).toMatch(/^v\d/);
+		} finally {
+			window.close();
+		}
+		const css = readFileSync(join(DOCS, "assets/style.css"), "utf8");
+		expect(css).toMatch(
+			/\.version-pill\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--pmw-green\) 15%, transparent\);\s*color:\s*var\(--badge-green\);/,
+		);
+	});
+
+	test("applies hover and keyboard-focus ink after the dim contributor rule", () => {
+		const html = readFileSync(join(DOCS, "plugins/powertoys/index.html"), "utf8");
+		const { window } = new JSDOM(html);
+		try {
+			expect(window.document.querySelector(".hero-meta a.person-link.dim[href]")).not.toBeNull();
+		} finally {
+			window.close();
+		}
+		const css = readFileSync(join(DOCS, "assets/style.css"), "utf8");
+		const dim = css.match(/\.person-link\.dim,\s*\.person-chip\.dim\s*\{[^}]*color:\s*var\(--subtle\);/);
+		const active = css.match(/\.person-link:hover,\s*\.person-link:focus-visible\s*\{[^}]*color:\s*var\(--fg\);/);
+		expect(dim?.index).toBeDefined();
+		expect(active?.index ?? -1).toBeGreaterThan(dim?.index ?? -1);
 	});
 
 	test("keeps the install command scroll area square so it cannot clip descenders", () => {

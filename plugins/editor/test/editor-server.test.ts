@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -187,7 +187,26 @@ it("validates UTF-8 text, maps Shiki tokens to CM6 decorations, and parses FileP
 		"/home/pi/app.ts",
 	);
 	assert.equal(found, mach);
+	const other = ids.thing("other-host", Machine);
+	assert.equal(
+		extractMachineFromAddress(
+			`https://roam.local/s/123~side/pi.files.file/${other}/tmp/file.ts~side/pi.files.file/${mach}/home/pi/app.ts`,
+			"/home/pi/app.ts",
+		),
+		mach,
+	);
 
+	assert.equal(
+		extractMachineFromAddress(
+			`~side/pi.files.file/${other}/home/pi/app.ts~side/pi.files.file/${mach}/home/pi/app.ts`,
+			"/home/pi/app.ts",
+		),
+		undefined,
+	);
+	assert.equal(
+		extractMachineFromAddress(`~side/pi.files.file/${mach}/home/pi/app.ts/extra`, "/home/pi/app.ts"),
+		undefined,
+	);
 	// Round-trips `Shows.showPart` spot encoding
 	const encoded = encodeShowPartSpot({ machine: mach, path: "/home/pi/Makefile", line: 18 });
 	const parsed = editorPaneRoute.parse([encoded]);
@@ -252,7 +271,7 @@ it("validates UTF-8 text, maps Shiki tokens to CM6 decorations, and parses FileP
 
 it("exposes rcarmo__editor__open in Code Mode and opens workspace files cleanly", async () => {
 	const isolated = await mkdtemp(join(tmpdir(), "editor-isolated-"));
-	const pluginDir = await stagePlugin(isolated, "editor");
+	const pluginDir = await stagePlugin(isolated, "editor", ["vscode-jsonrpc"]);
 	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 	try {
 		const admin = await server.client(await owner(server, context), context);
@@ -354,6 +373,30 @@ it("exposes rcarmo__editor__open in Code Mode and opens workspace files cleanly"
 				const result = await editor.saveFile(current, call);
 				assert.equal(result.ok, true);
 				assert.equal(await readFile(path, "utf8"), "local draft");
+
+				if (process.platform !== "win32" && process.getuid?.() !== 0) {
+					const permissionPath = join(folder, "permissions.txt");
+					await writeFile(permissionPath, "unchanged");
+					const before = await stat(permissionPath);
+					const permissionTarget = { workspace: harness.workspace, machine, path: permissionPath };
+					assert.equal((await editor.readFile(permissionTarget, call)).writable, true);
+					await chmod(permissionPath, 0o444);
+					const readOnly = await editor.readFile(permissionTarget, call);
+					assert.equal(readOnly.writable, false, "refresh notices filesystem write permission loss");
+					assert.equal(readOnly.content, "unchanged");
+					assert.equal(
+						(await stat(permissionPath)).mtimeMs,
+						before.mtimeMs,
+						"the write probe does not touch the file",
+					);
+					await chmod(permissionPath, 0o644);
+					assert.equal(
+						(await editor.readFile(permissionTarget, call)).writable,
+						true,
+						"refresh clears read-only after write permission returns",
+					);
+				}
+
 				await unlink(path);
 				await assert.rejects(editor.saveFile({ ...draft, expectedSha256: result.sha256 }, call));
 				await assert.rejects(readFile(path, "utf8"), { code: "ENOENT" });

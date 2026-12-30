@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0] - 2026-12-30
+
+- Add optional GitHub Copilot inline suggestions to writable source files in **Files → Edit** and the **Editor** pane. Use GitHub’s own sign-in on the file’s machine. Suggestions are off by default.
+
+## [1.0.0] - 2026-12-29
+
+- Mark the workspace file editor and its revision-checked local and remote saves as the 1.0 release.
+
+## [0.6.5] - 2026-12-29
+
+- Refresh the read-only state from the filesystem when opening a file. Removing or restoring write permission no longer leaves Editor stuck in the previous state.
+
 ## [0.6.4] - 2026-12-26
 
 - Add an agent guide for `rcarmo.editor:agent-guide` in Pi Roam’s built-in Docs.

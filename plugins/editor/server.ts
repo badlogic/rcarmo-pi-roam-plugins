@@ -37,6 +37,7 @@ import { WorkspaceSearchPool } from "../../shared/workspace-finder/file-search.t
 import {
 	EDITOR_MAX_BYTES,
 	EDITOR_MAX_IMAGE_BYTES,
+	EditorCopilotPreference,
 	EditorFontSizePreference,
 	EditorLineWrapPreference,
 	EditorPanePreference,
@@ -47,7 +48,8 @@ import {
 	EditorWhitespacePreference,
 	inferMarkdownImageMime,
 } from "./contract.ts";
-import { computeContentSha256, decodeEditableUtf8, readEditorSnapshot } from "./file-ops.ts";
+import { serveCopilot } from "./copilot.server.ts";
+import { canWriteEditorFile, computeContentSha256, decodeEditableUtf8, readEditorSnapshot } from "./file-ops.ts";
 
 async function valueOnce<T>(member: Watchable<T>, ctx: Context): Promise<T> {
 	const watched = await member.watch(ctx);
@@ -125,6 +127,7 @@ export default defineFacet((host, self) => {
 	self.contribute(Preferences, [
 		EditorPanePreference,
 		EditorVimPreference,
+		EditorCopilotPreference,
 		EditorFontSizePreference,
 		EditorProseFontPreference,
 		EditorTabSizePreference,
@@ -132,6 +135,7 @@ export default defineFacet((host, self) => {
 		EditorLineWrapPreference,
 	]);
 
+	serveCopilot(host);
 	const searchPool = new WorkspaceSearchPool();
 	// One guard across clients of this service, keyed by canonical machine and path.
 	const saving = new Set<string>();
@@ -212,6 +216,8 @@ export default defineFacet((host, self) => {
 						throw invalid("args", err instanceof Error ? err.message : String(err));
 					}
 
+					const filesystemWritable =
+						reach.kind === "use" && (await canWriteEditorFile(machineHost.env, resolvedPath, callCtx));
 					return {
 						machine,
 						path: resolvedPath,
@@ -219,7 +225,7 @@ export default defineFacet((host, self) => {
 						size: snapshot.bytes.byteLength,
 						mtimeMs: snapshot.mtimeMs,
 						sha256: computeContentSha256(snapshot.bytes),
-						writable: reach.kind === "use",
+						writable: filesystemWritable,
 					};
 				},
 

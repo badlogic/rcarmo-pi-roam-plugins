@@ -22,7 +22,7 @@ Import Pi Roam controls from `@earendil-works/pi-roam/v1/web` and Elanor control
 
 ### Search and path completion
 
-`SearchField` limits query length. [Office](../plugins/office/office-controls.tsx) uses Elanor `Search` for long document queries. [Dream](../plugins/dream/dream-pane.tsx) uses it to submit a search explicitly. [Webterm](../plugins/webterm/webterm-view.tsx) handles Enter and Shift+Enter to step through matches and Escape to return to the terminal. Use [WorkspacePathFinder](workspace-finder/README.md) for path completion.
+`SearchField` limits query length. [Office](../plugins/office/office-controls.tsx) uses Elanor `Search` for long document queries. [Dream](../plugins/dream/dream-pane.tsx) uses it to submit a search explicitly. [Webterm](../plugins/webterm/webterm-view.tsx) handles Enter and Shift+Enter to step through matches and Escape to return to the terminal. Use Pi Roam’s `FolderPicker` from `@earendil-works/pi-roam/v1/web/files` to browse folders on a selected machine. Use [WorkspacePathFinder](workspace-finder/README.md) for inline workspace path completion.
 
 ### Menus, popovers and focus
 
@@ -38,13 +38,34 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 
 [Browse component previews and entry points](https://rcarmo.github.io/pi-roam-plugins/components/) or [read the generated index as JSON](https://rcarmo.github.io/pi-roam-plugins/components/index.json). The catalogue build finds each component in this directory. The plugin owns permissions, navigation and actions. Import shared source without enabling another plugin.
 
+- [Viewport](viewport/README.md): convert world coordinates and fit or reveal content in an independent view.
+- [Canvas gestures](canvas-gestures/README.md): attach wheel and pointer navigation to a stage without owning edits.
+- [Navigation controls](navigation-controls/README.md): fit, step the zoom or recenter from a minimap.
+- [Guided navigation](guided-navigation/README.md): offer a target and let the reader follow, dismiss or return.
+- [Decision form](decision-form/README.md): collect a reviewed reply with controlled, private drafts. [Plan](../plugins/plan/) uses it to review a local task order.
 - [Personal dashboard layout](resource-dashboard/README.md#save-a-persons-layout): section disclosure and pinned-first cards in Proxmox and Portainer.
 - [Dashboard byte readings](resource-dashboard/README.md#format-byte-readings): choose a unit for each RAM, storage or transfer reading in Proxmox and Portainer.
+- [Compact Markdown](compact-markdown/README.md): render short read-only Markdown in Dream, Notify and Gitea Tracker.
+- [Cron and time zones](cron/README.md): pure calendar calculation for Scheduler and Restic.
+- [DOM change filter](dom-observer/README.md): check added and removed subtrees before rescanning the page in PowerToys and Subscriptions.
+- [File revision guard](file-revision/README.md): bounded `noFollow` UTF-8 snapshots, path-bound SHA-256 revisions and per-target save serialisation.
+- [`folder-terminal.web.ts`](folder-terminal.web.ts) is the optional browser action that Webterm provides to Daisy. Pass the session, machine and full folder. A missing provider renders no action. The Webterm service checks the caller’s machine access and opens a shell without a command; the consumer never falls back to another machine.
+- [Markdown source](markdown-source/README.md): edit a local draft with undo, save shortcuts and Markdown colours in Plan and Editor.
+- [Metric grid](metric-grid/README.md): show labelled dashboard readings in Proxmox and Portainer.
 - [Outbound HTTP](outbound-http/README.md): pin draft addresses, bound HTTP reads and run raw request batches on the Proxmox and Portainer servers.
+- [Pane close matching](pane-close/README.md): match closable side tabs or a local Thing, with optional draft protection.
+- [Model allowlist](model-allowlist/README.md): normalise a `(provider, model)` allowlist and filter, partition and rank offered models in PowerToys and the Steward; each consumer owns storage, empty-list semantics and enforcement.
+- [Model order](model-order/README.md): rank models least to most powerful with drag handles, keyboard moves and live announcements in the Steward; the first model is marked least powerful and fallback, and each consumer owns storage, permissions and what the order means.
 - [Pane read cache](pane-read-cache/README.md): share matching reports, histories and pending reads across authorised pane instances.
+- [Presence cursor](presence-cursor/README.md): show where a person or agent is pointing in System Map.
 - [Rail slots](rail-slot/README.md): mount a dock or a single footer control in the Coding rail.
 - [Saved connection guard](saved-connection/README.md): guard server transport attempts and replies against connection edits in Proxmox and Portainer.
-- [Worker write target](write-target/README.md): `resolveWriteTarget` prepares new or replacement files in Draw.io and Office.
+- [Send to Agent](send-to-agent/README.md): review a bounded pane snapshot before sending it to the conversation.
+- [Sparkline](sparkline/README.md): draw compact histories with gaps in PowerToys, Proxmox, Hydra, GitHub Tracker and Gitea Tracker.
+- [Sunburst](sunburst/README.md): partition chart for a weighted tree, with zoom and a breadcrumb, used by Daisy.
+- [System Map](system-map/README.md): display service maps and named paths for the System Map plugin.
+- [Transfer picker](transfer-picker/README.md): move items between two searchable grouped lists.
+- [Worker write target](write-target/README.md): `resolveWriteTarget` prepares new or replacement files in Draw.io, Office, Images and CRM. CRM also previews the target without creating folders.
 
 ### Publish a component
 

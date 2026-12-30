@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.1.1] - 2026-12-30
+
+- Keep embedded code fences inside submitted checklists. When the pane receives different text at the same revision, show the replacement, protect conflicting drafts and refuse stale overwrite or reset confirmations.
+
+## [1.1.0] - 2026-12-30
+
+- Compare a short task reorder with the saved plan. Keep the draft order or restore the saved order in one undoable edit. Neither choice saves or sends the plan.
+
+## [1.0.1] - 2026-12-30
+
+- Keep the in-progress step visible in the six-step chat preview. Counts above and below the list show how many steps are out of view. If no step is in progress, the preview still shows the last six steps.
+
+## [1.0.0] - 2026-12-29
+
+- Mark the shared session checklist and conversation preview as the 1.0 release.
+
 ## [0.1.17] - 2026-12-28
 
 - Show the last six checklist steps in the conversation preview and count omitted earlier steps above them.

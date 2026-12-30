@@ -16,6 +16,7 @@ import {
 	type Static,
 	str,
 	union,
+	viewer,
 } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { ModelId, ProviderId, ProviderRows } from "@earendil-works/pi-roam/v1/providers";
@@ -24,10 +25,12 @@ import {
 	MAX_MODEL_ALLOWLIST_ITEMS,
 	MAX_MODEL_LABEL_LENGTH,
 	type ModelAllowlistConfig,
-} from "./model-allowlist.ts";
+} from "../../shared/model-allowlist/model-allowlist.ts";
+import { messages } from "./messages.ts";
 import { powertoysPlugin } from "./plugin.ts";
 import { MAX_TERMINAL_UPLOAD_BASE64_LENGTH, MAX_TERMINAL_UPLOAD_FILES } from "./terminal-upload.ts";
 
+export type { ModelAllowlistConfig, ModelAllowlistItem } from "../../shared/model-allowlist/model-allowlist.ts";
 export { messages } from "./messages.ts";
 export {
 	buildNullableSparklinePath,
@@ -48,7 +51,6 @@ export {
 	SPARKLINE_WIDTH,
 	sanitizeFiniteSeries,
 } from "./meters-math.ts";
-export type { ModelAllowlistConfig, ModelAllowlistItem } from "./model-allowlist.ts";
 export type {
 	RecordedTimingState,
 	TimingActivity,
@@ -313,6 +315,16 @@ export const PowertoysSystemMetrics = powertoysPlugin.remote("system-metrics", {
 	},
 });
 
+/** The seeded Global settings Thing for PowerToys (`Settings -> PowerToys`). */
+export const PowertoysSettingsKind = powertoysPlugin.thing("settings", {
+	version: 1,
+	seed: { name: "PowerToys", input: {} },
+	input: obj({}),
+	ticks: {
+		view: { label: messages.message("sectionTitle"), atLeast: viewer, for: "people", gives: [] },
+	},
+});
+
 export const LinkPreviewsPreference = powertoysPlugin.preference<boolean>("link-previews", {
 	version: 1,
 	schema: bool(),
@@ -363,6 +375,13 @@ export const SystemMetersPreference = powertoysPlugin.preference<boolean>("syste
 
 /** Opts this person into showing active agent chats in the Coding rail footer. */
 export const ActiveAgentsPreference = powertoysPlugin.preference<boolean>("active-agents", {
+	version: 1,
+	schema: bool(),
+	default: false,
+});
+
+/** Opts this person into a reminder under the composer when the chat is waiting for an answer to a Question. */
+export const QuestionReminderPreference = powertoysPlugin.preference<boolean>("question-reminder", {
 	version: 1,
 	schema: bool(),
 	default: false,
@@ -424,12 +443,15 @@ export const HorizontalTerminalTabsPreference = powertoysPlugin.preference<boole
 	default: false,
 });
 
-/** Shows the Hydra glyph in the native location button while composing on a Hydra machine. */
-export const HydraLocationIconPreference = powertoysPlugin.preference<boolean>("hydra-location-icon", {
+/** Keep the original key and version so the personal setting survives upgrades. */
+export const MachineLocationIconPreference = powertoysPlugin.preference<boolean>("hydra-location-icon", {
 	version: 1,
 	schema: bool(),
 	default: false,
 });
+
+/** @deprecated Use MachineLocationIconPreference. */
+export const HydraLocationIconPreference = MachineLocationIconPreference;
 
 export const ModelAllowlistItemSchema = obj({
 	provider: ProviderId,

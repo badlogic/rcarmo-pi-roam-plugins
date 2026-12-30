@@ -6,7 +6,9 @@ Share a checklist with the agent and other people in a session. Open **Plan** fr
 
 ## Follow progress in the conversation
 
-A successful Plan tool update shows a read-only **Plan** card while that revision is still current. The count covers the whole checklist. The card shows the last six steps in their original order, with a count of earlier steps above them, and uses top-level Markdown headings to group them. Open Plan to see an in-progress step outside those six. An ellipsis marks a shortened label. A newer change anywhere in the session removes the old card.
+A successful Plan tool update shows a read-only **Plan** card while that revision is still current. The progress count covers the whole checklist. A newer change anywhere in the session removes the old card.
+
+The card shows up to six consecutive steps under their original top-level Markdown headings. It normally shows two steps before the in-progress step and three after it. Near either end, it shifts to fit as many steps as possible. If no step is in progress, it shows the last six. Counts above and below the list show how many steps are out of view. An ellipsis marks a shortened label.
 
 Choose **Open Plan** to see the full checklist. This focuses an existing Plan tab without changing its draft or conversation. A new tab follows the session view’s conversation. **Enable plan pane** also controls whether the card offers this button. Read access is required to see the card.
 
@@ -19,11 +21,19 @@ Anyone with read access can follow progress. You need **Send** access to edit th
 - Choose **Send** to ask the agent in the pane’s conversation to continue with the next relevant step. In edit mode, **Save and send** publishes your draft and submits the continuation request together. If the agent is busy, the request can steer its current turn at the next step.
 - To restore the five starter items for everyone, choose **Reset** and confirm the change. Resetting the conversation leaves the plan intact.
 
-Drafts stay in your pane until you save or send them. A newer shared edit can block saving or sending; your draft stays open. Use **Cancel** to discard it or **Overwrite remote** to review and replace the specific shared revision. If another edit lands before confirmation, the replacement is refused.
+Drafts stay in your pane until you save or send them. A newer shared edit can block saving or sending; your draft stays open. Use **Cancel** to discard it or **Overwrite remote** to review and replace the shared plan. If the pane receives a different revision or different Markdown while you confirm an overwrite or reset, cancel and review the plan again. The worker checks only the revision. It cannot detect a replacement with the same revision that the pane has not yet received.
 
 Switching tabs keeps your draft. An agent’s close request skips panes with unsaved edits or a draft being saved. Closing the tab yourself discards the draft.
 
 You can also run **Open plan pane** from `Cmd+K` or `Ctrl+K`. To hide the pane from session menus, turn off **Enable plan pane** in **Your preferences → Plan**.
+
+## Review a change of order
+
+In **Edit**, move two to six consecutive top-level task lines into a different order. **Review order** appears only if you move complete `- [ ]`, `- [-]` or `- [x]` lines with distinct titles of up to 120 characters. Leave all other text, spacing and markers unchanged. Tasks with attached notes or children are not eligible.
+
+Compare **Current** with **Proposed**, select **Draft order** or **Saved order**, then choose **Use in draft**. Restoring the saved order is one undoable edit. Neither choice saves or sends anything. Use **Done** or **Save and send** separately.
+
+The review closes if you edit the draft, the shared revision or text changes, you lose Send access or a save starts. Closing the review does not discard the draft.
 
 ## How the agent follows the checklist
 

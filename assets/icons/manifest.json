@@ -131,6 +131,20 @@
       "darkAssetPath": "assets/icons/dark/notify.svg"
     },
     {
+      "slug": "webhooks",
+      "title": "Webhooks",
+      "pluginName": "rcarmo.webhooks",
+      "issueNumber": null,
+      "tier": "tier5",
+      "tierLabel": "BRIDGE",
+      "roamManifestIcon": "subdirectory_arrow_right",
+      "subtitle": "Incoming Requests",
+      "summary": "Token-gated incoming webhooks that run an optional sandboxed script and start work in their session.",
+      "assetPath": "assets/icons/webhooks.svg",
+      "lightAssetPath": "assets/icons/light/webhooks.svg",
+      "darkAssetPath": "assets/icons/dark/webhooks.svg"
+    },
+    {
       "slug": "github",
       "title": "GitHub Tracker",
       "pluginName": "rcarmo.github",
@@ -171,6 +185,20 @@
       "assetPath": "assets/icons/usage.svg",
       "lightAssetPath": "assets/icons/light/usage.svg",
       "darkAssetPath": "assets/icons/dark/usage.svg"
+    },
+    {
+      "slug": "daisy",
+      "title": "Daisy",
+      "pluginName": "rcarmo.daisy",
+      "issueNumber": null,
+      "tier": "tier2",
+      "tierLabel": "OBS",
+      "roamManifestIcon": "folder_open",
+      "subtitle": "Storage Sunburst",
+      "summary": "Scan storage use on This device and every connected machine, drawn as an interactive sunburst.",
+      "assetPath": "assets/icons/daisy.svg",
+      "lightAssetPath": "assets/icons/light/daisy.svg",
+      "darkAssetPath": "assets/icons/dark/daisy.svg"
     },
     {
       "slug": "subscriptions",
@@ -313,6 +341,20 @@
       "darkAssetPath": "assets/icons/dark/themes.svg"
     },
     {
+      "slug": "steward",
+      "title": "Steward",
+      "pluginName": "rcarmo.steward",
+      "issueNumber": null,
+      "tier": "tier3",
+      "tierLabel": "STUDIO",
+      "roamManifestIcon": "visibility_off",
+      "subtitle": "Whitelist & Auto Routing",
+      "summary": "Wrap an upstream model provider in a place, hide it there, and expose only a whitelist of its models, with optional Auto routing.",
+      "assetPath": "assets/icons/steward.svg",
+      "lightAssetPath": "assets/icons/light/steward.svg",
+      "darkAssetPath": "assets/icons/dark/steward.svg"
+    },
+    {
       "slug": "powertoys",
       "title": "PowerToys",
       "pluginName": "rcarmo.powertoys",
@@ -411,6 +453,20 @@
       "darkAssetPath": "assets/icons/dark/portainer.svg"
     },
     {
+      "slug": "syncthing",
+      "title": "Syncthing",
+      "pluginName": "rcarmo.syncthing",
+      "issueNumber": null,
+      "tier": "tier4",
+      "tierLabel": "INFRA",
+      "roamManifestIcon": "folder",
+      "subtitle": "Folder synchronisation",
+      "summary": "Pair devices, share local folders and keep earlier versions with a managed Syncthing daemon.",
+      "assetPath": "assets/icons/syncthing.svg",
+      "lightAssetPath": "assets/icons/light/syncthing.svg",
+      "darkAssetPath": "assets/icons/dark/syncthing.svg"
+    },
+    {
       "slug": "restic",
       "title": "Restic",
       "pluginName": "rcarmo.restic",
@@ -479,6 +535,20 @@
       "assetPath": "assets/icons/telegram.svg",
       "lightAssetPath": "assets/icons/light/telegram.svg",
       "darkAssetPath": "assets/icons/dark/telegram.svg"
+    },
+    {
+      "slug": "crm",
+      "title": "CRM",
+      "pluginName": "rcarmo.crm",
+      "issueNumber": 360,
+      "tier": "tier5",
+      "tierLabel": "BRIDGE",
+      "roamManifestIcon": "group",
+      "subtitle": "Contacts & Email Archive",
+      "summary": "Workspace-scoped contacts, organisations and pipelines with original MIME and bounded attachment downloads.",
+      "assetPath": "assets/icons/crm.svg",
+      "lightAssetPath": "assets/icons/light/crm.svg",
+      "darkAssetPath": "assets/icons/dark/crm.svg"
     },
     {
       "slug": "mail",
