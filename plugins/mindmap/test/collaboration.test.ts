@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -990,4 +990,156 @@ it("fits all cards clear of the measured overview and tools on a phone", browser
 			assert.deepEqual(clipped, []);
 		}
 	}
+});
+
+it("takes a second touch over a collapse button away from a held drag without writing", browserCase, async (t) => {
+	const raw = "title: Plan\nchildren:\n  - title: Branch\n    children:\n      - title: Leaf\n";
+	const { browser, read, path } = await sharedMindmap(t, raw);
+	await browser.size({ width: 390, height: 840, phone: true });
+	await browser.call("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 3 });
+	await browser.wait(`document.querySelector('[data-mindmap-viewport]').clientWidth<390`);
+	await delay(350);
+	const start = await read();
+	const file = await stat(path, { bigint: true });
+	const scale = `parseFloat(document.querySelector('[aria-label="Zoom to 100%"]').textContent)`;
+	const zoom = await browser.evaluate<number>(scale);
+	const centre = async (selector: string, id: number) =>
+		browser.evaluate<{ x: number; y: number; id: number }>(
+			`(()=>{const e=document.querySelector('${selector}');const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;if(!e.contains(document.elementFromPoint(x,y)))throw Error('control not hit: ${selector}');return {x,y,id:${id}}})()`,
+		);
+	const root = await centre('[role=treeitem][aria-level="1"]', 1);
+	const touch = (type: string, ...touchPoints: (typeof root)[]) =>
+		browser.call("Input.dispatchTouchEvent", { type, touchPoints });
+	const moved = { ...root, y: root.y - 32 };
+	const hold = async () => {
+		await touch("touchStart", root);
+		await delay(450);
+		await touch("touchMove", moved);
+		await browser.wait(
+			`(()=>{const r=document.querySelector('[role=treeitem][aria-level="1"]').getBoundingClientRect();return r.top+r.height/2 < ${root.y - 24}})()`,
+		);
+	};
+	await hold();
+	await touch("touchCancel");
+	await delay(350);
+	assert.equal((await read()).revision, start.revision);
+	await hold();
+	const other = await centre("[data-node-collapse]", 2);
+	await touch("touchStart", moved, other);
+	await touch("touchMove", { ...moved, y: moved.y - 55 }, { ...other, y: other.y + 60 });
+	await touch("touchEnd");
+	await delay(650);
+	const after = await read();
+	assert.equal(after.revision, start.revision);
+	assert.equal(after.content, raw);
+	const end = await stat(path, { bigint: true });
+	assert.equal(end.mtimeNs, file.mtimeNs);
+	assert.equal(end.ino, file.ino);
+	assert.ok(await browser.evaluate(`${scale}>${zoom}`), "the second contact took over for pinch");
+	assert.ok(await browser.evaluate(`document.querySelector('[role=treeitem][aria-label="Leaf"]')!==null`));
+	await browser.click('[aria-label="Fit to view"]');
+	await delay(450);
+	const button = await centre("[data-node-collapse]", 1);
+	await touch("touchStart", button);
+	await touch("touchEnd");
+	await browser.wait(`document.querySelector('[data-node-collapse]')?.getAttribute('aria-label')==='Expand branch'`);
+});
+
+it("pans by middle button and moves only a deliberate selection in one undoable save", browserCase, async (t) => {
+	const { browser, read, readRoom, path } = await sharedMindmap(t, starter);
+	await browser.size({ width: 2640, height: 840, phone: false });
+	await browser.wait(`document.querySelector('[data-mindmap-viewport]').clientWidth>780`);
+	await delay(400);
+	const start = await read();
+	const centre = (title: string) =>
+		browser.evaluate<{ x: number; y: number }>(
+			`(()=>{const r=document.querySelector('[role=treeitem][aria-label="${title}"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+		);
+	const mouse = (type: string, point: { x: number; y: number }, button: "middle" | "left", modifiers = 0) =>
+		browser.call("Input.dispatchMouseEvent", {
+			type,
+			...point,
+			button,
+			buttons: type === "mouseReleased" ? 0 : button === "left" ? 1 : 4,
+			modifiers,
+			clickCount: 1,
+		});
+	// Host command-menu dispatch must resolve the canvas that had focus before the menu opened.
+	await browser.click('[role=treeitem][aria-label="Plan"]');
+	for (const type of ["keyDown", "keyUp"])
+		await browser.call("Input.dispatchKeyEvent", {
+			type,
+			key: "k",
+			code: "KeyK",
+			windowsVirtualKeyCode: 75,
+			modifiers: 2,
+		});
+	await browser.wait(`document.activeElement?.matches('input')`);
+	await browser.call("Input.insertText", { text: "Select all visible nodes" });
+	await browser.wait(
+		`[...document.querySelectorAll('button,[role=option],[role=menuitem]')].some(row=>row.textContent.includes('Select all visible nodes'))`,
+	);
+	await press(browser, "Enter");
+	await browser.wait(`document.querySelectorAll('[role=treeitem][aria-selected=true]').length===3`);
+	const first = await centre("Plan");
+	const pan = { x: first.x + 35, y: first.y - 26 };
+	await mouse("mousePressed", first, "middle");
+	await mouse("mouseMoved", pan, "middle");
+	await mouse("mouseReleased", pan, "middle");
+	await delay(400);
+	assert.ok(Math.abs((await centre("Plan")).x - pan.x) < 2);
+	assert.equal(await browser.evaluate(`document.querySelectorAll('[role=treeitem][aria-selected=true]').length`), 3);
+	assert.equal((await read()).revision, start.revision);
+	const choose = async () => {
+		await browser.click('[role=treeitem][aria-label="Plan"]');
+		const other = await centre("Alpha");
+		await mouse("mousePressed", other, "left", 8);
+		await mouse("mouseReleased", other, "left", 8);
+		await browser.wait(`document.querySelectorAll('[role=treeitem][aria-selected=true]').length===2`);
+	};
+	await choose();
+	const from = await centre("Plan"),
+		to = { x: from.x + 40, y: from.y + 55 };
+	const drag = async () => {
+		await mouse("mousePressed", from, "left");
+		await mouse("mouseMoved", to, "left");
+		await browser.wait(`document.querySelector('[data-moving-group="2"]')`);
+	};
+	await drag();
+	await press(browser, "Escape");
+	await mouse("mouseReleased", to, "left");
+	await delay(400);
+	assert.equal((await read()).revision, start.revision);
+	await choose();
+	await drag();
+	assert.ok(Math.abs((await centre("Plan")).y - to.y) < 2);
+	assert.equal((await read()).revision, start.revision);
+	await mouse("mouseReleased", to, "left");
+	await browser.wait(`document.querySelector('[data-mindmap-status="saved"]')`);
+	const after = await read();
+	const parsed = parseMindmapYaml(after.content);
+	assert.ok(parsed.ok);
+	const { root } = parsed.document;
+	assert.ok(root.position && root.children[0]?.position);
+	assert.equal(root.children[0].position.y, root.position.y);
+	assert.equal(root.children[1]?.position, undefined);
+	const activity = (await readRoom()).activity;
+	assert.equal(
+		activity.filter((e) => e.previousRevision === start.revision && e.revision === after.revision).length,
+		1,
+	);
+	await browser.click("[data-mindmap-undo]");
+	await delay(600);
+	assert.equal(await readFile(path, "utf8"), starter);
+	// While a second move is only a preview, a new authoritative document cancels the drop.
+	await choose();
+	await drag();
+	const newer = starter.replace("Beta", "Externally edited");
+	await writeFile(path, newer);
+	await browser.wait(
+		`document.querySelector('[role=treeitem][aria-label="Externally edited"]')&&!document.querySelector('[data-moving-group]')`,
+	);
+	await mouse("mouseReleased", to, "left");
+	await delay(450);
+	assert.equal(await readFile(path, "utf8"), newer);
 });

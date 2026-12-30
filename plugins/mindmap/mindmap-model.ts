@@ -519,6 +519,33 @@ export function validReparentTargets(doc: MindmapDocument, nodeId: string): read
 	);
 }
 
+/** One translation of a visible group. Never flip a branch, reparent, or clamp just part of the selection. */
+export function moveNodeGroup(
+	doc: MindmapDocument,
+	ids: ReadonlySet<string>,
+	visible: ReadonlyMap<string, MindmapPosition>,
+	delta: MindmapPosition,
+) {
+	if (ids.size < 2 || (!delta.x && !delta.y)) return null;
+	const positions = new Map<string, MindmapPosition>();
+	for (const id of ids) {
+		const at = visible.get(id);
+		if (!at) return null;
+		const x = Math.round((at.x + delta.x) * 100) / 100,
+			y = Math.round((at.y + delta.y) * 100) / 100;
+		if (!Number.isFinite(x) || !Number.isFinite(y) || Math.max(Math.abs(x), Math.abs(y)) > MINDMAP_MAX_COORD)
+			return null;
+		positions.set(id, { x, y });
+	}
+	const root = mapTree(doc.root, (node) => {
+		const position = positions.get(node.id);
+		if (!position) return node;
+		positions.delete(node.id);
+		return { ...node, position };
+	});
+	return positions.size ? null : { document: { ...doc, root }, label: `Moved ${ids.size} nodes` };
+}
+
 export function moveNodePosition(
 	doc: MindmapDocument,
 	nodeId: string,

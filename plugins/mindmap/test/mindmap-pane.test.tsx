@@ -685,7 +685,7 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		await waitFor(() => assert.ok(!stage.hasAttribute("data-moving")));
 		await writePreference({ person: page.person, name: page.name }, "pi.commands.keys", {
 			version: 1,
-			value: { [navigationCommands.hand.id]: { remove: ["h"], add: ["alt+q"] } },
+			value: { [navigationCommands.hand.id]: { remove: ["h"], add: ["alt+q", "g h"] } },
 		});
 		await waitFor(() => {
 			fireEvent.keyDown(first, { key: "q", code: "KeyQ", altKey: true });
@@ -693,6 +693,9 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		});
 		await page.user.keyboard("vh");
 		assert.ok(!stage.hasAttribute("data-moving"));
+		await page.user.keyboard("gh");
+		assert.ok(stage.hasAttribute("data-moving"), "Pi dispatches a two-step remapping");
+		await page.user.keyboard("v");
 		const picked = () => stage.querySelectorAll("[role=treeitem][aria-selected=true]").length;
 		const second = stage.querySelectorAll<HTMLElement>("[role=treeitem]")[1];
 		fireEvent.pointerDown(second, { button: 0, pointerId: 100, pointerType: "mouse", shiftKey: true });
@@ -788,6 +791,8 @@ it("preserves zoom, selection, active draft, and keyboard focus across narrow/wi
 		fireEvent.change(textarea, { target: { value: "Draft preserved across live scheme switch" } });
 		textarea.focus();
 		assert.equal(document.activeElement === textarea, true);
+		fireEvent.keyDown(textarea, { key: "q", code: "KeyQ", altKey: true });
+		assert.ok(!stage.hasAttribute("data-moving"));
 
 		// Switch live to PHONE (390px narrow) + DARK scheme!
 		await page.behavior.setViewport(PHONE, "dark");

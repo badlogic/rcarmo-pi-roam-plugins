@@ -13,6 +13,7 @@ export const messages = mindmapPlugin.messages({
 		select: "Select",
 		selectAll: "Select all visible nodes",
 		fitGroup: (count: number) => `Fit ${count} selected nodes`,
+		groupOutOfBounds: "Cannot move the selection beyond the map coordinate limit.",
 		groupPrimary: (count: number, title: string) => `${count} selected · Editing ${title}`,
 		tidy: "Tidy up",
 		foldAll: "Collapse every branch",
@@ -65,7 +66,7 @@ export const messages = mindmapPlugin.messages({
 		focusSelected: (name: string) => `Centre ${name} at 100%`,
 		shortcuts: "Keyboard shortcuts",
 		navigationHint:
-			"Default keys: V selects, H or held Space pans. Scroll to pan, Shift-scroll sideways, Ctrl/⌘-scroll or pinch to zoom. Use arrows to navigate, C to fold, Shift+C for all branches, Shift+T to tidy up, + or − to zoom, 0 for 100%, Shift+1 or F to fit, Shift+2 or B to fit the branch or selection. Shift-click to toggle a node, Ctrl/⌘+A to select all. Only the primary node is edited.",
+			"Default keys: V selects, H or held Space pans. Scroll to pan, Shift-scroll sideways, Ctrl/⌘-scroll or pinch to zoom. Use arrows to navigate, C to fold, Shift+C for all branches, Shift+T to tidy up, + or − to zoom, 0 for 100%, Shift+1 or F to fit, Shift+2 or B to fit the branch or selection. Shift-click to toggle a node, Ctrl/⌘+A to select all. Drag selected nodes together. Other edits affect the primary node.",
 		zoomControls: "Map zoom",
 		fitBranch: "Fit branch",
 		overviewLabel: "Map overview",

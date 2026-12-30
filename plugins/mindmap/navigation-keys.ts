@@ -1,4 +1,4 @@
-import { type Command, useCommandKeys, useKeyMatch } from "@earendil-works/pi-roam/v1/web";
+import { type Command, useCommand, useCommandKeys } from "@earendil-works/pi-roam/v1/web";
 import { messages } from "./messages.ts";
 import { mindmapPlugin } from "./plugin.ts";
 
@@ -8,6 +8,7 @@ function binding(id: string, title: Parameters<typeof messages.message>[0], ...k
 		title: messages.message(title),
 		searchTerms: [messages.message("paneTitle")],
 		keys,
+		...(id === "zoom-in" || id === "zoom-out" ? { repeats: true as const } : {}),
 	};
 }
 export const navigationCommands = {
@@ -23,23 +24,25 @@ export const navigationCommands = {
 	foldAll: binding("collapse-all", "foldAll", "shift+c"),
 	tidy: binding("tidy", "tidy", "shift+t"),
 };
-// Like other focus-local widgets, take single-step bindings only inside the canvas, never in text controls.
-function useBinding(command: Command) {
-	return { match: useKeyMatch(command), label: useCommandKeys(command) ?? "" };
+// The host resolves remaps, chords, command-menu picks and repeat policy inside this editor's scope.
+function useBinding(command: Command, run: (() => void) | undefined) {
+	useCommand(command, run);
+	return useCommandKeys(command) ?? "";
 }
-export function useNavigationKeys() {
+type Actions = { [K in keyof typeof navigationCommands]: (() => void) | undefined };
+export function useNavigationKeys(actions: Actions | undefined) {
 	const c = navigationCommands;
 	return {
-		select: useBinding(c.select),
-		hand: useBinding(c.hand),
-		all: useBinding(c.all),
-		fit: useBinding(c.fit),
-		branch: useBinding(c.branch),
-		zoomIn: useBinding(c.zoomIn),
-		zoomOut: useBinding(c.zoomOut),
-		reset: useBinding(c.reset),
-		fold: useBinding(c.fold),
-		foldAll: useBinding(c.foldAll),
-		tidy: useBinding(c.tidy),
+		select: useBinding(c.select, actions?.select),
+		hand: useBinding(c.hand, actions?.hand),
+		all: useBinding(c.all, actions?.all),
+		fit: useBinding(c.fit, actions?.fit),
+		branch: useBinding(c.branch, actions?.branch),
+		zoomIn: useBinding(c.zoomIn, actions?.zoomIn),
+		zoomOut: useBinding(c.zoomOut, actions?.zoomOut),
+		reset: useBinding(c.reset, actions?.reset),
+		fold: useBinding(c.fold, actions?.fold),
+		foldAll: useBinding(c.foldAll, actions?.foldAll),
+		tidy: useBinding(c.tidy, actions?.tidy),
 	};
 }

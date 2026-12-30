@@ -53,6 +53,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	};
 	let origin: Point | undefined;
 	let contact: { at: number; path: EventTarget[]; claim: (() => boolean) | undefined } | undefined;
+	let touching = false;
 	let dragging = false;
 	let scrolling: HTMLElement | undefined;
 	let swipe: { owner: EventTarget; time: number } | undefined;
@@ -61,6 +62,7 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	const finish = (cancelled: boolean) => {
 		const had = started || (cancelled && dragging);
 		started = false;
+		touching = false;
 		origin = undefined;
 		sample = undefined;
 		velocity = undefined;
@@ -74,43 +76,78 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		}
 		if (had) options.onEnd?.(cancelled);
 	};
+	const grid = options.wheel === "grid";
+	// Kurowire 0.17.1 grid/pinch.ts: the first finger has to belong to this canvas.
+	// Once it does, arbitrate the next one before *any* child can consume its press.
+	const takeover = (e: PointerEvent) => {
+		if (disposed || !touching || !points.size || e.pointerType !== "touch") return false;
+		if (grid && e.isPrimary) {
+			// A new primary means the previous sequence ended without its up/cancel reaching us.
+			finish(true);
+			return false;
+		}
+		if (points.has(e.pointerId)) return false;
+		if (grid) {
+			e.preventDefault();
+			e.stopPropagation();
+		}
+		if (points.size === 2) return true;
+		points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		contact = undefined;
+		scrolling = undefined;
+		dragging = false;
+		sample = undefined;
+		velocity = undefined;
+		origin = undefined;
+		// Drop a pending domain write before attempting capture. Even capture failure must never commit a drag.
+		if (!started) {
+			started = true;
+			options.onStart?.();
+		}
+		for (const id of points.keys()) {
+			try {
+				element.setPointerCapture(id);
+			} catch {
+				finish(true);
+				break;
+			}
+		}
+		return true;
+	};
 	const down = (e: PointerEvent) => {
 		if (
 			disposed ||
+			(grid && takeover(e)) ||
 			e.defaultPrevented ||
 			protectedTarget(e.target) ||
-			!(options.pointerAccepts?.(e) ?? options.accepts?.(e) ?? true) ||
-			(e.pointerType !== "touch" && e.button !== 0)
+			!(options.pointerAccepts?.(e) ?? options.accepts?.(e) ?? true)
 		)
 			return;
-		if (points.size && (e.pointerType !== "touch" || points.size >= 2)) return;
-		points.set(e.pointerId, { x: e.clientX, y: e.clientY });
-		if (points.size === 1) {
-			origin = { x: e.clientX, y: e.clientY };
-			if (e.pointerType === "touch" && options.wheel === "grid")
-				contact = { at: e.timeStamp, path: e.composedPath(), claim: options.touchDrag?.(e) };
-			if (e.pointerType === "touch") sample = { ...origin, at: e.timeStamp };
+		if (points.size) {
+			if (!grid) takeover(e);
+			return;
 		}
-
-		if (points.size === 2) {
-			contact = undefined;
-			scrolling = undefined;
-			dragging = false;
-			sample = undefined;
-			velocity = undefined;
-			for (const id of points.keys()) {
-				try {
-					element.setPointerCapture(id);
-				} catch {
-					finish(true);
-					return;
-				}
+		// A finger following a protected first press must not independently start an edit.
+		if (grid && e.pointerType === "touch" && e.isPrimary === false) return;
+		const middle = grid && e.pointerType === "mouse" && e.button === 1;
+		touching = e.pointerType === "touch";
+		if (!touching && !middle && e.button !== 0) return;
+		origin = { x: e.clientX, y: e.clientY };
+		points.set(e.pointerId, origin);
+		if (touching) {
+			if (grid) contact = { at: e.timeStamp, path: e.composedPath(), claim: options.touchDrag?.(e) };
+			sample = { ...origin, at: e.timeStamp };
+		}
+		if (middle) {
+			e.preventDefault();
+			try {
+				element.setPointerCapture(e.pointerId);
+			} catch {
+				finish(true);
+				return;
 			}
-			if (!started) {
-				started = true;
-				options.onStart?.();
-			}
-			origin = undefined;
+			started = true;
+			options.onStart?.();
 		}
 	};
 	const move = (e: PointerEvent) => {
@@ -289,10 +326,11 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 	};
 	element.addEventListener("pointerdown", down);
 	const win = element.ownerDocument.defaultView;
+	if (grid) win?.addEventListener("pointerdown", takeover, true);
 	// Resolve hold vs pan before the consumer handles the first drag move on window bubble.
 	win?.addEventListener("pointermove", move, options.wheel === "grid");
-	win?.addEventListener("pointerup", up);
-	win?.addEventListener("pointercancel", cancel);
+	win?.addEventListener("pointerup", up, grid);
+	win?.addEventListener("pointercancel", cancel, grid);
 	element.addEventListener("lostpointercapture", lost);
 	// An already owned swipe must pass over embedded controls before their own wheel handlers run.
 	const passing = (e: WheelEvent) => {
@@ -316,9 +354,10 @@ export function attachGestures(element: HTMLElement, options: GestureOptions): (
 		disposed = true;
 		finish(true);
 		element.removeEventListener("pointerdown", down);
+		if (grid) win?.removeEventListener("pointerdown", takeover, true);
 		win?.removeEventListener("pointermove", move, options.wheel === "grid");
-		win?.removeEventListener("pointerup", up);
-		win?.removeEventListener("pointercancel", cancel);
+		win?.removeEventListener("pointerup", up, grid);
+		win?.removeEventListener("pointercancel", cancel, grid);
 		element.removeEventListener("lostpointercapture", lost);
 		element.removeEventListener("wheel", passing, true);
 		element.removeEventListener("wheel", wheel);

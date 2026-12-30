@@ -19,6 +19,7 @@ import {
 	deleteNode,
 	EMPTY_MINDMAP_HISTORY,
 	findNode,
+	moveNodeGroup,
 	moveNodePosition,
 	pasteSubtree,
 	promoteNode,
@@ -507,6 +508,29 @@ describe("mindmap YAML codec and suffix matching", () => {
 });
 
 describe("mindmap editing model, cycle-safe reparenting, history, layouts, and SVG export", () => {
+	it("translates a group atomically without flipping, reparenting or pinning unselected nodes", () => {
+		const parsed = parseMindmapYaml(
+			"title: Plan\nchildren:\n  - title: Branch\n    children:\n      - title: Leaf\n",
+		);
+		assert.ok(parsed.ok);
+		const doc = parsed.document;
+		const visible = computeMindmapLayout(doc).nodeById;
+		const { root } = doc;
+		const branch = root.children[0]!;
+		const ids = new Set([root.id, branch.id]);
+		const offset = { x: -500, y: 2.5 };
+		const batch = moveNodeGroup(doc, ids, visible, offset);
+		assert.ok(batch);
+		const next = batch.document.root.children[0]!;
+		assert.equal(next.position?.x, visible.get(branch.id)!.x - 500);
+		assert.equal(next.side, branch.side);
+		assert.equal(next.children[0]!.position, undefined);
+		assert.equal(root.position, undefined);
+		assert.equal(moveNodeGroup(doc, ids, visible, { x: 99999, y: 0 }), null);
+		assert.equal(moveNodeGroup(doc, ids, visible, { x: NaN, y: 1 }), null);
+		assert.equal(moveNodeGroup(doc, new Set([...ids, "missing"]), visible, offset), null);
+		assert.equal(moveNodeGroup(doc, ids, new Map([[root.id, { x: 0, y: 0 }]]), offset), null);
+	});
 	it("creates, renames, reorders, promotes, cuts/pastes, deletes subtrees + cross-links, and blocks cycles", () => {
 		const initial = parseMindmapYaml(
 			[

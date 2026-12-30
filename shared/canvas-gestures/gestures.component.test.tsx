@@ -76,3 +76,63 @@ it("keeps grid swipes with their first scroll owner until a 200 ms pause", async
 		detach();
 	}
 });
+
+it("arbitrates a second finger before a control and drops edits even on capture failure", async () => {
+	const page = await componentPage({ builtIns: [], viewport: { width: 800, height: 600, phone: false } });
+	page.render(
+		<div data-stage>
+			<div style={{ height: 32, width: 80, overflowY: "auto" }}>
+				<div style={{ height: 160 }}>Content</div>
+			</div>
+			<button type="button">Toggle</button>
+		</div>,
+	);
+	const target = await page.screen.findByText("Content"),
+		scroller = target.parentElement!,
+		stage = scroller.parentElement!,
+		button = await page.screen.findByText("Toggle");
+	const trace: string[] = [];
+	const contact = (el: HTMLElement, type: string, id: number, at: number, y: number) => {
+		const e = new PointerEvent(`pointer${type}`, {
+			pointerType: "touch",
+			pointerId: id,
+			isPrimary: id === 1,
+			clientY: y,
+			bubbles: true,
+			cancelable: true,
+		});
+		Object.defineProperty(e, "timeStamp", { value: at });
+		el.dispatchEvent(e);
+	};
+	button.addEventListener("pointerdown", (e) => {
+		trace.push("control");
+		e.stopPropagation();
+	});
+	const detach = attachGestures(stage, {
+		wheel: "grid",
+		camera: { panBy: () => trace.push("pan"), zoomBy: () => trace.push("pinch") },
+		touchDrag: () => () => {
+			trace.push("drag");
+			return true;
+		},
+		onStart: () => trace.push("drop"),
+		onEnd: (cancelled) => trace.push(cancelled ? "cancel" : "end"),
+	});
+	try {
+		contact(button, "down", 1, 0, 30);
+		contact(button, "up", 1, 10, 30);
+		contact(target, "down", 1, 50, 45);
+		contact(target, "move", 1, 100, 20);
+		contact(target, "up", 1, 110, 20);
+		assert.equal(scroller.scrollTop, 25);
+		assert.deepEqual(trace.splice(0), ["control"]);
+		contact(target, "down", 1, 200, 40);
+		contact(target, "move", 1, 650, 15);
+		// Synthetic pointers cannot be captured in Chromium. Navigation must still drop the held write.
+		contact(button, "down", 2, 680, 80);
+		contact(target, "up", 1, 720, 15);
+		assert.deepEqual(trace, ["drag", "drop", "cancel"]);
+	} finally {
+		detach();
+	}
+});

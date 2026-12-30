@@ -12,6 +12,7 @@ import {
 	AddIcon,
 	AutoAwesomeIcon,
 	CodeIcon,
+	CommandScope,
 	ConfirmPopover,
 	DeleteIcon,
 	DownloadIcon,
@@ -117,6 +118,7 @@ import {
 	linksForNode,
 	type MindmapClipboardPayload,
 	type MindmapHistory,
+	moveNodeGroup,
 	moveNodePosition,
 	pasteSubtree,
 	preserveCommittedIds,
@@ -1127,25 +1129,33 @@ function MindmapEditorSurface({
 	}
 
 	return (
-		<MindmapValidCanvas
-			client={client}
-			closeKey={closeKey}
-			initialDoc={initialParsed.document}
-			initialSerializedYaml={initialSerialized.yaml}
-			sendTarget={sendTarget}
-			onOpenInFiles={side ? openInFiles : undefined}
-			onReloadDisk={onReloadDisk}
-			onUnsavedChange={onUnsavedChange}
-			reloading={reloading}
-			scheme={scheme}
-			snapshot={snapshot}
-			svgMarkerId={svgMarkerId}
-			target={target}
-		/>
+		<CommandScope>
+			<MindmapValidCanvas
+				client={client}
+				closeKey={closeKey}
+				initialDoc={initialParsed.document}
+				initialSerializedYaml={initialSerialized.yaml}
+				sendTarget={sendTarget}
+				onOpenInFiles={side ? openInFiles : undefined}
+				onReloadDisk={onReloadDisk}
+				onUnsavedChange={onUnsavedChange}
+				reloading={reloading}
+				scheme={scheme}
+				snapshot={snapshot}
+				svgMarkerId={svgMarkerId}
+				target={target}
+			/>
+		</CommandScope>
 	);
 }
 
+interface GroupDrag {
+	readonly ids: ReadonlySet<string>;
+	readonly layout: MindmapLayoutResult;
+	readonly revision: string;
+}
 interface ActiveDragState {
+	readonly group?: GroupDrag | undefined;
 	readonly kind: "node" | "select" | "crosslink";
 	readonly extend?: boolean;
 	readonly pointerId: number;
@@ -1164,9 +1174,11 @@ interface ActiveDragState {
 function startDrag(
 	event: Pick<PointerEvent, "pointerId" | "clientX" | "clientY" | "shiftKey">,
 	item?: PositionedMindmapNode,
+	group?: GroupDrag,
 ): ActiveDragState {
 	return {
 		kind: item ? "node" : "select",
+		group,
 		extend: event.shiftKey,
 		pointerId: event.pointerId,
 		startClientX: event.clientX,
@@ -1357,6 +1369,7 @@ function MindmapValidCanvas({
 	const dragRef = useRef<ActiveDragState | null>(null);
 	const [dragOverlay, setDragOverlay] = useState<{
 		readonly kind: "node" | "crosslink";
+		readonly translation?: { ids: ReadonlySet<string>; dx: number; dy: number } | undefined;
 		readonly nodeId: string;
 		readonly x: number;
 		readonly y: number;
@@ -1548,6 +1561,12 @@ function MindmapValidCanvas({
 		editingNodeId !== null ||
 		hasPendingLinkDraft;
 
+	// Group motion is offered only for the current clean, writable projection. Never fall back to
+	// moving a single member if another action invalidates the group while the pointer is down.
+	const groupDrag: GroupDrag | undefined =
+		selection && writable && !isUnsaved
+			? { ids: selection, layout: layoutResult, revision: baseRevisionRef.current }
+			: undefined;
 	const blockedFromLiveUpdate = useRef(isUnsaved);
 	blockedFromLiveUpdate.current = isUnsaved;
 	const currentDocumentRef = useRef(doc);
@@ -2333,6 +2352,23 @@ function MindmapValidCanvas({
 		setMarquee(undefined);
 	}, []);
 
+	// Do not keep a preview (or a pending drop) over a different document or after losing access.
+	useLayoutEffect(() => {
+		const drag = dragRef.current;
+		if (!drag) return;
+		if (
+			reloading ||
+			editingNodeId ||
+			(drag.kind !== "select" && !writable) ||
+			(drag.group &&
+				(isUnsaved ||
+					drag.group.ids !== selection ||
+					drag.group.layout !== layoutResult ||
+					drag.group.revision !== baseRevisionRef.current))
+		)
+			cancelActiveDrag();
+	}, [cancelActiveDrag, selection, layoutResult, reloading, editingNodeId, writable, isUnsaved]);
+
 	const handleCanvasKeyDown = useCallback(
 		(event: ReactKeyboardEvent<HTMLElement>) => {
 			if (editingNodeId || reloading) return;
@@ -2566,7 +2602,7 @@ function MindmapValidCanvas({
 				drag.currentWorldY = nextY;
 
 				let validDropId: string | null = null;
-				if (drag.nodeId !== doc.root.id) {
+				if (!drag.group && drag.nodeId !== doc.root.id) {
 					const hit = findHitNode(layoutResult, nextX, nextY, drag.nodeId);
 					const moving = findNode(doc.root, drag.nodeId);
 					if (hit && moving && !isDescendantOrSelf(moving, hit.id)) {
@@ -2579,6 +2615,9 @@ function MindmapValidCanvas({
 					nodeId: drag.nodeId,
 					x: nextX,
 					y: nextY,
+					translation: drag.group
+						? { ids: drag.group.ids, dx: dxPx / transform.zoom, dy: dyPx / transform.zoom }
+						: undefined,
 					hoverTargetId: validDropId,
 				});
 			}
@@ -2629,6 +2668,26 @@ function MindmapValidCanvas({
 			}
 
 			if (drag.kind === "node" && drag.nodeId && drag.moved && writable) {
+				if (drag.group) {
+					const { ids, layout, revision } = drag.group;
+					if (
+						selection !== ids ||
+						layoutResult !== layout ||
+						revision !== baseRevisionRef.current ||
+						blockedFromLiveUpdate.current ||
+						currentDocumentRef.current !== doc
+					)
+						return;
+					const delta = {
+						x: drag.currentWorldX - (drag.startNodeX ?? 0),
+						y: drag.currentWorldY - (drag.startNodeY ?? 0),
+					};
+					if (Math.hypot(delta.x, delta.y) * transform.zoom <= 4) return;
+					const batch = moveNodeGroup(doc, ids, layout.nodeById, delta);
+					if (batch) applyMutation(batch.document, batch.label, drag.nodeId);
+					else setMutationError(t("groupOutOfBounds"));
+					return;
+				}
 				const rawHit =
 					drag.nodeId !== doc.root.id
 						? findHitNode(layoutResult, drag.currentWorldX, drag.currentWorldY, drag.nodeId)
@@ -2671,6 +2730,7 @@ function MindmapValidCanvas({
 		doc,
 		layoutResult,
 		pendingNewLinkDrafts,
+		t,
 		transform,
 		writable,
 		selectGroup,
@@ -2711,6 +2771,11 @@ function MindmapValidCanvas({
 				nodeElementsRef.current.get(primary)?.focus({ preventScroll: true });
 				return;
 			}
+			if (!event.ctrlKey && !event.metaKey && selection?.has(item.id) && writable) {
+				event.preventDefault();
+				if (groupDrag) dragRef.current = startDrag(event, item, groupDrag);
+				return;
+			}
 			setSelectedNodeId(item.id);
 			nodeElementsRef.current.get(item.id)?.focus({ preventScroll: true });
 
@@ -2747,6 +2812,7 @@ function MindmapValidCanvas({
 			editingNodeId,
 			reloading,
 			writable,
+			groupDrag,
 			setSelectedNodeId,
 			selection,
 			selectedNodeId,
@@ -3029,9 +3095,29 @@ function MindmapValidCanvas({
 		glide(fitCanvas(next, viewportSize));
 	};
 	// Read current participants and fit without restarting a captured gesture on every frame.
-	const navigation = useRef({ guided, fittedView, moving, reloading, layoutResult, writable, editingNodeId });
+	const navigation = useRef({
+		guided,
+		fittedView,
+		moving,
+		reloading,
+		layoutResult,
+		writable,
+		editingNodeId,
+		selection,
+		groupDrag,
+	});
 	useLayoutEffect(() => {
-		navigation.current = { guided, fittedView, moving, reloading, layoutResult, writable, editingNodeId };
+		navigation.current = {
+			guided,
+			fittedView,
+			moving,
+			reloading,
+			layoutResult,
+			writable,
+			editingNodeId,
+			selection,
+			groupDrag,
+		};
 	});
 	useEffect(() => {
 		const el = viewportRef.current;
@@ -3065,7 +3151,7 @@ function MindmapValidCanvas({
 			wheel: "grid",
 			allowCtrlWheel: true,
 			pointerAccepts: (e) =>
-				!navigation.current.reloading && (e.pointerType === "touch" || navigation.current.moving),
+				!navigation.current.reloading && (e.pointerType === "touch" || e.button === 1 || navigation.current.moving),
 			touchDrag(event) {
 				const start = navigation.current;
 				const card = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-node-id]") : null;
@@ -3083,8 +3169,14 @@ function MindmapValidCanvas({
 					)
 						return false;
 					begin();
-					if (item) setSelectedNodeId(item.id);
-					dragRef.current = startDrag(event, item);
+					const inGroup = item && start.selection?.has(item.id);
+					if (
+						start.selection !== now.selection ||
+						(inGroup &&
+							(!start.groupDrag || !now.groupDrag || start.groupDrag.revision !== now.groupDrag.revision))
+					)
+						return false;
+					dragRef.current = startDrag(event, item, inGroup ? now.groupDrag : undefined);
 					return true;
 				};
 			},
@@ -3135,7 +3227,7 @@ function MindmapValidCanvas({
 			window.removeEventListener("keyup", up);
 			window.removeEventListener("blur", clear);
 		};
-	}, [cancelActiveDrag, stopMotion, setSelectedNodeId]);
+	}, [cancelActiveDrag, stopMotion]);
 	const followed = following ? people.find((viewer) => viewerKey(viewer) === following) : undefined;
 	useEffect(() => {
 		if (following && (!followed || !viewMatchesFile || !room.read || connection !== "connected")) {
@@ -3251,13 +3343,33 @@ function MindmapValidCanvas({
 		setTransform(null);
 	};
 	const selected = layoutResult.nodeById.get(selectedNodeId)!;
-	const keys = useNavigationKeys();
+	const [canvasFocus, setCanvasFocus] = useState(false);
 	const title = selected.lines.join(" ").slice(0, 256) || describeNodeTitle(selected.node);
 	const navigate = (action: () => void) => {
 		setFollowing(null);
 		guided.navigated();
 		action();
 	};
+	const command = (action: () => void) => () => {
+		if (!dragRef.current && !touchNavigation.current && !actionsBlocked) navigate(action);
+	};
+	const keys = useNavigationKeys(
+		canvasFocus && !actionsBlocked
+			? {
+					zoomIn: command(() => handleZoomStep(ZOOM_FACTOR)),
+					zoomOut: command(() => handleZoomStep(1 / ZOOM_FACTOR)),
+					reset: command(() => handleZoomStep(null)),
+					hand: command(() => setHand(true)),
+					select: command(() => setHand(false)),
+					foldAll: branches.length ? command(foldAll) : undefined,
+					fold: command(() => handleToggleCollapsed(selectedNodeId)),
+					tidy: writable ? command(tidy) : undefined,
+					fit: command(() => glide(null)),
+					branch: command(fitBranch),
+					all: command(() => selectGroup(new Set(layoutResult.nodeById.keys()), selectedNodeId)),
+				}
+			: undefined,
+	);
 	const focusNode = (node: PositionedMindmapNode) =>
 		navigate(() => {
 			setTransform({
@@ -3270,6 +3382,12 @@ function MindmapValidCanvas({
 
 	return (
 		<div
+			onFocusCapture={(e) =>
+				setCanvasFocus(
+					!!viewportRef.current?.contains(e.target) &&
+						!e.target.closest("input,textarea,select,button,a,[contenteditable=true]"),
+				)
+			}
 			onKeyUpCapture={(e) => {
 				if (
 					e.key === " " &&
@@ -3298,26 +3416,9 @@ function MindmapValidCanvas({
 						e.stopPropagation();
 						return;
 					}
-					let action: (() => void) | undefined;
-					const press = e.nativeEvent;
-					if (keys.zoomIn.match(press)) action = () => handleZoomStep(ZOOM_FACTOR);
-					else if (keys.zoomOut.match(press)) action = () => handleZoomStep(1 / ZOOM_FACTOR);
-					else if (keys.reset.match(press)) action = () => handleZoomStep(null);
-					else if (keys.hand.match(press)) action = () => setHand(true);
-					else if (keys.select.match(press)) action = () => setHand(false);
-					else if (keys.foldAll.match(press)) action = foldAll;
-					else if (keys.fold.match(press)) action = () => handleToggleCollapsed(selectedNodeId);
-					else if (keys.tidy.match(press) && writable) action = tidy;
-					else if (keys.fit.match(press)) action = () => glide(null);
-					else if (keys.branch.match(press)) action = fitBranch;
-					else if (keys.all.match(press))
-						action = () => selectGroup(new Set(layoutResult.nodeById.keys()), selectedNodeId);
-					else if (selection && key === "escape") action = () => setGroup(undefined);
-					if (action) {
-						e.preventDefault();
-						e.stopPropagation();
-						navigate(action);
-						return;
+					if (key === "escape") {
+						cancelActiveDrag();
+						setGroup(undefined);
 					}
 				}
 				if (e.key === "Tab" || e.key.startsWith("Arrow")) {
@@ -3833,7 +3934,7 @@ function MindmapValidCanvas({
 				>
 					<VisibilityIcon />
 				</IconButton>
-				<NavigationHint label={fitLabel} keys={keys.branch.label}>
+				<NavigationHint label={fitLabel} keys={keys.branch}>
 					<IconButton aria-label={fitLabel} onClick={fitBranch} disabled={actionsBlocked}>
 						<OpenInFullIcon />
 					</IconButton>
@@ -3923,14 +4024,18 @@ function MindmapValidCanvas({
 				<div className={styles.stage}>
 					<div
 						className={styles.canvasViewport}
+						data-moving-group={dragOverlay?.translation?.ids.size}
 						data-creating-link={dragOverlay?.kind === "crosslink" ? "true" : undefined}
 						data-mindmap-viewport=""
+						tabIndex={-1}
 						style={{
 							backgroundSize: `${gridSpacing}px ${gridSpacing}px`,
 							backgroundPosition: `${transform.panX}px ${transform.panY}px`,
 						}}
 						data-moving={moving || undefined}
-						onPointerDownCapture={() => {
+						onPointerDownCapture={(e) => {
+							if (e.target === e.currentTarget && e.pointerType !== "touch" && !editingNodeId)
+								e.currentTarget.focus({ preventScroll: true });
 							tapSpace.current = null;
 							stopMotion();
 							setFollowing(null);
@@ -4055,10 +4160,11 @@ function MindmapValidCanvas({
 								const isEditing = editingNodeId === item.id;
 								const isRoot = item.depth === 0;
 								const hasChildren = item.node.children.length > 0;
-								const displayX =
-									dragOverlay?.kind === "node" && dragOverlay.nodeId === item.id ? dragOverlay.x : item.x;
-								const displayY =
-									dragOverlay?.kind === "node" && dragOverlay.nodeId === item.id ? dragOverlay.y : item.y;
+								const delta = dragOverlay?.translation;
+								const translated = delta?.ids.has(item.id) ? delta : undefined;
+								const dragged = dragOverlay?.kind === "node" && dragOverlay.nodeId === item.id;
+								const displayX = translated ? item.x + translated.dx : dragged ? dragOverlay.x : item.x;
+								const displayY = translated ? item.y + translated.dy : dragged ? dragOverlay.y : item.y;
 								const isDropTarget = dragOverlay?.kind === "node" && dragOverlay.hoverTargetId === item.id;
 								const isLinkTarget = dragOverlay?.kind === "crosslink" && dragOverlay.hoverTargetId === item.id;
 
@@ -4094,7 +4200,7 @@ function MindmapValidCanvas({
 											) {
 												return;
 											}
-											if (selectedNodeIdRef.current !== item.id) {
+											if (selection || selectedNodeIdRef.current !== item.id) {
 												setSelectedNodeId(item.id);
 											}
 										}}
@@ -4286,15 +4392,15 @@ function MindmapValidCanvas({
 							onFit={() => navigate(() => glide(null))}
 							grid={{
 								keys: {
-									in: keys.zoomIn.label,
-									out: keys.zoomOut.label,
-									reset: keys.reset.label,
-									fit: keys.fit.label,
+									in: keys.zoomIn,
+									out: keys.zoomOut,
+									reset: keys.reset,
+									fit: keys.fit,
 								},
 								actions: (
 									<>
 										{writable && (
-											<NavigationHint label={t("tidy")} keys={keys.tidy.label}>
+											<NavigationHint label={t("tidy")} keys={keys.tidy}>
 												<IconButton
 													aria-label={t("tidy")}
 													aria-description={t("resetPositions")}
@@ -4306,7 +4412,7 @@ function MindmapValidCanvas({
 												</IconButton>
 											</NavigationHint>
 										)}
-										<NavigationHint label={foldLabel} keys={keys.foldAll.label}>
+										<NavigationHint label={foldLabel} keys={keys.foldAll}>
 											<IconButton
 												aria-label={foldLabel}
 												aria-pressed={folded}
@@ -4332,7 +4438,7 @@ function MindmapValidCanvas({
 						/>
 					</div>
 					<div className={styles.dock} ref={toolsRef} data-mindmap-tools="" data-readonly={!writable || undefined}>
-						<NavigationHint label={t("select")} keys={keys.select.label}>
+						<NavigationHint label={t("select")} keys={keys.select}>
 							<IconButton
 								density="default"
 								aria-label={t("select")}
@@ -4344,7 +4450,7 @@ function MindmapValidCanvas({
 								</svg>
 							</IconButton>
 						</NavigationHint>
-						<NavigationHint label={t("hand")} keys={keys.hand.label}>
+						<NavigationHint label={t("hand")} keys={keys.hand}>
 							<IconButton
 								density="default"
 								aria-label={t("hand")}
