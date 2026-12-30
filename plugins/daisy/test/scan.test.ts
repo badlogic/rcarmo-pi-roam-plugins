@@ -402,6 +402,34 @@ describe("walk scanning", () => {
 		]);
 	});
 
+	it("keeps completed du and walk totals when df never settles", async () => {
+		const { host } = fixture({ "/root": [file("data", 12)] });
+		const env: ScanEnv = {
+			...host.env,
+			exec: async (argv, options, ctx) => {
+				if (argv[0] === "df") return new Promise<never>(() => {});
+				options.onOutput?.(argv.includes("--version") ? "du (GNU coreutils)" : "10\t/root\0", ctx, {
+					stream: "stdout",
+				});
+				return ok({ exitCode: 0 });
+			},
+		};
+		const keepalive = globalThis.setTimeout(() => {}, 3000);
+		try {
+			for (const gitignore of [false, true]) {
+				const outcome = await scanHost({ ...host, env, hidden: [] }, { ...opts(), gitignore }, BACKGROUND_CONTEXT, {
+					...limits,
+					capacityTimeoutMs: 25,
+				});
+				assert.equal(outcome.method, gitignore ? "walk" : "du");
+				assert.equal(outcome.totalBytes, gitignore ? 12 : 10 * 1024);
+				assert.equal(outcome.capacity, undefined);
+			}
+		} finally {
+			clearTimeout(keepalive);
+		}
+	});
+
 	it("does not retry du with weaker flags when NUL output is unsupported", async () => {
 		const { host } = fixture({ "/root": [file("data", 20)] });
 		const calls: (readonly string[])[] = [];
@@ -712,6 +740,8 @@ describe("gitignore matching", () => {
 					"[a\\-z].txt",
 					"[!a-z].txt",
 					"[z-a].txt\n*.log",
+					"*.log\0*.txt\n7.txt",
+					"a/\0b\nend \0x",
 					"[abc",
 					"build/\n!build/keep",
 					"build/*\n!build/keep",
@@ -828,6 +858,52 @@ describe("gitignore scanning", () => {
 			scanHost({ ...host, hidden: [] }, { ...opts(), gitignore: true, oneFileSystem: true }, BACKGROUND_CONTEXT),
 			/cannot stay on one filesystem while respecting \.gitignore/,
 		);
+		assert.deepEqual(opened, []);
+	});
+
+	it("ends a pattern at NUL and still reads subsequent rules", async () => {
+		const { host } = fixture(tree, { "/root/.gitignore": "build/\0src/\n*.log\n" });
+		const result = await scanHost(host, { ...opts(), gitignore: true }, BACKGROUND_CONTEXT);
+		assert.equal(result.totalBytes, 40 + 100 + 25);
+		assert.equal(result.skipped, 3);
+	});
+
+	it("closes a .gitignore reader returned after cancellation without using it", async () => {
+		const { host, opened } = fixture(tree);
+		const controller = new AbortController();
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const cleanupSignals: boolean[] = [];
+		let inspected = false;
+		const env: ScanEnv = {
+			...host.env,
+			openBinaryReader: async () => {
+				started.resolve();
+				await release.promise;
+				return ok({
+					info: async () => {
+						inspected = true;
+						return ok(file(".gitignore", 0));
+					},
+					read: async () => ok(new Uint8Array()),
+					close: async (ctx) => {
+						cleanupSignals.push(ctx.abortSignal?.aborted ?? true);
+					},
+				});
+			},
+		};
+		const result = scanHost(
+			{ ...host, env },
+			{ ...opts("/root", controller.signal), gitignore: true },
+			BACKGROUND_CONTEXT,
+		);
+		await started.promise;
+		controller.abort();
+		await assert.rejects(result, { name: "AbortError" });
+		release.resolve();
+		await setTimeout(0);
+		assert.deepEqual(cleanupSignals, [false]);
+		assert.equal(inspected, false);
 		assert.deepEqual(opened, []);
 	});
 
@@ -995,6 +1071,72 @@ describe("windows capacity", () => {
 			assert.ok(outcome.warnings.includes(SCAN_WARNINGS.windowsCapacity));
 		});
 	}
+
+	for (const deadline of ["probe", "scan"] as const) {
+		it(`keeps the walk if a stalled PowerShell transport ignores the ${deadline} deadline`, async () => {
+			const { host } = fixture(windowsTree);
+			const pending = Promise.withResolvers<void>();
+			const shells: string[] = [];
+			let scanSignal: AbortSignal | undefined;
+			let probeSignal: AbortSignal | undefined;
+			const env: ScanEnv = {
+				...host.env,
+				canonicalPath: async (root, ctx) => {
+					scanSignal = ctx.abortSignal;
+					return ok(root);
+				},
+				exec: async (argv, _options, ctx) => {
+					shells.push(argv[0]!);
+					probeSignal = ctx.abortSignal;
+					await pending.promise;
+					return { ok: false, error: { code: "spawn_error", message: "late refusal" } };
+				},
+			};
+			const keepalive = globalThis.setTimeout(() => pending.resolve(), 3000);
+			try {
+				const outcome = await scanHost(
+					{ ...host, env, platform: "windows" },
+					opts("C:\\root"),
+					BACKGROUND_CONTEXT,
+					{
+						...limits,
+						timeoutMs: deadline === "scan" ? 100 : limits.timeoutMs,
+						capacityTimeoutMs: deadline === "probe" ? 50 : 1000,
+					},
+				);
+				assert.equal(scanSignal?.aborted, deadline === "scan");
+				assert.equal(probeSignal?.aborted, true);
+				assert.equal(outcome.totalBytes, 2000);
+				assert.equal(outcome.capacity, undefined);
+				assert.ok(outcome.warnings.includes(SCAN_WARNINGS.windowsCapacity));
+			} finally {
+				clearTimeout(keepalive);
+				pending.resolve();
+			}
+			await setTimeout(0);
+			assert.deepEqual(shells, ["powershell.exe"]);
+		});
+	}
+
+	it("honours caller cancellation even when the probe never settles", async () => {
+		const { host } = fixture(windowsTree);
+		const caller = new AbortController();
+		const env: ScanEnv = {
+			...host.env,
+			exec: async () => {
+				caller.abort();
+				return new Promise<never>(() => {});
+			},
+		};
+		await assert.rejects(
+			scanHost(
+				{ ...host, env, platform: "windows" },
+				opts("C:\\root"),
+				withAbortSignal(caller.signal, BACKGROUND_CONTEXT),
+			),
+			{ name: "AbortError" },
+		);
+	});
 
 	it("propagates scan cancellation during the optional capacity probe", async () => {
 		const { host } = fixture(windowsTree);

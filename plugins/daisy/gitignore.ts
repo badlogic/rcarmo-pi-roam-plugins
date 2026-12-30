@@ -143,7 +143,9 @@ export function parseGitignore(
 	const rules: GitignoreRule[] = [];
 	const caseInsensitive = options.caseInsensitive ?? false;
 	for (const raw of text.replace(/^\uFEFF/, "").split("\n")) {
-		let line = trimSpaces(raw.replace(/\r$/, ""));
+		// Git reads each line as a NUL-terminated pattern, not the whole file.
+		const nul = raw.indexOf("\0");
+		let line = trimSpaces(nul < 0 ? raw.replace(/\r$/, "") : raw.slice(0, nul));
 		if (!line || line.startsWith("#")) continue;
 		const negated = line.startsWith("!");
 		if (negated) line = line.slice(1);

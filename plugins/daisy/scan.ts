@@ -93,6 +93,7 @@ export interface ScanOptions {
 /** Internal engine limits, never supplied by a viewer or tool caller. */
 interface ScanLimits {
 	readonly timeoutMs: number;
+	readonly capacityTimeoutMs?: number;
 	readonly walkEntries: number;
 	readonly walkPages: number;
 	readonly walkNodes: number;
@@ -218,20 +219,18 @@ function duExclude(pattern: string): string {
 	return `${pattern.slice(0, first)}${pattern.slice(first, last).replace(/[\\*?[\]]/g, "\\$&")}${pattern.slice(last)}`;
 }
 
-/** Capacity and free space from `df`, or `undefined` when it cannot answer. */
-async function probePosixCapacity(host: ScanHost, root: string, ctx: Context): Promise<Capacity | undefined> {
-	const df = await capture(host.env, ["df", "-kP", "--", root], 15_000, ctx).catch(() => undefined);
-	ctx.abortSignal?.throwIfAborted();
-	return df && !("errorCode" in df) && df.exitCode === 0 ? parseDfOutput(df.stdout) : undefined;
-}
-
-/**
- * Capacity and free space for a Windows drive-letter root, via PowerShell
- * `Get-PSDrive` (argv only; the one interpolated value is the validated
- * drive letter). `pwsh` is tried when `powershell.exe` cannot start at all.
- * UNC roots have no drive to probe and return `undefined` without exec.
- */
-async function probeWindowsCapacity(host: ScanHost, root: string, ctx: Context): Promise<Capacity | undefined> {
+/** One optional probe budget covers df or both PowerShell attempts. */
+async function probeCapacity(
+	host: ScanHost,
+	root: string,
+	timeoutMs: number,
+	ctx: Context,
+): Promise<Capacity | undefined> {
+	if (host.platform === "posix") {
+		const df = await capture(host.env, ["df", "-kP", "--", root], timeoutMs, ctx);
+		return !("errorCode" in df) && df.exitCode === 0 ? parseDfOutput(df.stdout) : undefined;
+	}
+	// Never interpolate the path: only a validated drive letter. UNC has no drive to probe.
 	const letter = windowsDriveLetter(root);
 	if (!letter) return undefined;
 	const script =
@@ -240,10 +239,7 @@ async function probeWindowsCapacity(host: ScanHost, root: string, ctx: Context):
 		'[Console]::Out.Write("$($d.Used) $($d.Free)")';
 	for (const shell of ["powershell.exe", "pwsh.exe"]) {
 		const argv = [shell, "-NoProfile", "-NonInteractive", "-Command", script];
-		const run = await capture(host.env, argv, 15_000, ctx).catch(() => undefined);
-		// Only cancellation of the scan itself should discard the completed walk.
-		ctx.abortSignal?.throwIfAborted();
-		if (!run) return undefined;
+		const run = await capture(host.env, argv, timeoutMs, ctx);
 		if ("errorCode" in run) {
 			if (run.errorCode === "spawn_error" || run.errorCode === "shell_unavailable") continue;
 			return undefined;
@@ -291,9 +287,7 @@ async function scanWithDu(
 		parsed.truncated || run.outputTruncated || raw.length > LIMITS.walkNodes || withOther.length > MAX_NODES;
 	if (truncated) warnings.push(SCAN_WARNINGS.duLimited);
 
-	options.onProgress?.("Reading capacity", raw.length);
-	const capacity = await probePosixCapacity(host, options.root, ctx);
-	return { method: "du", nodes, totalBytes: parsed.totalBytes, capacity, truncated, skipped, warnings };
+	return { method: "du", nodes, totalBytes: parsed.totalBytes, truncated, skipped, warnings };
 }
 
 type WalkNode = { -readonly [Key in keyof FlatNode]: FlatNode[Key] };
@@ -312,13 +306,15 @@ async function readGitignore(
 	state: { rules: number; bytes: number; unreadable: boolean },
 ): Promise<GitignoreRule[] | undefined> {
 	const opened = await host.env.openBinaryReader(path, { noFollow: true }, ctx);
-	ctx.abortSignal?.throwIfAborted();
 	if (!opened.ok) {
+		ctx.abortSignal?.throwIfAborted();
 		if (opened.error.code !== "not_found") state.unreadable = true;
 		return undefined;
 	}
 	const reader = opened.value;
 	try {
+		// An open can succeed after cancellation. Own the reader before checking.
+		ctx.abortSignal?.throwIfAborted();
 		const info = await reader.info(ctx);
 		ctx.abortSignal?.throwIfAborted();
 		if (
@@ -560,7 +556,8 @@ export async function scanHost(
 	ctx: Context,
 	limits: ScanLimits = LIMITS,
 ): Promise<ScanOutcome> {
-	const scanCtx = withAbortSignal(AbortSignal.any([options.signal, AbortSignal.timeout(limits.timeoutMs)]), ctx);
+	const requestCtx = withAbortSignal(options.signal, ctx);
+	const scanCtx = withAbortSignal(AbortSignal.timeout(limits.timeoutMs), requestCtx);
 	scanCtx.abortSignal?.throwIfAborted();
 	const scan = async () => {
 		const { root, containsHidden } = await admitScanRoot(host, options.root, scanCtx, options.includePiFiles);
@@ -573,7 +570,7 @@ export async function scanHost(
 		// entries outright; the result says so.
 		if (host.platform === "posix" && !excludesHidden && !options.gitignore) {
 			const outcome = await scanWithDu(host, resolved, ignores, scanCtx);
-			if (outcome) return outcome;
+			if (outcome) return { root, outcome };
 		}
 		if (options.oneFileSystem) {
 			throw new Error(
@@ -583,11 +580,6 @@ export async function scanHost(
 			);
 		}
 		const walked = await scanWithWalk(host, resolved, ignores, scanCtx, limits);
-		options.onProgress?.("Reading capacity", walked.nodes.length);
-		const capacity =
-			host.platform === "windows"
-				? await probeWindowsCapacity(host, root, scanCtx)
-				: await probePosixCapacity(host, root, scanCtx);
 		const warnings: string[] = [];
 		if (options.gitignore) warnings.push(SCAN_WARNINGS.gitignoreWalk);
 		if (excludesHidden) {
@@ -597,13 +589,26 @@ export async function scanHost(
 		} else if (host.platform === "posix" && !options.gitignore) {
 			warnings.push("Compatible du was unavailable; the walk measured apparent file sizes.");
 		}
-		if (host.platform === "windows" && !capacity) {
-			warnings.push(windowsDriveLetter(root) ? SCAN_WARNINGS.windowsCapacity : SCAN_WARNINGS.windowsUncCapacity);
-		}
 		warnings.push(SCAN_WARNINGS.walkAccounting, ...walked.warnings);
-		return { ...walked, capacity, warnings };
+		return { root, outcome: { ...walked, warnings } };
 	};
 	// A transport can be slow to settle an aborted I/O. Stop awaiting it, while
 	// the scan itself schedules no more work and closes any reader it holds.
-	return awaitWithContext(scan(), scanCtx);
+	const { root, outcome } = await awaitWithContext(scan(), scanCtx);
+
+	// The measurement is complete. Either deadline can now end the optional
+	// probe, but only cancellation by the caller or user discards the result.
+	options.onProgress?.("Reading capacity", outcome.nodes.length);
+	const timeoutMs = limits.capacityTimeoutMs ?? 15_000;
+	const probeCtx = withAbortSignal(AbortSignal.timeout(timeoutMs), scanCtx);
+	const capacity = await awaitWithContext(probeCapacity(host, root, timeoutMs, probeCtx), probeCtx).catch(
+		() => undefined,
+	);
+	requestCtx.abortSignal?.throwIfAborted();
+	if (host.platform === "windows" && !capacity) {
+		outcome.warnings.unshift(
+			windowsDriveLetter(root) ? SCAN_WARNINGS.windowsCapacity : SCAN_WARNINGS.windowsUncCapacity,
+		);
+	}
+	return { ...outcome, capacity };
 }
