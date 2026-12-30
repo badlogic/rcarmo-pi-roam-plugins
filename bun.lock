@@ -44,7 +44,7 @@
     },
     "plugins/daisy": {
       "name": "@rcarmo/pi-roam-plugin-daisy",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
