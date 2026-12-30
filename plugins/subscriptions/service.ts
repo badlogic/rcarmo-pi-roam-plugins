@@ -17,13 +17,17 @@ import {
 	fetchRadiusUsage,
 	fetchXaiSubscriptionUsage,
 } from "./adapters.ts";
-import type { SubscriptionAccount, SubscriptionProvider, SubscriptionUsage } from "./contract.ts";
+import type { StewardMaskingLabel, SubscriptionAccount, SubscriptionProvider, SubscriptionUsage } from "./contract.ts";
 import { SubscriptionAccessError, SubscriptionUsageError } from "./window-math.ts";
 
 interface AccountIdentity {
 	readonly providerId: ProviderId;
 	readonly thingKind?: KindName | undefined;
 	readonly accountName: string;
+	/** Count-only Steward masking labels for the wire; never model ids. */
+	readonly viaSteward?: readonly StewardMaskingLabel[] | undefined;
+	/** Other usable provider ids (Stewards) selecting this account. Server-side only, never on the wire. */
+	readonly aliases?: readonly ProviderId[] | undefined;
 }
 
 interface ResolvedSubscriptionCredential extends AccountIdentity {
@@ -54,14 +58,23 @@ function defaultRedact(text: string, secret: string): string {
 		.replace(/token\s+\S+/gi, "token [redacted]");
 }
 
-// Copy only public account fields. A resolved credential can also contain a bearer token.
+// Copy only public account fields. A resolved credential can also contain a bearer token,
+// and its aliases are a server-side selection detail that must not reach the wire.
 function accountIdentity(cred: ResolvedSubscriptionAccount) {
 	return {
 		providerId: cred.providerId,
 		...(cred.thingKind !== undefined ? { thingKind: cred.thingKind } : {}),
 		accountName: cred.accountName,
 		provider: cred.provider,
+		...(cred.viaSteward !== undefined ? { viaSteward: cred.viaSteward.map((label) => ({ ...label })) } : {}),
 	};
+}
+
+function sameLabels(
+	a: readonly StewardMaskingLabel[] | undefined,
+	b: readonly StewardMaskingLabel[] | undefined,
+): boolean {
+	return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
 function credentialDigest(cred: ResolvedSubscriptionCredential): string {
@@ -152,14 +165,19 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 		}
 		if (cached && now() < (manual ? cached.manual : cached.next)) {
 			const sameMeta =
-				cached.account.accountName === cred.accountName && cached.account.thingKind === cred.thingKind;
-			return sameMeta
-				? cached.account
-				: {
-						...cached.account,
-						accountName: cred.accountName,
-						...(cred.thingKind !== undefined ? { thingKind: cred.thingKind } : {}),
-					};
+				cached.account.accountName === cred.accountName &&
+				cached.account.thingKind === cred.thingKind &&
+				sameLabels(cached.account.viaSteward, cred.viaSteward);
+			if (sameMeta) return cached.account;
+			// Identity and masking labels follow the latest discovery even when
+			// the usage reading is still cached; a removed Steward drops its label.
+			const { viaSteward: _dropped, ...rest } = cached.account;
+			return {
+				...rest,
+				accountName: cred.accountName,
+				...(cred.thingKind !== undefined ? { thingKind: cred.thingKind } : {}),
+				...(cred.viaSteward !== undefined ? { viaSteward: cred.viaSteward.map((label) => ({ ...label })) } : {}),
+			};
 		}
 
 		let account: SubscriptionAccount;
@@ -252,13 +270,19 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 		access?: UsageAccess,
 	): Promise<SubscriptionAccount[]> => {
 		const listFn = listOverride ?? options.listAccounts ?? (() => Promise.resolve([]));
-		const discovered = await listFn();
+		// One row per account: an upstream reached directly and through Stewards
+		// is discovered once, grouped, and must never be fetched or shown twice.
+		const discovered = [...new Map((await listFn()).map((c) => [c.providerId, c])).values()];
 		const byId = new Map(discovered.map((c) => [c.providerId, c]));
 		for (const id of cache.keys()) {
 			if ((filterProviderId === undefined || id === filterProviderId) && !byId.has(id)) cache.delete(id);
 		}
 		const targets =
-			filterProviderId !== undefined ? discovered.filter((c) => c.providerId === filterProviderId) : discovered;
+			filterProviderId !== undefined
+				? discovered.filter(
+						(c) => c.providerId === filterProviderId || (c.aliases?.includes(filterProviderId) ?? false),
+					)
+				: discovered;
 
 		const settled = await Promise.all(
 			targets.map((cred) =>

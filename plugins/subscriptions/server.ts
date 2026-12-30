@@ -35,6 +35,7 @@ import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { redactedAnswer } from "@earendil-works/pi-roam/v1/server/providers";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { type MaskingEntry, StewardMasking } from "../../shared/steward-contract.ts";
 import {
 	isSubscriptionProvider,
 	RailPanelPreference,
@@ -45,6 +46,7 @@ import {
 } from "./contract.ts";
 import { SubscriptionsModelUsage, SubscriptionsModelUsageWorker } from "./model-usage.ts";
 import { createSubscriptionService, type ResolvedSubscriptionAccount, type SubscriptionService } from "./service.ts";
+import { planMatchesFilter, planStewardAccounts, STEWARD_KIND, type StewardAccountPlan } from "./steward-masking.ts";
 
 interface StoredSecretPayload {
 	readonly type?: string;
@@ -232,6 +234,70 @@ async function scopeModels(server: ServerContext, scope: SubscriptionScope) {
 	return models;
 }
 
+/**
+ * Read the Steward masking hook from this server facet. Admission there is
+ * server-principal only because entries name masked models; the entries are
+ * reduced to count-only labels by steward-masking.ts and model ids never
+ * leave this facet. Steward is optional: when its plugin is off or absent the
+ * read fails and discovery proceeds exactly as without it.
+ */
+async function readMaskingEntries(server: ServerContext): Promise<MaskingEntry[]> {
+	try {
+		// Short deadline: a live Steward facet answers locally at once, and an
+		// absent one must not stall subscription listing.
+		const masking = await server.get(StewardMasking, {}, { readyTimeout: 500 });
+		return (await masking.list({}, server)).entries;
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Resolve one Steward-masked upstream account. The upstream thing itself need
+ * not be usable in this scope — hiding it is the point of the Steward — but
+ * the representative provider (the direct upstream, or the first Steward)
+ * must stay usable throughout credential resolution, the steward things must
+ * really be stewards, and the upstream kind must agree with the provider type
+ * the hook reports. The row is keyed by the representative so scope checks,
+ * targeted refresh and the web roster filter keep working unchanged.
+ */
+async function resolveStewardPlan(
+	server: ServerContext,
+	scope: SubscriptionScope,
+	plan: StewardAccountPlan,
+	allows: (provider: ProviderId) => boolean,
+	kindOf: (thing: ProviderId) => Promise<KindName | undefined>,
+): Promise<ResolvedSubscriptionAccount | null> {
+	const allowed = () => allows(plan.representativeId);
+	if (!allowed()) return null;
+	for (const label of plan.labels) {
+		if (!allows(label.stewardId) || (await kindOf(label.stewardId)) !== STEWARD_KIND || !allowed()) return null;
+	}
+	const upstreamKind = await kindOf(plan.upstreamId);
+	if (!upstreamKind || upstreamKind === STEWARD_KIND || !allowed()) return null;
+	const providerType = inferProviderTypeFromKind(upstreamKind);
+	if (!isSubscriptionProvider(providerType)) return null;
+	if (plan.providerType !== "" && plan.providerType !== providerType) return null;
+	const account = await resolveAccount(
+		server,
+		{
+			provider: plan.upstreamId,
+			name: plan.direct ? "" : plan.upstreamName,
+			kind: upstreamKind,
+			workspace: scope.workspace,
+		},
+		allowed,
+	).catch(() => null);
+	if (!account || !allowed()) return null;
+	return {
+		...account,
+		providerId: plan.representativeId,
+		thingKind: upstreamKind,
+		viaSteward: plan.labels,
+		aliases: plan.aliases,
+	};
+}
+
 export async function resolveScopedAccounts(
 	server: ServerContext,
 	scope: SubscriptionScope,
@@ -240,17 +306,50 @@ export async function resolveScopedAccounts(
 	filter?: ProviderId,
 ): Promise<ResolvedSubscriptionAccount[]> {
 	const listed = await valueOnce(models.listed, server);
-	const accounts: ResolvedSubscriptionAccount[] = [];
-	for (const { provider, name } of listed.rows) {
-		if ((filter !== undefined && provider !== filter) || !allows(provider)) continue;
-		const kind = await (await server.get(Things, {})).kindOf({ thing: provider }, server);
-		if (!kind) continue;
-		const account = await resolveAccount(server, { provider, name, kind, workspace: scope.workspace }, () =>
-			allows(provider),
-		).catch(() => null);
-		if (account && allows(provider)) accounts.push(account);
+	const usable = listed.rows.filter(({ provider }) => allows(provider));
+	const things = await server.get(Things, {});
+	const kindOf = async (thing: ProviderId) =>
+		(await things.kindOf({ thing }, server).catch(() => undefined)) as KindName | undefined;
+
+	// Steward-masked upstreams, grouped so each account resolves once. Plans
+	// whose upstream is also directly usable merge into that direct row.
+	const plans = planStewardAccounts(usable, await readMaskingEntries(server)).filter((plan) =>
+		planMatchesFilter(plan, filter),
+	);
+	const planByUpstream = new Map(plans.map((plan) => [plan.upstreamId, plan]));
+	const stewardIds = new Set(plans.flatMap((plan) => plan.labels.map((label) => label.stewardId)));
+
+	const resolved = new Map<ProviderId, { order: number; account: ResolvedSubscriptionAccount }>();
+	for (const [index, { provider, name }] of usable.entries()) {
+		if (stewardIds.has(provider)) continue;
+		const plan = planByUpstream.get(provider);
+		if (filter !== undefined && provider !== filter && !plan) continue;
+		const direct = async () => {
+			const kind = await kindOf(provider);
+			if (!kind || kind === STEWARD_KIND) return null;
+			return resolveAccount(server, { provider, name, kind, workspace: scope.workspace }, () =>
+				allows(provider),
+			).catch(() => null);
+		};
+		// A stale or unverifiable masking entry must not hide a directly
+		// visible account: fall back to the plain direct row without labels.
+		const account = plan
+			? ((await resolveStewardPlan(server, scope, plan, allows, kindOf)) ?? (await direct()))
+			: await direct();
+		if (account && allows(account.providerId)) {
+			// A direct row keeps its listed name; the hook's upstream name is a snapshot.
+			resolved.set(account.providerId, {
+				order: index,
+				account: plan && name.trim() ? { ...account, accountName: name.trim() } : account,
+			});
+		}
 	}
-	return accounts.filter(({ providerId }) => allows(providerId));
+	for (const plan of plans) {
+		if (plan.direct || resolved.has(plan.representativeId)) continue;
+		const account = await resolveStewardPlan(server, scope, plan, allows, kindOf);
+		if (account && allows(account.providerId)) resolved.set(account.providerId, { order: plan.order, account });
+	}
+	return [...resolved.values()].sort((a, b) => a.order - b.order).map(({ account }) => account);
 }
 
 async function readScope(
