@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { it } from "node:test";
+import { BACKGROUND_CONTEXT as ctx, type FolderPath, idOf, PI_WORKSPACE, ThingsList } from "@earendil-works/pi-roam/v1";
+import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import {
+	builtInPlugin,
+	owner,
+	TEST_MODEL_PROVIDER,
+	TEST_PLACES,
+	testHarness,
+	testServer,
+} from "@earendil-works/pi-roam/v1/testing";
+import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { FLINT_MAX_BYTES, FlintService } from "../contract.ts";
+
+it("runs vault operations through the native machine, including missing targets, collisions and link rewrites", async () => {
+	const isolated = await mkdtemp(join(tmpdir(), "flint-isolated-"));
+	try {
+		const pluginDir = await stagePlugin(isolated, "flint");
+		const server = await testServer({ plugins: [isolated, TEST_PLACES, TEST_MODEL_PROVIDER] }, ctx);
+		try {
+			const admin = await server.client(await owner(server, ctx), ctx);
+			const root = join(server.home, "vault");
+			await mkdir(join(root, ".obsidian"), { recursive: true });
+			await mkdir(join(root, "sub"));
+			const machine = await admin.root(async (call) => {
+				const things = await call.get(ThingsList, { workspace: PI_WORKSPACE, kind: Machine.name, from: "" });
+				const held = await things.list.watch(call);
+				const machine = held.value.rows.map((row) => idOf(Machine, row)).find(Boolean);
+				await held.stop();
+				assert.ok(machine);
+				return machine;
+			}, ctx);
+			const harness = await testHarness(
+				server,
+				{
+					plugins: [pluginDir, TEST_PLACES, builtInPlugin("environments")],
+					settings: "agent thing",
+					location: { machine, folder: root as FolderPath },
+				},
+				ctx,
+			);
+			try {
+				await admin.root(async (call) => {
+					const flint = await call.get(FlintService, {});
+					const at = { workspace: harness.workspace, machine, folder: root };
+					const nested = { ...at, folder: join(root, "sub") };
+					assert.equal((await flint.vaultIndex(nested, call)).root, root);
+					assert.equal((await flint.resolveWikilink({ ...at, note: "Old" }, call)).kind, "missing");
+					await flint.createFolder({ ...at, path: "Notes" }, call);
+					const old = await flint.createNote(
+						{ ...at, path: "Notes/Old.md", content: "[out](../Other.md)\r\n" },
+						call,
+					);
+					await assert.rejects(flint.createNote({ ...at, path: old.path }, call), /already exists/);
+					await flint.createNote({ ...at, path: "Other.md", content: "[[Old|a]] [in](Notes/Old.md)\n" }, call);
+					const rename = {
+						...at,
+						from: old.path,
+						to: "Archive/2026/New Name.md",
+						updateLinks: true,
+						planOnly: false,
+					};
+					const preview = await flint.renameEntry({ ...rename, planOnly: true }, call);
+					assert.equal(preview.totalReplacements, 3);
+					await assert.rejects(readFile(join(root, "Archive")), { code: "ENOENT" });
+					await flint.createNote({ ...at, path: "Third.md", content: "[[Old]]" }, call);
+					await assert.rejects(
+						flint.renameEntry({ ...rename, expectedRevision: preview.revision }, call),
+						/preview changed/,
+					);
+					const refreshed = await flint.renameEntry({ ...rename, planOnly: true }, call);
+					const applied = await flint.renameEntry({ ...rename, expectedRevision: refreshed.revision }, call);
+					assert.deepEqual(applied.skipped, []);
+					assert.equal(await readFile(applied.to, "utf8"), "[out](../../Other.md)\r\n");
+					assert.equal(
+						await readFile(join(root, "Other.md"), "utf8"),
+						"[[New Name|a]] [in](./Archive/2026/New%20Name.md)\n",
+					);
+					await flint.renameEntry({ ...rename, from: "Archive", to: "Moved" }, call);
+					assert.match(await readFile(join(root, "Other.md"), "utf8"), /Moved\/2026/);
+					const note = await flint.readNote({ ...at, path: "Other.md" }, call);
+					await writeFile(note.path, "external");
+					assert.equal(
+						(
+							await flint.saveNote(
+								{
+									workspace: at.workspace,
+									machine,
+									path: note.path,
+									expectedSha256: note.sha256,
+									content: "stale",
+								},
+								call,
+							)
+						).ok,
+						false,
+					);
+					assert.equal(await readFile(note.path, "utf8"), "external");
+					const other = join(root, "OTHER.md");
+					if (process.platform === "linux") {
+						await writeFile(other, "different");
+						await assert.rejects(
+							flint.renameEntry({ ...rename, from: note.path, to: other }, call),
+							/already exists/,
+						);
+						assert.equal(await readFile(other, "utf8"), "different");
+						await rm(other);
+					}
+					await flint.renameEntry({ ...rename, from: note.path, to: other }, call);
+					assert.equal(await readFile(other, "utf8"), "external");
+					const image = { ...at, path: join(root, "media", "one.png"), base64: "AQID" };
+					await flint.writeAsset(image, call);
+					await assert.rejects(flint.writeAsset(image, call), /already exists/);
+					const embeds = await flint.createNote(
+						{ ...at, path: "Images.md", content: "![[one.png|200]] ![[media/one.png]]" },
+						call,
+					);
+					await flint.renameEntry({ ...rename, from: image.path, to: "media/two.png" }, call);
+					assert.equal(await readFile(embeds.path, "utf8"), "![[two.png|200]] ![[media/two.png]]");
+					assert.equal((await flint.setPropertyType({ ...nested, key: "cost", type: "number" }, call)).ok, true);
+					const types = join(root, ".obsidian/types.json");
+					await writeFile(types, "[]");
+					assert.equal((await flint.setPropertyType({ ...at, key: "cost", type: "text" }, call)).ok, false);
+					assert.equal(await readFile(types, "utf8"), "[]");
+					await assert.rejects(flint.createNote({ ...at, path: "../outside.md" }, call));
+					const del = { ...at, path: other, mode: "trash" as const, recursive: false };
+					if (process.platform !== "win32") {
+						await symlink(other, join(root, "link.md"));
+						await assert.rejects(flint.deleteEntry({ ...del, path: "link.md", mode: "permanent" }, call));
+						await symlink(server.home, join(root, ".trash"));
+						await assert.rejects(flint.deleteEntry(del, call));
+						await assert.rejects(flint.createNote({ ...at, path: ".trash/outside.md" }, call));
+						await rm(join(root, ".trash"));
+					}
+					await mkdir(join(root, ".trash"));
+					await writeFile(join(root, ".trash/OTHER.md"), "older");
+					const deleted = await flint.deleteEntry(del, call);
+					assert.equal(await readFile(join(root, ".trash/OTHER.md"), "utf8"), "older");
+					assert.equal(await readFile(deleted.trashedTo!, "utf8"), "external");
+					await writeFile(join(root, "huge.md"), Buffer.alloc(FLINT_MAX_BYTES + 1));
+					await flint.createNote({ ...at, path: "Small.md" }, call);
+					await assert.rejects(
+						flint.renameEntry({ ...rename, from: "Small.md", to: "Next.md" }, call),
+						/truncated/,
+					);
+					await flint.renameEntry({ ...rename, from: "Small.md", to: "Next.md", updateLinks: false }, call);
+				}, ctx);
+				assert.deepEqual(server.errors, []);
+			} finally {
+				await harness.close(ctx);
+			}
+		} finally {
+			await server.close(ctx);
+		}
+	} finally {
+		await rm(isolated, { recursive: true, force: true });
+	}
+});

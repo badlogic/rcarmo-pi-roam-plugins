@@ -16,9 +16,12 @@ import {
 	forbidden,
 	idOf,
 	invalid,
+	isChordError,
 	isFullPath,
 	PI_WORKSPACE,
 	type PiRoamPrincipal,
+	parentPath,
+	pathBelow,
 	type Reference,
 	ThingsList,
 	type Watchable,
@@ -55,10 +58,10 @@ import {
 	FlintWikilinksPreference,
 	inferMarkdownImageMime,
 } from "./contract.ts";
-import { computeContentSha256, decodeEditableUtf8, readFlintSnapshot } from "./file-ops.ts";
+import { computeContentSha256, decodeEditableUtf8, inspectVaultEntry, readFlintSnapshot } from "./file-ops.ts";
 import { planLinkRewrite } from "./link-rewrite.ts";
 import { folderOf, uniqueFileName } from "./note-model.ts";
-import { type ObsidianPropertyType, parseTypesJson, serializeTypesJson } from "./obsidian-model.ts";
+import { parseTypesJson, serializeTypesJson } from "./obsidian-model.ts";
 import { VaultIndex } from "./vault-index.ts";
 
 async function valueOnce<T>(member: Watchable<T>, ctx: Context): Promise<T> {
@@ -133,6 +136,13 @@ function expandPathAgainstRoot(rawPath: string, rootFolder: string, homeFolder: 
 	return appendedPath(rootFolder, trimmed) ?? `${rootFolder.replace(/\/+$/, "")}/${trimmed}`;
 }
 
+// Files canonicalises only existing paths. Only its explicit not-found reply is a miss.
+function missingPath(error: unknown): boolean {
+	if (!isChordError(error)) return false;
+	const message = (error.details as { message?: { namespace: string; key: string } } | undefined)?.message;
+	return message?.namespace === "pi.files" && message.key === "notFound";
+}
+
 export default defineFacet((host, self) => {
 	self.contribute(Preferences, [
 		FlintPanePreference,
@@ -157,7 +167,7 @@ export default defineFacet((host, self) => {
 	interface PooledIndex {
 		readonly index: VaultIndex;
 		readonly root: string;
-		readonly hasObsidian: boolean;
+		attachments: Map<string, string | null>;
 		lastUsedMs: number;
 		dirty: boolean;
 		refreshing: Promise<void> | null;
@@ -173,6 +183,9 @@ export default defineFacet((host, self) => {
 	};
 	// One guard across clients of this service, keyed by canonical machine and path.
 	const saving = new Set<string>();
+	// A directory rename/delete also owns the paths below it.
+	const isSaving = (key: string) =>
+		Array.from(saving).some((lock) => lock === key || lock.startsWith(`${key}/`) || key.startsWith(`${lock}/`));
 
 	host.serve(
 		FlintService,
@@ -236,7 +249,8 @@ export default defineFacet((host, self) => {
 				let dir = start.replace(/\/+$/, "") || "/";
 				for (let depth = 0; depth < 12; depth++) {
 					try {
-						const marker = await reachablePath(machineHost, reach, workspace, `${dir}/.obsidian`, callCtx);
+						await reachablePath(machineHost, reach, workspace, dir, callCtx);
+						const marker = `${dir}/.obsidian`;
 						const info = await machineHost.env.fileInfo(marker, callCtx);
 						if (info.ok && info.value.kind === "directory") return { root: dir, hasObsidian: true };
 					} catch {
@@ -249,6 +263,22 @@ export default defineFacet((host, self) => {
 				return { root: start.replace(/\/+$/, "") || "/", hasObsidian: false };
 			};
 
+			// Validate both before creating parents and immediately before the write.
+			const prepareTarget = async (
+				{ env }: MachineHost,
+				root: string,
+				path: string,
+				overwrite: boolean,
+				ctx: Context,
+			) => {
+				const parent = parentPath(path)!;
+				const made = await env.createDir(parent, { recursive: true }, ctx);
+				if (!made.ok) throw invalid("args", made.error.message);
+				const { info } = await inspectVaultEntry(env, root, path, ctx);
+				if (info && (!overwrite || info.kind !== "file"))
+					throw invalid("args", `"${path}" already exists. Refusing to overwrite it.`);
+			};
+
 			const refreshIndex = async (
 				pooled: PooledIndex,
 				machineHost: MachineHost,
@@ -256,6 +286,7 @@ export default defineFacet((host, self) => {
 			): Promise<void> => {
 				const { index, root } = pooled;
 				const seen = new Set<string>();
+				const attachments = new Map<string, string | null>();
 				let truncated = false;
 				let bytes = 0;
 				const deadline = Date.now() + 60_000;
@@ -268,7 +299,10 @@ export default defineFacet((host, self) => {
 					}
 					const dir = queue.shift()!;
 					const listed = await machineHost.env.listDir(dir, callCtx);
-					if (!listed.ok) continue;
+					if (!listed.ok) {
+						truncated = true;
+						continue;
+					}
 					for (const entry of listed.value) {
 						if (entry.kind === "symlink") continue;
 						if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
@@ -276,8 +310,27 @@ export default defineFacet((host, self) => {
 						if (entry.kind === "directory") {
 							if (queue.length < 4000) queue.push(child);
 							else truncated = true;
-						} else if (/\.(?:md|markdown|mdx|mdown|mkd)$/i.test(entry.name) && entry.size <= FLINT_MAX_BYTES) {
+						} else if (/\.(?:md|markdown|mdx|mdown|mkd)$/i.test(entry.name)) {
+							if (
+								files.length >= INDEX_MAX_FILES ||
+								entry.size > FLINT_MAX_BYTES ||
+								bytes + entry.size > INDEX_MAX_BYTES
+							) {
+								truncated = true;
+								continue;
+							}
+							bytes += entry.size;
 							files.push({ path: child, size: entry.size, mtimeMs: entry.mtimeMs });
+						} else if (inferMarkdownImageMime(child) || /\.pdf$/i.test(child)) {
+							// Attachment embeds participate in renames, but never read them as text.
+							if (attachments.size >= INDEX_MAX_FILES * 2) {
+								truncated = true;
+								continue;
+							}
+							for (const name of new Set([entry.name, child.slice(root.length + 1)])) {
+								const key = name.toLowerCase();
+								attachments.set(key, attachments.has(key) ? null : child);
+							}
 						}
 					}
 				}
@@ -286,30 +339,37 @@ export default defineFacet((host, self) => {
 				const worker = async () => {
 					while (cursor < files.length) {
 						const file = files[cursor++]!;
-						seen.add(file.path);
-						if (index.isCurrent(file.path, file.size, file.mtimeMs)) continue;
-						if (bytes + file.size > INDEX_MAX_BYTES || Date.now() > deadline) {
+						if (index.isCurrent(file.path, file.size, file.mtimeMs)) {
+							seen.add(file.path);
+							continue;
+						}
+						if (Date.now() > deadline) {
 							truncated = true;
 							continue;
 						}
-						bytes += file.size;
+
 						const snapshot = await readFlintSnapshot(machineHost.env, file.path, callCtx).catch(() => undefined);
-						if (!snapshot) continue;
+						if (!snapshot || snapshot.bytes.byteLength !== file.size) {
+							truncated = true;
+							continue;
+						}
 						try {
 							index.upsert(file.path, decodeEditableUtf8(snapshot.bytes), file.size, file.mtimeMs);
+							seen.add(file.path);
 						} catch {
+							truncated = true;
 							// Binary/invalid UTF-8 notes are skipped, never fatal.
 						}
 					}
 				};
 				await Promise.all(Array.from({ length: 8 }, () => worker()));
+				pooled.attachments = attachments;
 				index.retainOnly(seen);
 				index.truncated = truncated;
 				index.builtAtMs = Date.now();
-				pooled.dirty = false;
 			};
 
-			const getIndex = async (
+			const getVault = async (
 				workspace: WorkspaceId,
 				explicitMachine: MachineId | undefined,
 				folder: string | undefined,
@@ -325,13 +385,30 @@ export default defineFacet((host, self) => {
 				const startFolder = await resolveWorkspaceRootFolder(workspace, machine, folder, machineHost, callCtx);
 				const start = await reachablePath(machineHost, reach, workspace, startFolder, callCtx);
 				const { root, hasObsidian } = await detectVaultRoot(workspace, reach, machineHost, start, callCtx);
+				return { machine, reach, machineHost, root, hasObsidian };
+			};
+			const getIndex = async (
+				workspace: WorkspaceId,
+				explicitMachine: MachineId | undefined,
+				folder: string | undefined,
+				caller: Caller,
+				callCtx: Ctx<PiRoamPrincipal>,
+				refresh = false,
+			) => {
+				const { machine, reach, machineHost, root, hasObsidian } = await getVault(
+					workspace,
+					explicitMachine,
+					folder,
+					caller,
+					callCtx,
+				);
 				const key = `${machineHost.env.id}\0${workspace}\0${reach.kind}\0${root}`;
 				let pooled = indexPool.get(key);
 				if (!pooled) {
 					pooled = {
 						index: new VaultIndex(root),
 						root,
-						hasObsidian,
+						attachments: new Map(),
 						lastUsedMs: Date.now(),
 						dirty: true,
 						refreshing: null,
@@ -350,7 +427,9 @@ export default defineFacet((host, self) => {
 							BACKGROUND_CONTEXT,
 						)
 						.then((res) => {
-							if (res.ok) created.stopWatch = () => res.value.stop(BACKGROUND_CONTEXT);
+							if (!res.ok) return;
+							if (indexPool.get(key) !== created) return res.value.stop(BACKGROUND_CONTEXT);
+							created.stopWatch = () => res.value.stop(BACKGROUND_CONTEXT);
 						})
 						.catch(() => {});
 					while (indexPool.size > MAX_INDEXES) {
@@ -361,12 +440,22 @@ export default defineFacet((host, self) => {
 					}
 				}
 				pooled.lastUsedMs = Date.now();
-				if (pooled.dirty || Date.now() - pooled.index.builtAtMs > INDEX_REFRESH_MS) {
-					pooled.refreshing ??= refreshIndex(pooled, machineHost, callCtx).finally(() => {
-						if (pooled) pooled.refreshing = null;
-					});
-					await pooled.refreshing;
+				if (refresh && pooled.refreshing) await pooled.refreshing;
+				if (
+					!pooled.refreshing &&
+					(refresh || pooled.dirty || Date.now() - pooled.index.builtAtMs > INDEX_REFRESH_MS)
+				) {
+					pooled.dirty = false;
+					pooled.refreshing = refreshIndex(pooled, machineHost, callCtx)
+						.catch((error) => {
+							pooled.dirty = true;
+							throw error;
+						})
+						.finally(() => {
+							pooled.refreshing = null;
+						});
 				}
+				if (pooled.refreshing) await pooled.refreshing;
 				return { machine, reach, machineHost, pooled, root, hasObsidian };
 			};
 
@@ -376,9 +465,11 @@ export default defineFacet((host, self) => {
 				name: string,
 				callCtx: Ctx<PiRoamPrincipal>,
 			): Promise<string | null> => {
-				const snapshot = await readFlintSnapshot(machineHost.env, `${root}/.obsidian/${name}`, callCtx).catch(
-					() => undefined,
+				const config = await inspectVaultEntry(machineHost.env, root, `.obsidian/${name}`, callCtx).catch(
+					() => null,
 				);
+				if (config?.info?.kind !== "file") return null;
+				const snapshot = await readFlintSnapshot(machineHost.env, config.path, callCtx).catch(() => undefined);
 				if (!snapshot) return null;
 				try {
 					return decodeEditableUtf8(snapshot.bytes);
@@ -487,8 +578,13 @@ export default defineFacet((host, self) => {
 							? machineHost.home
 							: await resolveWorkspaceRootFolder(workspace, machine, folder, machineHost, callCtx);
 					const candidatePath = expandPathAgainstRoot(path, rootFolder, machineHost.home);
-					const resolvedPath = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx);
-
+					const resolvedPath = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx).catch(
+						(error) => {
+							if (missingPath(error)) return null;
+							throw error;
+						},
+					);
+					if (!resolvedPath) return { machine, resolvedPath: candidatePath, kind: "missing" as const };
 					const infoRes = await machineHost.env.fileInfo(resolvedPath, callCtx);
 					if (!infoRes.ok) {
 						if (infoRes.error.code === "not_found") {
@@ -581,11 +677,12 @@ export default defineFacet((host, self) => {
 						throw forbidden("rcarmo.flint: machine Use access is required to save files.");
 					}
 
+					if (resolvedPath !== path) throw invalid("args", "The note path changed. Reopen it before saving.");
 					const encoded = new TextEncoder().encode(content);
 					if (encoded.byteLength > FLINT_MAX_BYTES)
 						throw invalid("args", "File exceeds the 4 MiB note size limit.");
 					const key = `${machineHost.env.id}\0${resolvedPath}`;
-					if (saving.has(key)) throw invalid("args", "A save is already in progress for this file. Try again.");
+					if (isSaving(key)) throw invalid("args", "A save is already in progress for this file. Try again.");
 					saving.add(key);
 					try {
 						const current = await readFlintSnapshot(machineHost.env, resolvedPath, callCtx);
@@ -640,21 +737,30 @@ export default defineFacet((host, self) => {
 						const hit = indexed?.pooled.index.resolveNote(note);
 						if (indexed && hit) return { machine: indexed.machine, resolvedPath: hit, kind: "file" as const };
 					}
-					const { machine, reach, machineHost } = await resolveMachineAndReach(
-						workspace,
-						explicitMachine,
-						caller,
-						callCtx,
-					);
-					const rootFolder = await resolveWorkspaceRootFolder(workspace, machine, folder, machineHost, callCtx);
+					const {
+						machine,
+						reach,
+						machineHost,
+						root: rootFolder,
+					} = await getVault(workspace, explicitMachine, folder, caller, callCtx);
 					const clean = note.trim().replace(/^\/+/, "");
+					if (!clean || clean.startsWith("~/") || clean.split(/[\\/]/).includes(".."))
+						throw invalid("args", "Invalid vault link.");
 					const withExt = /\.(?:md|markdown|mdx|mdown|mkd|png|jpe?g|gif|webp|svg|avif|bmp|ico|pdf)$/i.test(clean)
 						? clean
 						: `${clean}.md`;
 					// Exact vault-relative path first, then Obsidian's shortest-path basename search.
 					for (const candidate of [...new Set([withExt, `${clean}.md`, clean])]) {
-						const candidatePath = expandPathAgainstRoot(candidate, rootFolder, machineHost.home);
-						const resolvedPath = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx);
+						const candidatePath = appendedPath(rootFolder, candidate);
+						if (!candidatePath) continue;
+						const resolvedPath = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx).catch(
+							(error) => {
+								if (missingPath(error)) return null;
+								throw error;
+							},
+						);
+						if (!resolvedPath) continue;
+						if (!pathBelow(rootFolder, resolvedPath)) throw invalid("args", "Link points outside the vault.");
 						const info = await machineHost.env.fileInfo(resolvedPath, callCtx);
 						if (info.ok && info.value.kind !== "symlink") {
 							return {
@@ -704,33 +810,27 @@ export default defineFacet((host, self) => {
 						matches.sort((a, b) => a.length - b.length);
 						if (matches[0]) return { machine, resolvedPath: matches[0], kind: "file" as const };
 					}
-					const candidatePath = expandPathAgainstRoot(withExt, rootFolder, machineHost.home);
-					const resolvedPath = await reachablePath(machineHost, reach, workspace, candidatePath, callCtx);
-					return { machine, resolvedPath, kind: "missing" as const };
+					const candidatePath = appendedPath(rootFolder, withExt);
+					if (!candidatePath) throw invalid("args", "Invalid vault link.");
+					return { machine, resolvedPath: candidatePath, kind: "missing" as const };
 				},
 
-				writeAsset: async ({ workspace, machine, path, base64, overwrite }, callCtx) => {
+				writeAsset: async ({ workspace, machine, folder, path, base64, overwrite }, callCtx) => {
 					if (!callCtx.principal) throw forbidden("rcarmo.flint: authentication required");
 					const caller = callerOfPrincipal(callCtx.principal);
-					const { reach, machineHost } = await resolveMachineAndReach(workspace, machine, caller, callCtx);
+					const { reach, machineHost, root } = await getVault(workspace, machine, folder, caller, callCtx);
 					requireUse(reach);
-					if (!inferMarkdownImageMime(path)) throw invalid("args", `Unsupported image extension for "${path}".`);
-					const resolvedPath = await reachablePath(machineHost, reach, workspace, path, callCtx);
+					const { path: resolvedPath } = await inspectVaultEntry(machineHost.env, root, path, callCtx);
+					if (!inferMarkdownImageMime(resolvedPath))
+						throw invalid("args", `Unsupported image extension for "${path}".`);
 					const bytes = Buffer.from(base64, "base64");
 					if (bytes.byteLength === 0 || bytes.byteLength > FLINT_MAX_IMAGE_BYTES)
 						throw invalid("args", "Image is empty or exceeds the 16 MiB limit.");
 					const key = `${machineHost.env.id}\0${resolvedPath}`;
-					if (saving.has(key)) throw invalid("args", "A write is already in progress for this file. Try again.");
+					if (isSaving(key)) throw invalid("args", "A write is already in progress for this file. Try again.");
 					saving.add(key);
 					try {
-						const existing = await machineHost.env.fileInfo(resolvedPath, callCtx);
-						if (existing.ok && !overwrite)
-							throw invalid("args", `"${resolvedPath}" already exists. Refusing to overwrite it.`);
-						const parent = resolvedPath.slice(0, resolvedPath.lastIndexOf("/")) || "/";
-						await machineHost.env.createDir(parent, { recursive: true }, callCtx).catch(() => {});
-						const recheck = await machineHost.env.fileInfo(resolvedPath, callCtx);
-						if (recheck.ok && !overwrite)
-							throw invalid("args", `"${resolvedPath}" already exists. Refusing to overwrite it.`);
+						await prepareTarget(machineHost, root, resolvedPath, overwrite === true, callCtx);
 						const writeRes = await machineHost.env.writeFile(resolvedPath, bytes, callCtx);
 						if (!writeRes.ok)
 							throw invalid("args", `Failed to write "${resolvedPath}": ${writeRes.error.message}`);
@@ -744,30 +844,25 @@ export default defineFacet((host, self) => {
 				createNote: async ({ workspace, machine: explicitMachine, folder, path, content }, callCtx) => {
 					if (!callCtx.principal) throw forbidden("rcarmo.flint: authentication required");
 					const caller = callerOfPrincipal(callCtx.principal);
-					const { machine, reach, machineHost, resolvedPath } = await resolveVaultPath(
+					const { machine, reach, machineHost, root } = await getVault(
 						workspace,
 						explicitMachine,
 						folder,
-						path,
 						caller,
 						callCtx,
 					);
 					requireUse(reach);
+					const { path: resolvedPath } = await inspectVaultEntry(machineHost.env, root, path, callCtx);
 					if (!/\.(?:md|markdown|mdx|mdown|mkd)$/i.test(resolvedPath))
 						throw invalid("args", "Flint only creates Markdown notes.");
 					const text = content ?? "";
 					const encoded = new TextEncoder().encode(text);
 					if (encoded.byteLength > FLINT_MAX_BYTES) throw invalid("args", "Note exceeds the 4 MiB limit.");
 					const key = `${machineHost.env.id}\0${resolvedPath}`;
-					if (saving.has(key)) throw invalid("args", "A write is already in progress for this file. Try again.");
+					if (isSaving(key)) throw invalid("args", "A write is already in progress for this file. Try again.");
 					saving.add(key);
 					try {
-						const existing = await machineHost.env.fileInfo(resolvedPath, callCtx);
-						if (existing.ok) throw invalid("args", `"${resolvedPath}" already exists.`);
-						const parent = resolvedPath.slice(0, resolvedPath.lastIndexOf("/")) || "/";
-						await machineHost.env.createDir(parent, { recursive: true }, callCtx).catch(() => {});
-						const recheck = await machineHost.env.fileInfo(resolvedPath, callCtx);
-						if (recheck.ok) throw invalid("args", `"${resolvedPath}" already exists.`);
+						await prepareTarget(machineHost, root, resolvedPath, false, callCtx);
 						const writeRes = await machineHost.env.writeFile(resolvedPath, encoded, callCtx);
 						if (!writeRes.ok)
 							throw invalid("args", `Failed to create "${resolvedPath}": ${writeRes.error.message}`);
@@ -880,7 +975,7 @@ export default defineFacet((host, self) => {
 				setPropertyType: async ({ workspace, machine: explicitMachine, folder, key, type }, callCtx) => {
 					if (!callCtx.principal) throw forbidden("rcarmo.flint: authentication required");
 					const caller = callerOfPrincipal(callCtx.principal);
-					const { reach, machineHost, root, hasObsidian } = await getIndex(
+					const { reach, machineHost, root, hasObsidian } = await getVault(
 						workspace,
 						explicitMachine,
 						folder,
@@ -895,22 +990,29 @@ export default defineFacet((host, self) => {
 							error: "No .obsidian vault was found above this folder, so the property type was not persisted vault-wide.",
 						};
 					}
-					const typesPath = await reachablePath(
-						machineHost,
-						reach,
-						workspace,
-						`${root}/.obsidian/types.json`,
+					const { path: typesPath } = await inspectVaultEntry(
+						machineHost.env,
+						root,
+						".obsidian/types.json",
 						callCtx,
 					);
 					const lockKey = `${machineHost.env.id}\0${typesPath}`;
-					if (saving.has(lockKey)) return { ok: false, root, error: "A write is already in progress. Try again." };
+					if (isSaving(lockKey)) return { ok: false, root, error: "A write is already in progress. Try again." };
 					saving.add(lockKey);
 					try {
-						const existing = await readFlintSnapshot(machineHost.env, typesPath, callCtx).catch(() => undefined);
+						const existing = await readFlintSnapshot(machineHost.env, typesPath, callCtx);
 						const existingText = existing ? decodeEditableUtf8(existing.bytes) : null;
-						if (existingText !== null && existingText.trim() !== "") {
+						if (existingText !== null) {
 							try {
-								JSON.parse(existingText);
+								const parsed = JSON.parse(existingText);
+								if (
+									!parsed ||
+									typeof parsed !== "object" ||
+									Array.isArray(parsed) ||
+									("types" in parsed &&
+										(!parsed.types || typeof parsed.types !== "object" || Array.isArray(parsed.types)))
+								)
+									throw new Error("Invalid registry");
 							} catch {
 								return {
 									ok: false,
@@ -919,13 +1021,13 @@ export default defineFacet((host, self) => {
 								};
 							}
 						}
-						const registry: Record<string, ObsidianPropertyType> = existingText
-							? parseTypesJson(existingText)
-							: {};
-						registry[key] = type;
+						const registry = { [key]: type };
 						// Re-check the file did not change under us before writing.
-						const recheck = await readFlintSnapshot(machineHost.env, typesPath, callCtx).catch(() => undefined);
-						if (computeContentSha256(recheck?.bytes ?? "") !== computeContentSha256(existing?.bytes ?? "")) {
+						const recheck = await readFlintSnapshot(machineHost.env, typesPath, callCtx);
+						if (
+							Boolean(existing) !== Boolean(recheck) ||
+							computeContentSha256(recheck?.bytes ?? "") !== computeContentSha256(existing?.bytes ?? "")
+						) {
 							return { ok: false, root, error: ".obsidian/types.json changed on disk. Try again." };
 						}
 						const written = await machineHost.env.writeFile(
@@ -941,7 +1043,7 @@ export default defineFacet((host, self) => {
 				},
 
 				renameEntry: async (
-					{ workspace, machine: explicitMachine, folder, from, to, updateLinks, planOnly },
+					{ workspace, machine: explicitMachine, folder, from, to, updateLinks, planOnly, expectedRevision },
 					callCtx,
 				) => {
 					if (!callCtx.principal) throw forbidden("rcarmo.flint: authentication required");
@@ -952,45 +1054,75 @@ export default defineFacet((host, self) => {
 						folder,
 						caller,
 						callCtx,
+						updateLinks,
 					);
 					requireUse(reach);
-					const resolveEntryPath = async (raw: string) => {
-						const candidate = isFullPath(raw.trim()) ? raw.trim() : `${root}/${raw.trim().replace(/^\.\//, "")}`;
-						return reachablePath(machineHost, reach, workspace, candidate, callCtx);
-					};
-					const fromPath = await resolveEntryPath(from);
-					const toPath = await resolveEntryPath(to);
-					if (!fromPath.startsWith(`${root}/`) || !toPath.startsWith(`${root}/`))
-						throw invalid("args", "Flint only renames or moves entries inside the vault.");
+					const { env } = machineHost;
+					const { path: fromPath, info: fromInfo } = await inspectVaultEntry(env, root, from, callCtx);
+					if (!fromInfo) throw invalid("args", "The entry no longer exists.");
+					const { path: toPath } = await inspectVaultEntry(env, root, to, callCtx);
 					if (fromPath === toPath) throw invalid("args", "The new name is the same as the old name.");
 					if (toPath.startsWith(`${fromPath}/`)) throw invalid("args", "A folder cannot be moved inside itself.");
-					const fromInfo = await machineHost.env.fileInfo(fromPath, callCtx);
-					if (!fromInfo.ok) throw invalid("args", `Cannot rename "${fromPath}": ${fromInfo.error.message}`);
-					if (fromInfo.value.kind === "symlink") throw invalid("args", "Flint does not rename symlinks.");
-					const kind = fromInfo.value.kind === "directory" ? ("directory" as const) : ("file" as const);
-					const destInfo = await machineHost.env.fileInfo(toPath, callCtx);
-					const caseOnly = destInfo.ok && fromPath.toLowerCase() === toPath.toLowerCase() && fromPath !== toPath;
-					if (destInfo.ok && !caseOnly)
+					const kind = fromInfo.kind === "directory" ? ("directory" as const) : ("file" as const);
+					const checkDestination = async () => {
+						const { info } = await inspectVaultEntry(env, root, toPath, callCtx);
+						if (!info) return;
+						// A case-sensitive vault can contain both Foo.md and foo.md. Allow the
+						// same entry under a different spelling only when the listing proves it.
+						if (folderOf(fromPath) === folderOf(toPath) && fromPath.toLowerCase() === toPath.toLowerCase()) {
+							const listed = await env.listDir(folderOf(fromPath), callCtx);
+							const source = fromPath.split("/").at(-1)!;
+							if (listed.ok) {
+								const matches = listed.value.filter(
+									(entry) => entry.name.toLowerCase() === source.toLowerCase(),
+								);
+								if (matches.length === 1 && matches[0]?.name === source) return;
+							}
+						}
 						throw invalid("args", `"${toPath}" already exists. Refusing to overwrite it.`);
-
+					};
+					await checkDestination();
 					const mapPath = (path: string): string | null => {
 						if (path === fromPath) return toPath;
 						if (kind === "directory" && path.startsWith(`${fromPath}/`))
 							return `${toPath}${path.slice(fromPath.length)}`;
 						return null;
 					};
+					const files = updateLinks ? pooled.index.entries() : [];
 					const plan = updateLinks
-						? planLinkRewrite(
-								pooled.index.entries().map((entry) => ({ path: entry.path, content: entry.content })),
-								{
-									vaultRoot: root,
-									mapPath,
-									resolveNote: (note) => pooled.index.resolveNoteStrict(note),
-									isAlias: (note, path) => pooled.index.isAliasFor(note, path),
+						? planLinkRewrite(files, {
+								vaultRoot: root,
+								mapPath,
+								resolveNote: (note) => {
+									const key = note.trim().replace(/^\//, "").toLowerCase();
+									return pooled.attachments.has(key)
+										? (pooled.attachments.get(key) ?? null)
+										: pooled.index.resolveNoteStrict(note);
 								},
-							)
+								isAlias: (note, path) => pooled.index.isAliasFor(note, path),
+							})
 						: { changes: [], totalReplacements: 0 };
+					// Bind confirmation to the source and exact set of rewrites, not just the count.
+					const revision = computeContentSha256(
+						JSON.stringify([
+							fromPath,
+							toPath,
+							kind,
+							fromInfo.size,
+							fromInfo.mtimeMs,
+							plan.changes
+								.map((change) => [
+									change.path,
+									computeContentSha256(change.original),
+									computeContentSha256(change.content),
+								])
+								.sort(),
+						]),
+					);
+					if (expectedRevision !== undefined && expectedRevision !== revision)
+						throw invalid("args", "The rename preview changed. Preview link updates again.");
 					const preview = {
+						revision,
 						machine,
 						from: fromPath,
 						to: toPath,
@@ -1015,47 +1147,38 @@ export default defineFacet((host, self) => {
 
 					const locks = [`${machineHost.env.id}\0${fromPath}`, `${machineHost.env.id}\0${toPath}`];
 					for (const lock of locks) {
-						if (saving.has(lock))
-							throw invalid("args", "A write is already in progress for this file. Try again.");
+						if (isSaving(lock)) throw invalid("args", "A write is already in progress for this file. Try again.");
 					}
 					for (const lock of locks) saving.add(lock);
 					const skipped: { path: string; reason: string }[] = [];
 					try {
-						const parent = folderOf(toPath) || "/";
-						await machineHost.env.createDir(parent, { recursive: true }, callCtx).catch(() => {});
-						const recheck = await machineHost.env.fileInfo(toPath, callCtx);
-						if (recheck.ok && !caseOnly)
-							throw invalid("args", `"${toPath}" already exists. Refusing to overwrite it.`);
-						let renamed = await machineHost.env.renameFile(fromPath, toPath, callCtx);
-						if (!renamed.ok && caseOnly) {
-							// Case-only rename on a case-insensitive filesystem: hop via a temp name.
-							const temp = `${toPath}.flint-rename-${Date.now()}`;
-							const hop = await machineHost.env.renameFile(fromPath, temp, callCtx);
-							renamed = hop.ok ? await machineHost.env.renameFile(temp, toPath, callCtx) : hop;
-							if (!renamed.ok && hop.ok)
-								await machineHost.env.renameFile(temp, fromPath, callCtx).catch(() => {});
-						}
-						if (!renamed.ok && kind === "file") {
-							// Cross-device fallback: copy, verify hash, then remove the source.
-							const snapshot = await readFlintSnapshot(machineHost.env, fromPath, callCtx).catch(
-								() => undefined,
-							);
+						const parent = parentPath(toPath)!;
+						const made = await env.createDir(parent, { recursive: true }, callCtx);
+						if (!made.ok) throw invalid("args", made.error.message);
+						const source = await inspectVaultEntry(env, root, fromPath, callCtx);
+						if (source.info?.kind !== fromInfo.kind) throw invalid("args", "The source changed. Try again.");
+						await checkDestination();
+						let renamed = await env.renameFile(fromPath, toPath, callCtx);
+						// Only cross-device moves warrant a copy. Never fall back on a permission or collision error.
+						if (!renamed.ok && kind === "file" && /\bEXDEV\b|cross-device/i.test(renamed.error.message)) {
+							const snapshot = await readFlintSnapshot(env, fromPath, callCtx);
 							if (snapshot) {
-								const written = await machineHost.env.writeFile(toPath, snapshot.bytes, callCtx);
-								if (written.ok) {
-									const verify = await readFlintSnapshot(machineHost.env, toPath, callCtx).catch(
-										() => undefined,
-									);
-									if (verify && computeContentSha256(verify.bytes) === computeContentSha256(snapshot.bytes)) {
-										const removed = await machineHost.env.remove(fromPath, { force: false }, callCtx);
-										if (removed.ok) renamed = { ok: true, value: undefined };
-										else
-											skipped.push({
-												path: fromPath,
-												reason: `Copied, but removing the original failed: ${removed.error.message}`,
-											});
-									}
-								}
+								await prepareTarget(machineHost, root, toPath, false, callCtx);
+								const written = await env.writeFile(toPath, snapshot.bytes, callCtx);
+								if (!written.ok) throw invalid("args", written.error.message);
+								const verify = await readFlintSnapshot(env, toPath, callCtx);
+								const original = await readFlintSnapshot(env, fromPath, callCtx);
+								const hash = computeContentSha256(snapshot.bytes);
+								if (
+									!verify ||
+									!original ||
+									computeContentSha256(verify.bytes) !== hash ||
+									computeContentSha256(original.bytes) !== hash
+								)
+									throw invalid("args", "File changed during copy. Both paths were left in place.");
+								renamed = await env.remove(fromPath, { force: false }, callCtx);
+								if (!renamed.ok)
+									throw invalid("args", `Copied, but removing the original failed: ${renamed.error.message}`);
 							}
 						}
 						if (!renamed.ok) throw invalid("args", `Failed to rename "${fromPath}": ${renamed.error.message}`);
@@ -1065,40 +1188,24 @@ export default defineFacet((host, self) => {
 						for (const change of plan.changes) {
 							const effectivePath = mapPath(change.path) ?? change.path;
 							const lock = `${machineHost.env.id}\0${effectivePath}`;
-							if (saving.has(lock)) {
+							const owned = locks.some((held) => lock === held || lock.startsWith(`${held}/`));
+							if (!owned && isSaving(lock)) {
 								skipped.push({ path: change.path, reason: "A save was already in progress." });
 								continue;
 							}
-							saving.add(lock);
+							if (!owned) saving.add(lock);
 							try {
-								const current = await readFlintSnapshot(machineHost.env, effectivePath, callCtx).catch(
-									() => undefined,
-								);
-								if (!current) {
-									skipped.push({ path: change.path, reason: "File disappeared during rename." });
+								const { info } = await inspectVaultEntry(env, root, effectivePath, callCtx);
+								const current = info?.kind === "file" && (await readFlintSnapshot(env, effectivePath, callCtx));
+
+								if (!current || computeContentSha256(current.bytes) !== computeContentSha256(change.original)) {
+									skipped.push({ path: change.path, reason: "Changed on disk during rename." });
 									continue;
 								}
-								const currentText = decodeEditableUtf8(current.bytes);
-								const indexed = pooled.index.get(change.path)?.content;
-								let nextContent = change.content;
-								if (indexed !== undefined && currentText !== indexed) {
-									const replanned = planLinkRewrite([{ path: change.path, content: currentText }], {
-										vaultRoot: root,
-										mapPath,
-										resolveNote: (note) => pooled.index.resolveNoteStrict(note),
-										isAlias: (note, path) => pooled.index.isAliasFor(note, path),
-									});
-									if (replanned.changes.length === 0) {
-										skipped.push({ path: change.path, reason: "Changed on disk; links no longer match." });
-										continue;
-									}
-									nextContent = replanned.changes[0]!.content;
-								}
-								const written = await machineHost.env.writeFile(
-									effectivePath,
-									new TextEncoder().encode(nextContent),
-									callCtx,
-								);
+								const bytes = new TextEncoder().encode(change.content);
+								if (bytes.byteLength > FLINT_MAX_BYTES)
+									throw invalid("args", "Updated note would exceed 4 MiB.");
+								const written = await env.writeFile(effectivePath, bytes, callCtx);
 								if (!written.ok) skipped.push({ path: change.path, reason: written.error.message });
 							} catch (err) {
 								skipped.push({
@@ -1106,7 +1213,7 @@ export default defineFacet((host, self) => {
 									reason: err instanceof Error ? err.message : String(err),
 								});
 							} finally {
-								saving.delete(lock);
+								if (!owned) saving.delete(lock);
 							}
 						}
 					} finally {
@@ -1119,7 +1226,7 @@ export default defineFacet((host, self) => {
 				deleteEntry: async ({ workspace, machine: explicitMachine, folder, path, mode, recursive }, callCtx) => {
 					if (!callCtx.principal) throw forbidden("rcarmo.flint: authentication required");
 					const caller = callerOfPrincipal(callCtx.principal);
-					const { machine, reach, machineHost, root } = await getIndex(
+					const { machine, reach, machineHost, root } = await getVault(
 						workspace,
 						explicitMachine,
 						folder,
@@ -1127,33 +1234,39 @@ export default defineFacet((host, self) => {
 						callCtx,
 					);
 					requireUse(reach);
-					const candidate = isFullPath(path.trim()) ? path.trim() : `${root}/${path.trim().replace(/^\.\//, "")}`;
-					const resolvedPath = await reachablePath(machineHost, reach, workspace, candidate, callCtx);
-					if (resolvedPath === root || !resolvedPath.startsWith(`${root}/`))
-						throw invalid("args", "Flint only deletes entries inside the vault.");
-					const info = await machineHost.env.fileInfo(resolvedPath, callCtx);
-					if (!info.ok) throw invalid("args", `Cannot delete "${resolvedPath}": ${info.error.message}`);
-					if (info.value.kind === "symlink") throw invalid("args", "Flint does not delete symlinks.");
-					if (info.value.kind === "directory" && !recursive)
+					const { path: resolvedPath, info } = await inspectVaultEntry(machineHost.env, root, path, callCtx);
+					if (!info) throw invalid("args", "The entry no longer exists.");
+					if (info.kind === "directory" && !recursive)
 						throw invalid("args", "Deleting a folder needs explicit recursive confirmation.");
 					const lock = `${machineHost.env.id}\0${resolvedPath}`;
-					if (saving.has(lock)) throw invalid("args", "A write is already in progress for this file. Try again.");
+					if (isSaving(lock)) throw invalid("args", "A write is already in progress for this file. Try again.");
 					saving.add(lock);
 					try {
 						if (mode === "trash") {
-							const trashDir = `${root}/.trash`;
-							await machineHost.env.createDir(trashDir, { recursive: true }, callCtx).catch(() => {});
+							const { path: trashDir } = await inspectVaultEntry(machineHost.env, root, ".trash", callCtx);
+							const made = await machineHost.env.createDir(trashDir, { recursive: true }, callCtx);
+							if (!made.ok) throw invalid("args", made.error.message);
 							const listed = await machineHost.env.listDir(trashDir, callCtx);
-							const taken = new Set(listed.ok ? listed.value.map((entry) => entry.name) : []);
+							if (!listed.ok) throw invalid("args", listed.error.message);
+							const taken = new Set(listed.value.map((entry) => entry.name));
 							const name = uniqueFileName(resolvedPath.split("/").at(-1) ?? "note", taken);
 							const trashedTo = `${trashDir}/${name}`;
-							const moved = await machineHost.env.renameFile(resolvedPath, trashedTo, callCtx);
-							if (!moved.ok) throw invalid("args", `Failed to trash "${resolvedPath}": ${moved.error.message}`);
+							const destLock = `${machineHost.env.id}\0${trashedTo}`;
+							if (isSaving(destLock)) throw invalid("args", "Trash is busy. Try again.");
+							saving.add(destLock);
+							try {
+								await prepareTarget(machineHost, root, trashedTo, false, callCtx);
+								const moved = await machineHost.env.renameFile(resolvedPath, trashedTo, callCtx);
+								if (!moved.ok)
+									throw invalid("args", `Failed to trash "${resolvedPath}": ${moved.error.message}`);
+							} finally {
+								saving.delete(destLock);
+							}
 							return { machine, path: resolvedPath, trashedTo };
 						}
 						const removed = await machineHost.env.remove(
 							resolvedPath,
-							{ recursive: info.value.kind === "directory", force: false },
+							{ recursive: info.kind === "directory", force: false },
 							callCtx,
 						);
 						if (!removed.ok)
@@ -1168,7 +1281,7 @@ export default defineFacet((host, self) => {
 				createFolder: async ({ workspace, machine: explicitMachine, folder, path }, callCtx) => {
 					if (!callCtx.principal) throw forbidden("rcarmo.flint: authentication required");
 					const caller = callerOfPrincipal(callCtx.principal);
-					const { machine, reach, machineHost, root } = await getIndex(
+					const { machine, reach, machineHost, root } = await getVault(
 						workspace,
 						explicitMachine,
 						folder,
@@ -1176,12 +1289,8 @@ export default defineFacet((host, self) => {
 						callCtx,
 					);
 					requireUse(reach);
-					const candidate = isFullPath(path.trim()) ? path.trim() : `${root}/${path.trim().replace(/^\.\//, "")}`;
-					const resolvedPath = await reachablePath(machineHost, reach, workspace, candidate, callCtx);
-					if (!resolvedPath.startsWith(`${root}/`))
-						throw invalid("args", "Flint only creates folders inside the vault.");
-					const existing = await machineHost.env.fileInfo(resolvedPath, callCtx);
-					if (existing.ok) throw invalid("args", `"${resolvedPath}" already exists.`);
+					const { path: resolvedPath, info } = await inspectVaultEntry(machineHost.env, root, path, callCtx);
+					if (info) throw invalid("args", `"${resolvedPath}" already exists.`);
 					const created = await machineHost.env.createDir(resolvedPath, { recursive: true }, callCtx);
 					if (!created.ok) throw invalid("args", `Failed to create folder: ${created.error.message}`);
 					markIndexesDirty();

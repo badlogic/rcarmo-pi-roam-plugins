@@ -99,6 +99,8 @@
 }
 
 .conflictActions {
+	flex-wrap: wrap;
+	min-width: 0;
 	display: flex;
 	gap: var(--semantic-dimension-space-gap-x-small);
 }
@@ -328,13 +330,15 @@
 }
 
 .explorerRow {
+	flex-wrap: wrap;
 	display: flex;
 	align-items: center;
 	gap: 2px;
 }
 
 .explorerName {
-	flex: 1;
+	flex: 1 1 7rem;
+	min-width: 0;
 	text-align: left;
 	padding: 2px 6px;
 	border-radius: 6px;

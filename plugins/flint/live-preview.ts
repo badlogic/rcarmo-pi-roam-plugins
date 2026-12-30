@@ -1277,6 +1277,18 @@ function decorateBlockquote(node: SyntaxNode, view: EditorView): DecorationEntry
 	return entries;
 }
 
+// View plugins may not replace line breaks or provide block decorations.
+// Keep the widget on the first line and hide continuation lines like folded callouts.
+function previewBlock(doc: Text, first: number, last: number, widget: WidgetType): DecorationEntry[] {
+	const line = doc.line(first);
+	const entries: DecorationEntry[] = [{ from: line.from, to: line.to, decoration: Decoration.replace({ widget }) }];
+	for (let n = first + 1; n <= last; n++) {
+		const { from } = doc.line(n);
+		entries.push({ from, to: from, decoration: Decoration.line({ class: "cm-md-block-source-hidden" }) });
+	}
+	return entries;
+}
+
 function decorateFencedCode(node: SyntaxNode, view: EditorView): DecorationEntry[] {
 	const doc = view.state.doc;
 	const startLine = doc.lineAt(node.from);
@@ -1308,16 +1320,12 @@ function decorateFencedCode(node: SyntaxNode, view: EditorView): DecorationEntry
 	// into the fence reveals the source (handled by the cursorInside branch).
 	const fenceLang = lang.toLowerCase();
 	if (fenceLang === "mermaid" || fenceLang === "math") {
-		return [
-			{
-				from: startLine.from,
-				to: endLine.to,
-				decoration: Decoration.replace({
-					widget: fenceLang === "mermaid" ? new DiagramWidget(codeBody) : new MathWidget(codeBody.trim(), true),
-					block: true,
-				}),
-			},
-		];
+		return previewBlock(
+			doc,
+			startLine.number,
+			endLine.number,
+			fenceLang === "mermaid" ? new DiagramWidget(codeBody) : new MathWidget(codeBody.trim(), true),
+		);
 	}
 
 	entries.push({
@@ -1491,6 +1499,7 @@ class MarkdownLivePreviewPlugin {
 		const freezeReleased =
 			!frozen && update.transactions.some((tr) => tr.effects.some((ef) => ef.is(setLivePreviewFrozen)));
 		const forced =
+			(!update.docChanged && syntaxTree(update.state) !== syntaxTree(update.startState)) ||
 			update.state.facet(imageLoader) !== update.startState.facet(imageLoader) ||
 			update.transactions.some((tr) => tr.effects.some((ef) => ef.is(forceLivePreviewRebuild)));
 
@@ -1636,7 +1645,7 @@ class MarkdownLivePreviewPlugin {
 			let fenceMarker: string | null = null;
 			let mathStart = -1;
 			let mathLines: string[] = [];
-			const fmLine = doc.lineAt(Math.min(doc.length, fmEndPos)).number;
+			const fmLine = fmEndPos < 0 ? 1 : doc.lineAt(fmEndPos).number + 1;
 			for (let ln = fmLine; ln <= Math.min(doc.lines, lastVisible); ln += 1) {
 				const line = doc.line(ln);
 				const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line.text);
@@ -1652,14 +1661,7 @@ class MarkdownLivePreviewPlugin {
 					if (single) {
 						if (!cursorInRange(view, line.from, line.to)) {
 							coveredMathLines.add(ln);
-							entries.push({
-								from: line.from,
-								to: line.to,
-								decoration: Decoration.replace({
-									widget: new MathWidget(single[1]!.trim(), true),
-									block: true,
-								}),
-							});
+							entries.push(...previewBlock(doc, ln, ln, new MathWidget(single[1]!.trim(), true)));
 						}
 						continue;
 					}
@@ -1674,14 +1676,7 @@ class MarkdownLivePreviewPlugin {
 					const startLine = doc.line(mathStart);
 					if (!cursorInRange(view, startLine.from, line.to)) {
 						for (let covered = mathStart; covered <= ln; covered += 1) coveredMathLines.add(covered);
-						entries.push({
-							from: startLine.from,
-							to: line.to,
-							decoration: Decoration.replace({
-								widget: new MathWidget(mathLines.join("\n").trim(), true),
-								block: true,
-							}),
-						});
+						entries.push(...previewBlock(doc, mathStart, ln, new MathWidget(mathLines.join("\n").trim(), true)));
 					}
 					mathStart = -1;
 					mathLines = [];
@@ -2016,7 +2011,7 @@ export function markdownLivePreviewTheme(proseFont: FlintProseFont): Extension {
 		".cm-md-callout-hue-11": { "--cm-callout-accent": "hsl(330 65% 45%)" },
 		".cm-md-callout-line-first": { paddingTop: "6px", borderRadius: "0 6px 0 0" },
 		".cm-md-callout-line-last": { paddingBottom: "6px", borderRadius: "0 0 6px 0" },
-		".cm-md-callout-collapsed-line": { display: "none" },
+		".cm-md-callout-collapsed-line, .cm-md-block-source-hidden": { display: "none" },
 		".cm-md-callout-title": {
 			display: "inline-flex",
 			alignItems: "center",

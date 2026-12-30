@@ -329,6 +329,7 @@ export const FlintService = flintPlugin.remote("service", {
 			obj({
 				workspace: WorkspaceId,
 				machine: MachineId,
+				folder: opt(str({ max: 4096 })),
 				path: str({ min: 1, max: 4096 }),
 				base64: str({ max: Math.ceil(FLINT_MAX_IMAGE_BYTES * 1.4) }),
 				overwrite: opt(bool()),
@@ -429,6 +430,7 @@ export const FlintService = flintPlugin.remote("service", {
 				to: str({ min: 1, max: 4096 }),
 				updateLinks: bool(),
 				planOnly: bool(),
+				expectedRevision: opt(str({ min: 64, max: 64 })),
 			}),
 			obj({
 				machine: MachineId,
@@ -440,6 +442,7 @@ export const FlintService = flintPlugin.remote("service", {
 				totalReplacements: int({ min: 0 }),
 				truncated: bool(),
 				applied: bool(),
+				revision: str({ min: 64, max: 64 }),
 			}),
 		),
 		/** Delete a note/folder to the vault `.trash` or permanently. */

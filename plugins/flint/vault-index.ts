@@ -37,7 +37,7 @@ export class VaultIndex {
 	private lookupCache: {
 		byTitle: Map<string, IndexedNote[]>;
 		byAlias: Map<string, IndexedNote[]>;
-		byRel: Map<string, IndexedNote>;
+		byRel: Map<string, IndexedNote[]>;
 	} | null = null;
 	truncated = false;
 	builtAtMs = 0;
@@ -91,7 +91,7 @@ export class VaultIndex {
 		if (this.lookupCache) return this.lookupCache;
 		const byTitle = new Map<string, IndexedNote[]>();
 		const byAlias = new Map<string, IndexedNote[]>();
-		const byRel = new Map<string, IndexedNote>();
+		const byRel = new Map<string, IndexedNote[]>();
 		const push = (map: Map<string, IndexedNote[]>, key: string, entry: IndexedNote) => {
 			const list = map.get(key);
 			if (list) list.push(entry);
@@ -100,7 +100,8 @@ export class VaultIndex {
 		for (const entry of this.notes.values()) {
 			push(byTitle, entry.title.toLowerCase(), entry);
 			for (const alias of entry.aliases) push(byAlias, alias.toLowerCase(), entry);
-			byRel.set(
+			push(
+				byRel,
 				entry.path
 					.slice(this.root.length + 1)
 					.replace(MD_EXT, "")
@@ -123,16 +124,15 @@ export class VaultIndex {
 	/**
 	 * Resolve a wikilink note part the Obsidian way: exact vault-relative
 	 * path, then shortest matching title, then alias (a real note name wins
-	 * over another note's alias). Returns null when nothing matches or when
-	 * two equally-short candidates tie — callers that rewrite links must not
-	 * guess, and navigation falls back to the fuzzy search.
+	 * over another note's alias). Returns null when nothing matches. When
+	 * two candidates tie, use a stable path ordering for navigation only.
 	 */
 	resolveNote(note: string): string | null {
 		const wanted = note.trim().replace(/^\//, "");
 		if (!wanted) return null;
 		const lookup = this.lookup();
 		const rel = lookup.byRel.get(wanted.replace(MD_EXT, "").toLowerCase());
-		if (rel) return rel.path;
+		if (rel?.[0]) return rel[0].path;
 		if (wanted.includes("/")) return null;
 		const key = wanted.replace(MD_EXT, "").toLowerCase();
 		for (const pool of [lookup.byTitle.get(key) ?? [], lookup.byAlias.get(key) ?? []]) {
@@ -148,16 +148,10 @@ export class VaultIndex {
 		const wanted = note.trim().replace(/^\//, "");
 		if (!wanted) return null;
 		const lookup = this.lookup();
-		const rel = lookup.byRel.get(wanted.replace(MD_EXT, "").toLowerCase());
-		if (rel) return rel.path;
-		if (wanted.includes("/")) return null;
 		const key = wanted.replace(MD_EXT, "").toLowerCase();
-		const titleMatches = lookup.byTitle.get(key) ?? [];
-		const pool = titleMatches.length > 0 ? titleMatches : (lookup.byAlias.get(key) ?? []);
-		if (pool.length === 0) return null;
-		const sorted = [...pool].sort((a, b) => a.path.length - b.path.length);
-		if (sorted.length > 1 && sorted[0]!.path.length === sorted[1]!.path.length) return null;
-		return sorted[0]!.path;
+		const titles = lookup.byTitle.get(key);
+		const pool = wanted.includes("/") ? lookup.byRel.get(key) : (titles ?? lookup.byAlias.get(key));
+		return pool?.length === 1 ? pool[0]!.path : null;
 	}
 
 	isAliasFor(note: string, path: string): boolean {

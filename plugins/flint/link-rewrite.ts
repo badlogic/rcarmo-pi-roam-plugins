@@ -14,6 +14,7 @@ export interface LinkRewriteFile {
 }
 
 export interface LinkRewriteChange {
+	readonly original: string;
 	readonly path: string;
 	readonly content: string;
 	readonly replacements: number;
@@ -40,16 +41,15 @@ function vaultRelative(path: string, vaultRoot: string): string {
 /** Resolve a Markdown link target against the linking file's folder. */
 export function resolveMarkdownTarget(fromPath: string, rawTarget: string, vaultRoot: string): string | null {
 	let target = rawTarget.trim();
-	if (!target || target.startsWith("#")) return null;
+	if (!target || target.startsWith("//")) return null;
+	target = target.split(/[?#]/, 1)[0]!;
+	if (!target) return null;
 	if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return null; // scheme: https:, mailto:, data:
 	try {
 		target = decodeURIComponent(target);
 	} catch {
 		// Keep raw.
 	}
-	const hash = target.indexOf("#");
-	if (hash >= 0) target = target.slice(0, hash);
-	if (!target) return null;
 	if (target.startsWith("/")) return `${vaultRoot.replace(/\/+$/, "")}${target}`;
 	const folder = folderOf(fromPath);
 	const parts = (folder ? folder.split("/") : []).filter(Boolean);
@@ -81,14 +81,15 @@ function rewriteLine(
 	fromPath: string,
 	effectiveFromPath: string,
 	options: RenameLinkOptions,
+	duplicateTitles: ReadonlySet<string>,
 ): { text: string; replacements: number; samples: string[] } {
 	let replacements = 0;
 	const samples: string[] = [];
-	// Protect inline code spans with placeholders of equal length.
+	// Protect inline code spans without consuming any following spaces.
 	const codeSpans: string[] = [];
-	const scrubbed = line.replace(/`[^`\n]*`|%%[^%\n]*(?:%[^%\n]*)*%%/g, (m) => {
+	const scrubbed = line.replace(/(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|%%.*?%%/g, (m) => {
 		codeSpans.push(m);
-		return `\u0000${codeSpans.length - 1}\u0000`.padEnd(m.length, " ");
+		return `\u0000${codeSpans.length - 1}\u0000`;
 	});
 
 	let text = scrubbed.replace(
@@ -107,7 +108,8 @@ function rewriteLine(
 			const hadExt = MD_EXT.test(note);
 			const pathQualified = note.includes("/");
 			const newRel = vaultRelative(mapped, options.vaultRoot);
-			let newNote = pathQualified ? newRel : (newRel.split("/").at(-1) ?? newRel);
+			const basename = newRel.split("/").at(-1) ?? newRel;
+			let newNote = pathQualified || duplicateTitles.has(stripExt(basename).toLowerCase()) ? newRel : basename;
 			if (!hadExt) newNote = stripExt(newNote);
 			const next = `${bang ?? ""}[[${newNote}${fragment}${alias !== undefined ? `|${alias}` : ""}]]`;
 			if (next !== whole) {
@@ -129,14 +131,16 @@ function rewriteLine(
 			const sourceMoved = effectiveFromPath !== fromPath;
 			if (!mapped && !sourceMoved) return whole;
 			const targetPath = mapped ?? resolved;
-			const hashAt = dest.indexOf("#");
-			const fragment = hashAt >= 0 ? dest.slice(hashAt) : "";
+			const suffixAt = dest.search(/[?#]/);
+			const suffix = suffixAt >= 0 ? dest.slice(suffixAt) : "";
 			let rel = relativePathFrom(folderOf(effectiveFromPath), targetPath);
 			if (!rel.startsWith(".")) rel = `./${rel}`;
-			// Preserve the original encoding style: percent-encode when the
-			// original was encoded, angle-bracket when it was bracketed.
-			const encoded = /%[0-9A-Fa-f]{2}/.test(dest) && !angled ? encodeURI(rel) : rel;
-			const nextDest = angled ? `<${encoded}${fragment}>` : `${encoded}${fragment}`;
+			// A rename can introduce spaces, parentheses or URL delimiters even
+			// when the original path was unencoded.
+			const encoded = rel.replace(angled ? /[<>%?#]/g : /[\s()<>%?#]/g, (char) =>
+				char === "(" ? "%28" : char === ")" ? "%29" : encodeURIComponent(char),
+			);
+			const nextDest = angled ? `<${encoded}${suffix}>` : `${encoded}${suffix}`;
 			const next = `${bang ?? ""}[${label}](${nextDest}${title ?? ""})`;
 			if (next !== whole) {
 				replacements++;
@@ -147,7 +151,7 @@ function rewriteLine(
 	);
 
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: placeholder sentinel, never in real notes
-	text = text.replace(/\u0000(\d+)\u0000 */g, (_m, index: string) => codeSpans[Number(index)] ?? _m);
+	text = text.replace(/\u0000(\d+)\u0000/g, (_m, index: string) => codeSpans[Number(index)] ?? _m);
 	return { text, replacements, samples };
 }
 
@@ -159,30 +163,38 @@ function rewriteLine(
 export function planLinkRewrite(files: readonly LinkRewriteFile[], options: RenameLinkOptions): LinkRewritePlan {
 	const changes: LinkRewriteChange[] = [];
 	let totalReplacements = 0;
+	const titles = new Set<string>();
+	const duplicates = new Set<string>();
+	for (const { path } of files) {
+		const key = stripExt((options.mapPath(path) ?? path).split("/").at(-1)!).toLowerCase();
+		if (titles.has(key)) duplicates.add(key);
+		titles.add(key);
+	}
 	for (const file of files) {
 		const effectiveFromPath = options.mapPath(file.path) ?? file.path;
-		const eol = file.content.includes("\r\n") ? "\r\n" : "\n";
-		const lines = file.content.split(/\r\n|\r|\n/);
+		const lines = file.content.split(/(\r\n|\r|\n)/);
 		let fence: string | null = null;
 		let replacements = 0;
 		const samples: string[] = [];
 		const out = lines.map((line, index) => {
+			if (index % 2 === 1) return line;
 			const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
 			if (fenceMatch) {
-				const marker = fenceMatch[1]![0]!;
-				fence = fence === null ? marker : fence === marker ? null : fence;
+				const marker = fenceMatch[1]!;
+				if (!fence) fence = marker;
+				else if (marker.startsWith(fence) && !line.slice(fenceMatch[0].length).trim()) fence = null;
 				return line;
 			}
 			if (fence) return line;
-			const result = rewriteLine(line, file.path, effectiveFromPath, options);
+			const result = rewriteLine(line, file.path, effectiveFromPath, options, duplicates);
 			replacements += result.replacements;
 			for (const sample of result.samples) {
-				if (samples.length < 3) samples.push(`line ${index + 1}: ${sample}`);
+				if (samples.length < 3) samples.push(`line ${index / 2 + 1}: ${sample}`);
 			}
 			return result.text;
 		});
 		if (replacements > 0) {
-			changes.push({ path: file.path, content: out.join(eol), replacements, samples });
+			changes.push({ path: file.path, original: file.content, content: out.join(""), replacements, samples });
 			totalReplacements += replacements;
 		}
 	}

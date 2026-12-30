@@ -269,9 +269,8 @@ export function serializeTypesJson(
 			root = {};
 		}
 	}
-	const sorted: Record<string, string> = {};
-	for (const key of Object.keys(types).sort((a, b) => a.localeCompare(b))) sorted[key] = types[key]!;
-	root.types = sorted;
+	const existing = root.types && typeof root.types === "object" ? root.types : {};
+	root.types = { ...existing, ...types };
 	return `${JSON.stringify(root, null, 2)}\n`;
 }
 

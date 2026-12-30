@@ -106,7 +106,7 @@ export function countWords(text: string): WordCount {
 
 export function noteTitleFromPath(path: string): string {
 	const name = path.split("/").at(-1) ?? path;
-	return name.replace(/\.(?:md|markdown|mdx)$/i, "");
+	return name.replace(/\.(?:md|markdown|mdx|mdown|mkd)$/i, "");
 }
 
 export function folderOf(path: string): string {

@@ -67,7 +67,7 @@ In the Flint pane, choose **New note** for a timestamped note or **Open today's 
 
 **Templates** lists the template folder (your preference, else the Obsidian templates setting, else `Templates`) and creates a note from a template, substituting `{{title}}`, `{{date}}`, `{{time}}` and `{{date:FORMAT}}` variables.
 
-The **Files** explorer browses the vault tree. Create notes and folders, drag a file onto a folder to move it, or use **Rename** and **Delete** on any entry. Renaming or moving previews the wikilinks, embeds and Markdown links that will be updated across the vault — aliases, heading and block references and relative paths are preserved — and refuses to overwrite an existing file. If the vault is too large to index completely, link updating is refused rather than done partially. Deleting moves the file to the vault `.trash` folder by default; choose permanent deletion in preferences if you prefer.
+The **Files** explorer browses the vault tree. Create notes and folders, drag a file onto a folder to move it, or use **Rename** and **Delete** on any entry. Choose **Preview link updates** before **Rename and update links**. Check the sample wikilinks, embeds and Markdown links. If the plan changes, preview it again. Flint leaves ambiguous titles alone and reports notes it could not update. If the index is incomplete, only **Rename only** is available. Deleting moves the file to the vault `.trash` folder by default; choose permanent deletion in preferences if you prefer.
 
 ## Send a reference to the agent
 
@@ -76,6 +76,8 @@ In a session Flint pane, **Send to Agent** previews a file reference. In Source 
 ## Limits
 
 Flint is an editor and metadata surface, not a complete Obsidian replacement. It does not provide graph view, canvas, bases, sync, themes, CSS snippets or an Obsidian plugin API. Transcluded embeds render read-only; edit the source note to change them. Tables inside lists or blockquotes stay in source form. The vault index is held in memory on the server (note metadata and text, partitioned by machine, workspace and access level) and rebuilt incrementally; it is not persisted to disk.
+
+Flint checks the destination before a move and checks each affected note before rewriting it. The machine file service cannot lock out other programs between a check and a write. Avoid editing or syncing the same files during a move.
 
 Notes up to 4 MiB can be edited. **Read** access gives a read-only view; editing and image writes require **Use** access to the machine and path.
 

@@ -74,7 +74,7 @@ it("parses and serialises the Obsidian property registry preserving unknown keys
 	assert.deepEqual(parseTypesJson(text), { rating: "number" });
 	const out = serializeTypesJson(text, { rating: "text", due: "date" });
 	const parsed = JSON.parse(out) as { types: Record<string, string>; other: unknown };
-	assert.deepEqual(parsed.types, { due: "date", rating: "text" });
+	assert.deepEqual(parsed.types, { due: "date", rating: "text", bogus: "nope" });
 	assert.deepEqual(parsed.other, { keep: true });
 	assert.deepEqual(parseTypesJson("not json"), {});
 });
@@ -246,4 +246,31 @@ it("table serialisation preserves untouched formatting byte for byte", () => {
 	const bareModel = parseMarkdownTableLines(bare.map((line) => line.trim()));
 	assert.ok(bareModel);
 	assert.equal(serializeMarkdownTable(bareModel, bare), bare.join("\n"));
+});
+
+it("does not guess between unequal-length or root-level duplicates", () => {
+	const index = new VaultIndex("/v");
+	for (const path of ["/v/X.md", "/v/long/folder/X.md", "/v/ABC.md", "/v/else/New.md"]) index.upsert(path, "", 0, 1);
+	assert.equal(index.resolveNoteStrict("X"), null);
+	assert.equal(index.resolveNoteStrict("long/folder/X"), "/v/long/folder/X.md");
+	const plan = planLinkRewrite([...index.entries(), { path: "/v/L.md", content: "[[ABC]] [[X]]" }], {
+		vaultRoot: "/v",
+		mapPath: (path) => (path === "/v/ABC.md" ? "/v/sub/New.md" : null),
+		resolveNote: (note) => index.resolveNoteStrict(note),
+	});
+	assert.equal(plan.changes[0]?.content, "[[sub/New]] [[X]]");
+});
+
+it("keeps spacing, mixed endings, long fences and code intact while updating URL paths", () => {
+	const prefix = "\ufeff`[[Old]]`  ``a ` [[Old]]``  %% [[Old]] %%  ";
+	const suffix = "\n````md\r\n```\n[[Old]]\n````\r";
+	const plan = planLinkRewrite(
+		[{ path: "/v/S.md", content: `${prefix}[[Old]]\r\n[see](Old.md?q=1#title)${suffix}` }],
+		{
+			vaultRoot: "/v",
+			mapPath: (path) => (path === "/v/Old.md" ? "/v/New (2).md" : null),
+			resolveNote: () => "/v/Old.md",
+		},
+	);
+	assert.equal(plan.changes[0]?.content, `${prefix}[[New (2)]]\r\n[see](./New%20%282%29.md?q=1#title)${suffix}`);
 });

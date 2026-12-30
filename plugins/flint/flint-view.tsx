@@ -169,7 +169,7 @@ export function useFlintPreferences(): ResolvedFlintPrefs {
 		templateFolder,
 		trashMode,
 		updateLinks,
-		customCallouts: parseCustomCallouts(calloutsJson),
+		customCallouts: useMemo(() => parseCustomCallouts(calloutsJson), [calloutsJson]),
 		fontSize:
 			fontHold.kind === "ready"
 				? readPreferenceValue(FlintFontSizePreference, fontHold.held.data.current)
@@ -223,7 +223,7 @@ export function FlintFileViewer({
 	onStatus,
 	line,
 	explicitMachine,
-	explicitFolder,
+	explicitFolder: requestedFolder,
 	onNavigateWorkspaceFile,
 	onGuardChange,
 	sendTarget,
@@ -248,7 +248,9 @@ export function FlintFileViewer({
 	const [draft, setDraft] = useState("");
 	const [dirtyImmediate, setDirtyImmediate] = useState(false);
 	const [loadedTarget, setLoadedTarget] = useState<string>();
-	const target = JSON.stringify([file.path, explicitMachine, explicitFolder]);
+	const target = JSON.stringify([file.path, explicitMachine, requestedFolder]);
+	// Files may open a vault outside the conversation folder. Scope vault actions to the opened note.
+	const explicitFolder = loaded ? folderOf(loaded.path) || requestedFolder : requestedFolder;
 	const [pending, setPending] = useState<PendingProperty | null>(null);
 	const [propertyError, setPropertyError] = useState<string>();
 	const [propertyBoundary, setPropertyBoundary] = useState<string>();
@@ -590,7 +592,7 @@ export function FlintFileViewer({
 						{
 							workspace: workspace(),
 							...(targetMachine !== undefined ? { machine: targetMachine } : {}),
-							...(explicitFolder !== undefined ? { folder: explicitFolder } : {}),
+							...(requestedFolder !== undefined ? { folder: requestedFolder } : {}),
 							path: file.path,
 						},
 						BACKGROUND_CONTEXT,
@@ -644,7 +646,7 @@ export function FlintFileViewer({
 		return () => {
 			cancelled = true;
 		};
-	}, [client, explicitFolder, explicitMachine, file, onStatus, svcHold.kind, target, blockedTarget, workspace]);
+	}, [client, requestedFolder, explicitMachine, file, onStatus, svcHold.kind, target, blockedTarget, workspace]);
 
 	// Vault index (#353): completion notes/aliases, tags, property registry.
 	useEffect(() => {
@@ -859,6 +861,7 @@ export function FlintFileViewer({
 							workspace: workspace(),
 							machine: loaded.machine,
 							path,
+							folder: noteFolder,
 							base64: await fileToBase64(file),
 						},
 						BACKGROUND_CONTEXT,
@@ -1171,10 +1174,12 @@ export function FlintFileViewer({
 						<FlintExplorer
 							client={client}
 							currentPath={effectiveFilePath}
+							refuseMutation={refuseReplacingFile}
 							folder={explicitFolder}
 							machine={loaded.machine}
 							onChanged={(from, to) => {
-								if (effectiveFilePath === from && to) openResolved(to, loaded.machine, undefined, false);
+								if (to && (effectiveFilePath === from || effectiveFilePath.startsWith(`${from}/`)))
+									openResolved(to + effectiveFilePath.slice(from.length), loaded.machine, undefined, false);
 							}}
 							onOpen={(path) => openResolved(path, loaded.machine, undefined, false)}
 							root={vault.root}
@@ -1625,7 +1630,14 @@ export function FlintFileViewer({
 					request={cropRequest}
 					writeAsset={async (path, base64, overwrite) => {
 						await client.writeAsset(
-							{ workspace: workspace(), machine: loaded.machine, path, base64, overwrite },
+							{
+								workspace: workspace(),
+								machine: loaded.machine,
+								folder: folderOf(effectiveFilePath),
+								path,
+								base64,
+								overwrite,
+							},
 							BACKGROUND_CONTEXT,
 						);
 					}}
@@ -1941,6 +1953,7 @@ function FlintExplorer({
 	trashMode,
 	updateLinks,
 	currentPath,
+	refuseMutation,
 	onOpen,
 	onChanged,
 }: {
@@ -1952,6 +1965,7 @@ function FlintExplorer({
 	readonly trashMode: "trash" | "permanent";
 	readonly updateLinks: boolean;
 	readonly currentPath: string | undefined;
+	readonly refuseMutation: () => boolean;
 	readonly onOpen: (path: string) => void;
 	readonly onChanged: (from: string, to: string | null) => void;
 }) {
@@ -1964,6 +1978,7 @@ function FlintExplorer({
 		kind: "file" | "directory";
 		input: string;
 		preview: {
+			revision: string;
 			totalReplacements: number;
 			changes: readonly { path: string; replacements: number; samples: readonly string[] }[];
 			truncated: boolean;
@@ -2010,6 +2025,7 @@ function FlintExplorer({
 		});
 	};
 
+	const blocked = (path: string) => (currentPath === path || currentPath?.startsWith(`${path}/`)) && refuseMutation();
 	const beginRename = (entry: ExplorerEntry) => {
 		const rel = entry.path.startsWith(`${root}/`) ? entry.path.slice(root.length + 1) : entry.path;
 		setRename({ from: entry.path, kind: entry.kind, input: rel, preview: null });
@@ -2033,7 +2049,7 @@ function FlintExplorer({
 				},
 				BACKGROUND_CONTEXT,
 			);
-			setRename({ ...rename, preview });
+			setRename((current) => (current === rename ? { ...rename, preview } : current));
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -2042,7 +2058,8 @@ function FlintExplorer({
 	};
 
 	const applyRename = async (withLinks: boolean) => {
-		if (!rename) return;
+		if (!rename || busy || blocked(rename.from) || (withLinks && (!rename.preview || rename.preview.truncated)))
+			return;
 		setBusy(true);
 		setError(undefined);
 		try {
@@ -2054,6 +2071,7 @@ function FlintExplorer({
 					from: rename.from,
 					to: rename.input,
 					updateLinks: withLinks,
+					...(withLinks && rename.preview ? { expectedRevision: rename.preview.revision } : {}),
 					planOnly: false,
 				},
 				BACKGROUND_CONTEXT,
@@ -2063,9 +2081,11 @@ function FlintExplorer({
 			}
 			setRename(null);
 			setChildren({});
+			setExpanded(new Set([root]));
 			await load(root);
 			onChanged(result.from, result.to);
 		} catch (err) {
+			setRename((current) => (current === rename ? { ...rename, preview: null } : current));
 			setError(err instanceof Error ? err.message : String(err));
 		} finally {
 			setBusy(false);
@@ -2089,16 +2109,16 @@ function FlintExplorer({
 				)
 				.catch(() => null);
 			if (res)
-				setDeleting({
-					path: entry.path,
-					kind: entry.kind,
-					backlinks: new Set(res.hits.map((hit) => hit.path)).size,
-				});
+				setDeleting((current) =>
+					current?.path === entry.path
+						? { ...current, backlinks: new Set(res.hits.map((hit) => hit.path)).size }
+						: current,
+				);
 		}
 	};
 
 	const applyDelete = async () => {
-		if (!deleting) return;
+		if (!deleting || busy || blocked(deleting.path)) return;
 		setBusy(true);
 		setError(undefined);
 		try {
@@ -2116,6 +2136,7 @@ function FlintExplorer({
 			const gone = deleting.path;
 			setDeleting(null);
 			setChildren({});
+			setExpanded(new Set([root]));
 			await load(root);
 			onChanged(gone, null);
 		} catch (err) {
@@ -2158,6 +2179,7 @@ function FlintExplorer({
 			}
 			setCreating(null);
 			setChildren({});
+			setExpanded(new Set([root]));
 			await load(root);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
@@ -2317,9 +2339,15 @@ function FlintExplorer({
 						>
 							{t("renameNoLinks")}
 						</Button>
-						<Button density="compact" disabled={busy} onClick={() => void applyRename(updateLinks)}>
-							{t("renameApply")}
-						</Button>
+						{updateLinks && (
+							<Button
+								density="compact"
+								disabled={busy || !rename.preview || rename.preview.truncated}
+								onClick={() => void applyRename(true)}
+							>
+								{t("renameApply")}
+							</Button>
+						)}
 					</div>
 				</div>
 			)}
@@ -2476,7 +2504,8 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 	}, []);
 	const active = localSpot ?? route.value;
 	const effectiveMachine = active?.machine ?? sessionMachine;
-	const effectiveFolder = effectiveMachine === sessionMachine ? sessionFolder : undefined;
+	const effectiveFolder =
+		(active?.path && folderOf(active.path)) || (effectiveMachine === sessionMachine ? sessionFolder : undefined);
 
 	useEffect(() => {
 		setPathInput(routePath ?? "");
@@ -2576,6 +2605,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 	}
 
 	useEffect(() => {
+		setVaultInfo(null);
 		if (!client) return;
 		let cancelled = false;
 		void client
@@ -2596,6 +2626,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 		};
 	}, [client, session, effectiveMachine, effectiveFolder]);
 
+	const vaultFolder = vaultInfo?.root ?? effectiveFolder;
 	const createNote = async (name: string, content?: string) => {
 		if (!client) return;
 		try {
@@ -2603,7 +2634,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 				{
 					workspace: session,
 					...(effectiveMachine !== undefined ? { machine: effectiveMachine } : {}),
-					...(effectiveFolder !== undefined ? { folder: effectiveFolder } : {}),
+					...(vaultFolder !== undefined ? { folder: vaultFolder } : {}),
 					path: name,
 					content: content ?? `# ${noteTitleFromPath(name)}\n`,
 				},
@@ -2619,7 +2650,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 						{
 							workspace: session,
 							...(effectiveMachine !== undefined ? { machine: effectiveMachine } : {}),
-							...(effectiveFolder !== undefined ? { folder: effectiveFolder } : {}),
+							...(vaultFolder !== undefined ? { folder: vaultFolder } : {}),
 							path: name,
 						},
 						BACKGROUND_CONTEXT,
@@ -2673,7 +2704,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 					{
 						workspace: session,
 						...(effectiveMachine !== undefined ? { machine: effectiveMachine } : {}),
-						...(effectiveFolder !== undefined ? { folder: effectiveFolder } : {}),
+						...(vaultFolder !== undefined ? { folder: vaultFolder } : {}),
 						path: templatePath,
 					},
 					BACKGROUND_CONTEXT,
@@ -2747,6 +2778,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 				<FlintExplorer
 					client={client}
 					currentPath={activePath}
+					refuseMutation={() => guard.current?.() ?? false}
 					folder={effectiveFolder}
 					machine={effectiveMachine}
 					onChanged={(from, to) => {
@@ -2765,7 +2797,7 @@ export function FlintSidePane({ session, conversation, route }: SidePartProps<Fl
 			{showTemplates && client && (
 				<FlintTemplates
 					client={client}
-					folder={effectiveFolder}
+					folder={vaultFolder}
 					machine={effectiveMachine}
 					onCreate={(path) => replaceFile(path)}
 					templateFolder={prefs.templateFolder || vaultInfo?.templateFolder || "Templates"}

@@ -1,7 +1,14 @@
 // Server-side SHA-256 hashing, UTF-8 text validation, and optimistic concurrency checks for `rcarmo.flint`.
 
 import { createHash } from "node:crypto";
-import { BACKGROUND_CONTEXT, type Context, invalid } from "@earendil-works/pi-roam/v1";
+import {
+	appendedPath,
+	BACKGROUND_CONTEXT,
+	type Context,
+	invalid,
+	pathBelow,
+	resolvedPath,
+} from "@earendil-works/pi-roam/v1";
 import type { MachineHost } from "@earendil-works/pi-roam/v1/server/environments";
 import { FLINT_MAX_BYTES } from "./contract.ts";
 
@@ -43,8 +50,36 @@ export function decodeEditableUtf8(bytes: Uint8Array): string {
 		}
 	}
 	try {
-		return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 	} catch {
 		throw new Error("File is not valid UTF-8 text.");
 	}
+}
+
+/** The root is already canonical and authorised. Check entries without following
+ * links, including when a new target or some parent folders do not exist yet. */
+export async function inspectVaultEntry(
+	env: Pick<MachineHost["env"], "fileInfo">,
+	root: string,
+	raw: string,
+	ctx: Context,
+) {
+	const path = resolvedPath(root, raw);
+	const names = path && pathBelow(root, path);
+	if (!path || !names?.length || raw.includes("\0") || raw.split(/[\\/]/).includes(".."))
+		throw invalid("args", "Flint only changes entries inside the vault.");
+	let current = root;
+	for (const name of names) {
+		current = appendedPath(current, name)!;
+		const info = await env.fileInfo(current, ctx);
+		if (!info.ok) {
+			if (info.error.code === "not_found") return { path, info: undefined };
+			throw invalid("args", `Cannot inspect "${current}": ${info.error.message}`);
+		}
+		if (info.value.kind === "symlink")
+			throw invalid("args", "Flint does not change symbolic links or their contents.");
+		if (current === path) return { path, info: info.value };
+		if (info.value.kind !== "directory") throw invalid("args", `"${current}" is not a folder.`);
+	}
+	throw invalid("args", "Invalid vault path.");
 }
