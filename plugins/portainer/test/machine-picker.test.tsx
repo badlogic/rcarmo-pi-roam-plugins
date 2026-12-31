@@ -813,12 +813,15 @@ it(
 );
 
 const unexpectedMachineCall = async () => assert.fail("this contract is not part of the manual form exercise");
-const manualDiscovery: StandIn = {
+const manualDiscovery = (beforeEligibility: () => Promise<void> | undefined): StandIn => ({
 	serve(host) {
 		host.serve(
 			MachineDiscovery,
 			() => ({
-				eligibility: async () => ({ problems: [] }),
+				eligibility: async () => {
+					await beforeEligibility();
+					return { problems: [] };
+				},
 				hosts: async () => ({ items: [], limited: false }),
 				bind: unexpectedMachineCall,
 				targets: unexpectedMachineCall,
@@ -826,7 +829,7 @@ const manualDiscovery: StandIn = {
 			{ admit: () => constant(allow({})) },
 		);
 	},
-};
+});
 
 it("reviews a container only after explicit transport confirmation, with live source Edit access", async (t) => {
 	const container = "a".repeat(64);
@@ -835,6 +838,8 @@ it("reviews a container only after explicit transport confirmation, with live so
 	let latest: MakeState<Static<typeof MachineMakeInput>> | undefined;
 	const stateKind = () => latest?.kind;
 	let reviewed = Promise.withResolvers<void>();
+	const restoredEligibility = Promise.withResolvers<void>();
+	let pauseEligibility = false;
 	let requests = 0;
 	const page = await fixturePage(
 		{
@@ -850,7 +855,7 @@ it("reviews a container only after explicit transport confirmation, with live so
 			},
 			serve: [
 				dashboardEndpoint,
-				manualDiscovery,
+				manualDiscovery(() => (pauseEligibility ? restoredEligibility.promise : undefined)),
 				{
 					serve(host) {
 						host.serve(
@@ -892,8 +897,11 @@ it("reviews a container only after explicit transport confirmation, with live so
 		},
 		context,
 	);
-	t.after(() => page.close(context));
-	t.after(() => reviewed.resolve());
+	t.after(async () => {
+		reviewed.resolve();
+		restoredEligibility.resolve();
+		await page.close(context);
+	});
 	page.render(
 		<ContainerMachineMake
 			blocked={false}
@@ -947,7 +955,7 @@ it("reviews a container only after explicit transport confirmation, with live so
 	assert.equal(input.value, container);
 	assert.equal(stateKind(), "ready");
 	const confirmed = () =>
-		screen.getByRole<HTMLInputElement>("checkbox", { name: /verified that.*Portainer.*HTTP\/1\.1 only/ });
+		screen.getByRole<HTMLElement>("checkbox", { name: /verified that.*Portainer.*HTTP\/1\.1 only/ });
 	const environment = screen.getByRole<HTMLInputElement>("textbox", { name: "Docker environment ID" });
 	fireEvent.change(environment, { target: { value: "4" } });
 	assert.equal(confirmed().getAttribute("aria-checked"), "false");
@@ -997,12 +1005,32 @@ it("reviews a container only after explicit transport confirmation, with live so
 	await waitFor(() => assert.equal(stateKind(), "missing"));
 	assert.equal(screen.queryByText(`Execution account 1000:1000 · Workload ${workload}`), null);
 	assert.equal(review.disabled, true);
+	pauseEligibility = true;
 	page.behavior.setTicks(endpointA, ["use", "edit"]);
 	await waitFor(() => assert.equal(picker.textContent, "Editable Portainer"));
+	await screen.findByText("Checking the saved Portainer source");
+	const restoredEnvironment = screen.getByRole<HTMLInputElement>("textbox", { name: "Docker environment ID" });
+	const restoredContainer = screen.getByRole<HTMLInputElement>("textbox", { name: "Full Docker container ID" });
+	assert.equal(restoredEnvironment.disabled, true);
+	assert.equal(restoredContainer.disabled, true);
 	assert.equal(confirmed().getAttribute("aria-checked"), "false");
 	assert.equal(review.disabled, true);
 	assert.equal(stateKind(), "missing", "a late reply cannot supply a review after Edit returns");
-	await user.click(confirmed());
+
+	// Restoring Edit updates the picker before eligibility settles. The loading row shifts the controls below it.
+	restoredEligibility.resolve();
+	await waitFor(() => assert.equal(restoredEnvironment.disabled || restoredContainer.disabled, false));
+	assert.equal(restoredEnvironment.value, "3");
+	assert.equal(restoredContainer.value, container);
+	assert.equal(confirmed().getAttribute("aria-checked"), "false");
+	assert.equal(review.disabled, true);
+	restoredContainer.focus();
+	await user.tab();
+	await waitFor(() => assert.ok(document.activeElement === confirmed(), "Tab reaches the transport checkbox"));
+	await user.keyboard(" ");
+	await waitFor(() => assert.equal(confirmed().getAttribute("aria-checked"), "true"));
+	assert.ok(document.activeElement === confirmed(), "Space keeps focus on the checkbox");
+	assert.equal(requests, 2, "re-confirmation must not request a review");
 	assert.equal(stateKind(), "missing", "re-confirmation also needs a fresh review");
 	await waitFor(() => assert.equal(review.disabled, false));
 	await user.click(review);
