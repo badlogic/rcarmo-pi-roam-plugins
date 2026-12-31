@@ -53,7 +53,7 @@ export type ContainerMachineId = IdOf<typeof ContainerMachine>;
 
 // Visible to a person opening the Make form. The operation itself checks both grants before using any key.
 export const MachineDraft = portainerPlugin.remote("machine-draft", {
-	version: 1,
+	version: 2,
 	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
 	hostAddress: () => Server(),
 	admission: obj({}),
@@ -115,7 +115,7 @@ export const SandboxCleanup = obj({
 
 // Visible to a person opening the Make form. Every method checks the person's grants first.
 export const SandboxDraft = portainerPlugin.remote("sandbox-draft", {
-	version: 1,
+	version: 2,
 	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
 	hostAddress: () => Server(),
 	admission: obj({}),
