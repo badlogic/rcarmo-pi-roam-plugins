@@ -1140,3 +1140,167 @@ test("rejects contradictions in historical page counts and validated links", asy
 	);
 	await assert.rejects(empty.api.browse("Team/Project", query), error("invalid"));
 });
+
+const commentText = "\n  **markup** <b>literal</b>\n\n\t末尾  \n";
+const commentArgs = { repo: "Team/Project", number: 7, pr: true, body: commentText };
+const commentUser = { id: 21, login: "alice" };
+const commentRepo = repo("Team/Project", { id: 34, archived: false, permissions: { push: false } });
+const commentItem = {
+	...issue(7, 1, true),
+	id: 98,
+	state: "open",
+	is_locked: false,
+	repository: { id: 34, full_name: commentArgs.repo },
+};
+const commentReply = {
+	id: 52,
+	user: commentUser,
+	issue_url: "",
+	pull_request_url: `${origin}/Team/Project/pulls/7`,
+	body: commentText,
+};
+const commentFixture = (post: Step, record: object = {}, item: object = {}) =>
+	fixture(
+		() => result(commentUser),
+		() => result({ ...commentRepo, ...record }),
+		() => result({ ...commentItem, ...item }),
+		post,
+	);
+
+test("preflights the issue unit without code-push permission and posts the full reviewed body exactly once", async () => {
+	for (const pr of [true, false]) {
+		const { api, requests } = commentFixture(
+			() =>
+				result(
+					pr
+						? commentReply
+						: {
+								...commentReply,
+								pull_request_url: "",
+								issue_url: `${origin}/Team/Project/issues/7`,
+							},
+					201,
+				),
+			{},
+			{ pull_request: pr ? commentItem.pull_request : null },
+		);
+		const target = await api.commentTarget({ ...commentArgs, pr }, "Fixture agent");
+		assert.deepEqual(target, {
+			origin,
+			accountId: 21,
+			account: "alice",
+			repoId: 34,
+			repo: "Team/Project",
+			itemId: 98,
+			number: 7,
+			pr,
+			title: "Item 7",
+			state: "open",
+			rawState: "open",
+			updatedAt: commentItem.updated_at,
+		});
+		assert.equal(await api.postComment(target, commentText, () => false), "refused");
+		assert.equal(requests.length, 3);
+		assert.equal(await api.postComment(target, commentText, () => true), "posted");
+		assert.deepEqual(
+			requests.map(({ url, init }) => [url.pathname, init.method]),
+			[
+				["/api/v1/user", "GET"],
+				["/api/v1/repos/Team/Project", "GET"],
+				["/api/v1/repos/Team/Project/issues/7", "GET"],
+				["/api/v1/repos/Team/Project/issues/7/comments", "POST"],
+			],
+		);
+		for (const { init } of requests) checkTransport(init, true);
+		assert.equal(requests[3].init.body, JSON.stringify({ body: commentText }));
+	}
+});
+
+test("refuses unverified comment targets and literal bodies containing controls, bad UTF-16 or token echoes", async () => {
+	for (const body of [
+		" \t\n",
+		"bad\u202econtrol",
+		"bad\u0001control",
+		"bad\r\nline",
+		"\ud800",
+		token,
+		"x".repeat(8193),
+	]) {
+		const { api, requests } = fixture();
+		await assert.rejects(api.commentTarget({ ...commentArgs, body }, "Fixture agent"), ApiError);
+		assert.equal(requests.length, 0);
+	}
+	const requester = fixture();
+	await assert.rejects(requester.api.commentTarget(commentArgs, token), ApiError);
+	assert.equal(requester.requests.length, 0);
+	const never = () => assert.fail("POST must not be sent");
+	for (const [record, item] of [
+		[{ archived: true }, {}],
+		[{ archived: undefined }, {}],
+		[{ has_pull_requests: false }, {}],
+		[{}, { is_locked: true }],
+		[{}, { is_locked: undefined }],
+		[{}, { state: "unknown" }],
+		[{}, { pull_request: null }],
+		[{}, { repository: { full_name: "Team/Project", id: 35 } }],
+		[{}, { title: token }],
+		[{}, { number: 8 }],
+	] as const) {
+		const { api, requests } = commentFixture(never, record, item);
+		await assert.rejects(api.commentTarget(commentArgs, "Fixture agent"), ApiError);
+		assert.ok(requests.every(({ init }) => init.method === "GET"));
+	}
+	const denied = fixture(
+		() => result(commentUser),
+		() => result(commentRepo),
+		() => result({}, 403),
+	);
+	await assert.rejects(denied.api.commentTarget(commentArgs, "Fixture agent"), error("denied"));
+});
+
+test("classifies PAT and permission denials as terminal and treats ambiguous dispatch results as uncertain", async () => {
+	const cases: [Step, "refused" | "uncertain"][] = [
+		[() => result({}, 401), "refused"],
+		[() => result({}, 403), "refused"],
+		[() => result({}, 404), "refused"],
+		[() => result({}, 500), "uncertain"],
+		[() => result(commentReply, 200), "uncertain"],
+		[() => result({ ...commentReply, id: 0 }, 201), "uncertain"],
+		[() => result({ ...commentReply, user: { ...commentUser, id: 22 } }, 201), "uncertain"],
+		[() => result({ ...commentReply, user: { ...commentUser, login: "other" } }, 201), "uncertain"],
+		[() => result({ ...commentReply, body: commentText.trim() }, 201), "uncertain"],
+		[() => result({ ...commentReply, pull_request_url: `${origin}/Team/Project/pulls/8` }, 201), "uncertain"],
+		[
+			() => result({ ...commentReply, pull_request_url: "https://elsewhere.test/Team/Project/pulls/7" }, 201),
+			"uncertain",
+		],
+		[() => new Response("broken JSON", { status: 201 }), "uncertain"],
+		[
+			() => {
+				throw new Error("connection reset");
+			},
+			"uncertain",
+		],
+	];
+	for (const [respond, expected] of cases) {
+		const { api, requests } = commentFixture(respond);
+		const target = await api.commentTarget(commentArgs, "Fixture agent");
+		assert.equal(await api.postComment(target, commentText, () => true), expected);
+		assert.equal(requests.filter(({ init }) => init.method === "POST").length, 1);
+	}
+	const controller = new AbortController();
+	const { api, requests } = commentFixture(() => {
+		controller.abort();
+		return result(commentReply, 201);
+	});
+	assert.equal(
+		await api.postComment(
+			await api.commentTarget(commentArgs, "Fixture agent"),
+			commentText,
+			() => true,
+			controller.signal,
+		),
+		"uncertain",
+	);
+	assert.equal(requests.length, 4);
+});
