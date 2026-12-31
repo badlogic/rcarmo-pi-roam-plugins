@@ -148,6 +148,27 @@ it("uses native Machine Settings, defaults to keep, and requires a separate dest
 	await waitFor(() => assert.equal(count(), "detach,review,cancel,review,delete"));
 	await waitFor(() => assert.equal(closed(), true));
 
+	await user.click(open());
+	await waitFor(() => assert.equal(checked(), false));
+	await user.click(dialog().getByRole("checkbox", { name: toggle }));
+	await user.click(dialog().getByRole("button", { name: "Review container deletion" }));
+	await waitFor(() => assert.equal(Boolean(dialog().queryByText(/Original Portainer · Docker host #12/)), true));
+	page.behavior.setTicks(machine, ["read"]);
+	await waitFor(() => assert.equal(count(), "detach,review,cancel,review,delete,review,cancel"));
+	assert.equal(Boolean(dialog().queryByText(/Original Portainer · Docker host #12/)), false);
+	assert.equal(Boolean(dialog().queryByRole("button", { name: "Detach and delete container" })), false);
+	assert.equal(Boolean(dialog().queryByRole("checkbox", { name: toggle })), false);
+	page.behavior.setTicks(machine, ["read", "use"]);
+	await waitFor(() =>
+		assert.equal(dialog().getByRole("checkbox", { name: toggle }).getAttribute("aria-checked"), "false"),
+	);
+	assert.equal(Boolean(dialog().queryByText(/Original Portainer · Docker host #12/)), false);
+	page.behavior.setTicks(machine, ["read"]);
+	await waitFor(() => assert.equal(Boolean(dialog().queryByRole("checkbox", { name: toggle })), false));
+	await user.click(dialog().getByRole("button", { name: "Detach Machine" }));
+	await waitFor(() => assert.equal(closed(), true));
+	assert.equal(count(), "detach,review,cancel,review,delete,review,cancel,detach");
+
 	await user.click(screen.getByRole("button", { name: "Recent Machine removals" }));
 	await waitFor(() =>
 		assert.equal(Boolean(screen.queryByRole("button", { name: "Read or refresh removal results" })), true),

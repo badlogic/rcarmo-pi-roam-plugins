@@ -166,7 +166,7 @@ export const messages = portainerPlugin.messages({
 				cleanup: "Cleaning up after failed setup",
 			})[phase],
 		sandboxLead:
-			"Create and enrol a restricted container. Removing the Machine only detaches it; manage the container in Portainer. Use a stock template for on-demand setup, or choose a local image that already provides pi-env at /usr/local/libexec/pi-env and a sleep command.",
+			"Create and enrol a restricted container. Generic Delete detaches the Machine and keeps the container. Machine Settings offers a reviewed option to detach and delete the container. Use a stock template for on-demand setup, or choose a local image that already provides pi-env at /usr/local/libexec/pi-env and a sleep command.",
 		sandboxImage: "Image on the Docker host (name:tag or name@sha256:…)",
 		sandboxPreset: "Size",
 		sandboxPresetSmall: "Small · 1 CPU · 2 GiB",

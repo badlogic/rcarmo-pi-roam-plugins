@@ -801,7 +801,8 @@ it(
 		await choose(page, "Docker host", "Second Docker (#2)");
 		assert.ok(await sheet.findByRole("combobox", { name: "Local Docker image" }));
 		assert.equal(bindings(), beforeRecheck + 1);
-		assert.ok(sheet.queryByText(/Removing the Machine only detaches it/));
+		assert.ok(sheet.queryByText(/Generic Delete detaches the Machine and keeps the container/));
+		assert.ok(sheet.queryByText(/Machine Settings offers a reviewed option to detach and delete the container/));
 		assert.equal(sheet.queryByText(/Clean up expired sandboxes/), null);
 		assert.deepEqual(
 			page.log.calls.filter((call) => /^(makeThing|review)$/.test(call.method)),

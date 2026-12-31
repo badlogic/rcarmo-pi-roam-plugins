@@ -13,7 +13,7 @@ import {
 	useWorkspace,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
-import { useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import type { ContainerMachine } from "./machine-contract.ts";
 import { MachineRemoval, MachineRemovalReports, type RemovalHistory, type ReviewedTarget } from "./machine-removal.ts";
@@ -77,22 +77,27 @@ function RemovalConfirm({
 	const { t } = useMessages(messages);
 	const [checked, setChecked] = useState(false);
 	const [receipt, setReceipt] = useState<Review>();
-	// The sheet can close while inspection is pending. Revoke a late answer too.
-	const intent = useRef<{ open: boolean; receipt?: Review }>({ open: true });
-	function clearReview() {
+	// Closing or losing Use invalidates this review, even if inspection is still pending.
+	const intent = useRef<{ generation: number; receipt?: Review }>({ generation: 0 });
+	const clearReview = useCallback(() => {
+		intent.current.generation++;
 		if (intent.current.receipt) cancel(intent.current.receipt.review);
 		intent.current.receipt = undefined;
 		setReceipt(undefined);
-	}
+	}, [cancel]);
+	useLayoutEffect(() => {
+		if (mayReview) return;
+		clearReview();
+		setChecked(false);
+	}, [mayReview, clearReview]);
 	const [confirming, setConfirming] = useState(false);
 	const reviewing = useAction();
 	return (
 		<ConfirmSheet
 			title={t("machineRemoveTitle")}
 			text={t("machineRemoveKeep")}
-			act={checked ? t("machineRemoveDelete") : t("machineRemoveDetach")}
+			act={mayReview && checked ? t("machineRemoveDelete") : t("machineRemoveDetach")}
 			onClose={() => {
-				intent.current.open = false;
 				clearReview();
 				onClose();
 			}}
@@ -124,7 +129,7 @@ function RemovalConfirm({
 					/>
 				</RowList>
 			)}
-			{checked && (
+			{mayReview && checked && (
 				<Stack gap="small">
 					<RowNote>{t("machineRemoveWarning")}</RowNote>
 					<RowNote>{t("machineRemovalResultHint")}</RowNote>
@@ -132,13 +137,14 @@ function RemovalConfirm({
 						type="button"
 						hierarchy="tertiary"
 						pending={reviewing.pending}
-						disabled={!mayReview || confirming}
+						disabled={confirming}
 						onClick={() => {
 							if (reviewing.pending) return;
 							clearReview();
+							const generation = intent.current.generation;
 							void reviewing.run(async (ctx) => {
 								const next = await review(ctx);
-								if (!intent.current.open) cancel(next.review);
+								if (intent.current.generation !== generation) cancel(next.review);
 								else {
 									intent.current.receipt = next;
 									setReceipt(next);
