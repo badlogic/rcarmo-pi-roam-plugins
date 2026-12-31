@@ -68,6 +68,7 @@ import {
 	validateProxmoxTokenId,
 } from "./contract.ts";
 import { connectGuestConsole, consoleUnavailable, createGuestConsoles } from "./guest-console.server.ts";
+import { serveGuestMachines } from "./guest-machine.server.ts";
 import { checkGuestReadinessAuthority, readGuestReadinessRegistration } from "./guest-readiness.server.ts";
 import { createMachineLinkReviews, MachineLinkSchema, machineLinkMethods } from "./machine-links.server.ts";
 import { retainOverview } from "./overview-cache.ts";
@@ -248,6 +249,55 @@ export default defineFacet((host, self) => {
 		putSecretWithRetry,
 	);
 
+	const guestMachines = serveGuestMachines(host, async (thing, context, run, publish) => {
+		const nativeStore = await context.get(ClusterRecord["~owner"].Store, {});
+		const nativeSecrets = await context.get(Secrets, {});
+		const read = async () => (await nativeStore.values.get(thing, context))?.value as StoredClusterRecord | undefined;
+		return gate.run(
+			thing,
+			context.abortSignal,
+			async () => {
+				const saved = await read();
+				if (
+					!saved?.baseUrl.startsWith("https://") ||
+					!saved.secretToken ||
+					!saved.tokenId ||
+					saved.allowInsecureTls ||
+					saved.readOnly ||
+					!saved.allowDestructive
+				)
+					throw forbidden(
+						"Proxmox guest Machines require saved, verified HTTPS with mutations and destructive workflows enabled.",
+					);
+				return saved;
+			},
+			read,
+			(saved, guard) => {
+				if (saved.secretToken === null) throw changedConnection();
+				return withSecret(
+					nativeSecrets,
+					{ thing, token: saved.secretToken },
+					(bytes) =>
+						run(
+							{
+								baseUrl: saved.baseUrl,
+								tokenId: saved.tokenId,
+								secret: new TextDecoder().decode(bytes),
+								allowInsecureTls: saved.allowInsecureTls,
+								readOnly: saved.readOnly,
+								allowDestructive: saved.allowDestructive,
+								dispatch: guard.dispatch,
+							},
+							saved.connectionRevision,
+							guard,
+						),
+					withAbortSignal(guard.signal, context),
+				);
+			},
+			(result, _saved, guard) => publish(result, withAbortSignal(guard.signal, context)),
+		);
+	});
+
 	contribute(host, proxmoxPlugin.id("lifecycle"), (lifeSelf) => {
 		lifeSelf.open(
 			async () => null,
@@ -370,6 +420,7 @@ export default defineFacet((host, self) => {
 			await ClusterRecord.start(thing, initial, ctx);
 		},
 		deleted: async (thing, ctx) => {
+			guestMachines.invalidateSource(thing);
 			gate.invalidate(thing);
 			overviewCache.delete(thing);
 			await gate.edit(thing, ctx.abortSignal, async () => {
@@ -411,6 +462,7 @@ export default defineFacet((host, self) => {
 			const readCurrent = async (ctx: Context) =>
 				(await store.values.get(thing, ctx))?.value as StoredClusterRecord | undefined;
 			const invalidate = () => {
+				guestMachines.invalidateSource(thing);
 				overviewCache.delete(thing);
 				gate.invalidate(thing);
 			};

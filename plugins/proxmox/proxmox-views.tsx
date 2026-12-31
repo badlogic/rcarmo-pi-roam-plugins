@@ -68,6 +68,7 @@ import {
 	validateProxmoxTokenId,
 } from "./contract.ts";
 import { GuestConsole } from "./guest-console.web.tsx";
+import { EnrolProxmoxGuest } from "./guest-machine.web.tsx";
 import { GuestReadinessReview } from "./guest-readiness.web.tsx";
 import { ProxmoxIcon } from "./icon.tsx";
 import { GuestMachineLink } from "./machine-link.web.tsx";
@@ -995,6 +996,15 @@ export function ProxmoxClusterDashboard({
 														guest={selected}
 														key={`readiness:${key}`}
 													/>
+													{consoleAllowed && guest.type === "qemu" && guest.status === "running" && (
+														<EnrolProxmoxGuest
+															key={`enrol:${key}`}
+															workspace={workspace}
+															source={thing}
+															guest={{ ...selected, type: "qemu" }}
+															busy={busy}
+														/>
+													)}
 													{consoleAllowed && guest.status === "running" && (
 														<GuestConsole
 															access={readinessEdit}

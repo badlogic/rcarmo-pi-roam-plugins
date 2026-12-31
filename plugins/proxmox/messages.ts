@@ -100,8 +100,23 @@ export const messages = proxmoxPlugin.messages({
 		guestReadinessLxc: "LXC container",
 		guestReadinessUid: "Registration UID",
 		guestReadinessRegistration: "Registration time (rtime)",
-		guestReadinessRoute:
-			"Native Work and Files are unavailable. This review does not verify a guest account or start a console.",
+		guestReadinessRoute: "This review does not verify a guest account, enable Work or Files, or start a console.",
+		guestMachineTitle: "Proxmox guest Machine",
+		guestMachineEnrol: "Enrol QEMU Machine",
+		guestMachineLead:
+			"Connect Work and Files to a running Linux QEMU VM using its guest agent. Choose an existing non-root guest account. This does not install anything or open a console.",
+		guestMachineChooseCluster: "Choose a Proxmox cluster",
+		guestMachineAccount: "Linux guest account",
+		guestMachineStandingConsent:
+			"Delegate Files and Work for this account to people and agents with native Machine access",
+		guestMachineReview: "Review guest Machine",
+		guestMachineReviewFirst: "Review the running guest and account before making a Machine.",
+		guestMachineOwnerRequired: "Only a Pi owner with cluster Edit and permission to add a Machine can enrol a guest.",
+		guestMachineHome: "Account home",
+		guestMachineRunningInstance: "Current running instance only (no inventory registration available)",
+		guestMachineRoute: "Route",
+		guestMachineWorkFiles: "QEMU Guest Agent · Work and Files",
+
 		guestConsoleRootWarning:
 			"Console only. An LXC console can open a root shell without a login prompt. Open it only if you intend to use that access.",
 		guestConsoleSerialNote:

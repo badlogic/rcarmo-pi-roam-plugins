@@ -163,6 +163,7 @@ export async function supervisedGuestRun({
 	seconds,
 	signal,
 	cancel,
+	started,
 }: {
 	readonly transport: Transport;
 	readonly pin: GuestAccountPin;
@@ -170,6 +171,7 @@ export async function supervisedGuestRun({
 	readonly seconds: number;
 	readonly signal: AbortSignal;
 	readonly cancel: (runId: string, signal: AbortSignal) => Promise<"pending" | "stopped" | "gone">;
+	readonly started?: () => void;
 }) {
 	const runId = randomUUID();
 	const command = guestRunCommands(runId, seconds).start;
@@ -185,6 +187,7 @@ export async function supervisedGuestRun({
 				sent = true;
 			},
 		);
+		started?.();
 		const result = await exit(transport, pid, budget.signal);
 		budget.check();
 		finished = true;

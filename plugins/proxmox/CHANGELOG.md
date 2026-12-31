@@ -2,6 +2,7 @@
 
 ## [1.2.0] - 2026-12-31
 
+- Enrol an owner-reviewed Linux QEMU guest as a Machine for bounded Work and Files using its guest agent and an existing non-root account. Verify source and guest authority at use, and revoke by removing the Machine without deleting the VM.
 - Add a person-only **Console only** route for configured QEMU serial sockets and LXC consoles. Pi verifies the running guest and cluster authority, forwards human input, and keeps tickets and console data out of agent tools and previews.
 
 ## [1.1.0] - 2026-12-31

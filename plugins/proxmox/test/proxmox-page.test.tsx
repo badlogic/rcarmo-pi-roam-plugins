@@ -44,6 +44,8 @@ import {
 	tryNormalizeProxmoxBaseUrl,
 } from "../contract.ts";
 import { proxmoxPaneRoute } from "../contract.web.ts";
+import { ProxmoxGuestMachineMake } from "../guest-machine.web.tsx";
+import { GuestMachineDraft } from "../guest-machine-contract.ts";
 import proxmoxWeb, { ProxmoxClusterMake, ProxmoxIcon, ProxmoxSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -1268,7 +1270,7 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 	const button = await readinessButton();
 	const panel = () => within(document.querySelector<HTMLElement>("[data-proxmox-guest-readiness]")!);
 	assert.equal(attempts, 0);
-	assert.ok(panel().getByText(/Native Work and Files are unavailable/));
+	assert.ok(panel().getByText(/does not verify a guest account, enable Work or Files, or start a console/));
 	await press(button);
 	await panel().findByText("Guest registration verified");
 	await waitFor(() => assert.equal(document.activeElement === button, true));
@@ -1452,6 +1454,89 @@ it("opens and disconnects a human guest console without exposing a Machine route
 		page.log.calls.some(({ method }) => /^(reviewGuestReadiness|openMachineLink|saveMachineLink)$/.test(method)),
 		false,
 	);
+});
+
+it("requires owner consent and a reviewed Linux account before native Guest Machine Make", async (t) => {
+	const states: MakeState<{ review: string }>[] = [];
+	let reviews = 0;
+	const handle = "07090789-0583-4f25-849d-fa88496c36db";
+	const page = await fixturePage(
+		{
+			as: { person: ids.person("guest-machine-owner"), name: "Fixture owner", owner: true },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Fixture",
+				things: [{ thing: cluster, kind: ClusterKind.name, name: "Lab", ticks: ["use", "edit"] }],
+			},
+			serve: [
+				{
+					serve: (host) =>
+						host.serve(
+							GuestMachineDraft,
+							() => ({
+								review: async ({ source, guest, account, standingDelegation }) => {
+									assert.equal(source, cluster);
+									assert.deepEqual(guest, { type: "qemu", node: "pve1", vmid: 117, name: "Fixture VM" });
+									assert.equal(standingDelegation, true);
+									assert.equal(account, "fixture");
+									reviews++;
+									return {
+										review: handle,
+										guest,
+										account,
+										uid: 1001,
+										gid: 1002,
+										home: "/home/fixture",
+										registration: null,
+									};
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						),
+				},
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.proxmox", facet: proxmoxWeb }],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	page.render(
+		<ProxmoxGuestMachineMake
+			workspace={pi}
+			blocked={false}
+			onState={(state) => {
+				states.push(state);
+			}}
+		/>,
+	);
+	await page.loaded();
+	const { screen, user } = page;
+	const press = async (control: HTMLElement) => {
+		control.focus();
+		await user.keyboard("{Enter}");
+	};
+	await press(await screen.findByRole("combobox", { name: "Cluster" }));
+	await user.click(await screen.findByRole("option", { name: "Lab" }));
+	const field = (name: string) => screen.getByRole<HTMLInputElement>("textbox", { name });
+	await user.type(field("Node"), "pve1");
+	await user.type(field("VMID"), "117");
+	await user.type(field("Guest"), "Fixture VM");
+	await user.type(field("Linux guest account"), "fixture");
+	const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review guest Machine" });
+	await press(review);
+	assert.equal(reviews, 0);
+	await user.click(screen.getByRole("checkbox", { name: /Delegate Files and Work/ }));
+	await press(review);
+	await screen.findByText("fixture (1001:1002)");
+	assert.ok(screen.getByText(/Current running instance only/));
+	await waitFor(() =>
+		assert.deepEqual(states.at(-1), { kind: "ready", name: "Fixture VM", input: { review: handle } }),
+	);
+	await user.type(field("Linux guest account"), "-changed");
+	await waitFor(() => assert.equal(states.at(-1)?.kind, "missing"));
+	assert.equal(reviews, 1);
 });
 
 it("uses the native SSH Thing picker, discards late or revoked reviews and opens only the native route", async (t) => {

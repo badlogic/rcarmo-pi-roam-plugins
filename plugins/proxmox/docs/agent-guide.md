@@ -24,7 +24,13 @@ A person can share resource cards from the standalone dashboard or session pane 
 
 ## Check a guest’s readiness
 
-**Review guest readiness** in Guest Details is for Pi owners with cluster **Edit**. It reads the current guest registration using the saved cluster connection over HTTPS with certificate verification. A connection change or inventory refresh clears the result. It does not choose an account, enrol a Machine, start a console or grant Work or Files. There is no readiness agent tool. The registration UID and time from the review are not included in Send to Agent. If a guest moved or was restored, ask the owner to refresh and review it again. [Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the missing native transport and account checks.
+**Review guest readiness** in Guest Details is for Pi owners with cluster **Edit**. It reads the current guest registration using the saved cluster connection over HTTPS with certificate verification. A connection change or inventory refresh clears the result. It does not choose an account, enrol a Machine, start a console or grant Work or Files. There is no readiness agent tool. The registration UID and time from the review are not included in Send to Agent. If a guest moved or was restored, ask the owner to refresh and review it again. [Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the separate guest routes.
+
+## Use an enrolled QEMU guest Machine
+
+Only a Pi owner with cluster **Edit** and destination **Make** can enrol a Linux QEMU guest. Ask them to choose an existing non-root account, review the running guest, approve the standing delegation and make the Machine in native Settings. This is separate from SSH association and guest registration review. There is no enrolment agent tool.
+
+Use the native Machine only in the workspace where the session has Machine **Work** and source **Use**. Files follows the native Machine grants, and Pi checks the enrolled owner’s source authority. The saved source requires verified HTTPS, destructive workflows enabled, read-only off, `VM.Audit` and `VM.GuestAgent.Unrestricted`. Pi checks the account and running instance and refuses drift. Remove the Machine to revoke, and enrol again after a known restore, rollback or source change. An interrupted Work command may have started; do not retry an uncertain outcome. The guest has a watchdog but Pi cannot confirm cleanup on a lost connection. No Windows, LXC Machine, PTY, remote HTTP or external process attachment.
 
 ## Open a guest console
 
