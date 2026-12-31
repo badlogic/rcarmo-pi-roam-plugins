@@ -428,12 +428,11 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		invalidateReview();
 		setDockerConfirm(false);
 	}, [manual, hostChoice, chosen, invalidateReview]);
-	// Returning to Edit after a refused or retiring hold is a fresh review, including for a reply in flight.
+	// A refused or retiring hold invalidates review and consent, but does not approve
+	// a different Engine at the same address. Only deliberate target changes reset the pins.
 	useLayoutEffect(() => {
 		if (source === null || (sourceEligible && activeHold.kind === "ready")) return;
 		invalidateReview(true);
-		setHostChoice(undefined);
-		setEngines(new Map());
 	}, [source, sourceEligible, activeHold.kind, invalidateReview]);
 	useEffect(() => {
 		if (!review && !sandboxReview) return;
@@ -591,19 +590,19 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 					</Button>
 				</Stack>
 			)}
-			{manual && sourceEligible ? (
+			{manual && from !== undefined && canMake ? (
 				<>
-					<Field.Root disabled={busy}>
+					<Field.Root disabled={busy || !sourceEligible}>
 						<Field.Label>{t("machineEnvironment")}</Field.Label>
 						<Input inputMode="numeric" value={environment} onValueChange={changeHost} />
 					</Field.Root>
 					{mode === "enrol" ? (
-						<Field.Root disabled={busy}>
+						<Field.Root disabled={busy || !sourceEligible}>
 							<Field.Label>{t("machineContainer")}</Field.Label>
 							<Input autoComplete="off" value={container} onValueChange={changed(setContainer)} />
 						</Field.Root>
 					) : (
-						<Field.Root disabled={busy}>
+						<Field.Root disabled={busy || !sourceEligible}>
 							<Field.Label>{t("sandboxImage")}</Field.Label>
 							<Input autoComplete="off" value={image} onValueChange={changeImage} />
 						</Field.Root>
