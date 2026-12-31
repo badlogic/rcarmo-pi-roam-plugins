@@ -90,7 +90,9 @@ export const messages = portainerPlugin.messages({
 		sandboxTemplatePicker: "Saved image template",
 		sandboxTemplateOption: (name: string, image: string) => `${name} — ${image}`,
 		sandboxTemplateStaged:
-			"Reference only. Stock templates need preparation before they can run as sandboxes. Select a prepared local image or enter its full reference manually to continue. Nothing has been pulled or prepared.",
+			"Reference only. Stock templates need preparation before they can run as sandboxes. Selecting a template does not contact the registry or change the Docker host.",
+		sandboxTemplatePrepareFailed:
+			"Preparation did not return a verified image. Pulled layers, images or build cache may remain on the host. Inspect it before trying again.",
 		sandboxTemplateRegistryCheck: "Check Docker Hub digest",
 		sandboxTemplatePrepare: "Pull and prepare image",
 		sandboxTemplateUnsupported:

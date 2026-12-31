@@ -128,6 +128,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const [prepared, setPrepared] = useState<{ imageId: string; pin: string }>();
 	const [imageCheck, setImageCheck] = useState<Static<typeof StockImageCheck>>();
 	const [preparationError, setPreparationError] = useState<string>();
+	const [preparationFailed, setPreparationFailed] = useState(false);
 	const [expiredCheck, setExpiredCheck] = useState(false);
 	const [preparingImage, setPreparingImage] = useState(false);
 	const prepLife = useRef<AbortController>(undefined);
@@ -229,6 +230,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 				prepLife.current = undefined;
 				setImageCheck(undefined);
 				setPreparationError(undefined);
+				setPreparationFailed(false);
 				setExpiredCheck(false);
 				setPreparingImage(false);
 			};
@@ -497,7 +499,10 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 				setPreparingImage(false);
 				if (result.kind === "busy") return;
 				setImageCheck(undefined);
-				if (result.kind === "failed") setPreparationError(result.error);
+				if (result.kind === "failed") {
+					setPreparationError(result.error);
+					setPreparationFailed(true);
+				}
 				if (result.kind === "done") {
 					changeImage(result.value.imageId);
 					setPrepared({ imageId: result.value.imageId, pin: enginePin });
@@ -750,6 +755,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 						</Button>
 					)}
 					<ErrorLine text={preparationError} />
+					{preparationFailed && <RowNote>{t("sandboxTemplatePrepareFailed")}</RowNote>}
 				</Stack>
 			)}
 			{preparedValid && (

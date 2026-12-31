@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { it } from "node:test";
 import {
 	BACKGROUND_CONTEXT,
@@ -13,7 +14,7 @@ import { SandboxPreparation } from "../machine-contract.ts";
 import { machineDiscoveryPin } from "../machine-discovery.server.ts";
 import { type BuildHost, readProgress, reviewedBase, verifiedPreparedImage } from "../sandbox-build.server.ts";
 import { preparationReviews, serveSandboxPreparation } from "../sandbox-preparation.server.ts";
-import { RECIPE, stockRecipe, validateDaemon } from "../sandbox-recipe.server.ts";
+import { approveStockDaemon, RECIPE, stockRecipe, validateDaemon } from "../sandbox-recipe.server.ts";
 import { digestOf, resolveStockImage } from "../sandbox-registry.server.ts";
 import { stockTemplate } from "../sandbox-templates.ts";
 import {
@@ -214,6 +215,25 @@ it("accepts static PIE relocation metadata but not a loader, NEEDED dependency o
 	);
 });
 
+it("accepts only the approved release's exact static Linux executables", async () => {
+	const packageEntry = import.meta.resolve("@earendil-works/pi-env");
+	for (const [arch, filename] of [
+		["amd64", "x64"],
+		["arm64", "arm64"],
+	] as const) {
+		const bytes = await readFile(new URL(`../bin/pi-env-linux-${filename}/pi-env`, packageEntry));
+		assert.equal(approveStockDaemon(bytes, arch) === bytes, true);
+		const modified = Buffer.from(bytes);
+		modified[modified.length - 1] = modified.at(-1)! ^ 1;
+		assert.notEqual(
+			validateDaemon(modified, arch),
+			validateDaemon(bytes, arch),
+			"the modified file still passes ELF checks",
+		);
+		assert.throws(() => approveStockDaemon(modified, arch), /not the approved 1\.12\.0 release/);
+	}
+});
+
 it("checks the base digest, returned config ID, platform, ONBUILD, volumes, and built image", () => {
 	assert.deepEqual(reviewedBase(baseImage(), STOCK, RESOLVED, "amd64"), [LAYER]);
 	for (const patch of [
@@ -330,6 +350,10 @@ it("rechecks the live preparation scope before handing off to Docker and reserve
 	let current: BuildHost = { instance: "portainer", backend: "host", engine: "engine", architecture: "amd64" };
 	let registryCalls = 0;
 	let mutations = 0;
+	let admissions = 0;
+	let clock = 0;
+	let pauseRegistry: (() => Promise<void>) | undefined;
+	let waitBeforeWrite: { entered: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
 	const entered = Promise.withResolvers<void>();
 	const resume = Promise.withResolvers<void>();
 	const stop = serveSandboxPreparation(
@@ -354,13 +378,16 @@ it("rechecks the live preparation scope before handing off to Docker and reserve
 			if (!allowed) throw new Error("fixture Edit or Make revoked");
 			return parent;
 		},
-		() => {},
+		() => {
+			admissions++;
+		},
 		{
 			inspectBuildHost: async () => ({ ...current }),
 			resolveStockImage: async (stock, arch) => {
 				registryCalls++;
 				assert.equal(stock.reference, STOCK.reference);
 				assert.equal(arch, "amd64");
+				await pauseRegistry?.();
 				return RESOLVED;
 			},
 			readStockDaemon: async () => Buffer.from(daemon),
@@ -370,6 +397,10 @@ it("rechecks the live preparation scope before handing off to Docker and reserve
 				assert.equal(stock.reference, STOCK.reference);
 				assert.equal(pinned.pinned, RESOLVED.pinned);
 				assert.equal(recipe.daemon, RECIPE_FIXTURE.daemon);
+				if (waitBeforeWrite) {
+					waitBeforeWrite.entered.resolve();
+					await waitBeforeWrite.resume.promise;
+				}
 				await beforeSend();
 				mutations++;
 				entered.resolve();
@@ -377,6 +408,7 @@ it("rechecks the live preparation scope before handing off to Docker and reserve
 				return CHILD;
 			},
 		},
+		() => clock,
 	);
 	t.after(stop);
 	t.after(() => resume.resolve());
@@ -396,6 +428,11 @@ it("rechecks the live preparation scope before handing off to Docker and reserve
 	await assert.rejects(prepare("0".repeat(32)), /review is missing/);
 	assert.equal(registryCalls, 0);
 	assert.equal(mutations, 0);
+	allowed = false;
+	for (let i = 0; i < 40; i++) await assert.rejects(check(), /Edit or Make revoked/);
+	assert.equal(admissions, 0, "unauthorised checks do not spend the global Machine admission budget");
+	assert.equal(registryCalls, 0);
+	allowed = true;
 	for (const drift of ["revision", "architecture", "parent", "daemon", "authority"]) {
 		const receipt = await check();
 		assert.equal(receipt.manifestDigest, RESOLVED.manifestDigest);
@@ -413,6 +450,15 @@ it("rechecks the live preparation scope before handing off to Docker and reserve
 		await assert.rejects(prepare(receipt.confirmation), /review is missing/);
 		assert.equal(mutations, 0);
 	}
+	const expiring = await check();
+	waitBeforeWrite = { entered: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>() };
+	const pendingExpiry = assert.rejects(prepare(expiring.confirmation), /review is missing, expired or changed/);
+	await waitBeforeWrite.entered.promise;
+	clock += 120_000;
+	waitBeforeWrite.resume.resolve();
+	await pendingExpiry;
+	waitBeforeWrite = undefined;
+	assert.equal(mutations, 0, "the first write still needs a fresh confirmation at dispatch");
 	const [one, two] = [await check(), await check()];
 	assert.equal(mutations, 0);
 	const pulling = prepare(one.confirmation);
@@ -420,6 +466,26 @@ it("rechecks the live preparation scope before handing off to Docker and reserve
 	await assert.rejects(prepare(two.confirmation), /preparation is busy/);
 	resume.resolve();
 	assert.deepEqual(await pulling, { imageId: CHILD });
-	assert.equal(registryCalls, 7, "preparation never resolves a mutable tag again");
+	assert.equal(registryCalls, 8, "preparation never resolves a mutable tag again");
 	assert.equal(mutations, 1);
+
+	const four = Promise.withResolvers<void>();
+	const unblockRegistry = Promise.withResolvers<void>();
+	let enteredRegistry = 0;
+	pauseRegistry = () => {
+		if (++enteredRegistry === 4) four.resolve();
+		return unblockRegistry.promise;
+	};
+	const beforeBurst = admissions;
+	const burst = Promise.allSettled(Array.from({ length: 6 }, () => check()));
+	await four.promise;
+	unblockRegistry.resolve();
+	const settled = await burst;
+	assert.equal(settled.filter((result) => result.status === "fulfilled").length, 4);
+	assert.equal(
+		settled.filter((result) => result.status === "rejected" && /preparation is busy/.test(String(result.reason)))
+			.length,
+		2,
+	);
+	assert.equal(admissions - beforeBurst, 4, "concurrency is checked again after permission checks settle");
 });

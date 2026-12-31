@@ -30,6 +30,7 @@ import { stockTemplate } from "./sandbox-templates.ts";
 
 const CHECK_MS = 24_000;
 const CONFIRM_MS = 120_000;
+const AUTHORITY_CHECK_MS = 4000;
 const RESTRICT = () => refused("live Machine or source authority is missing");
 const DRIFT = () =>
 	refused("the stock-image preparation review is missing, expired or changed; check the registry again");
@@ -95,9 +96,10 @@ export function serveSandboxPreparation(
 	) => Promise<WorkspaceId>,
 	spend: () => void,
 	dependencies = { inspectBuildHost, resolveStockImage, readStockDaemon, prepareStockImage },
+	now = () => performance.now(),
 ) {
 	const { inspectBuildHost, resolveStockImage, readStockDaemon, prepareStockImage } = dependencies;
-	const reviews = preparationReviews();
+	const reviews = preparationReviews(now);
 	const active = new Set<string>();
 	const life = new AbortController();
 	let checking = 0;
@@ -114,12 +116,14 @@ export function serveSandboxPreparation(
 				if (!stock)
 					throw refused("auto-preparation is limited to the five recognised Docker Hub stock repositories");
 				if (checking >= 4) throw BUSY();
+				const person = principal.person;
+				const context = bounded(ctx, CHECK_MS);
+				const sourceParent = await authority(person, workspace, source, ctx, context);
+				context.abortSignal?.throwIfAborted();
+				if (checking >= 4) throw BUSY();
 				spend();
 				checking++;
-				const person = principal.person;
 				try {
-					const context = bounded(ctx, CHECK_MS);
-					const sourceParent = await authority(person, workspace, source, ctx, context);
 					const review = await withSource(
 						source,
 						ctx,
@@ -168,19 +172,23 @@ export function serveSandboxPreparation(
 			prepare: async ({ confirmation }, ctx) => {
 				if (principal.kind !== "person") throw RESTRICT();
 				const person = principal.person;
-				// No asynchronous boundary between consuming this token and claiming the Engine slot.
+				// Consume once before any asynchronous check; both concurrent attempts cannot use the same receipt.
 				const entry = reviews.take(confirmation, person, workspace);
+				const context = bounded(ctx, PREPARE_MS);
+				const checkAuthority = async () => {
+					// Dispatch holds the saved-source queue during this check. Do not retain it for the
+					// whole pull/build deadline if the workspace's authority service stops answering.
+					const live = withAbortSignal(AbortSignal.timeout(AUTHORITY_CHECK_MS), context);
+					if ((await authority(person, workspace, entry.source, ctx, live)) !== entry.sourceParent) throw DRIFT();
+					live.abortSignal?.throwIfAborted();
+				};
+				await checkAuthority();
+				if (entry.expires <= now()) throw DRIFT();
 				if (preparing >= 2 || active.has(entry.host.engine)) throw BUSY();
 				spend();
 				active.add(entry.host.engine);
 				preparing++;
 				try {
-					const context = bounded(ctx, PREPARE_MS);
-					const checkAuthority = async () => {
-						if ((await authority(person, workspace, entry.source, ctx, context)) !== entry.sourceParent)
-							throw DRIFT();
-					};
-					await checkAuthority();
 					const imageId = await withSource(
 						entry.source,
 						ctx,
@@ -200,7 +208,7 @@ export function serveSandboxPreparation(
 							let started = false;
 							const beforeMutation = async () => {
 								await checkAuthority();
-								if (!started && entry.expires <= performance.now()) throw DRIFT();
+								if (!started && entry.expires <= now()) throw DRIFT();
 								started = true;
 							};
 							return prepareStockImage(

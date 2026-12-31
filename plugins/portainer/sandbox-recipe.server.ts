@@ -76,6 +76,21 @@ export function validateDaemon(bytes: Buffer, arch: DockerArch) {
 	return digestOf(bytes);
 }
 
+// Reviewed npm release bytes, matching tools/hydra/release.mjs's daemonPin.
+// A build with the same package version and ELF format is not necessarily the same executable.
+const DAEMON_PINS: Readonly<Record<DockerArch, string>> = {
+	amd64: "sha256:0a39d50ad7ce1e39bbece011bc144bd0f326f8aa1f53731351ea10fc7a4c9e58",
+	arm64: "sha256:32c1ddc5e32748e834922575fbf2abb777dcc2ae01a2e4c5f687df53c4a48214",
+};
+
+export function approveStockDaemon(bytes: Buffer, arch: DockerArch) {
+	if (validateDaemon(bytes, arch) !== DAEMON_PINS[arch])
+		throw refused(
+			`installed Linux pi-env is not the approved ${PI_ENV_NOTICES_RELEASE} release for this architecture`,
+		);
+	return bytes;
+}
+
 async function readPackagedFile(path: string, maximum: number, signal: AbortSignal) {
 	const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	try {
@@ -105,6 +120,7 @@ export async function readStockDaemon(arch: DockerArch, signal: AbortSignal) {
 		);
 	if (process.env.PI_ROAM_PI_ENV_DAEMONS !== undefined) throw unavailable();
 	const system = arch === "amd64" ? "x64" : "arm64";
+	let bytes: Buffer;
 	try {
 		const path = piEnvDaemons().for({ platform: "linux", arch: system });
 		if (!path || basename(path) !== "pi-env" || basename(dirname(path)) !== `pi-env-linux-${system}`)
@@ -123,10 +139,11 @@ export async function readStockDaemon(arch: DockerArch, signal: AbortSignal) {
 			throw unavailable();
 		const notices = await readPackagedFile(join(pkg, "THIRD_PARTY_NOTICES.md"), 64 * 1024, signal);
 		if (!notices.equals(Buffer.from(PI_ENV_NOTICES))) throw unavailable();
-		return await readPackagedFile(path, MAX_DAEMON, signal);
+		bytes = await readPackagedFile(path, MAX_DAEMON, signal);
 	} catch {
 		throw unavailable();
 	}
+	return approveStockDaemon(bytes, arch);
 }
 
 function entry(path: string, mode: number, bytes: Buffer, directory = false) {

@@ -21,6 +21,7 @@ import {
 	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { createSavedConnectionGate } from "../../../shared/saved-connection/guard.server.ts";
 import { type EndpointId, EndpointKind, PortainerDraft } from "../contract.ts";
 import {
 	ContainerMachine,
@@ -760,6 +761,75 @@ it("pulls only the reviewed pin and sends an exact bounded tar through verified 
 	await assert.rejects(prepare(), /expected fixed-recipe image/);
 	assert.equal(record.stock.builds.length, 4);
 	assert.equal(record.creates, 0);
+});
+
+it("refuses pull or build when permissions or confirmation expire while the saved-source dispatch waits", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pm-stock-dispatch-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const fixture = await fakePortainer(t, dir);
+	const auth = { baseUrl: fixture.url, apiKey: KEY, allowInsecureTls: false, readOnly: false, allowDestructive: true };
+	const host = await inspectBuildHost(auth, ENV, AbortSignal.timeout(10_000));
+	for (const test of [
+		{ label: "Edit revoked before pull", dispatch: 4, invalidate: "edit", pulls: 0 },
+		{ label: "first write expired before pull", dispatch: 4, invalidate: "time", pulls: 0 },
+		{ label: "Make revoked before build", dispatch: 12, invalidate: "make", pulls: 1 },
+		{ label: "source parent changed before build", dispatch: 12, invalidate: "parent", pulls: 1 },
+	]) {
+		const gate = createSavedConnectionGate<string, string>(
+			(a, b) => a === b,
+			() => new Error("changed source"),
+		);
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		let delayed: Promise<void> | undefined;
+		let dispatches = 0;
+		let writes = 0;
+		let live = true;
+		let expired = false;
+		const pulls = fixture.record.stock.pulls.length;
+		const builds = fixture.record.stock.builds.length;
+		const prepared = gate.run(
+			"source",
+			AbortSignal.timeout(10_000),
+			async () => "saved",
+			async () => "saved",
+			(_saved, guard) =>
+				prepareStockImage(
+					{
+						...auth,
+						dispatch: (start, beforeStart) => {
+							if (++dispatches !== test.dispatch) return guard.dispatch(start, beforeStart);
+							delayed = gate.edit("source", guard.signal, () => resume.promise);
+							const waiting = guard.dispatch(start, beforeStart);
+							entered.resolve();
+							return waiting;
+						},
+					},
+					ENV,
+					host,
+					STOCK,
+					RESOLVED,
+					RECIPE_FIXTURE,
+					guard.signal,
+					async () => {
+						if (!live || (writes === 0 && expired)) throw new Error(test.label);
+						writes++;
+					},
+				),
+		);
+		const rejection = assert.rejects(prepared, /Docker (pull|build) was refused/);
+		await Promise.race([entered.promise, prepared]);
+		assert.equal(fixture.record.stock.pulls.length - pulls, test.pulls);
+		assert.equal(fixture.record.stock.builds.length - builds, 0);
+		if (test.invalidate === "time") expired = true;
+		else live = false;
+		resume.resolve();
+		await delayed;
+		await rejection;
+		assert.equal(fixture.record.stock.pulls.length - pulls, test.pulls, test.label);
+		assert.equal(fixture.record.stock.builds.length - builds, 0, test.label);
+		assert.equal(writes, test.pulls, test.label);
+	}
 });
 
 it(

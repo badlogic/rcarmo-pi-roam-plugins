@@ -592,7 +592,8 @@ it("requires separate registry and build consent and ignores a prepared image fr
 								},
 								prepare: async ({ confirmation }) => {
 									assert.equal(confirmation, String(++prepares).repeat(32));
-									if (prepares === 2) await late.promise;
+									if (prepares === 2) throw new Error("Fixture build interrupted");
+									if (prepares === 3) await late.promise;
 									return { imageId: EXTRA_IMAGE };
 								},
 							}),
@@ -692,7 +693,14 @@ it("requires separate registry and build consent and ignores a prepared image fr
 	await user.click(check());
 	await waitFor(() => assert.equal(confirm().disabled, false));
 	await user.click(confirm());
-	await waitFor(() => assert.equal(prepares, 2));
+	await screen.findByText(/Pulled layers, images or build cache may remain on the host/);
+	assert.equal(prepares, 2);
+	assert.equal(review().disabled, true);
+	assert.equal(screen.queryByText(/Nothing has been pulled or prepared/), null);
+	await user.click(check());
+	await waitFor(() => assert.equal(confirm().disabled, false));
+	await user.click(confirm());
+	await waitFor(() => assert.equal(prepares, 3));
 	await user.click(screen.getByRole("button", { name: "Enrol existing container" }));
 	late.resolve();
 	await user.click(screen.getByRole("button", { name: "Create sandbox" }));

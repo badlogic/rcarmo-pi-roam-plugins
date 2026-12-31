@@ -100,9 +100,12 @@ async function mutation(
 		);
 	};
 	try {
-		await beforeSend();
-		// The saved connection gate checks the saved revision at actual transport start.
-		const { status, bytes } = await (auth.dispatch ? auth.dispatch(dispatch) : dispatch());
+		// Check live permissions and confirmation freshness after waiting for the saved-source queue.
+		const direct = async () => {
+			await beforeSend();
+			return dispatch();
+		};
+		const { status, bytes } = await (auth.dispatch ? auth.dispatch(dispatch, beforeSend) : direct());
 		if (status !== 200) throw refused(`the verified Portainer route refused Docker ${kind} (HTTP ${status})`);
 		return readProgress(bytes, kind);
 	} catch {
