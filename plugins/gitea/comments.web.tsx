@@ -165,6 +165,8 @@ function CommentReviewList({
 						<dd>{review.preview.account}</dd>
 						<dt>{t("repository")}</dt>
 						<dd>{review.preview.repo}</dd>
+						<dt>{t("commentVisibility")}</dt>
+						<dd>{t(commentVisibility[review.preview.visibility])}</dd>
 						<dt>
 							{t(review.preview.pr ? "pr" : "issue")} #{review.preview.number}
 						</dt>
@@ -191,4 +193,12 @@ const commentStates = {
 	closed: "stateClosed",
 	draft: "stateDraft",
 	merged: "stateMerged",
+} as const;
+
+const commentVisibility = {
+	public: "commentReportedPublic",
+	private: "visibilityPrivate",
+	internal: "visibilityInternal",
+	"private-internal": "commentPrivateInternal",
+	unknown: "visibilityUnknown",
 } as const;

@@ -920,7 +920,16 @@ export class Store {
 				{ once: true },
 			);
 			keep = true;
-			const { origin, account, repo, number, pr, title, state, updatedAt } = target;
+			const { origin, account, repo, repoPrivate, repoInternal, number, pr, title, state, updatedAt } = target;
+			const visibility = repoPrivate
+				? repoInternal === true
+					? "private-internal"
+					: "private"
+				: repoInternal === true
+					? "internal"
+					: repoInternal === false
+						? "public"
+						: "unknown";
 			return {
 				ticket,
 				requester: proposal.requester.label,
@@ -928,6 +937,7 @@ export class Store {
 				origin,
 				account,
 				repo,
+				visibility,
 				number,
 				pr,
 				title,

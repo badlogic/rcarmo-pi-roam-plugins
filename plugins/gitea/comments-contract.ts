@@ -46,6 +46,7 @@ const preview = obj({
 	origin: str({ max: 300 }),
 	account: str({ max: 100 }),
 	repo: str({ max: 201 }),
+	visibility: union([lit("public"), lit("private"), lit("internal"), lit("private-internal"), lit("unknown")]),
 	number: int({ min: 1 }),
 	pr: bool(),
 	title: str({ max: 4096 }),

@@ -18,6 +18,7 @@ import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendi
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { CommentProposals, CommentReviews } from "../comments-contract.ts";
 import { TrackerV2 } from "../contract.ts";
+import { loopbackHttps, trustLoopback } from "./loopback-tls.ts";
 
 it("exposes only the fixed Code Mode acknowledgement and lets the session owner review and post once", async (test) => {
 	const dir = await mkdtemp(join(tmpdir(), "gitea-comment-rpc-"));
@@ -30,7 +31,6 @@ it("exposes only the fixed Code Mode acknowledgement and lets the session owner 
 	const harness = await testHarness(server, { plugins: [plugin, TEST_PLACES] }, context);
 	try {
 		const session = harness.session;
-		const origin = "https://comment-fixture.local";
 		const body = "\n  Here's **literal markdown** <b>safe</b>\n\n\tLast line.  \n";
 		const input = { repo: "team/demo", number: 7, pr: true, body };
 		const user = { id: 21, login: "alice" };
@@ -53,31 +53,36 @@ it("exposes only the fixed Code Mode acknowledgement and lets the session owner 
 			is_locked: false,
 			updated_at: "2026-12-10T00:00:00Z",
 		};
-		const calls: { path: string; method: string; body: BodyInit | null | undefined }[] = [];
-		const original = globalThis.fetch;
-		test.mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => {
-			if (!url.startsWith(`${origin}/`)) return original(url, init);
-			const path = new URL(url).pathname;
-			calls.push({ path, method: init?.method ?? "GET", body: init?.body });
-			if (path === "/api/v1/user") return Promise.resolve(Response.json(user));
-			if (path === "/api/v1/user/repos")
-				return Promise.resolve(Response.json([repo], { headers: { "x-total-count": "1" } }));
-			if (path === "/api/v1/repos/team/demo") return Promise.resolve(Response.json(repo));
-			if (path === "/api/v1/repos/team/demo/issues/7") return Promise.resolve(Response.json(issue));
-			if (path === "/api/v1/repos/team/demo/issues/7/comments")
-				return Promise.resolve(
-					Response.json(
-						{
-							id: 42,
-							user,
-							body,
-							pull_request_url: `${origin}/team/demo/pulls/7`,
-							issue_url: "",
-						},
-						{ status: 201 },
-					),
-				);
-			return Promise.resolve(new Response(null, { status: 404 }));
+		const calls: { path: string; method: string; body: string | undefined }[] = [];
+		trustLoopback(test);
+		const origin = await loopbackHttps(test, (request, response) => {
+			const path = new URL(request.url ?? "/", origin).pathname;
+			const method = request.method ?? "GET";
+			const json = (value: object, status = 200) =>
+				response
+					.writeHead(status, {
+						"content-type": "application/json",
+						"x-total-count": "1",
+					})
+					.end(JSON.stringify(value));
+			if (path === "/api/v1/repos/team/demo/issues/7/comments" && method === "POST") {
+				let received = "";
+				request.setEncoding("utf8");
+				request.on("data", (part) => {
+					received += part;
+				});
+				request.on("end", () => {
+					calls.push({ path, method, body: received });
+					json({ id: 42, user, body, pull_request_url: `${origin}/team/demo/pulls/7`, issue_url: "" }, 201);
+				});
+				return;
+			}
+			calls.push({ path, method, body: undefined });
+			if (path === "/api/v1/user") return json(user);
+			if (path === "/api/v1/user/repos") return json([repo]);
+			if (path === "/api/v1/repos/team/demo") return json(repo);
+			if (path === "/api/v1/repos/team/demo/issues/7") return json(issue);
+			response.writeHead(404).end();
 		});
 		await server.host.root(async (call) => {
 			const vault = await call.get(OneThing, { kind: "pi.secrets.file" as KindName });
@@ -143,6 +148,7 @@ it("exposes only the fixed Code Mode acknowledgement and lets the session owner 
 			assert.notEqual(first.ticket, second.ticket);
 			assert.equal(first.body, body);
 			assert.equal(first.title, issue.title);
+			assert.equal(first.visibility, "private");
 			assert.equal(first.account, user.login);
 			assert.equal(first.session, session);
 			assert.equal(await reviews.approve({ ticket: first.ticket }, call), "posted");

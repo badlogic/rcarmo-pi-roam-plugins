@@ -1592,6 +1592,7 @@ function commentFixture() {
 		origin,
 		account: "rui",
 		repo: "team/private",
+		visibility: "unknown",
 		number: 7,
 		pr: true,
 		title: "Synthetic PR title",
@@ -1622,8 +1623,16 @@ it("reviews the exact comment by keyboard at both widths and schemes, then cance
 	button.focus();
 	await user.keyboard("{Enter}");
 	const dialog = within(await screen.findByRole("dialog", { name: "Review Gitea comment" }));
-	for (const label of ["Synthetic PR title", "Fixture session agent", "team/private", "rui", origin])
+	for (const label of [
+		"Synthetic PR title",
+		"Fixture session agent",
+		"team/private",
+		"Visibility unverified",
+		"rui",
+		origin,
+	])
 		dialog.getByText(label);
+	assert.equal(dialog.queryByText("Reported public by Gitea") === null, true);
 	for (const viewport of [DESKTOP, PHONE]) {
 		await behavior.setViewport(viewport, "light");
 		const sheet = within(await screen.findByRole("dialog", { name: "Review Gitea comment" }));
@@ -1655,6 +1664,7 @@ it("reviews the exact comment by keyboard at both widths and schemes, then cance
 
 it("protects a pending comment approval from pane close and reports uncertain results without retry", async (test) => {
 	const fixture = commentFixture();
+	fixture.preview.visibility = "public";
 	const finish = Promise.withResolvers<CommentOutcome>();
 	const submitted: string[] = [];
 	const { screen, user, attemptClose, closed, id, cancelledComments } = await mount(test, {
@@ -1672,6 +1682,7 @@ it("protects a pending comment approval from pane close and reports uncertain re
 		await waitFor(() => assert.ok(document.querySelector("[data-close-ready]")));
 		await user.click(await screen.findByRole("button", { name: "Review comment" }));
 		const dialog = within(await screen.findByRole("dialog", { name: "Review Gitea comment" }));
+		dialog.getByText("Reported public by Gitea");
 		const post = dialog.getByRole("button", { name: "Post comment" });
 		post.focus();
 		await user.keyboard("{Enter}");

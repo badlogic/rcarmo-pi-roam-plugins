@@ -3,7 +3,7 @@
 // kit/network.ts and providers/gitea.ts from oddship/pi-roam-plugins
 // (Copyright (c) 2026 pi-roam-plugins contributors, MIT).
 import { X509Certificate } from "node:crypto";
-import { request as httpsRequest } from "node:https";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
 import { checkServerIdentity, connect as tlsConnect } from "node:tls";
 import { COMMENT_LIMIT, type CommentInput, type CommentOutcome, literalCommentText } from "./comments-contract.ts";
@@ -187,7 +187,7 @@ function repoRecord(data: unknown, expected?: string) {
 	) {
 		throw new ApiError("invalid");
 	}
-	return { row, name };
+	return { row, name, private: row.private, internal: row.internal };
 }
 
 function repoSummary(row: Record<string, unknown>, name: string): Repository {
@@ -396,6 +396,8 @@ export type CommentTarget = Readonly<{
 	account: string;
 	repoId: number;
 	repo: string;
+	repoPrivate: boolean;
+	repoInternal: boolean | null;
 	itemId: number;
 	number: number;
 	pr: boolean;
@@ -409,6 +411,7 @@ type Request = {
 	method: "POST" | "PATCH";
 	body: Record<string, unknown>;
 	status: 200 | 201 | 202;
+	singleDispatch?: true;
 	beforeDispatch?: () => void;
 	responseStatus?: (status: number) => void;
 };
@@ -482,12 +485,13 @@ export async function inspectCertificate(
 // the separately validated operator certificate allows a different leaf.
 export type Trust = string | X509Certificate;
 
-// Native fetch does not expose a per-request trust store. The explicit-CA
-// transport deliberately uses a direct, unpooled HTTPS connection and the
-// default Node certificate chain and hostname checks, with only this anchor.
-function withCa(trust: Trust): typeof fetch {
-	const ca = trust instanceof X509Certificate ? trust.toString() : validateCa(trust);
-	const pin = trust instanceof X509Certificate ? undefined : new X509Certificate(ca).raw;
+// One direct HTTPS request, on a fresh socket with no global agent, proxy,
+// redirect handling or automatic replay (including fetch's HTTP 421 replay).
+// Leave ca unset for Node's default trust store. With explicit trust use only
+// that anchor and, for a saved leaf, also check the exact certificate.
+function directHttps(trust?: Trust): typeof fetch {
+	const ca = trust instanceof X509Certificate ? trust.toString() : trust === undefined ? undefined : validateCa(trust);
+	const pin = typeof trust === "string" && ca !== undefined ? new X509Certificate(ca).raw : undefined;
 	return (input, init) =>
 		new Promise<Response>((resolve, reject) => {
 			if (typeof input !== "string") throw new ApiError("invalid");
@@ -496,10 +500,9 @@ function withCa(trust: Trust): typeof fetch {
 			const request = httpsRequest(
 				input,
 				{
-					agent: false,
-					ca,
-					// The sole anchor can be a private intermediate or a pinned leaf.
-					allowPartialTrustChain: true,
+					agent: new HttpsAgent({ keepAlive: false, maxCachedSessions: 0 }),
+					// The explicit anchor can be a private intermediate or a pinned leaf.
+					...(ca !== undefined && { ca, allowPartialTrustChain: true }),
 					rejectUnauthorized: true,
 					checkServerIdentity: (host, peer) =>
 						checkServerIdentity(host, peer) ??
@@ -539,6 +542,7 @@ export class GiteaApi {
 	readonly #origin: string;
 	readonly #token: string;
 	readonly #fetch: typeof fetch;
+	readonly #singleDispatch: typeof fetch;
 	readonly #retry = { authenticated: 0, anonymous: 0 };
 	get rateUntil() {
 		return this.#retry.authenticated;
@@ -555,7 +559,8 @@ export class GiteaApi {
 			throw new ApiError("invalid");
 		}
 		this.#token = token;
-		this.#fetch = ca === undefined ? (fetcher ?? fetch) : withCa(ca);
+		this.#singleDispatch = fetcher ?? directHttps(ca);
+		this.#fetch = ca === undefined ? (fetcher ?? fetch) : this.#singleDispatch;
 	}
 
 	async #send(
@@ -576,7 +581,8 @@ export class GiteaApi {
 		const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
 		write?.beforeDispatch?.();
 		try {
-			response = await this.#fetch(url.href, {
+			const transport = write?.singleDispatch ? this.#singleDispatch : this.#fetch;
+			response = await transport(url.href, {
 				method: write?.method ?? "GET",
 				redirect: "error",
 				credentials: "omit",
@@ -605,7 +611,7 @@ export class GiteaApi {
 			if (limited) throw new ApiError("rate", this.#retry[bucket]);
 			if (status !== (write?.status ?? 200) && !(write?.status === 202 && status === 201)) throw httpError(status);
 			const body = await readText(response, diff ? DIFF_BYTES : MAX_BODY);
-			if (write?.beforeDispatch && requestSignal.aborted) throw new ApiError("failed");
+			if (write?.singleDispatch && requestSignal.aborted) throw new ApiError("failed");
 			if (diff && body && !/^text\/(?:plain|x-diff)(?:;|$)/i.test(headers.get("content-type") ?? ""))
 				throw new ApiError("invalid");
 			try {
@@ -1199,7 +1205,12 @@ export class GiteaApi {
 		const user = object((await this.#send("/user", signal)).data);
 		const accountId = itemNumber(user.id);
 		const account = ownerName(user.login);
-		const { row: repo, name: canonical } = repoRecord((await this.#send(`/repos/${name}`, signal)).data, name);
+		const {
+			row: repo,
+			name: canonical,
+			private: repoPrivate,
+			internal: repoInternal,
+		} = repoRecord((await this.#send(`/repos/${name}`, signal)).data, name);
 		if (repo.archived !== false || (input.pr ? repo.has_pull_requests : repo.has_issues) !== true)
 			throw new ApiError("denied");
 		const repoId = itemNumber(repo.id);
@@ -1224,6 +1235,8 @@ export class GiteaApi {
 			account,
 			repoId,
 			repo: canonical,
+			repoPrivate,
+			repoInternal: repoInternal ?? null,
 			itemId: itemNumber(item.id),
 			number,
 			pr: input.pr,
@@ -1248,6 +1261,7 @@ export class GiteaApi {
 			const result = await this.#send(`/repos/${repo}/issues/${item}/comments`, signal, true, {
 				method: "POST",
 				status: 201,
+				singleDispatch: true,
 				body: { body },
 				beforeDispatch: () => {
 					if (!allowed() || signal?.aborted) throw new ApiError("denied");

@@ -678,6 +678,8 @@ const commentTarget: CommentTarget = {
 	accountId: 1,
 	repoId: 2,
 	repo: comment.repo,
+	repoPrivate: true,
+	repoInternal: false,
 	itemId: 3,
 	number: comment.number,
 	pr: false,
@@ -877,6 +879,69 @@ it("does not retry or reopen a consumed proposal after an uncertain dispatch or 
 			assert.equal(await f.approve(proposal.ticket), "refused");
 			assert.equal(posts, 1);
 		}
+	} finally {
+		f.clean();
+	}
+});
+
+it("binds the exact visibility evidence to each single-use ticket, even when the displayed label is unchanged", async () => {
+	const f = await commentStore();
+	try {
+		const cases = [
+			[true, false, "private", false, false],
+			[false, true, "internal", false, null],
+			[false, null, "unknown", false, false],
+			[false, false, "public", false, null],
+			[true, null, "private", true, false],
+			[true, true, "private-internal", true, false],
+		] as const;
+		f.remote.postComment = async () => assert.fail("POST against changed repository visibility");
+		for (const [repoPrivate, repoInternal, visibility, nextPrivate, nextInternal] of cases) {
+			const before = { ...commentTarget, repoPrivate, repoInternal };
+			f.remote.commentTarget = async () => before;
+			const offer = await f.preview(await f.enqueue());
+			assert.ok(offer);
+			assert.equal(offer.visibility, visibility);
+			f.remote.commentTarget = async () => ({ ...before, repoPrivate: nextPrivate, repoInternal: nextInternal });
+			assert.equal(await f.approve(offer.ticket), "refused");
+			f.remote.commentTarget = async () => before;
+			assert.equal(
+				await f.approve(offer.ticket),
+				"refused",
+				"restoring visibility cannot revive a consumed proposal",
+			);
+		}
+	} finally {
+		f.clean();
+	}
+});
+
+it("keeps the approved body, title and visibility independent of mutable preview data and preflight objects", async () => {
+	const f = await commentStore();
+	try {
+		const source = { ...commentTarget };
+		f.remote.commentTarget = async () => source;
+		const offer = await f.preview(await f.enqueue());
+		assert.ok(offer);
+		const ticket = offer.ticket;
+		offer.visibility = "public";
+		offer.body = "A substituted body";
+		offer.title = "A substituted title";
+		f.remote.postComment = async (target, body, allowed) => {
+			assert.equal(allowed(), true);
+			assert.equal(body, comment.body);
+			assert.equal(target.title, commentTarget.title);
+			assert.equal(target.repoPrivate, true);
+			return "posted";
+		};
+		assert.equal(await f.approve(ticket), "posted");
+
+		const next = await f.preview(await f.enqueue());
+		assert.ok(next);
+		source.repoPrivate = false;
+		assert.equal(next.visibility, "private");
+		f.remote.postComment = async () => assert.fail("The ticket must not follow mutation of the preflight object");
+		assert.equal(await f.approve(next.ticket), "refused");
 	} finally {
 		f.clean();
 	}
