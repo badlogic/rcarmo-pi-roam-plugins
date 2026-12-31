@@ -24,6 +24,38 @@ export const messages = portainerPlugin.messages({
 			"Use a dedicated direct Docker environment with verified TLS and HTTP/1.1 upgrade support. Review does not start a container process.",
 		machineEnvironment: "Docker environment ID",
 		machineContainer: "Full Docker container ID",
+		machineManual: "Enter target details manually",
+		machineHostPicker: "Docker host",
+		machineImagePicker: "Local Docker image",
+		machineContainerPicker: "Prepared container",
+		machineHostName: (name: string, id: number) => (name ? `${name} (#${id})` : `Docker host #${id}`),
+		machineHostIssue: (name: string, id: number, issue: string) => `${name || "Docker host"} (#${id}): ${issue}`,
+		machineTargetName: (name: string, id: string) => `${name} · ${id}`,
+		machineUntaggedImage: "Untagged image",
+		machineUnnamedContainer: "Container",
+		machineHostsLoading: "Loading Docker hosts",
+		machineCheckingHost: "Verifying Docker host",
+		machineRetryHostCheck: "Retry verifying host",
+		machineImagesLoading: "Loading local Docker images",
+		machineContainersLoading: "Loading prepared containers",
+		machineRetryHosts: "Retry loading hosts",
+		machineRefreshHosts: "Refresh Docker hosts",
+		machineRetryTargets: "Retry loading targets",
+		machineHostsEmpty: "No eligible Docker hosts are listed for this source.",
+		machineImagesEmpty:
+			"No local images are listed on this host. Choose a supported saved template for on-demand setup, or enter a prepared image reference manually.",
+		machineContainersEmpty: "No running containers with the required workload label are listed on this host.",
+		machineHostsUnavailable: "Why some hosts are unavailable",
+		machineHostMissing: (id: string) =>
+			`Selected Docker host #${id} is not available in this list. Choose another host or enter the original ID manually.`,
+		machineTargetMissing:
+			"The selected target is not in this host’s list. Choose another or enter its full reference manually.",
+		machineDiscoveryUnavailable: "Guided discovery is not available. You can enter the target manually.",
+		machineInventoryLimited: "Only the first 60 results are shown. Enter the target manually if it is not listed.",
+		machineLaunchSandbox: "Create sandbox",
+		machineLaunchSandboxFor: (host: string) => `Create sandbox on ${host}`,
+		machineLaunchEnrol: "Enrol as Machine",
+		machineLaunchEnrolFor: (container: string) => `Enrol ${container} as Machine`,
 		machineReview: "Review container",
 		machineConfirmHttp1: "I verified that this dedicated Portainer deployment reaches Docker over HTTP/1.1 only.",
 		machineReviewFirst: "Review the container before making this Machine.",
@@ -34,8 +66,69 @@ export const messages = portainerPlugin.messages({
 			"Making this Thing grants native access according to its Read, Use and Work roles. Review expires after two minutes.",
 		sandboxModeEnrol: "Enrol existing container",
 		sandboxModeCreate: "Create sandbox",
+		sandboxTemplatesHeading: "Sandbox image templates",
+		sandboxTemplatesLead:
+			"Your saved Docker image references. Saving a reference does not contact a registry. Choose a supported stock template in the sandbox form and select Make for on-demand setup.",
+		sandboxTemplatesLoading: "Loading image templates",
+		sandboxTemplatesUnavailable: "Saved image templates are unavailable.",
+		sandboxTemplatesEmpty: "No saved image templates.",
+		sandboxTemplatesEdit: "Edit image templates",
+		sandboxTemplatesSave: "Save image templates",
+		sandboxTemplatesCancel: "Cancel template edits",
+		sandboxTemplatesConflict:
+			"Your saved templates changed in another window. This draft is still here. Cancel and reopen to edit the latest list.",
+		sandboxTemplatesInvalid:
+			"Give each template a name and a Docker image reference with a tag or sha256 digest, such as docker.io/library/debian:latest. Do not enter a URL or credentials.",
+		sandboxTemplatesTooLong: (name: number, image: number) =>
+			`Use at most ${name} characters for a name and ${image} for an image reference. Your draft was kept.`,
+		sandboxTemplatesLimit: (limit: number) => `You can save up to ${limit} templates.`,
+		sandboxTemplateRow: (n: number) => `Template ${n}`,
+		sandboxTemplateName: (n: number) => `Name for template ${n}`,
+		sandboxTemplateImage: (n: number) => `Image reference for template ${n}`,
+		sandboxTemplateRemove: "Remove",
+		sandboxTemplateRemoveRow: (n: number) => `Remove template ${n}`,
+		sandboxTemplateAdd: "Add image template",
+		sandboxTemplatePicker: "Saved image template",
+		sandboxTemplateOption: (name: string, image: string) => `${name} — ${image}`,
+		sandboxStockConsent: (version: string) =>
+			`Make resolves the selected template on Docker Hub, pulls its immutable digest on the selected Engine, and creates the sandbox. Pi Roam downloads the approved public pi-env ${version} npm release and installs it through the sandbox console. The sandbox does not download the package.`,
+		sandboxStockCaution:
+			"The Engine may use its configured registry mirror. Pulled layers use host disk and may outlive the sandbox or a failed setup. The console install is lost on restart. Stock runtime compatibility, including Nix (not NixOS), still needs real-host testing.",
+		sandboxStockNoDocker:
+			"Stock setup does not support privileged Docker. Turn it off or select a prepared Docker-in-Docker image.",
+		sandboxStockUnsupported:
+			"This reference is not eligible for automatic stock setup. Select a prepared local image or enter its full reference manually.",
+		sandboxStockNeedsHost: "Select an eligible Docker host, confirm HTTP/1.1 and check the sandbox options.",
+		sandboxStockOffline:
+			"The sandbox has no network access. The Docker host and Pi Roam server make the downloads described above.",
+		sandboxStockTmpfsInstall:
+			"The console installs pi-env into a separate 20 MiB tmpfs that counts toward the sandbox RAM cap.",
+		sandboxStockAccess: "Making this Thing grants native access according to its Read, Use and Work roles.",
+		sandboxStockProgress: (
+			phase:
+				| "waiting"
+				| "resolving"
+				| "pulling"
+				| "creating"
+				| "downloading"
+				| "installing"
+				| "verifying"
+				| "enrolling"
+				| "cleanup",
+		) =>
+			({
+				waiting: "Starting sandbox setup",
+				resolving: "Resolving the Docker Hub digest",
+				pulling: "Pulling the pinned image",
+				creating: "Creating the isolated sandbox",
+				downloading: "Downloading the verified pi-env release",
+				installing: "Installing pi-env through the fixed console",
+				verifying: "Verifying the sandbox",
+				enrolling: "Enrolling the Machine",
+				cleanup: "Cleaning up after failed setup",
+			})[phase],
 		sandboxLead:
-			"Create a disposable sandbox container from an image already on the Docker host, enrol it as this Machine, and delete it when the Machine is removed or it expires. The image must contain pi-env at /usr/local/libexec/pi-env and a sleep command; Pi Roam never pulls images.",
+			"Create a disposable container that is deleted when this Machine is removed or expires. Use a stock template for on-demand setup, or choose a local image that already provides pi-env at /usr/local/libexec/pi-env and a sleep command.",
 		sandboxImage: "Image on the Docker host (name:tag or name@sha256:…)",
 		sandboxPreset: "Size",
 		sandboxPresetSmall: "Small · 1 CPU · 2 GiB",
@@ -61,7 +154,7 @@ export const messages = portainerPlugin.messages({
 		sandboxCleanup: "Clean up expired sandboxes",
 		sandboxCleanupBusy: "Sandbox cleanup is already running. Try again shortly.",
 		sandboxReconcileLead:
-			"If the original source was removed, select a replacement with a Portainer administrator key and enter the original Docker environment ID. Reconciliation only checks for absence.",
+			"If the original source was removed, select a replacement with a Portainer administrator key and choose the original Docker host or enter its environment ID manually. Reconciliation only checks for absence.",
 		sandboxReconcile: "Reconcile with selected source",
 		sandboxReconciled: (reconciled: number, blocked: number) => `Reconciled ${reconciled} · still blocked ${blocked}`,
 		sandboxCleaned: (removed: number, kept: number, blocked: number, manual: number) =>

@@ -20,7 +20,7 @@ The nearest available selection applies to the folder and its descendants. **Dis
 
 Moving a theme does not replace the destination folder’s choice. Select it there to use it. The original folder ignores the theme while it is away. Moving it back restores that choice unless someone selected another theme in the meantime. Moving a whole folder keeps its choice.
 
-The gallery marks themes from above as **Inherited**. The editor confirms the home folder before enabling **Save** or activation. Editing or activating an inherited theme affects its home folder. If the theme moves before a switch, check the new location and try again. Choose **Duplicate** in the editor to make an inactive copy in the current folder.
+The gallery marks themes from above as **Inherited**. Use **Use in this folder** or **Stop using in this folder** at the top of the theme Thing. The editor confirms the home folder before enabling **Save** or activation. Editing or activating an inherited theme affects its home folder. If the theme moves before a switch, check the new location and try again. Choose **Duplicate** in the editor to make an inactive copy in the current folder.
 
 To make one, open the gallery in the folder and choose **Duplicate as theme Thing** on any palette, or make a Theme from the folder’s New sheet (it starts as Default, auto). Duplicates are copies: editing a built-in in a later plugin version never changes your theme, and the editor shows how your copy differs from its base.
 
@@ -31,6 +31,8 @@ Only people can create, edit or activate themes. The catalogue tool never expose
 ## Edit a theme
 
 Open the theme Thing for its editor: token groups (surfaces, text, accent, status, code, syntax, terminal) with a colour picker and hex field per token, light/dark/auto modes with variant tabs, and an explicit **Derive dark from light** (or the reverse) when you want the other variant. The scoped preview and **Preview in this folder** show the draft live; preview never persists and reverts when you turn it off or close the editor. Save is revision-fenced, so a second editor’s save prompts a reload instead of overwriting.
+
+Choose a **Starting template** by name or mode, then select **Apply to draft**. Confirm if you have unsaved edits. This replaces the draft’s base, mode, palettes and glow, but keeps its striped-tables setting and activation. A fixed light or dark template clears the other variant; you can still derive it. Select **Save** to keep the change, or **Reload saved theme** to discard unsaved edits.
 
 Contrast readouts show WCAG ratios and APCA Lc per pair (targets Lc 75 for body text, 60 for labels, 24 for non-text), authored versus derived where derivation lifts a colour. They warn, never block. Reset a token, a group, or everything back to the base palette; duplicate the theme; or export/import plain JSON. Import is validated and size-capped, unknown fields are dropped with a report, and an imported theme never activates itself. VS Code theme JSON is not accepted yet.
 
@@ -44,7 +46,7 @@ Under **Default accent tint**, choose a preset or enter a colour such as `#1D9BF
 
 When a palette or folder theme applies, the plugin updates open Ghostty terminals and Pi Roam’s `--semantic-color-*` properties. It adjusts interface text to target a contrast ratio of at least 4.5:1 against its background. Shiki keeps the palette’s original syntax colours. Terminal (ANSI) tokens are stored, edited, previewed and exported with the theme; the host has no custom-ANSI surface yet, so terminals repaint from the semantic colours and light/dark scheme.
 
-The browser can restore your personal colours before the next page paints. Once the page identifies the folder, it can show that folder’s cached colours while it checks for updates. If the cached Auto colours do not match the current light or dark appearance, Pi skips them until the palette loads. To restore Pi Roam’s original colours, choose **Default**, clear any tint, and deactivate or move away any folder theme.
+On reload, the page can restore your personal colours before it knows which folder you are opening. You may briefly see those colours before the folder theme loads. Once the page identifies the folder, it can show that folder’s last saved colours while it checks for updates. It skips cached Auto colours from the other scheme. Draft previews are never cached. To restore Pi Roam’s original colours, choose **Default**, clear any tint, and deactivate or move away any folder theme.
 
 ```mermaid
 ---

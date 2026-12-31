@@ -35,6 +35,7 @@ export async function dockerRequest(
 	method: "GET" | "POST" | "DELETE" = "GET",
 	body?: object,
 	timeoutMs: number = CHECK_MS,
+	beforeStart?: () => Promise<void>,
 ): Promise<{ status: number; value: unknown }> {
 	const base = verifiedBase(auth);
 	const send = () =>
@@ -59,7 +60,11 @@ export async function dockerRequest(
 				timedOut: () => refused("inspection timed out"),
 			},
 		);
-	const response = await (auth.dispatch ? auth.dispatch(send) : send());
+	const direct = async () => {
+		await beforeStart?.();
+		return send();
+	};
+	const response = await (auth.dispatch ? auth.dispatch(send, beforeStart) : direct());
 	let value: unknown = null;
 	if (response.bytes.length) {
 		try {
@@ -87,23 +92,35 @@ async function readJson(
 	}
 }
 
+export async function inspectMachineHost(
+	auth: PortainerAuthConfig,
+	environment: number,
+	signal: AbortSignal,
+	checkEndpoint?: (target: { instance: string; backend: string }) => void,
+) {
+	const route = dockerRoute(environment);
+	const instance = portainerInstance(await readJson(auth, signal, "/status"));
+	const backend = inspectEndpoint(await readJson(auth, signal, `/endpoints/${environment}`), environment);
+	checkEndpoint?.({ instance, backend });
+	const info = await readJson(auth, signal, `${route}/info`);
+	const engine = inspectEngine(info);
+	return { instance, backend, engine, architecture: field(info).Architecture };
+}
+
 export async function inspectTarget(
 	auth: PortainerAuthConfig,
 	revision: string,
 	selection: Selection,
 	signal: AbortSignal,
 	profile?: ContainerProfile,
+	checkHost?: (host: Awaited<ReturnType<typeof inspectMachineHost>>) => void,
 ): Promise<TargetPin> {
 	const id = fullId(selection.container);
 	const route = dockerRoute(selection.environment);
-	const instance = portainerInstance(await readJson(auth, signal, "/status"));
-	const backend = inspectEndpoint(
-		await readJson(auth, signal, `/endpoints/${selection.environment}`),
-		selection.environment,
-	);
-	const engine = inspectEngine(await readJson(auth, signal, `${route}/info`));
+	const host = await inspectMachineHost(auth, selection.environment, signal);
+	checkHost?.(host);
 	const container = inspectContainer(await readJson(auth, signal, `${route}/containers/${id}/json`), id, profile);
-	return { selection, revision, instance, backend, engine, ...container };
+	return { selection, revision, instance: host.instance, backend: host.backend, engine: host.engine, ...container };
 }
 
 export async function createExec(auth: PortainerAuthConfig, pin: TargetPin, token: string, signal: AbortSignal) {
