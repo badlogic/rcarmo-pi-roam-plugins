@@ -741,6 +741,7 @@ export function ProxmoxClusterDashboard({
 	const me = useMe();
 	const machineLinkEdit = me?.kind === "person" ? held.can.edit : undefined;
 	const readinessEdit = me?.kind === "person" && me.owner ? held.can.edit : undefined;
+	const readinessSource = useWatch(readinessEdit?.guestReadinessSource);
 
 	const layout = useDashboardLayout(
 		ProxmoxDashboardPreference,
@@ -756,6 +757,7 @@ export function ProxmoxClusterDashboard({
 	const request = useRef<AbortController | null>(null);
 	const [overview, setOverview] = useState<ProxmoxClusterOverview | null>(null);
 	const [historyRefresh, setHistoryRefresh] = useState(0);
+	const [readinessRefresh, setReadinessRefresh] = useState(0);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | undefined>(undefined);
 
@@ -764,6 +766,7 @@ export function ProxmoxClusterDashboard({
 			if (!useAccess || !summary.tokenConfigured || request.current) return;
 			const running = new AbortController();
 			request.current = running;
+			setReadinessRefresh((r) => r + 1);
 			setBusy(true);
 			setError(undefined);
 			try {
@@ -952,23 +955,28 @@ export function ProxmoxClusterDashboard({
 							access={useAccess}
 							refresh={historyRefresh}
 							guestReadiness={
-								readinessEdit &&
-								((guest) => (
-									<GuestReadinessReview
-										access={readinessEdit}
-										guest={{ type: guest.type, vmid: guest.vmid, name: guest.name, node: guest.node }}
-										key={JSON.stringify([
-											"readiness",
-											me?.kind === "person" ? me.person : "",
-											workspace,
-											thing,
-											guest.type,
-											guest.vmid,
-											guest.node,
-											guest.name,
-										])}
-									/>
-								))
+								readinessEdit && readinessSource !== undefined
+									? (guest) => (
+											<GuestReadinessReview
+												access={readinessEdit}
+												busy={busy}
+												sourceRevision={readinessSource}
+												guest={{ type: guest.type, vmid: guest.vmid, name: guest.name, node: guest.node }}
+												key={JSON.stringify([
+													"readiness",
+													readinessSource,
+													readinessRefresh,
+													me?.kind === "person" ? me.person : "",
+													workspace,
+													thing,
+													guest.type,
+													guest.vmid,
+													guest.node,
+													guest.name,
+												])}
+											/>
+										)
+									: undefined
 							}
 							machineLink={
 								machineLinkEdit &&

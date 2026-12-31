@@ -14,10 +14,14 @@ import { type ClusterKind, type GuestMachineSelection, type GuestReadiness, mess
 
 export function GuestReadinessReview({
 	access,
+	busy,
 	guest,
+	sourceRevision,
 }: {
 	access: Access<typeof ClusterKind.contract, "edit">;
+	busy: boolean;
 	guest: GuestMachineSelection;
+	sourceRevision: string | null;
 }) {
 	const { t } = useMessages(messages);
 	const action = useAction(access);
@@ -48,15 +52,18 @@ export function GuestReadinessReview({
 					ref={button}
 					density="compact"
 					hierarchy="secondary"
-					disabled={action.pending}
+					disabled={busy || action.pending}
 					pending={action.pending}
 					onClick={() => {
 						const current = panel.current;
-						if (!current || action.pending) return;
+						if (!current || busy || action.pending) return;
 						restoreFocus.current = document.activeElement === button.current;
 						setReview(undefined);
 						void action.run(async (ctx) => {
-							const checked = await access.reviewGuestReadiness(guest, withAbortSignal(current.signal, ctx));
+							const checked = await access.reviewGuestReadiness(
+								{ guest, sourceRevision },
+								withAbortSignal(current.signal, ctx),
+							);
 							if (!current.signal.aborted) setReview(checked);
 						});
 					}}

@@ -65,6 +65,7 @@ const BUILT_INS = [
 ] as const;
 
 const NO_MACHINE_LINK = {
+	guestReadinessSource: () => constant(null),
 	reviewGuestReadiness: async () => {
 		throw invalid("args", "No guest readiness fixture");
 	},
@@ -1127,6 +1128,7 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 		invalid("args", "Guest readiness refused", { message: messages.message("guestReadinessMissing") });
 	const opened: unknown[] = [];
 	let attempts = 0;
+	const source = standInValue<string>("source-a");
 	const page = await fixturePage(
 		{
 			as: { person: ids.person("guest-readiness-owner"), name: "Fixture owner", owner: true },
@@ -1137,7 +1139,7 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 				things: [{ thing: cluster, kind: ClusterKind.name, name: "Lab", ticks: ["use", "edit"] }],
 			},
 			serve: [
-				standIn(ClusterKind, () => ({
+				standIn(ClusterKind, ({ self }) => ({
 					...NO_MACHINE_LINK,
 					summary: () => constant(SAMPLE_SUMMARY),
 					config: () => constant(SAMPLE_CONFIG),
@@ -1149,9 +1151,11 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 					clearToken: NO_MACHINE_LINK.openMachineLink,
 					setSafety: NO_MACHINE_LINK.openMachineLink,
 					testConnection: NO_MACHINE_LINK.openMachineLink,
-					reviewGuestReadiness: async (guest) => {
+					guestReadinessSource: () => source.watch(self),
+					reviewGuestReadiness: async ({ guest, sourceRevision }) => {
 						assert.deepEqual(guest, { type: "qemu", vmid: 117, name: "k3s-worker", node: "pve1" });
-						if (++attempts > 1) throw refused();
+						assert.equal(sourceRevision, source.value);
+						if (++attempts > 2) throw refused();
 						return {
 							cluster,
 							clusterName: "Lab",
@@ -1177,31 +1181,40 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 	);
 	const { screen, user } = page;
 	await user.click(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
-	const button = await screen.findByRole("button", { name: "Review guest readiness" });
-	const panel = within(document.querySelector<HTMLElement>("[data-proxmox-guest-readiness]")!);
+	const readinessButton = () => screen.findByRole<HTMLButtonElement>("button", { name: "Review guest readiness" });
+	const button = await readinessButton();
+	const panel = () => within(document.querySelector<HTMLElement>("[data-proxmox-guest-readiness]")!);
 	assert.equal(attempts, 0);
-	assert.ok(panel.getByText(/Native Work, Files and console are unavailable/));
+	assert.ok(panel().getByText(/Native Work, Files and console are unavailable/));
 	button.focus();
 	await user.keyboard("{Enter}");
-	await panel.findByText("Guest registration verified");
+	await panel().findByText("Guest registration verified");
 	await waitFor(() => assert.equal(document.activeElement === button, true));
 	for (const viewport of [DESKTOP, PHONE]) {
 		for (const scheme of ["dark", "light"] as const) {
 			await page.behavior.setViewport(viewport, scheme);
 			assert.equal(document.activeElement === button, true);
-			assert.ok(panel.getByText("abcdefghijklmnopqrst"));
-			assert.ok(panel.getByText("1800000000123"));
-			assert.ok(!panel.queryByRole("textbox"));
-			assert.equal(panel.getAllByRole("button").length, 1);
-			const details = panel.getByText("abcdefghijklmnopqrst");
+			assert.ok(panel().getByText("abcdefghijklmnopqrst"));
+			assert.ok(panel().getByText("1800000000123"));
+			assert.ok(!panel().queryByRole("textbox"));
+			assert.equal(panel().getAllByRole("button").length, 1);
+			const details = panel().getByText("abcdefghijklmnopqrst");
 			assert.ok(details.getBoundingClientRect().right <= window.innerWidth);
 		}
 	}
-	await user.keyboard("{Enter}");
-	await panel.findByText(/could not verify a unique guest registration/);
-	assert.ok(!panel.queryByText("abcdefghijklmnopqrst"));
+	source.set("source-b");
+	await waitFor(() => assert.ok(!panel().queryByText("abcdefghijklmnopqrst")));
+	await user.click(await readinessButton());
+	await panel().findByText("Guest registration verified");
+	await user.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => assert.ok(!panel().queryByText("abcdefghijklmnopqrst")));
+	const retry = await readinessButton();
+	await waitFor(() => assert.equal(retry.disabled, false));
+	await user.click(retry);
+	await panel().findByText(/could not verify a unique guest registration/);
+	assert.ok(!panel().queryByText("abcdefghijklmnopqrst"));
 	assert.deepEqual(opened, []);
-	assert.equal(page.log.calls.filter(({ method }) => method === "reviewGuestReadiness").length, 2);
+	assert.equal(page.log.calls.filter(({ method }) => method === "reviewGuestReadiness").length, 3);
 	assert.equal(
 		page.log.calls.some(({ method }) => /^(?:open|save)MachineLink$/.test(method)),
 		false,
@@ -1251,6 +1264,7 @@ it("uses the native SSH Thing picker, discards late or revoked reviews and opens
 					clearToken: async () => config.value,
 					setSafety: async () => config.value,
 					testConnection: NO_MACHINE_LINK.openMachineLink,
+					guestReadinessSource: NO_MACHINE_LINK.guestReadinessSource,
 					reviewGuestReadiness: NO_MACHINE_LINK.reviewGuestReadiness,
 					machineLinkRevision: async () => saved,
 					reviewMachineLink: async (args) => {

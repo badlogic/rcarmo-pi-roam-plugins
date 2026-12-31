@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer, type RequestListener } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import {
 	type Ctx,
 	constant,
@@ -61,7 +64,7 @@ it("links one reviewed guest registration in one source and workspace with nativ
 		return { seen: seen.promise, release: proceed.resolve };
 	};
 	const calls: string[] = [];
-	const pve = createServer(async (req, res) => {
+	const reply: RequestListener = async (req, res) => {
 		calls.push(`${req.method} ${req.url}`);
 		const snapshot = rows;
 		const held = wait;
@@ -72,7 +75,8 @@ it("links one reviewed guest registration in one source and workspace with nativ
 		}
 		res.writeHead(200, { "content-type": "application/json" });
 		res.end(JSON.stringify({ data: snapshot }));
-	});
+	};
+	const pve = createServer(reply);
 	await new Promise<void>((resolve) => pve.listen(0, "127.0.0.1", resolve));
 	test.after(() => new Promise<void>((resolve, reject) => pve.close((err) => (err ? reject(err) : resolve()))));
 	const address = pve.address();
@@ -199,7 +203,11 @@ it("links one reviewed guest registration in one source and workspace with nativ
 		assert.equal(await link.machineLinkRevision!(slot, ctx), null);
 		await assert.rejects(link.reviewMachineLink!({ ...request, machine: wrongMachine }, ctx), unavailable);
 		await assert.rejects(link.reviewMachineLink!({ ...request, machine: device as MachineId }, ctx), unavailable);
-		await assert.rejects(link.reviewGuestReadiness!(guest, ctx), /requires a Pi owner with cluster Edit/);
+		assert.equal(link.guestReadinessSource?.value, null, "non-owners cannot read the source revision");
+		await assert.rejects(
+			link.reviewGuestReadiness!({ guest, sourceRevision: null }, ctx),
+			/requires a Pi owner with cluster Edit/,
+		);
 		assert.deepEqual(calls, [], "scope, ownership and native type must be checked before calling Proxmox");
 		// Older inventory rows cannot be associated, even if they carry other plausible identifiers.
 		for (const type of ["qemu", "lxc"] as const) {
@@ -299,22 +307,116 @@ it("links one reviewed guest registration in one source and workspace with nativ
 		return revision;
 	}, context);
 
-	await test.test("reviews fresh guest registration without altering the existing SSH association", async () => {
+	await test.test("checks guest readiness over verified HTTPS", async (test) => {
 		const requestCount = calls.length;
 		await server.host.root(async (ctx) => {
 			const link = await ctx.get(ClusterKind.contract, parts);
-			await assert.rejects(link.reviewGuestReadiness!(guest, ctx), /requires a Pi owner with cluster Edit/);
+			await assert.rejects(
+				link.reviewGuestReadiness!({ guest, sourceRevision: null }, ctx),
+				/requires a Pi owner with cluster Edit/,
+			);
 		}, context);
 		assert.equal(calls.length, requestCount, "a server principal cannot start a readiness review");
+		const dir = await mkdtemp(join(tmpdir(), "proxmox-readiness-tls-"));
+		test.after(() => rm(dir, { recursive: true, force: true }));
+		const keyPath = join(dir, "key.pem");
+		const certPath = join(dir, "cert.pem");
+		execFileSync(
+			"openssl",
+			[
+				"req",
+				"-x509",
+				"-newkey",
+				"rsa:2048",
+				"-nodes",
+				"-days",
+				"1",
+				"-subj",
+				"/CN=127.0.0.1",
+				"-addext",
+				"subjectAltName=IP:127.0.0.1",
+				"-keyout",
+				keyPath,
+				"-out",
+				certPath,
+			],
+			{ stdio: "ignore" },
+		);
+		const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
+		const https = createHttpsServer({ key, cert }, reply);
+		await new Promise<void>((resolve) => https.listen(0, "127.0.0.1", resolve));
+		test.after(() => new Promise<void>((resolve) => https.close(() => resolve())));
+		const address = https.address();
+		assert.ok(address && typeof address !== "string");
+		const trusted = getCACertificates("default");
+		test.after(() => setDefaultCACertificates(trusted));
+		const secureCluster = await server.host.root(
+			async (ctx) => {
+				const things = await ctx.get(Things, {});
+				const draft = await ctx.get(ProxmoxDraft, {});
+				const token = await draft.stageToken(
+					{ tokenId: "fixture@pve!standin", secret: "fake-not-a-real-credential-00000000" },
+					ctx,
+				);
+				return (
+					await makeThing(
+						things,
+						ClusterKind,
+						{
+							workspace: pi,
+							name: "TLS fixture",
+							by: { kind: "person", person: admin.person },
+							input: {
+								baseUrl: `https://127.0.0.1:${address.port}`,
+								tokenId: token.tokenId,
+								tokenHandle: token.tokenHandle,
+								allowInsecureTls: true,
+							},
+						},
+						ctx,
+					)
+				).thing;
+			},
+			context,
+			{ principal: admin },
+		);
 		const ownerClient = await server.client(admin, context);
 		await ownerClient.root(async (ctx) => {
-			const link = await ctx.get(ClusterKind.contract, parts);
+			const http = await ctx.get(ClusterKind.contract, parts);
+			const tls = await ctx.get(ClusterKind.contract, { ...parts, thing: secureCluster });
+			const source = async (link: typeof tls) => {
+				const state = await link.guestReadinessSource!.watch(ctx);
+				try {
+					return state.value;
+				} finally {
+					await state.stop();
+				}
+			};
+			for (const link of [http, tls]) {
+				await assert.rejects(
+					link.reviewGuestReadiness!({ guest, sourceRevision: await source(link) }, ctx),
+					/guestReadinessVerifiedHttps/,
+				);
+			}
+			assert.equal(calls.length, requestCount, "HTTP and verification-disabled HTTPS are refused before dispatch");
+			const staleRevision = await source(tls);
+			await tls.setConnection!({ allowInsecureTls: false }, ctx);
+			const sourceRevision = await source(tls);
+			assert.notEqual(sourceRevision, staleRevision);
+			await assert.rejects(
+				tls.reviewGuestReadiness!({ guest, sourceRevision: staleRevision }, ctx),
+				/guestReadinessSourceChanged/,
+			);
+			assert.equal(calls.length, requestCount, "an obsolete source revision is refused before dispatch");
+			await assert.rejects(tls.reviewGuestReadiness!({ guest, sourceRevision }, ctx), /guestReadinessUnavailable/);
+			assert.equal(calls.length, requestCount, "an untrusted TLS peer does not receive the request");
+			setDefaultCACertificates([...trusted, cert]);
 			for (const type of ["qemu", "lxc"] as const) {
 				const selection = { ...guest, type };
 				rows = [{ ...registered, type, ticket: "fixture-ticket", config: "fixture-private-config" }];
-				assert.deepEqual(await link.reviewGuestReadiness!(selection, ctx), {
-					cluster,
-					clusterName: "Cluster fixture",
+				assert.deepEqual(await tls.reviewGuestReadiness!({ guest: selection, sourceRevision }, ctx), {
+					cluster: secureCluster,
+					clusterName: "TLS fixture",
 					guest: selection,
 					uid: registered.uid,
 					registration: registered.rtime,
@@ -323,7 +425,7 @@ it("links one reviewed guest registration in one source and workspace with nativ
 			}
 			for (const conflict of [[{ ...registered, node: "moved" }], [registered, { ...registered, type: "lxc" }]]) {
 				rows = conflict;
-				await assert.rejects(link.reviewGuestReadiness!(guest, ctx), /guestReadinessChanged/);
+				await assert.rejects(tls.reviewGuestReadiness!({ guest, sourceRevision }, ctx), /guestReadinessChanged/);
 			}
 			for (const uncertain of [
 				[{ ...registered, uid: undefined }],
@@ -333,10 +435,10 @@ it("links one reviewed guest registration in one source and workspace with nativ
 				[registered, { ...registered, vmid: 118 }],
 			]) {
 				rows = uncertain;
-				await assert.rejects(link.reviewGuestReadiness!(guest, ctx), /guestReadinessMissing/);
+				await assert.rejects(tls.reviewGuestReadiness!({ guest, sourceRevision }, ctx), /guestReadinessMissing/);
 			}
 			rows = [registered];
-			assert.equal(await link.machineLinkRevision!(slot, ctx), revision);
+			assert.equal(await http.machineLinkRevision!(slot, ctx), revision);
 		}, context);
 		assert.ok(calls.slice(requestCount).every((call) => call === "GET /api2/json/cluster/resources?type=vm"));
 		assert.equal(sshCalls, 0);
@@ -361,6 +463,7 @@ it("links one reviewed guest registration in one source and workspace with nativ
 				"saveMachineLink",
 				"openMachineLink",
 				"forgetMachineLink",
+				"guestReadinessSource",
 				"reviewGuestReadiness",
 			] as const)
 				assert.equal(viewed[key], undefined);

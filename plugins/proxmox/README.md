@@ -29,9 +29,9 @@ Pi Roam verifies TLS certificates by default. Use **Allow self-signed TLS** only
 
 ## Review guest readiness
 
-A Pi owner with cluster **Edit** can open a QEMU VM or LXC guest’s **Details** and select **Review guest readiness**. Pi reads the live inventory using the saved cluster connection. It shows the cluster Thing, guest type, current node, VMID and unique registration (`uid` and `rtime`). The cluster token must have `VM.Audit` access to the guest. Pi refuses missing or conflicting registration data, templates, locked guests and a selection that no longer matches the inventory. Refresh the dashboard and review again after a move or restore, even if a restore preserves the registration.
+A Pi owner with cluster **Edit** can open a QEMU VM or LXC guest’s **Details** and select **Review guest readiness**. Pi reads the live inventory through the saved cluster connection over HTTPS with certificate verification. HTTP and connections with **Allow self-signed TLS** enabled cannot run this review. A successful review shows the cluster Thing, guest type, current node, VMID and unique registration (`uid` and `rtime`). The cluster token must have `VM.Audit` access to the guest. Pi refuses missing or conflicting registration data, templates, locked guests and a selection that no longer matches the inventory. Refresh the dashboard and review again after a move or restore, even if a restore preserves the registration.
 
-This review verifies identity only. It adds no Machine, starts no session and does not ask for a guest account. It is separate from SSH Machine association. The review stays in Guest Details; Send to Agent does not include it.
+This review verifies identity only. It adds no Machine, starts no session and does not ask for a guest account. It is separate from SSH Machine association. The review stays in Guest Details and is cleared when the cluster connection changes or inventory refreshes. Send to Agent does not include it.
 
 | Route | What this review verifies |
 | --- | --- |

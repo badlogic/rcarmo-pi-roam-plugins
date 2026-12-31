@@ -480,6 +480,7 @@ export default defineFacet((host, self) => {
 					stored: StoredClusterRecord,
 					guard: SavedConnectionGuard<StoredClusterRecord>,
 				) => void | Promise<void>,
+				validate?: (stored: StoredClusterRecord) => void,
 			): Promise<T> => {
 				try {
 					return await gate.run(
@@ -490,6 +491,7 @@ export default defineFacet((host, self) => {
 							if (!stored?.baseUrl || !stored.tokenId || stored.secretToken === null) {
 								throw invalid("args", "Proxmox cluster has no bound API token. Add one in cluster Settings.");
 							}
+							validate?.(stored);
 							return stored;
 						},
 						() => readCurrent(ctx),
@@ -608,7 +610,14 @@ export default defineFacet((host, self) => {
 				});
 
 			return {
-				reviewGuestReadiness: async (guest, ctx) => {
+				guestReadinessSource: () => {
+					if (caller.kind !== "person") return constant(null);
+					const owner = objSelf.get(OwnerAccess, { callerKey: callerKeyOf(caller) }).owner;
+					return objSelf.derive([record.value, owner], ([stored, isOwner]) =>
+						isOwner ? stored.connectionRevision : null,
+					);
+				},
+				reviewGuestReadiness: async ({ guest, sourceRevision }, ctx) => {
 					await guestReadinessAuthority(ctx);
 					return withClusterAuth(
 						ctx,
@@ -635,6 +644,18 @@ export default defineFacet((host, self) => {
 						},
 						async () => {
 							await guestReadinessAuthority(ctx);
+						},
+						(stored) => {
+							if (stored.connectionRevision !== sourceRevision) {
+								throw invalid("args", "Proxmox: guestReadinessSourceChanged", {
+									message: messages.message("guestReadinessSourceChanged"),
+								});
+							}
+							if (!stored.baseUrl.startsWith("https://") || stored.allowInsecureTls !== false) {
+								throw invalid("args", "Proxmox: guestReadinessVerifiedHttps", {
+									message: messages.message("guestReadinessVerifiedHttps"),
+								});
+							}
 						},
 					);
 				},

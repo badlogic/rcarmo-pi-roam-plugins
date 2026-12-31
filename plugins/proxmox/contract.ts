@@ -610,11 +610,19 @@ export const GuestReadiness = obj({
 });
 export type GuestReadiness = Static<typeof GuestReadiness>;
 
+// An opaque source revision for owner reviews. Null is allowed for a saved legacy connection.
+const GuestReadinessSource = union([str({ min: 1, max: 128 }), nul()]);
+
 // A read-only identity snapshot, not an enrolment or execution grant.
 export const ClusterKind = ClusterKindV2.evolve((e) =>
-	e.addMethod("reviewGuestReadiness", GuestMachineSelection, GuestReadiness).changeTick("edit", {
-		gives: [...CLUSTER_EDIT_V2, "reviewGuestReadiness"],
-	}),
+	e
+		.addState("guestReadinessSource", GuestReadinessSource)
+		.addMethod(
+			"reviewGuestReadiness",
+			obj({ guest: GuestMachineSelection, sourceRevision: GuestReadinessSource }),
+			GuestReadiness,
+		)
+		.changeTick("edit", { gives: [...CLUSTER_EDIT_V2, "guestReadinessSource", "reviewGuestReadiness"] }),
 );
 
 export type ClusterId = IdOf<typeof ClusterKind>;

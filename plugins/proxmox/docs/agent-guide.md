@@ -24,7 +24,7 @@ A person can share resource cards from the standalone dashboard or session pane 
 
 ## Check a guest’s readiness
 
-**Review guest readiness** in Guest Details is for Pi owners with cluster **Edit**. It reads the current guest registration using the saved cluster connection. It does not choose an account, enrol a Machine, start a console or grant Work or Files. There is no readiness agent tool. The registration UID and time from the review are not included in Send to Agent. If a guest moved or was restored, ask the owner to refresh and review it again. [Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the missing native transport and account checks.
+**Review guest readiness** in Guest Details is for Pi owners with cluster **Edit**. It reads the current guest registration using the saved cluster connection over HTTPS with certificate verification. A connection change or inventory refresh clears the result. It does not choose an account, enrol a Machine, start a console or grant Work or Files. There is no readiness agent tool. The registration UID and time from the review are not included in Send to Agent. If a guest moved or was restored, ask the owner to refresh and review it again. [Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the missing native transport and account checks.
 
 ## Set up an SSH Machine for a guest
 
