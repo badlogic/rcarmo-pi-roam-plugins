@@ -5,8 +5,8 @@ import { refused } from "./machine-policy.ts";
 // in the local queue too long, rather than holding the queue during remote I/O.
 const FRESH_MS = 2000;
 
-/** Stock writes supply a beforeStart hook; reads pass through without another inspection. */
-export function inspectBeforeStockWrite(
+/** Guarded writes supply a beforeStart hook; reads pass through without another inspection. */
+export function inspectBeforeMachineWrite(
 	auth: PortainerAuthConfig,
 	inspect: () => Promise<void>,
 	authorize: () => Promise<void>,
@@ -24,7 +24,7 @@ export function inspectBeforeStockWrite(
 			const fresh = () => {
 				signal.throwIfAborted();
 				if (now() - checkedAt >= FRESH_MS)
-					throw refused("the stock sandbox inspection became stale while waiting to send; try Make again");
+					throw refused("the container inspection became stale while waiting to send; review again");
 			};
 			const approve = async () => {
 				fresh();

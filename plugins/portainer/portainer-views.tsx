@@ -70,6 +70,7 @@ import { HostCards, HostResources } from "./host-resources.tsx";
 import { PortainerIcon } from "./icon.tsx";
 import { type MachineStart, PortainerMachineAdd } from "./machine.web.tsx";
 import { ContainerMachine, PORTAINER_MACHINE_RELEASED } from "./machine-contract.ts";
+import { machineSourceProblems } from "./machine-source.ts";
 import styles from "./portainer.module.css";
 
 export const SUMMARY_READ = ["summary"] as const;
@@ -669,10 +670,7 @@ export function PortainerEndpointDashboard({
 		canEdit &&
 		can?.make !== undefined &&
 		makes?.includes(ContainerMachine.name) === true &&
-		summary.keyConfigured &&
-		!summary.readOnly &&
-		summary.allowDestructive &&
-		!summary.allowInsecureTls;
+		machineSourceProblems(summary).length === 0;
 	const [machineStart, setMachineStart] = useState<MachineStart>();
 	const showMachine = canOpenMachine && machineStart?.workspace === workspace && machineStart.source === thing;
 	useEffect(() => {

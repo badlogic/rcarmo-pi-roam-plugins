@@ -14,7 +14,7 @@ import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/
 import { AddThing, type MakeState, PageView, useHostedRoute, usePageView } from "@earendil-works/pi-roam/v1/web";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
-import { type FixturePage, fixturePage, standIn } from "../../../shared/test/component.ts";
+import { type FixturePage, fixturePage, type StandIn, standIn } from "../../../shared/test/component.ts";
 import { changeScheme } from "../../../shared/test/scheme.node.ts";
 import {
 	EMPTY_PORTAINER_HEALTH_STATUS,
@@ -28,6 +28,7 @@ import { ContainerMachineMake } from "../machine.web.tsx";
 import {
 	ContainerMachine,
 	MachineDiscovery,
+	MachineDraft,
 	type MachineMakeInput,
 	SandboxBootstrap,
 	SandboxDraft,
@@ -164,6 +165,7 @@ it("opens the native Add Thing sheet with only its launching host or container s
 						host.serve(
 							MachineDiscovery,
 							() => ({
+								eligibility: async () => ({ problems: [] }),
 								hosts: async () => ({ items: hosts, limited: false }),
 								bind: async () => ({ pin: PIN }),
 								targets: async (target) => {
@@ -290,6 +292,7 @@ it("uses the session destination for inherited endpoint launches and requires Ma
 						host.serve(
 							MachineDiscovery,
 							({ workspace }) => ({
+								eligibility: async () => ({ problems: [] }),
 								hosts: async ({ source }) => {
 									assert.equal(workspace, session);
 									assert.equal(source, endpointA);
@@ -381,12 +384,15 @@ it(
 		const page = await fixturePage(
 			{
 				...options,
+				as: { person: ids.person("owner"), name: "Owner", owner: true },
 				serve: [
+					dashboardEndpoint,
 					{
 						serve(host) {
 							host.serve(
 								MachineDiscovery,
 								() => ({
+									eligibility: async () => ({ problems: [] }),
 									hosts: async ({ source }) => {
 										if (source === endpointA) {
 											await (++readsOfA === 1 ? lateHosts.promise : automaticHosts.promise);
@@ -441,14 +447,11 @@ it(
 											imageId: IMAGE,
 											preset: "medium",
 											summary: "Verified fixture",
-											expiresAt: Date.now() + 100_000,
 											problems: [],
 											warnings: [],
 											compose: "",
 										};
 									},
-									cleanup: noWrite,
-									reconcile: noWrite,
 								}),
 								{ admit: () => constant(allow({})) },
 							);
@@ -582,6 +585,7 @@ it(
 							host.serve(
 								MachineDiscovery,
 								() => ({
+									eligibility: async () => ({ problems: [] }),
 									hosts: async () => ({ items: [hosts[0]!], limited: false }),
 									bind: async () => ({ pin: PIN }),
 									targets: async () => ({ items: [], limited: false, pin: PIN }),
@@ -698,3 +702,345 @@ it(
 		assert.equal(calls().length, 1);
 	},
 );
+
+it(
+	"explains every saved-source blocker inside native Add Thing and retries without bypassing the source",
+	{ timeout: 90000 },
+	async (t) => {
+		let fixed = false;
+		let reads = 0;
+		let engine = PIN;
+		const page = await fixturePage(
+			{
+				...options,
+				as: { person: ids.person("owner"), name: "Owner", owner: true },
+				address: `/w/${pi}/t/${endpointA}?view=${EndpointView}`,
+				serve: [
+					dashboardEndpoint,
+					{
+						serve(host) {
+							host.serve(
+								MachineDiscovery,
+								() => ({
+									eligibility: async ({ source }) => ({
+										problems:
+											fixed || source === endpointB
+												? []
+												: [
+														"machineSourceConnection",
+														"machineSourceReadOnly",
+														"machineSourceDestructive",
+														"machineSourceTls",
+													],
+									}),
+									hosts: async () => {
+										reads++;
+										return { items: hosts, limited: false };
+									},
+									bind: async () => ({ pin: engine }),
+									targets: async ({ enginePin }) => {
+										if (enginePin !== engine) throw new Error("Docker Engine changed; refresh the host list");
+										return { items: [{ id: IMAGE, name: "fixture:test" }], limited: false, pin: PIN };
+									},
+								}),
+								{ admit: () => constant(allow({})) },
+							);
+						},
+					},
+				],
+			},
+			context,
+		);
+		t.after(() => page.close(context));
+		page.render(<DashboardFixture />);
+		const { screen, user } = page;
+		await page.behavior.setViewport(PHONE, "dark");
+		await user.click(await screen.findByRole("button", { name: "Open standalone Machine form" }));
+		const sheet = within(await screen.findByRole("dialog"));
+		await choose(page, "Source Portainer endpoint", "Source A");
+		assert.ok(await sheet.findByText(/Save the Portainer connection/));
+		assert.ok(sheet.getByText(/Read-only mode is on/));
+		assert.ok(sheet.getByText(/Allow destructive workflows is off/));
+		assert.ok(sheet.getByText(/Allow self-signed TLS is on/));
+		assert.ok(sheet.getByRole("link", { name: /Endpoint Settings/ }));
+		assert.ok(sheet.getByRole<HTMLButtonElement>("combobox", { name: "Docker host" }).disabled);
+		assert.equal(
+			sheet.getByRole("checkbox", { name: "Enter target details manually" }).getAttribute("aria-disabled"),
+			"true",
+		);
+		assert.equal(reads, 0);
+		const retry = sheet.getByRole("button", { name: "Retry source check" });
+		retry.focus();
+		await page.behavior.setViewport(PHONE, "light");
+		assert.equal(document.activeElement === retry, true);
+		fixed = true;
+		await user.keyboard("{Enter}");
+		await waitFor(() =>
+			assert.equal(sheet.getByRole<HTMLButtonElement>("combobox", { name: "Docker host" }).disabled, false),
+		);
+		assert.equal(sheet.queryByText(/Allow self-signed TLS is on/), null);
+		await choose(page, "Docker host", "Second Docker (#2)");
+		assert.ok(await sheet.findByRole("combobox", { name: "Local Docker image" }));
+		const bindings = () => page.log.calls.filter((call) => call.method === "bind").length;
+		const beforeRecheck = bindings();
+		page.behavior.setTicks(endpointA, ["use"]);
+		await waitFor(
+			() =>
+				assert.equal(
+					sheet.getByRole("combobox", { name: "Source Portainer endpoint" }).textContent,
+					"Source Portainer endpoint",
+				),
+			{ timeout: 10_000 },
+		);
+		engine = "e".repeat(64);
+		page.behavior.setTicks(endpointA, ["use", "edit"]);
+		assert.ok(await sheet.findByText(/Docker Engine changed/));
+		assert.equal(bindings(), beforeRecheck, "restoring Edit must not quietly rebind the same host to another Engine");
+		assert.equal(sheet.queryByRole("combobox", { name: "Local Docker image" }), null);
+		await user.click(sheet.getByRole("button", { name: "Refresh Docker hosts" }));
+		await choose(page, "Docker host", "Second Docker (#2)");
+		assert.ok(await sheet.findByRole("combobox", { name: "Local Docker image" }));
+		assert.equal(bindings(), beforeRecheck + 1);
+		assert.ok(sheet.queryByText(/Generic Delete detaches the Machine and keeps the container/));
+		assert.ok(sheet.queryByText(/Machine Settings offers a reviewed option to detach and delete the container/));
+		assert.equal(sheet.queryByText(/Clean up expired sandboxes/), null);
+		assert.deepEqual(
+			page.log.calls.filter((call) => /^(makeThing|review)$/.test(call.method)),
+			[],
+		);
+		assert.deepEqual(page.errors, []);
+	},
+);
+
+const unexpectedMachineCall = async () => assert.fail("this contract is not part of the manual form exercise");
+const manualDiscovery = (beforeEligibility: () => Promise<void> | undefined): StandIn => ({
+	serve(host) {
+		host.serve(
+			MachineDiscovery,
+			() => ({
+				eligibility: async () => {
+					await beforeEligibility();
+					return { problems: [] };
+				},
+				hosts: async () => ({ items: [], limited: false }),
+				bind: unexpectedMachineCall,
+				targets: unexpectedMachineCall,
+			}),
+			{ admit: () => constant(allow({})) },
+		);
+	},
+});
+
+it("reviews a container only after explicit transport confirmation, with live source Edit access", async (t) => {
+	const container = "a".repeat(64);
+	const workload = "11111111-2222-3333-4444-555555555555";
+	const key = "b".repeat(32);
+	let latest: MakeState<Static<typeof MachineMakeInput>> | undefined;
+	const stateKind = () => latest?.kind;
+	let reviewed = Promise.withResolvers<void>();
+	const restoredEligibility = Promise.withResolvers<void>();
+	let pauseEligibility = false;
+	let requests = 0;
+	const page = await fixturePage(
+		{
+			as: { person: ids.person("owner"), name: "Owner", owner: true },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				things: [
+					{ thing: endpointA, kind: EndpointKind.name, name: "Editable Portainer", ticks: ["use", "edit"] },
+					{ thing: endpointB, kind: EndpointKind.name, name: "Use only Portainer", ticks: ["use"] },
+				],
+			},
+			serve: [
+				dashboardEndpoint,
+				manualDiscovery(() => (pauseEligibility ? restoredEligibility.promise : undefined)),
+				{
+					serve(host) {
+						host.serve(
+							SandboxDraft,
+							() => ({
+								review: unexpectedMachineCall,
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+						host.serve(
+							MachineDraft,
+							() => ({
+								review: async (target) => {
+									assert.deepEqual(target, {
+										source: endpointA,
+										environment: 3,
+										container,
+										verifiedHttp1: true,
+									});
+									requests++;
+									await reviewed.promise;
+									return {
+										review: key,
+										instance: "fixture-portainer",
+										engine: "fixture-engine",
+										workload,
+										image: `sha256:${"c".repeat(64)}`,
+										user: "1000:1000",
+									};
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+					},
+				},
+			],
+			builtIns: [...options.builtIns],
+			facets: [{ name: "rcarmo.portainer", facet: portainerWeb }],
+		},
+		context,
+	);
+	t.after(async () => {
+		reviewed.resolve();
+		restoredEligibility.resolve();
+		await page.close(context);
+	});
+	page.render(
+		<ContainerMachineMake
+			blocked={false}
+			onState={(state) => {
+				latest = state;
+			}}
+			workspace={pi}
+		/>,
+	);
+	const { screen, user } = page;
+	// The Make form opens on Create sandbox; this test covers enrolment of an existing container.
+	await user.click(await screen.findByRole("button", { name: "Enrol existing container" }));
+	const picker = await screen.findByRole("combobox", { name: "Source Portainer endpoint" });
+	await waitFor(() => assert.equal(picker.textContent, "Editable Portainer"));
+	const manual = screen.getByRole<HTMLButtonElement>("checkbox", { name: "Enter target details manually" });
+	await waitFor(() => assert.notEqual(manual.getAttribute("aria-disabled"), "true"), { timeout: 10_000 });
+	await user.click(manual);
+	const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Full Docker container ID" });
+	fireEvent.change(screen.getByRole("textbox", { name: "Docker environment ID" }), { target: { value: "3" } });
+	fireEvent.change(input, { target: { value: container } });
+	const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review container" });
+	assert.equal(review.disabled, true);
+	assert.equal(
+		page.log.calls.some((call) => call.contract === MachineDraft.name && call.method === "review"),
+		false,
+	);
+	await user.click(screen.getByRole("checkbox", { name: /verified that.*Portainer.*HTTP\/1\.1 only/ }));
+	await waitFor(() => assert.equal(review.disabled, false));
+	input.focus();
+	for (const [viewport, scheme] of [
+		[DESKTOP, "dark"],
+		[PHONE, "light"],
+		[PHONE, "dark"],
+	] as const) {
+		await page.behavior.setViewport(viewport, scheme);
+		assert.ok(matchMedia(`(prefers-color-scheme: ${scheme})`).matches);
+		assert.ok(document.activeElement === input);
+		assert.equal(input.value, container);
+		assert.equal(review.disabled, false);
+	}
+	await user.click(review);
+	await waitFor(() => assert.equal(stateKind(), "waiting"));
+	reviewed.resolve();
+	await screen.findByText(`Execution account 1000:1000 · Workload ${workload}`);
+	await waitFor(() =>
+		assert.equal(JSON.stringify(latest?.kind === "ready" ? latest.input : null), JSON.stringify({ review: key })),
+	);
+	assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
+	await page.behavior.setViewport(DESKTOP, "light");
+	assert.ok(matchMedia("(prefers-color-scheme: light)").matches);
+	assert.equal(input.value, container);
+	assert.equal(stateKind(), "ready");
+	const confirmed = () =>
+		screen.getByRole<HTMLElement>("checkbox", { name: /verified that.*Portainer.*HTTP\/1\.1 only/ });
+	const environment = screen.getByRole<HTMLInputElement>("textbox", { name: "Docker environment ID" });
+	fireEvent.change(environment, { target: { value: "4" } });
+	assert.equal(confirmed().getAttribute("aria-checked"), "false");
+	assert.equal(input.value, "", "changing the host clears the previous container ID");
+	assert.equal(review.disabled, true);
+	fireEvent.change(environment, { target: { value: "3" } });
+	fireEvent.change(input, { target: { value: container } });
+	await user.click(confirmed());
+	page.behavior.setTicks(endpointB, ["use", "edit"]);
+	const selectSource = async (label: string) => {
+		picker.focus();
+		await user.keyboard("{Enter}");
+		const list = within(await screen.findByRole("listbox"));
+		const option = await list.findByRole("option", { name: label });
+		const options = list.getAllByRole("option");
+		await waitFor(() => assert.ok(options.some((row) => row === document.activeElement)));
+		await user.keyboard("{Home}");
+		await waitFor(() => assert.ok(document.activeElement === options[0]));
+		for (let index = 1; index <= options.indexOf(option); index++) {
+			await user.keyboard("{ArrowDown}");
+			await waitFor(() => assert.ok(document.activeElement === options[index]));
+		}
+		await user.keyboard("{Enter}");
+		await waitFor(() => assert.equal(picker.textContent, label));
+		const nextEnvironment = await screen.findByRole<HTMLInputElement>("textbox", { name: "Docker environment ID" });
+		const nextContainer = await screen.findByRole<HTMLInputElement>("textbox", { name: "Full Docker container ID" });
+		await waitFor(() => assert.equal(nextEnvironment.disabled || nextContainer.disabled, false));
+		return { nextEnvironment, nextContainer };
+	};
+	const other = await selectSource("Use only Portainer");
+	assert.equal(other.nextEnvironment.value, "");
+	assert.equal(other.nextContainer.value, "");
+	assert.equal(confirmed().getAttribute("aria-checked"), "false");
+	assert.equal(review.disabled, true);
+	const original = await selectSource("Editable Portainer");
+	assert.equal(original.nextEnvironment.value, "", "changing sources clears the environment ID");
+	fireEvent.change(original.nextEnvironment, { target: { value: "3" } });
+	fireEvent.change(original.nextContainer, { target: { value: container } });
+	await user.click(confirmed());
+	reviewed = Promise.withResolvers<void>();
+	await waitFor(() => assert.equal(review.disabled, false));
+	await user.click(review);
+	await waitFor(() => assert.equal(requests, 2));
+	page.behavior.setTicks(endpointA, ["use"]);
+	await waitFor(() => assert.equal(picker.textContent, "Source Portainer endpoint"));
+	reviewed.resolve();
+	await waitFor(() => assert.equal(stateKind(), "missing"));
+	assert.equal(screen.queryByText(`Execution account 1000:1000 · Workload ${workload}`), null);
+	assert.equal(review.disabled, true);
+	pauseEligibility = true;
+	page.behavior.setTicks(endpointA, ["use", "edit"]);
+	await waitFor(() => assert.equal(picker.textContent, "Editable Portainer"));
+	await screen.findByText("Checking the saved Portainer source");
+	const restoredEnvironment = screen.getByRole<HTMLInputElement>("textbox", { name: "Docker environment ID" });
+	const restoredContainer = screen.getByRole<HTMLInputElement>("textbox", { name: "Full Docker container ID" });
+	assert.equal(restoredEnvironment.disabled, true);
+	assert.equal(restoredContainer.disabled, true);
+	assert.equal(confirmed().getAttribute("aria-checked"), "false");
+	assert.equal(review.disabled, true);
+	assert.equal(stateKind(), "missing", "a late reply cannot supply a review after Edit returns");
+
+	// Restoring Edit updates the picker before eligibility settles. The loading row shifts the controls below it.
+	restoredEligibility.resolve();
+	await waitFor(() => assert.equal(restoredEnvironment.disabled || restoredContainer.disabled, false));
+	assert.equal(restoredEnvironment.value, "3");
+	assert.equal(restoredContainer.value, container);
+	assert.equal(confirmed().getAttribute("aria-checked"), "false");
+	assert.equal(review.disabled, true);
+	restoredContainer.focus();
+	await user.tab();
+	await waitFor(() => assert.ok(document.activeElement === confirmed(), "Tab reaches the transport checkbox"));
+	await user.keyboard(" ");
+	await waitFor(() => assert.equal(confirmed().getAttribute("aria-checked"), "true"));
+	assert.ok(document.activeElement === confirmed(), "Space keeps focus on the checkbox");
+	assert.equal(requests, 2, "re-confirmation must not request a review");
+	assert.equal(stateKind(), "missing", "re-confirmation also needs a fresh review");
+	await waitFor(() => assert.equal(review.disabled, false));
+	await user.click(review);
+	await waitFor(() => assert.equal(stateKind(), "ready"));
+	assert.equal(requests, 3);
+	page.behavior.setTicks(endpointA, ["use"]);
+	await waitFor(() => assert.equal(stateKind(), "missing"));
+	page.behavior.setTicks(endpointA, ["use", "edit"]);
+	await waitFor(() => assert.equal(picker.textContent, "Editable Portainer"));
+	assert.equal(stateKind(), "missing", "the completed review was discarded on loss of Edit");
+	assert.equal(confirmed().getAttribute("aria-checked"), "false");
+	assert.deepEqual(page.errors, []);
+});

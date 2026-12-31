@@ -1,6 +1,6 @@
 // Provisioned sandbox Machines: a person picks a Portainer source, a Docker environment and an
 // owner-reviewed image that already contains pi-env; Pi Roam creates a disposable container that
-// meets the container Machine profile, enrols it, and deletes it on teardown or expiry.
+// meets the container Machine profile and enrols it. Detaching a Machine never deletes the container.
 //
 // Limit approach mirrors rcarmo/kintsugi (MIT, itself a fork of lucasmeijer/AgentsInTheCloud):
 // swap capped at RAM (no extra swap), CPU/PID ceilings, a sized managed disk, and Docker
@@ -10,22 +10,24 @@
 // tmpfs home on a read-only rootfs (works everywhere, counts toward RAM) or a writable layer
 // capped with storage_opt where the host supports quotas (overlay2 on xfs with pquota, btrfs,
 // zfs). A sandbox is never silently unlimited: if the chosen cap cannot be applied and verified
-// on inspect, enrolment fails closed and the sandbox is queued for cleanup.
+// on inspect, enrolment fails closed.
 
 import { createHash } from "node:crypto";
 import type { STOCK_BOOTSTRAP } from "./machine-contract.ts";
-import { type ContainerProfile, PI_ENV, refused, WORKLOAD_LABEL } from "./machine-policy.ts";
+import type { LegacySandboxRecord, MachineProfile } from "./machine-data.server.ts";
+import { PI_ENV, refused, WORKLOAD_LABEL } from "./machine-policy.ts";
 
-export const SANDBOX_LABEL = "dev.pi-roam.sandbox";
-export const SANDBOX_OWNER_LABEL = "dev.pi-roam.sandbox.owner";
-export const SANDBOX_EXPIRES_LABEL = "dev.pi-roam.sandbox.expires";
-export const SANDBOX_PRESET_LABEL = "dev.pi-roam.sandbox.preset";
-export const SANDBOX_DOCKER_LABEL = "dev.pi-roam.sandbox.docker";
+export const MACHINE_OWNER_LABEL = "dev.pi-roam.machine.owner";
+const SANDBOX_LABEL = "dev.pi-roam.sandbox";
+const SANDBOX_OWNER_LABEL = "dev.pi-roam.sandbox.owner";
+const SANDBOX_EXPIRES_LABEL = "dev.pi-roam.sandbox.expires";
+const SANDBOX_PRESET_LABEL = "dev.pi-roam.sandbox.preset";
+const SANDBOX_DOCKER_LABEL = "dev.pi-roam.sandbox.docker";
 export const SANDBOX_HOME = "/home/sandbox";
 export const BOOTSTRAP_DIR = "/usr/local/libexec";
 export const BOOTSTRAP_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/nix/var/nix/profiles/default/bin";
 export const BOOTSTRAP_TMPFS = "rw,exec,nosuid,nodev,size=20971520,uid=0,gid=0,mode=755";
-const BOOTSTRAP_ENV = [`PATH=${BOOTSTRAP_PATH}`, `HOME=${SANDBOX_HOME}`, "PI_ROAM_SANDBOX=1"] as const;
+const BOOTSTRAP_ENV = [`PATH=${BOOTSTRAP_PATH}`, `HOME=${SANDBOX_HOME}`] as const;
 export const DOCKER_CONFIRM = "enable-privileged-docker";
 
 const GiB = 1024 ** 3;
@@ -81,20 +83,10 @@ export const SANDBOX_PRESETS: Record<SandboxPreset, SandboxLimits> = {
 	},
 };
 
-/** Concurrent sandbox quotas. Docker-support sandboxes count double and are capped harder. */
-export const SANDBOX_QUOTAS = {
-	perEngine: 4,
-	perPerson: 2,
-	perWorkspace: 4,
-	dockerPerEngine: 1,
-} as const;
-
 export interface SandboxRequest {
 	environment: number;
 	image: string;
 	preset: SandboxPreset;
-	/** Hours until the sandbox expires and is deleted. */
-	ttlHours: number;
 	network: SandboxNetwork;
 	storage: SandboxStorage;
 	/** Privileged Docker-in-Docker. People-only, per sandbox, never a default. */
@@ -111,10 +103,8 @@ export interface SandboxPlan {
 	workload: string;
 	name: string;
 	ownerHash: string;
-	createdAt: number;
-	expiresAt: number;
 	labels: Record<string, string>;
-	profile: ContainerProfile;
+	profile: MachineProfile;
 	warnings: string[];
 }
 
@@ -133,8 +123,6 @@ export function validateSandboxRequest(request: SandboxRequest): SandboxRequest 
 	if (typeof request.image !== "string" || !IMAGE_REF.test(request.image) || request.image.includes(".."))
 		throw refused("an image reference like name:tag or name@sha256:… is required");
 	if (!Object.hasOwn(SANDBOX_PRESETS, request.preset)) throw refused("choose a small, medium or large sandbox");
-	if (!Number.isFinite(request.ttlHours) || request.ttlHours < 0.25 || request.ttlHours > 168)
-		throw refused("a sandbox lifetime between 15 minutes and 7 days is required");
 	if (request.network !== "none" && request.network !== "egress")
 		throw refused("sandbox network must be none or explicitly opted-in egress");
 	if (request.storage !== "tmpfs" && request.storage !== "layer")
@@ -153,25 +141,16 @@ export function validateSandboxRequest(request: SandboxRequest): SandboxRequest 
 	return request;
 }
 
-export function planSandbox(
-	request: SandboxRequest,
-	identity: { workload: string; ownerHash: string; createdAt: number; bootstrap?: typeof STOCK_BOOTSTRAP },
-): SandboxPlan {
+type SandboxIdentity = { workload: string; ownerHash: string; bootstrap?: typeof STOCK_BOOTSTRAP };
+
+export function planSandbox(request: SandboxRequest, identity: SandboxIdentity): SandboxPlan {
 	validateSandboxRequest(request);
 	if (identity.bootstrap && request.docker)
 		throw refused("stock bootstrap does not support privileged Docker; use a prepared Docker-in-Docker image");
 	if (!WORKLOAD.test(identity.workload)) throw refused("a workload UUID is required");
 	if (!/^[a-f0-9]{16}$/.test(identity.ownerHash)) throw refused("a sandbox owner binding is required");
 	const limits = SANDBOX_PRESETS[request.preset];
-	const expiresAt = identity.createdAt + Math.round(request.ttlHours * 3600_000);
-	const labels: Record<string, string> = {
-		[WORKLOAD_LABEL]: identity.workload,
-		[SANDBOX_LABEL]: "1",
-		[SANDBOX_OWNER_LABEL]: identity.ownerHash,
-		[SANDBOX_EXPIRES_LABEL]: new Date(expiresAt).toISOString(),
-		[SANDBOX_PRESET_LABEL]: request.preset,
-		[SANDBOX_DOCKER_LABEL]: request.docker ? "1" : "0",
-	};
+	const labels = { [WORKLOAD_LABEL]: identity.workload, [MACHINE_OWNER_LABEL]: identity.ownerHash };
 	const tmpfs: Record<string, string> = {};
 	if (request.storage === "tmpfs") {
 		tmpfs[SANDBOX_HOME] = tmpfsOption(limits.homeBytes, request.user, true);
@@ -182,8 +161,8 @@ export function planSandbox(
 		}
 	}
 	if (identity.bootstrap) tmpfs[BOOTSTRAP_DIR] = BOOTSTRAP_TMPFS;
-	const profile: ContainerProfile = {
-		...(identity.bootstrap ? { bootstrap: { env: BOOTSTRAP_ENV, cwd: SANDBOX_HOME } } : {}),
+	const profile: MachineProfile = {
+		...(identity.bootstrap ? { bootstrap: { env: [...BOOTSTRAP_ENV], cwd: SANDBOX_HOME } } : {}),
 		network: request.network === "egress" ? "bridge" : "none",
 		privileged: request.docker,
 		readonlyRootfs: request.storage === "tmpfs",
@@ -221,10 +200,8 @@ export function planSandbox(
 		request,
 		limits,
 		workload: identity.workload,
-		name: `pi-roam-sandbox-${identity.workload.slice(0, 8)}`,
+		name: `pi-roam-machine-${identity.workload.slice(0, 8)}`,
 		ownerHash: identity.ownerHash,
-		createdAt: identity.createdAt,
-		expiresAt,
 		labels,
 		profile,
 		warnings,
@@ -258,7 +235,7 @@ export function sandboxCreateBody(
 		Image: imageId,
 		User: request.user,
 		WorkingDir: SANDBOX_HOME,
-		Env: plan.profile.bootstrap ? [...stockEnv, ...BOOTSTRAP_ENV] : [`HOME=${SANDBOX_HOME}`, "PI_ROAM_SANDBOX=1"],
+		Env: plan.profile.bootstrap ? [...stockEnv, ...BOOTSTRAP_ENV] : [`HOME=${SANDBOX_HOME}`],
 		...(plan.profile.bootstrap ? { Entrypoint: [""], Healthcheck: { Test: ["NONE"] } } : {}),
 		Cmd: ["sleep", "infinity"],
 		Labels: { ...plan.labels },
@@ -311,7 +288,6 @@ export function sandboxCompose(plan: SandboxPlan, imageId: string): string {
 		`    working_dir: ${SANDBOX_HOME}`,
 		"    environment:",
 		`      HOME: ${SANDBOX_HOME}`,
-		'      PI_ROAM_SANDBOX: "1"',
 		'    command: ["sleep", "infinity"]',
 		"    labels:",
 		...Object.entries(plan.labels).map(([label, value]) => `      ${label}: "${value}"`),
@@ -360,81 +336,36 @@ export function piEnvProbeArgs(user: string) {
 	};
 }
 
-export type SandboxState = "provisioning" | "active" | "expired" | "teardown-failed" | "gone";
-
-export interface SandboxRecordLike {
-	machine: string;
-	workspace: string;
-	source: string;
-	environment: number;
-	container: string;
-	host?: { engine: string };
-	workload: string;
-	ownerHash: string;
-	preset: SandboxPreset;
-	docker: boolean;
-	createdBy: string;
-	createdAt: number;
-	expiresAt: number;
-	state: SandboxState;
-}
-
-const unresolved = (record: SandboxRecordLike) => record.state !== "gone";
-const weight = (record: SandboxRecordLike) => (record.docker ? 2 : 1);
-
-/** Checks local quotas before preflight, then also the verified Engine's quota once known. */
-export function checkSandboxQuota(
-	records: readonly SandboxRecordLike[],
-	candidate: {
-		source: string;
-		environment: number;
-		workspace: string;
-		createdBy: string;
-		docker: boolean;
-		engine?: string;
-	},
-): void {
-	const active = records.filter(unresolved);
-	if (candidate.engine) {
-		// Source Things, Portainer installations and environment numbers can all alias one Engine.
-		// Legacy records have no Engine pin; continue counting them on their recorded source.
-		const onEngine = active.filter((r) =>
-			r.host
-				? r.host.engine === candidate.engine
-				: r.source === candidate.source && r.environment === candidate.environment,
-		);
-		if (onEngine.reduce((sum, r) => sum + weight(r), 0) + (candidate.docker ? 2 : 1) > SANDBOX_QUOTAS.perEngine)
-			throw refused(
-				`this Docker Engine already has its quota of ${SANDBOX_QUOTAS.perEngine} sandboxes (Docker support counts double). Free a slot by completing teardown on this Engine.`,
-			);
-		if (candidate.docker && onEngine.filter((r) => r.docker).length >= SANDBOX_QUOTAS.dockerPerEngine)
-			throw refused("this Docker Engine already has a privileged Docker sandbox. Delete it before making another.");
-	}
-	if (active.filter((r) => r.createdBy === candidate.createdBy).length >= SANDBOX_QUOTAS.perPerson)
-		throw refused(`you already have ${SANDBOX_QUOTAS.perPerson} sandboxes. Delete one before making another.`);
-	if (active.filter((r) => r.workspace === candidate.workspace).length >= SANDBOX_QUOTAS.perWorkspace)
-		throw refused(
-			`this workspace already has ${SANDBOX_QUOTAS.perWorkspace} sandboxes. Delete one before making another.`,
-		);
-}
-
-// Allow an interrupted create time to settle before looking for an untracked container.
-export const SANDBOX_RECOVERY_DELAY_MS = 15 * 60_000;
-
-export type SweepAction =
-	| { kind: "teardown"; record: SandboxRecordLike; reason: "expired" | "retry" | "stale-provisioning" }
-	| { kind: "keep"; record: SandboxRecordLike };
-
-/** What the periodic sweep should do with each recorded sandbox. Pure; the caller acts. */
-export function planSweep(records: readonly SandboxRecordLike[], now: number): SweepAction[] {
-	return records.map((record) => {
-		if (record.state === "expired" || (record.state === "active" && record.expiresAt <= now))
-			return { kind: "teardown", record, reason: "expired" } as const;
-		if (record.state === "teardown-failed") return { kind: "teardown", record, reason: "retry" } as const;
-		if (record.state === "provisioning" && now - record.createdAt > SANDBOX_RECOVERY_DELAY_MS)
-			return { kind: "teardown", record, reason: "stale-provisioning" } as const;
-		return { kind: "keep", record } as const;
-	});
+/** Legacy verification still checks the exact labels and restrictions used by the old creator. */
+export function legacySandboxProfile(record: LegacySandboxRecord): MachineProfile {
+	const { environment, image, preset, network, storage, user, docker, workload, ownerHash, bootstrap } = record;
+	const { profile } = planSandbox(
+		{
+			environment,
+			image,
+			preset,
+			network,
+			storage,
+			user,
+			docker,
+			...(docker ? { dockerConfirm: DOCKER_CONFIRM } : {}),
+		},
+		{ workload, ownerHash, bootstrap },
+	);
+	return {
+		...profile,
+		...(profile.bootstrap
+			? { bootstrap: { ...profile.bootstrap, env: [...profile.bootstrap.env, "PI_ROAM_SANDBOX=1"] } }
+			: {}),
+		labels: {
+			[WORKLOAD_LABEL]: workload,
+			[SANDBOX_LABEL]: "1",
+			[SANDBOX_OWNER_LABEL]: ownerHash,
+			[SANDBOX_EXPIRES_LABEL]: new Date(record.expiresAt).toISOString(),
+			[SANDBOX_PRESET_LABEL]: preset,
+			[SANDBOX_DOCKER_LABEL]: docker ? "1" : "0",
+		},
+	};
 }
 
 /**
@@ -442,7 +373,7 @@ export function planSweep(records: readonly SandboxRecordLike[], now: number): S
  * the immutable container ID from the record plus the workload and owner labels written at
  * creation; a same-named or label-copied foreign container is never adopted or deleted.
  */
-export function mayDeleteSandbox(
+export function matchesCreatedMachine(
 	inspected: unknown,
 	record: { container: string; workload: string; ownerHash: string },
 ): boolean {
@@ -454,8 +385,7 @@ export function mayDeleteSandbox(
 		container.Id === record.container &&
 		/^[a-f0-9]{64}$/.test(record.container) &&
 		labels[WORKLOAD_LABEL] === record.workload &&
-		labels[SANDBOX_LABEL] === "1" &&
-		labels[SANDBOX_OWNER_LABEL] === record.ownerHash
+		labels[MACHINE_OWNER_LABEL] === record.ownerHash
 	);
 }
 
@@ -474,7 +404,7 @@ function ociArchitecture(architecture: string): string {
 export function imageProblems(
 	image: unknown,
 	engineArchitecture: unknown,
-	tmpfs: ContainerProfile["tmpfs"] = {},
+	tmpfs: Readonly<Record<string, string>> = {},
 ): string[] {
 	const problems: string[] = [];
 	if (image === null || typeof image !== "object" || Array.isArray(image))

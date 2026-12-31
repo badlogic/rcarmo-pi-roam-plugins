@@ -10,9 +10,14 @@ import {
 	RowNote,
 	useAction,
 	useHeld,
+	useLinks,
 	useMakeState,
 	useMessages,
+	useThing,
 	useThings,
+	useWatch,
+	useWorkspace,
+	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
@@ -36,6 +41,7 @@ import { PortainerSandboxTemplatesPreference, stockTemplate } from "./sandbox-te
 type InputValue = Static<typeof MachineMakeInput>;
 const EMPTY_READ = [] as const;
 const CURRENT = ["current"] as const;
+const SUMMARY = ["summary"] as const;
 const TEMPLATE_PARAMS = { key: PortainerSandboxTemplatesPreference.name };
 type Mode = "enrol" | "sandbox";
 type Preset = "small" | "medium" | "large";
@@ -138,7 +144,6 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const [container, setContainer] = useState(start?.container ?? "");
 	const [image, setImage] = useState("");
 	const [preset, setPreset] = useState<Preset>("medium");
-	const [ttl, setTtl] = useState("24");
 	const [network, setNetwork] = useState<Network>("none");
 	const [storage, setStorage] = useState<Storage>("tmpfs");
 	const [user, setUser] = useState("1000:1000");
@@ -147,16 +152,50 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const [verifiedHttp1, confirmHttp1] = useState(false);
 	const [review, setReview] = useState<Static<typeof MachineReview>>();
 	const [sandboxReview, setSandboxReview] = useState<Static<typeof SandboxReview>>();
-	const [cleaned, setCleaned] = useState("");
 	const latest = useRef(0);
 	const id = container.trim();
 	const from = choices.find((row) => row.value === source)?.value;
+	const sourceWorkspace =
+		candidates.kind === "ready" ? (candidates.rows.find((row) => row.thing === from)?.from ?? workspace) : workspace;
+	const links = useLinks();
+	const destination = useWorkspace(workspace, EMPTY_READ);
+	const can = destination.kind === "ready" ? destination.held.can : undefined;
+	const makes = useWatch(can?.present?.makes);
+	const canMake = Boolean(can?.make && makes?.includes(ContainerMachine.name));
+	const endpoint = useThing(EndpointKind, workspace, canMake ? from : undefined, SUMMARY);
+	const summary = endpoint.kind === "ready" && endpoint.held.can.edit ? endpoint.held.data.summary : undefined;
+	// Connection safety changes invalidate any in-flight discovery and review for this source.
+	const sourceSafety =
+		summary && `${summary.keyConfigured}:${summary.allowInsecureTls}:${summary.readOnly}:${summary.allowDestructive}`;
+	const eligibilityRead = useMemo(
+		() =>
+			discovery && from !== undefined && canMake
+				? (ctx: Context) => discovery.eligibility({ source: from }, ctx)
+				: null,
+		[discovery, from, canMake],
+	);
+	const eligibility = useInventory(eligibilityRead);
+	const sourceEligible = canMake && eligibility.value?.problems.length === 0;
+	const retryEligibility = eligibility.retry;
+	const lastSummary = useRef<{ source: EndpointId; safety: string } | undefined>(undefined);
+	useLayoutEffect(() => {
+		// The summary is only a change signal. Server eligibility owns the decision and
+		// checks Make, Edit, and the saved credential revision even without a summary.
+		if (from === undefined || sourceSafety === undefined) return;
+		const last = lastSummary.current;
+		lastSummary.current = { source: from, safety: sourceSafety };
+		if (last?.source === from && last.safety !== sourceSafety) retryEligibility();
+	}, [from, retryEligibility, sourceSafety]);
+	const sourceProblem =
+		from !== undefined && canMake && (Boolean(eligibility.value?.problems.length) || Boolean(eligibility.error));
 	const host = Number(environment);
 	const soleSource = choices.length === 1 ? choices[0]?.value : undefined;
 	const hostRead = useMemo(
 		() =>
-			discovery && from !== undefined && !manual ? (ctx: Context) => discovery.hosts({ source: from }, ctx) : null,
-		[discovery, from, manual],
+			discovery && from !== undefined && sourceEligible && !manual
+				? (ctx: Context) => discovery.hosts({ source: from }, ctx)
+				: null,
+		[discovery, from, manual, sourceEligible],
 	);
 	const hosts = useInventory(hostRead);
 	const eligibleHosts = hosts.value?.items.filter((entry) => entry.choice !== undefined && !entry.issue) ?? [];
@@ -167,7 +206,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 			? candidateHost?.choice
 			: undefined;
 	const canonicalEnvironment = /^[1-9][0-9]{0,9}$/.test(environment) && Number.isInteger(host) && host <= 2147483647;
-	const hostValid = manual ? canonicalEnvironment : hostChoice !== undefined;
+	const hostValid = sourceEligible && (manual ? canonicalEnvironment : hostChoice !== undefined);
 	const enginePin = hostChoice === undefined ? undefined : engines.get(hostChoice);
 	// Keep the first Engine for each host choice in this listing, even across modes or a
 	// move to another host and back. Refreshing hosts deliberately starts a new listing.
@@ -198,12 +237,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const chosen = targets.value?.items.find((entry) => entry.id === (mode === "sandbox" ? image : container));
 	const discoveryPin = manual ? undefined : targets.value?.pin;
 	const targetValid = manual || (chosen !== undefined && discoveryPin !== undefined);
-	const ttlHours = Number(ttl);
-	const optionsValid =
-		Number.isFinite(ttlHours) &&
-		ttlHours >= 0.25 &&
-		ttlHours <= 168 &&
-		/^[1-9][0-9]{0,9}:[1-9][0-9]{0,9}$/.test(user.trim());
+	const optionsValid = /^[1-9][0-9]{0,9}:[1-9][0-9]{0,9}$/.test(user.trim());
 	const stockRef =
 		!manual && mode === "sandbox" && stagedTemplate && stockTemplate(stagedTemplate.image)
 			? stagedTemplate.image
@@ -223,7 +257,6 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 						environment: host,
 						image: stockRef,
 						preset,
-						ttlHours,
 						network,
 						storage,
 						user: user.trim(),
@@ -246,7 +279,6 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		docker,
 		host,
 		preset,
-		ttlHours,
 		network,
 		storage,
 		user,
@@ -396,11 +428,12 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		invalidateReview();
 		setDockerConfirm(false);
 	}, [manual, hostChoice, chosen, invalidateReview]);
-	// Returning to Edit after a refused or retiring hold is a fresh review, including for a reply in flight.
+	// A refused or retiring hold invalidates review and consent, but does not approve
+	// a different Engine at the same address. Only deliberate target changes reset the pins.
 	useLayoutEffect(() => {
-		if (source === null || (from !== undefined && activeHold.kind === "ready")) return;
+		if (source === null || (sourceEligible && activeHold.kind === "ready")) return;
 		invalidateReview(true);
-	}, [source, from, activeHold.kind, invalidateReview]);
+	}, [source, sourceEligible, activeHold.kind, invalidateReview]);
 	useEffect(() => {
 		if (!review && !sandboxReview) return;
 		const expires = setTimeout(() => {
@@ -414,6 +447,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		if (activeHold.kind === "loading" || candidates.kind === "loading" || action.pending)
 			return { kind: "waiting", name };
 		if (!choices.length) return { kind: "missing", name, line: t("machineSourceMissing") };
+		if (!sourceEligible) return { kind: "missing", name, line: t("machineChooseEligibleSource") };
 		if (stockRef) {
 			if (stockPlan.loading || blocked) return { kind: "waiting", name };
 			if (!token || !draft) return { kind: "missing", name, line: stockPlan.error ?? t("sandboxStockNeedsHost") };
@@ -433,6 +467,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		sandboxHold.kind,
 		candidates.kind,
 		choices.length,
+		sourceEligible,
 		action.pending,
 		name,
 		review,
@@ -473,7 +508,6 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 						environment: host,
 						image: image.trim(),
 						preset,
-						ttlHours,
 						network,
 						storage,
 						docker,
@@ -486,28 +520,6 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 				);
 				if (request === latest.current) setSandboxReview(checked);
 			}
-		});
-	};
-
-	const requestCleanup = () => {
-		if (busy || sandboxHold.kind !== "ready") return;
-		setCleaned("");
-		void action.run(async (ctx) => {
-			const result = await sandboxHold.held.plain.cleanup({}, ctx);
-			setCleaned(
-				result.busy
-					? t("sandboxCleanupBusy")
-					: t("sandboxCleaned", result.removed, result.kept, result.blocked, result.manual),
-			);
-		});
-	};
-
-	const requestReconcile = () => {
-		if (busy || !from || !hostValid || sandboxHold.kind !== "ready") return;
-		setCleaned("");
-		void action.run(async (ctx) => {
-			const result = await sandboxHold.held.plain.reconcile({ source: from, environment: host }, ctx);
-			setCleaned(result.busy ? t("sandboxCleanupBusy") : t("sandboxReconciled", result.removed, result.blocked));
 		});
 	};
 
@@ -539,26 +551,64 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 					/>
 				</fieldset>
 			)}
-			<CheckRow checked={manual} disabled={busy} label={t("machineManual")} onChange={changeManual} />
-			{manual ? (
+			<CheckRow
+				checked={manual}
+				disabled={busy || !sourceEligible}
+				label={t("machineManual")}
+				onChange={changeManual}
+			/>
+			{from !== undefined && eligibility.loading && <LoadingStatus label={t("machineSourceChecking")} />}
+			{sourceProblem && from !== undefined && (
+				<Stack gap="small">
+					<TargetPicker
+						items={[]}
+						label={t("machineHostPicker")}
+						placeholder={t("machineHostPicker")}
+						value={null}
+						onChange={() => {}}
+						disabled
+					/>
+					{eligibility.value?.problems.map((problem) => (
+						<RowNote key={problem}>{t(problem)}</RowNote>
+					))}
+					{!eligibility.value && <ErrorLine text={t("machineSourceCheckFailed")} />}
+					<ValueRow
+						label={t("machineSource")}
+						value={t("machineSourceSettings")}
+						href={links.href({ kind: "thing", workspace: sourceWorkspace, thing: from }, { kind: "settings" })}
+					/>
+					<Button
+						type="button"
+						hierarchy="tertiary"
+						disabled={busy}
+						onClick={() => {
+							invalidateReview(true);
+							eligibility.retry();
+						}}
+					>
+						{t("machineRetrySource")}
+					</Button>
+				</Stack>
+			)}
+			{manual && from !== undefined && canMake ? (
 				<>
-					<Field.Root disabled={busy}>
+					<Field.Root disabled={busy || !sourceEligible}>
 						<Field.Label>{t("machineEnvironment")}</Field.Label>
 						<Input inputMode="numeric" value={environment} onValueChange={changeHost} />
 					</Field.Root>
 					{mode === "enrol" ? (
-						<Field.Root disabled={busy}>
+						<Field.Root disabled={busy || !sourceEligible}>
 							<Field.Label>{t("machineContainer")}</Field.Label>
 							<Input autoComplete="off" value={container} onValueChange={changed(setContainer)} />
 						</Field.Root>
 					) : (
-						<Field.Root disabled={busy}>
+						<Field.Root disabled={busy || !sourceEligible}>
 							<Field.Label>{t("sandboxImage")}</Field.Label>
 							<Input autoComplete="off" value={image} onValueChange={changeImage} />
 						</Field.Root>
 					)}
 				</>
-			) : from !== undefined ? (
+			) : from !== undefined && !sourceProblem && (sourceEligible || discoveryHold.kind !== "ready") ? (
 				<Stack gap="small">
 					{discoveryHold.kind === "loading" || hosts.loading ? (
 						<LoadingStatus label={t("machineHostsLoading")} />
@@ -716,10 +766,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 							<SegmentedControl.Item value="large">{t("sandboxPresetLarge")}</SegmentedControl.Item>
 						</SegmentedControl.Root>
 					</Field.Root>
-					<Field.Root disabled={busy}>
-						<Field.Label>{t("sandboxTtl")}</Field.Label>
-						<Input inputMode="decimal" value={ttl} onValueChange={changed(setTtl)} />
-					</Field.Root>
+
 					<Field.Root disabled={busy}>
 						<Field.Label>{t("sandboxNetwork")}</Field.Label>
 						<SegmentedControl.Root<Network>
@@ -799,22 +846,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 					{mode === "sandbox" ? t("sandboxReview") : t("machineReview")}
 				</Button>
 			)}
-			{mode === "sandbox" && (
-				<Stack gap="small">
-					<Button type="button" disabled={busy || sandboxHold.kind !== "ready"} onClick={requestCleanup}>
-						{t("sandboxCleanup")}
-					</Button>
-					<RowNote>{t("sandboxReconcileLead")}</RowNote>
-					<Button
-						type="button"
-						disabled={busy || !from || !hostValid || sandboxHold.kind !== "ready"}
-						onClick={requestReconcile}
-					>
-						{t("sandboxReconcile")}
-					</Button>
-				</Stack>
-			)}
-			{cleaned && <RowNote>{cleaned}</RowNote>}
+
 			<ErrorLine text={action.error ?? (activeHold.kind === "failed" ? activeHold.error : undefined)} />
 			{mode === "enrol" && review && valid && (
 				<Stack gap="small" role="status" style={{ overflowWrap: "anywhere" }}>

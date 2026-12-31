@@ -69,6 +69,7 @@ import {
 import { serveContainerMachines } from "./machine.server.ts";
 import { PORTAINER_MACHINE_RELEASED } from "./machine-contract.ts";
 import { refused } from "./machine-policy.ts";
+import { machineSourceProblems } from "./machine-source.ts";
 import { portainerPlugin } from "./plugin.ts";
 import { PortainerSecretStaging } from "./staging.ts";
 
@@ -231,51 +232,55 @@ export default defineFacet((host, self) => {
 		putSecretWithRetry,
 	);
 
+	const readMachineSource = async (source: EndpointId, ctx: Ctx<PiRoamPrincipal>, context: Context) => {
+		const store = await awaitWithContext(ctx.get(EndpointRecord["~owner"].Store, {}), context);
+		return (await store.values.get(source, context))?.value as StoredEndpointRecord | undefined;
+	};
+	const savedSourceProblems = (saved: StoredEndpointRecord | undefined) =>
+		machineSourceProblems(
+			saved && { ...saved, keyConfigured: Boolean(saved.connectionRevision) && hasStoredCredential(saved) },
+		);
 	const machines =
 		PORTAINER_MACHINE_RELEASED && process.platform === "linux"
-			? serveContainerMachines(host, async (source, ctx, context, run, publish) => {
-					const store = await awaitWithContext(ctx.get(EndpointRecord["~owner"].Store, {}), context);
-					const read = async () =>
-						(await store.values.get(source, context))?.value as StoredEndpointRecord | undefined;
-					const secrets = await awaitWithContext(ctx.get(Secrets, {}), context);
-					return gate.run(
-						source,
-						context.abortSignal,
-						async () => {
-							const saved = await read();
-							if (
-								!saved?.connectionRevision ||
-								saved.secretToken === null ||
-								saved.readOnly ||
-								!saved.allowDestructive ||
-								saved.allowInsecureTls
-							)
-								throw refused("the saved source is ineligible");
-							return saved;
-						},
-						read,
-						(saved, guard) =>
-							withSecret(
-								secrets,
-								{ thing: source, token: saved.secretToken! },
-								(bytes) =>
-									run(
-										{
-											baseUrl: saved.baseUrl,
-											apiKey: new TextDecoder().decode(bytes),
-											allowInsecureTls: saved.allowInsecureTls,
-											readOnly: saved.readOnly,
-											allowDestructive: saved.allowDestructive,
-											dispatch: guard.dispatch,
-										},
-										saved.connectionRevision!,
-										guard.signal,
-									),
-								withAbortSignal(guard.signal, context),
-							),
-						publish,
-					);
-				})
+			? serveContainerMachines(
+					host,
+					async (source, ctx, context, run, publish) => {
+						const read = () => readMachineSource(source, ctx, context);
+						const secrets = await awaitWithContext(ctx.get(Secrets, {}), context);
+						return gate.run(
+							source,
+							context.abortSignal,
+							async () => {
+								const saved = await read();
+								if (!saved || savedSourceProblems(saved).length)
+									throw refused("the saved source is ineligible");
+								return saved;
+							},
+							read,
+							(saved, guard) =>
+								withSecret(
+									secrets,
+									{ thing: source, token: saved.secretToken! },
+									(bytes) =>
+										run(
+											{
+												baseUrl: saved.baseUrl,
+												apiKey: new TextDecoder().decode(bytes),
+												allowInsecureTls: saved.allowInsecureTls,
+												readOnly: saved.readOnly,
+												allowDestructive: saved.allowDestructive,
+												dispatch: guard.dispatch,
+											},
+											saved.connectionRevision!,
+											guard.signal,
+										),
+									withAbortSignal(guard.signal, context),
+								),
+							publish,
+						);
+					},
+					async (source, ctx, context) => savedSourceProblems(await readMachineSource(source, ctx, context)),
+				)
 			: undefined;
 
 	const clearOverviewCacheForThing = (thing: EndpointId) => {

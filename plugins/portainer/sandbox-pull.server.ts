@@ -102,7 +102,7 @@ export function reviewedBase(value: unknown, stock: StockTemplate, resolved: Res
 	}
 	return {
 		imageId: resolved.baseId,
-		unsetEnvironment: [...keys].filter((key) => key !== "PATH" && key !== "HOME" && key !== "PI_ROAM_SANDBOX"),
+		unsetEnvironment: [...keys].filter((key) => key !== "PATH" && key !== "HOME"),
 	};
 }
 

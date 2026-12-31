@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
+import { mock, type TestContext, test } from "node:test";
 import { type Ctx, BACKGROUND_CONTEXT as context, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { ids, type TestServer, testServer } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { ContainerMachine, STOCK_BOOTSTRAP } from "../machine-contract.ts";
+import { legacySandboxProfile } from "../sandbox-policy.ts";
+import { stageMachineStoreProbe } from "./fixtures/machine-store-stage.ts";
 import { SandboxStoreProbe } from "./fixtures/sandbox-store-probe.ts";
 
 const skip = process.platform !== "linux" && "Portainer Machines are served only on Linux";
@@ -14,6 +16,24 @@ const machineWithHost = ids.thing("sandbox-old-host", ContainerMachine);
 const machineWithoutHost = ids.thing("sandbox-old-no-host", ContainerMachine);
 const enrolled = ids.thing("sandbox-old-enrolled", ContainerMachine);
 const neverWritten = ids.thing("sandbox-old-absent", ContainerMachine);
+const expiredMachine = ids.thing("sandbox-old-expired", ContainerMachine);
+const revokedMachine = ids.thing("sandbox-old-revoked", ContainerMachine);
+const target = {
+	workspace: "saved-workspace",
+	sourceParent: "saved-workspace",
+	pin: {
+		selection: { source: "saved-source", environment: 3, container: "a".repeat(64), verifiedHttp1: true },
+		revision: "saved-revision",
+		instance: "saved-instance",
+		engine: "saved-engine",
+		backend: "tcp://example.test:2376",
+		workload: "d7c3d720-0d3a-42ea-9fd8-452b3fa63ba0",
+		image: `sha256:${"c".repeat(64)}`,
+		user: "1000:1000",
+		started: "2026-12-01T04:30:08Z",
+		created: "2026-12-01T04:30:00Z",
+	},
+};
 const baseRecord = {
 	machine: machineWithoutHost,
 	workspace: "saved-workspace",
@@ -28,12 +48,12 @@ const baseRecord = {
 	network: "none",
 	storage: "tmpfs",
 	docker: false,
-	user: "sandbox",
+	user: "1000:1000",
 	createdBy: "saved-person",
 	createdAt: 1_800_000_000_000,
 	expiresAt: Date.UTC(2099, 0, 1),
 	state: "active",
-};
+} as const;
 const withHost = {
 	...baseRecord,
 	machine: machineWithHost,
@@ -41,6 +61,34 @@ const withHost = {
 	host: { instance: "saved-instance", engine: "saved-engine", backend: "unix:///var/run/docker.sock" },
 	state: "gone",
 };
+const crashEntry = {
+	workspace: withHost.workspace,
+	source: withHost.source,
+	environment: withHost.environment,
+	host: withHost.host,
+	workload: withHost.workload,
+	ownerHash: withHost.ownerHash,
+	image: withHost.image,
+	requestedAt: withHost.createdAt,
+	container: withHost.container,
+	phase: "awaiting-commit",
+};
+
+test("legacy verification retains the exact old label set and stock console profile", () => {
+	const work = { ...withHost, user: "1000:1000", state: "active", bootstrap: STOCK_BOOTSTRAP } as const;
+	const profile = legacySandboxProfile(work);
+	assert.deepEqual(profile.labels, {
+		"dev.pi-roam.workload": work.workload,
+		"dev.pi-roam.sandbox": "1",
+		"dev.pi-roam.sandbox.owner": work.ownerHash,
+		"dev.pi-roam.sandbox.expires": new Date(work.expiresAt).toISOString(),
+		"dev.pi-roam.sandbox.preset": work.preset,
+		"dev.pi-roam.sandbox.docker": "0",
+	});
+	assert.ok(profile.bootstrap?.env.includes("PI_ROAM_SANDBOX=1"));
+	assert.match(profile.tmpfs["/usr/local/libexec"]!, /size=20971520/);
+});
+
 const audit = [
 	{
 		at: baseRecord.createdAt,
@@ -67,62 +115,45 @@ const audit = [
 	},
 ];
 
-// Keep production's thingServer and registry owner/address; only the schema and test
-// access to that store are staged. No Docker or Portainer connection is configured.
-async function stage(root: string, version: "released" | "unbumped" | "fixed" | "invalid-v1" | "v3") {
+// Use the original addresses and actual registered native documents; only their definitions
+// are staged. Old fixtures do not run legacy lifecycle handling or establish a v3 cutover.
+async function stage(root: string, version: "released" | "unbumped" | "v2" | "fixed" | "invalid-v1" | "v4") {
 	const dir = await stagePlugin(root, "portainer");
 	for (const name of ["plugin.json", "package.json"]) {
 		const path = join(dir, name);
 		const manifest = JSON.parse(await readFile(path, "utf8"));
 		if (name === "plugin.json") manifest.default = "on";
-		if (version === "released" || version === "unbumped") manifest.version = "1.1.0";
+		if (["released", "unbumped", "invalid-v1"].includes(version)) manifest.version = "1.1.0";
+		if (version === "v2") manifest.version = "1.1.1";
 		await writeFile(path, JSON.stringify(manifest));
 	}
-	const path = join(dir, "machine.server.ts");
-	let source = await readFile(path, "utf8");
 	if (version !== "fixed") {
-		for (const [schema, oldSchema] of [
-			["SandboxValueSchema", "union([SandboxRecord, nul()])"],
-			["SandboxRegistrySchema", "obj({ records: arr(SandboxRecord), audit: arr(AuditEvent) })"],
-		]) {
-			const declaration = `version: 2,\n\tschema: ${schema},`;
-			assert.ok(source.includes(declaration));
-			source = source.replace(declaration, `version: ${version === "v3" ? 3 : 1},\n\tschema: ${oldSchema},`);
-			const migrate = `\tmigrate: keepSandboxV1<Static<typeof ${schema}>>,\n`;
-			assert.ok(source.includes(migrate));
-			source = source.replace(migrate, "");
+		const path = join(dir, "machine-data.server.ts");
+		let data = await readFile(path, "utf8");
+		const testVersion = version === "v4" ? 4 : version === "v2" ? 2 : 1;
+		assert.equal(data.match(/version: 3,/g)?.length, 2);
+		data = data.replaceAll("version: 3,", `version: ${testVersion},`);
+		const migrate = /\tmigrate: \(old(?:: JsonValue)?, from\) => \{[\s\S]*?^\t\},\n/gm;
+		assert.equal(data.match(migrate)?.length, 2);
+		data = data.replace(migrate, "");
+		if (version !== "v4") {
+			assert.ok(data.includes("schema: Metadata,"));
+			data = data.replace("schema: Metadata,", "schema: union([LegacySandboxRecord, nul()]),");
+			assert.ok(data.includes("schema: History,"));
+			data = data.replace("schema: History,", "schema: obj(HistoryFields),");
 		}
+		if (version === "released" || version === "unbumped" || version === "v2") {
+			const record = version === "released" ? "sandbox-record-v1" : "sandbox-record-v2";
+			const definition = /^export const LegacySandboxRecord = obj\(\{[\s\S]+?^}\);/m;
+			assert.match(data, definition);
+			data = `import { SandboxRecord as LegacySandboxRecord } from "./test/fixtures/${record}.ts";\n${data.replace(definition, "")}`;
+		} else if (version === "invalid-v1") {
+			assert.ok(data.includes("ownerHash: str({ min: 16, max: 16 }),"));
+			data = data.replace("ownerHash: str({ min: 16, max: 16 }),", "ownerHash: str(),");
+		}
+		await writeFile(path, data);
 	}
-	if (version === "released") {
-		// Use the checked-in record shape from the actual previous revision, including optional host.
-		assert.ok(source.includes("\tSandboxRecord,\n"));
-		source = `import { SandboxRecord } from "./test/fixtures/sandbox-record-v1.ts";\n${source.replace("\tSandboxRecord,\n", "")}`;
-	} else if (version === "invalid-v1") {
-		const contract = join(dir, "machine-contract.ts");
-		const text = await readFile(contract, "utf8");
-		assert.ok(text.includes("\townerHash: str({ min: 16, max: 16 }),"));
-		await writeFile(contract, text.replace("\townerHash: str({ min: 16, max: 16 }),", "\townerHash: str(),"));
-	}
-	const hook = "\tthingServer(host, ContainerMachine, {";
-	assert.ok(source.includes(hook));
-	await writeFile(
-		path,
-		`import { SandboxStoreProbe } from "./test/fixtures/sandbox-store-probe.ts";\n${source.replace(
-			hook,
-			`\thost.serve(SandboxStoreProbe, () => ({
-		async getValue({ machine }, ctx) {
-			const store = await ctx.get(SandboxValue["~owner"].Store, {});
-			return (await store.values.get(machine, ctx)) ?? null;
-		},
-		setValue: ({ machine, value }, ctx) => SandboxValue.start(machine, value, ctx),
-		getRegistry: async () => registry.value,
-		async setRegistry({ value }, ctx) {
-			await registry.change((draft) => { Object.assign(draft, value); }, ctx);
-			return null;
-		},
-	}));\n${hook}`,
-		)}`,
-	);
+	await stageMachineStoreProbe(dir, version !== "fixed");
 }
 
 const getStore = (ctx: Ctx<PiRoamPrincipal>) => ctx.get(SandboxStoreProbe, {});
@@ -164,66 +195,87 @@ async function stagedServer(t: TestContext, version: Parameters<typeof stage>[1]
 	};
 }
 
-for (const version of ["released", "unbumped"] as const) {
+for (const version of ["released", "unbumped", "v2"] as const) {
 	test(
-		`native apply preserves the ${version} Portainer v1 store and its next writes survive restart`,
+		`native apply preserves the ${version} Portainer store, provenance, holds and target pins`,
 		{ skip, timeout: 180_000 },
 		async (t) => {
 			const fixture = await stagedServer(t, version);
 			const old = version === "released" ? withHost : { ...withHost, bootstrap: STOCK_BOOTSTRAP };
-			const saved = { records: [baseRecord, old], audit };
+			const expiresSoon = Date.now() + 24 * 3600_000;
+			const active = { ...baseRecord, createdAt: expiresSoon - 24 * 3600_000, expiresAt: expiresSoon };
+			const expired = { ...active, machine: expiredMachine, expiresAt: 1 };
+			const revoked = { ...active, machine: revokedMachine, state: "teardown-failed" };
+			const saved = { records: [active, old, expired, revoked], audit };
 			await withStore(fixture.server, async (probe, ctx) => {
-				// Write a non-default first; setting a new key to its default alone is a no-op.
 				await probe.setValue({ machine: enrolled, value: { ...baseRecord, machine: enrolled } }, ctx);
 				await probe.setValue({ machine: enrolled, value: null }, ctx);
-				await probe.setValue({ machine: machineWithoutHost, value: baseRecord }, ctx);
+				await probe.setValue({ machine: machineWithoutHost, value: active }, ctx);
 				await probe.setValue({ machine: machineWithHost, value: old }, ctx);
+				await probe.setValue({ machine: expiredMachine, value: expired }, ctx);
+				// The historical registry may be the only remaining record of a revocation.
+				await probe.setValue({ machine: revokedMachine, value: { ...active, machine: revokedMachine } }, ctx);
+				for (const machine of [machineWithoutHost, expiredMachine, revokedMachine])
+					await probe.setTarget({ machine, value: target }, ctx);
 				await probe.setRegistry({ value: saved }, ctx);
-				assert.deepEqual(await probe.getRegistry({}, ctx), saved);
 			});
 
-			if (version === "released") {
-				await stage(fixture.root, "unbumped");
-				assert.match(
-					(await applyServer(fixture.server)).map(({ error }) => String(error)).join("\n"),
-					/schema changed without a version bump/,
-				);
-			}
 			await stage(fixture.root, "fixed");
 			assert.deepEqual(await applyServer(fixture.server), []);
-			const marked = { ...withHost, bootstrap: STOCK_BOOTSTRAP, state: "active" };
-			const updated = { records: [baseRecord, marked], audit };
+			let at: unknown;
 			await withStore(fixture.server, async (probe, ctx) => {
+				at = await probe.cutover({}, ctx);
+				assert.equal(typeof at, "number");
 				assert.equal(await probe.getValue({ machine: neverWritten }, ctx), null);
 				assert.deepEqual(await probe.getValue({ machine: enrolled }, ctx), { value: null });
-				assert.deepEqual(await probe.getValue({ machine: machineWithoutHost }, ctx), { value: baseRecord });
-				assert.deepEqual(await probe.getValue({ machine: machineWithHost }, ctx), { value: old });
+				assert.deepEqual(await probe.getValue({ machine: machineWithoutHost }, ctx), { value: { legacy: active } });
+				assert.deepEqual(await probe.getValue({ machine: machineWithHost }, ctx), { value: { legacy: old } });
 				assert.deepEqual(await probe.getRegistry({}, ctx), saved);
-				await probe.setValue({ machine: machineWithHost, value: marked }, ctx);
-				await probe.setRegistry({ value: updated }, ctx);
+				assert.deepEqual(await probe.getTarget({ machine: machineWithoutHost }, ctx), { value: target });
+				await assert.rejects(probe.checkLoad({ machine: expiredMachine }, ctx), /already held/);
+				await assert.rejects(probe.checkLoad({ machine: revokedMachine }, ctx), /already held/);
+				assert.deepEqual(await probe.setup({}, ctx), []);
+				if (version === "v2") await probe.seedSetup({ machine: neverWritten, value: crashEntry }, ctx);
+				// Check a v3 write keeps old facts exact and survives a restart. No history write.
+				await probe.setValue({ machine: neverWritten, value: { legacy: old } }, ctx);
 			});
 
-			await fixture.restart();
-			await withStore(fixture.server, async (probe, ctx) => {
-				assert.equal(await probe.getValue({ machine: neverWritten }, ctx), null);
-				assert.deepEqual(await probe.getValue({ machine: enrolled }, ctx), { value: null });
-				assert.deepEqual(await probe.getValue({ machine: machineWithoutHost }, ctx), { value: baseRecord });
-				assert.deepEqual(await probe.getValue({ machine: machineWithHost }, ctx), { value: marked });
-				assert.deepEqual(await probe.getRegistry({}, ctx), updated);
-			});
-			assert.deepEqual(fixture.server.errors, []);
-
-			if (version === "released") {
-				await stage(fixture.root, "released");
-				assert.match(
-					(await applyServer(fixture.server)).map(({ error }) => String(error)).join("\n"),
-					/version 1 is older|stored at version 2, newer/,
-				);
-				await stage(fixture.root, "fixed");
-				assert.deepEqual(await applyServer(fixture.server), []);
+			if (version === "v2") {
+				mock.timers.enable({ apis: ["Date"], now: expiresSoon + 1000 });
+				try {
+					await fixture.restart();
+					await withStore(fixture.server, async (probe, ctx) => {
+						assert.equal(await probe.cutover({}, ctx), at);
+						assert.deepEqual(
+							await probe.setup({}, ctx),
+							[[neverWritten, crashEntry]],
+							"no startup action on an unconfirmed Make",
+						);
+						assert.deepEqual(await probe.getValue({ machine: neverWritten }, ctx), { value: { legacy: old } });
+						assert.deepEqual(await probe.getRegistry({}, ctx), saved);
+						assert.deepEqual(await probe.getTarget({ machine: machineWithoutHost }, ctx), { value: target });
+						await assert.rejects(probe.checkLoad({ machine: expiredMachine }, ctx), /already held/);
+						await assert.rejects(probe.checkLoad({ machine: revokedMachine }, ctx), /already held/);
+						// The synthetic active Thing has no placement. Its elapsed timestamp is not why access fails.
+						await assert.rejects(
+							probe.checkLoad({ machine: machineWithoutHost }, ctx),
+							/live Machine or source authority is missing/,
+						);
+					});
+				} finally {
+					mock.timers.reset();
+				}
+				await stage(fixture.root, "v2");
+				await fixture.restart();
 				await withStore(fixture.server, async (probe, ctx) => {
-					assert.deepEqual(await probe.getValue({ machine: machineWithHost }, ctx), { value: marked });
-					assert.deepEqual(await probe.getRegistry({}, ctx), updated);
+					await assert.rejects(probe.getRegistry({}, ctx), /stored at version 3, newer|read before activation/);
+					await assert.rejects(probe.getValue({ machine: neverWritten }, ctx), /stored at version 3, newer/);
+				});
+				await stage(fixture.root, "fixed");
+				await fixture.restart();
+				await withStore(fixture.server, async (probe, ctx) => {
+					assert.deepEqual(await probe.getValue({ machine: neverWritten }, ctx), { value: { legacy: old } });
+					assert.deepEqual(await probe.getRegistry({}, ctx), saved);
 				});
 			}
 		},
@@ -232,7 +284,7 @@ for (const version of ["released", "unbumped"] as const) {
 
 for (const [version, record, reason] of [
 	["invalid-v1", { ...withHost, ownerHash: "invalid" }, /migrate\(\) from version 1 does not match the schema/],
-	["v3", withHost, /stored at version 3, newer than the code.s 2/],
+	["v4", { legacy: withHost }, /stored at version 4, newer than the code.s 3/],
 ] as const) {
 	test(
 		`native migration refuses ${version} Thing data without discarding it`,

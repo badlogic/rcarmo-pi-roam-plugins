@@ -14,15 +14,12 @@ import {
 	inspectEngine,
 	portainerInstance,
 	refused,
-	WORKLOAD_LABEL,
 } from "./machine-policy.ts";
 import { dockerRoute } from "./machine-wire.server.ts";
 import {
 	imageProblems,
-	mayDeleteSandbox,
+	matchesCreatedMachine,
 	piEnvProbeArgs,
-	SANDBOX_LABEL,
-	SANDBOX_OWNER_LABEL,
 	type SandboxPlan,
 	sandboxCreateBody,
 	storageWarnings,
@@ -266,38 +263,28 @@ export async function startSandbox(
 	return verified;
 }
 
-/**
- * Stops and deletes one sandbox container, only when the inspected container is exactly the
- * recorded one (immutable ID plus workload and owner labels). A foreign container, even with
- * copied labels or the same name, is refused and left alone.
- */
-export async function teardownSandbox(
+/** Roll back only a container whose full ID was returned to this in-flight Make. */
+export async function rollbackCreatedMachine(
 	auth: PortainerAuthConfig,
 	environment: number,
 	record: { host: SandboxHost; container: string; workload: string; ownerHash: string },
 	signal: AbortSignal,
-): Promise<"removed" | "gone"> {
+): Promise<void> {
 	const route = dockerRoute(environment);
 	const id = fullId(record.container);
 	const verify = () => verifySandboxHost(auth, environment, record.host, signal);
-	await verify();
-	const inspected = await dockerRequest(auth, signal, `${route}/containers/${id}/json`);
-	if (inspected.status === 404) {
-		if (dockerNotFound(inspected, id) && !(await inspectSandboxAbsence(auth, environment, record, signal)).length)
-			return "gone";
-		throw refused("Docker did not confirm that the recorded sandbox is gone");
-	}
-	if (inspected.status !== 200)
-		throw refused(`the sandbox container could not be inspected (HTTP ${inspected.status})`);
-	if (!mayDeleteSandbox(inspected.value, record))
-		throw refused(
-			"the container with the recorded ID is not the sandbox Pi Roam created (workload or owner label mismatch), so it was left alone. Remove it in Portainer if it is yours.",
-		);
-	await verify();
+	const inspect = async () => {
+		await verify();
+		const found = await dockerRequest(auth, signal, `${route}/containers/${id}/json`);
+		if (found.status !== 200 || !matchesCreatedMachine(found.value, record))
+			throw refused("the in-flight container could not be verified for rollback; it was left for inspection");
+		await verify();
+	};
+	await inspect();
 	const stopped = await dockerRequest(auth, signal, `${route}/containers/${id}/stop?t=5`, "POST", undefined, OP_MS);
-	if (stopped.status !== 204 && stopped.status !== 304 && stopped.status !== 404)
-		throw refused(`the sandbox container could not be stopped (HTTP ${stopped.status})`);
-	await verify();
+	if (stopped.status !== 204 && stopped.status !== 304)
+		throw refused(`the in-flight container stop was not confirmed (HTTP ${stopped.status})`);
+	await inspect();
 	const removed = await dockerRequest(
 		auth,
 		signal,
@@ -306,77 +293,7 @@ export async function teardownSandbox(
 		undefined,
 		OP_MS,
 	);
-	if (removed.status !== 204 && removed.status !== 404)
-		throw refused(`the sandbox container could not be deleted (HTTP ${removed.status})`);
+	if (removed.status !== 204)
+		throw refused(`the in-flight container deletion was not confirmed (HTTP ${removed.status})`);
 	await verify();
-	if (removed.status === 204) return "removed";
-	if (!(await inspectSandboxAbsence(auth, environment, record, signal)).length) return "gone";
-	throw refused("Docker did not confirm that the sandbox container is gone");
-}
-
-/** Look for possible orphans on the reviewed host. Labels never confer deletion authority. */
-async function findSandboxCandidates(
-	auth: PortainerAuthConfig,
-	environment: number,
-	record: { host: SandboxHost; ownerHash: string; workload: string },
-	signal: AbortSignal,
-): Promise<string[]> {
-	const verify = () => verifySandboxHost(auth, environment, record.host, signal);
-	await verify();
-	const route = dockerRoute(environment);
-	const labels = {
-		[SANDBOX_LABEL]: "1",
-		[SANDBOX_OWNER_LABEL]: record.ownerHash,
-		[WORKLOAD_LABEL]: record.workload,
-	};
-	const filters = encodeURIComponent(JSON.stringify({ label: Object.entries(labels).map(([k, v]) => `${k}=${v}`) }));
-	const listed = await dockerRequest(auth, signal, `${route}/containers/json?all=1&filters=${filters}`);
-	if (listed.status !== 200 || !Array.isArray(listed.value))
-		throw refused("Docker did not return a valid list of possible sandbox containers");
-	const candidates = listed.value.map((entry) => {
-		const container = field(entry);
-		const actual = field(container.Labels);
-		if (Object.entries(labels).some(([label, expected]) => actual[label] !== expected))
-			throw refused("Docker returned an unexpected container in the sandbox search");
-		return fullId(container.Id);
-	});
-	await verify();
-	return candidates;
-}
-
-function dockerNotFound(response: { status: number; value: unknown }, id: string): boolean {
-	return response.status === 404 && field(response.value).message === `No such container: ${id}`;
-}
-
-/**
- * Read-only proof of absence for both cleanup paths. Portainer filters inventory
- * for non-admin keys, so an empty result from one cannot release quota.
- */
-export async function inspectSandboxAbsence(
-	auth: PortainerAuthConfig,
-	environment: number,
-	record: { host: SandboxHost; container: string; ownerHash: string; workload: string },
-	signal: AbortSignal,
-): Promise<string[]> {
-	const verify = () => verifySandboxHost(auth, environment, record.host, signal);
-	await verify();
-	const admin = async () => {
-		const me = await dockerRequest(auth, signal, "/users/me");
-		if (me.status !== 200 || field(me.value).Role !== 1)
-			throw refused("confirming sandbox absence requires a Portainer administrator API key");
-	};
-	await admin();
-	if (!record.container) {
-		const candidates = await findSandboxCandidates(auth, environment, record, signal);
-		await admin();
-		return candidates;
-	}
-	const id = fullId(record.container);
-	const inspected = await dockerRequest(auth, signal, `${dockerRoute(environment)}/containers/${id}/json`);
-	await verify();
-	await admin();
-	if (inspected.status === 200 && field(inspected.value).Id === id) return [id];
-	// Do not accept a generic proxy/Portainer 404 or a refusal as proof of absence.
-	if (dockerNotFound(inspected, id)) return [];
-	throw refused("Docker did not confirm that the recorded sandbox is gone");
 }

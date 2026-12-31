@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## [1.2.0] - 2026-12-31
+
+- Show every saved-source check that blocks the Docker host picker, with a link to endpoint Settings and a retry.
+- Keep Machines without an expiration. Generic removal detaches Pi Roam without stopping or deleting Docker containers. The former sandbox records and audit history are retained; access already held at upgrade stays held.
+- Offer a person-only **Remove Portainer Machine** confirmation in Machine Settings. Keep the container by default. After a fresh review and confirmed detach, optionally stop and delete the exact container without deleting volumes. The outcome stays in personal Portainer preferences.
+- Record creation details and the verified image and runtime profile. Failed setup rolls back only an exact container created by that Make. Pi Roam does not retry uncertain outcomes.
 
 - Pick a Docker host, local image or prepared container by name when making a Portainer Machine. Host and container cards open the native form with their target selected. Manual entry remains available.
 - Save personal sandbox image templates under Your preferences → Portainer. The sandbox form shows the selected full reference without pulling or preparing it.
