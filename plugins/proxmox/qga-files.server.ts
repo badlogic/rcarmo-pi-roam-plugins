@@ -1,0 +1,153 @@
+import { QGA_READ_CHUNK, QGA_WRITE_CHUNK } from "./qga-transport.server.ts";
+
+const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const invalid = () => new Error("Invalid bounded guest file operation.");
+
+/** A literal POSIX argument. It is only interpreted by the pinned, non-root guest shell. */
+export function guestShellArg(value: string) {
+	if (value.includes("\0") || Buffer.byteLength(value) > 65_536) throw invalid();
+	return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function filePath(path: string) {
+	if (!path.startsWith("/") || Buffer.byteLength(path) > 4096) throw invalid();
+	return guestShellArg(path);
+}
+
+function inspectDir(path: string) {
+	return `root=${path}
+uid=$(id -u)
+[ "$uid" != 0 ]
+[ -d "$root" ] && [ ! -L "$root" ] && [ "$(stat -c '%u:%a' -- "$root")" = "$uid:700" ] || exit 73
+`;
+}
+
+function readRoot(lease: string) {
+	if (!runId.test(lease)) throw invalid();
+	return guestShellArg(`/tmp/pi-proxmox-reader.${lease}`);
+}
+
+// dd opens fd 0 with O_NOFOLLOW (when requested), then waits at its output FIFO. Linux's proc fd
+// link retains the original inode rather than re-opening the caller's path on each byte-range read.
+export function holdGuestFile(path: string, lease: string, noFollow: boolean) {
+	const root = readRoot(lease);
+	return `set -eu
+export LC_ALL=C
+umask 077
+file=${filePath(path)}
+[ -f "$file" ] || exit 74
+${noFollow ? '[ ! -L "$file" ] || exit 74' : ""}
+mkdir -m 700 -- ${root}
+${inspectDir(root)}child=
+cleanup() {
+  if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; fi
+  rm -rf -- "$root"
+}
+trap cleanup EXIT
+trap 'exit 125' TERM HUP INT
+mkfifo -m 600 -- "$root/hold"
+dd if="$file" of="$root/hold" iflag=${noFollow ? "nofollow,nonblock" : "nonblock"} status=none </dev/null & child=$!
+for attempt in $(seq 1 50); do
+  [ -f "/proc/$child/fd/0" ] && break
+  kill -0 "$child" 2>/dev/null || exit 74
+  sleep .02
+done
+[ -f "/proc/$child/fd/0" ] || exit 74
+inode=$(stat -Lc '%d:%i' -- "/proc/$child/fd/0")
+state=$(cat -- "/proc/$child/stat")
+set -f
+set -- \${state##*) }
+[ "$#" -ge 20 ] || exit 74
+shift 19
+printf '%s %s %s\\n' "$child" "$1" "$inode" > "$root/.marker"
+mv -T -- "$root/.marker" "$root/marker"
+wait "$child"`;
+}
+
+function pinnedFile(lease: string) {
+	return `set -eu
+export LC_ALL=C
+${inspectDir(readRoot(lease))}[ -f "$root/marker" ] && [ ! -L "$root/marker" ] || exit 74
+IFS=' ' read -r pid started inode < "$root/marker"
+case "$pid:$started:$inode" in *[!0-9:]*|:*|*:) exit 74;; esac
+[ "$pid" -gt 1 ] || exit 74
+fd=/proc/$pid/fd/0
+verify() {
+  [ "$(stat -c %u -- "/proc/$pid" 2>/dev/null)" = "$uid" ] || return 1
+  state=$(cat -- "/proc/$pid/stat" 2>/dev/null) || return 1
+  set -f
+  set -- \${state##*) }
+  [ "$#" -ge 20 ] || return 1
+  shift 19
+  [ "$1" = "$started" ] && [ -f "$fd" ] && [ "$(stat -Lc '%d:%i' -- "$fd" 2>/dev/null)" = "$inode" ]
+}
+verify || exit 74
+`;
+}
+
+export function guestFileInfo(lease: string) {
+	return `${pinnedFile(lease)}stat -Lc '%s:%Y' -- "$fd"
+verify || exit 74`;
+}
+
+export function readGuestFileRange(lease: string, offset: number, length: number) {
+	if (
+		!Number.isSafeInteger(offset) ||
+		offset < 0 ||
+		!Number.isInteger(length) ||
+		length < 1 ||
+		length > QGA_READ_CHUNK
+	)
+		throw invalid();
+	return `${pinnedFile(lease)}dd if="$fd" iflag=skip_bytes,count_bytes skip=${offset} count=${length} status=none
+verify || exit 74`;
+}
+
+function stage(path: string, id: string) {
+	if (!runId.test(id)) throw invalid();
+	return `file=${filePath(path)}
+parent=$(dirname -- "$file")
+root=$parent/.pi-proxmox-upload.${id}
+`;
+}
+
+export function stageGuestWrite(path: string, id: string) {
+	return `set -eu
+umask 077
+${stage(path, id)}mkdir -m 700 -- "$root"
+( set -C; : > "$root/data" )`;
+}
+
+export function appendGuestWrite(path: string, id: string, offset: number, bytes: Uint8Array) {
+	if (
+		!Number.isSafeInteger(offset + bytes.byteLength) ||
+		!Number.isSafeInteger(offset) ||
+		offset < 0 ||
+		bytes.byteLength === 0 ||
+		bytes.byteLength > QGA_WRITE_CHUNK
+	)
+		throw invalid();
+	const data = guestShellArg(Buffer.from(bytes).toString("base64"));
+	return `set -eu
+${stage(path, id)}${inspectDir('"$root"')}[ -f "$root/data" ] && [ ! -L "$root/data" ] || exit 73
+[ "$(stat -c '%u:%h:%s' -- "$root/data")" = "$uid:1:${offset}" ] || exit 73
+printf '%s' ${data} | base64 -d >> "$root/data"
+[ "$(stat -c %s -- "$root/data")" = ${offset + bytes.byteLength} ] || exit 73`;
+}
+
+export function commitGuestWrite(path: string, id: string, length: number) {
+	if (!Number.isSafeInteger(length) || length < 0) throw invalid();
+	return `set -eu
+${stage(path, id)}${inspectDir('"$root"')}[ -f "$root/data" ] && [ ! -L "$root/data" ] || exit 73
+[ "$(stat -c '%u:%h:%s' -- "$root/data")" = "$uid:1:${length}" ] || exit 73
+sync -- "$root/data"
+mv -fT -- "$root/data" "$file"
+rmdir -- "$root"`;
+}
+
+export function discardGuestWrite(path: string, id: string) {
+	return `set -eu
+${stage(path, id)}[ -e "$root" ] || exit 0
+${inspectDir('"$root"')}rm -f -- "$root/data"
+rmdir -- "$root"`;
+}
