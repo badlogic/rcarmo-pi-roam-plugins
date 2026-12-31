@@ -18,6 +18,34 @@ export const messages = portainerPlugin.messages({
 		machineTitle: "Portainer container Machine",
 		machineName: (id: string) => `Container ${id}`,
 		machineMakeLead: "Review a dedicated, prepared container before allowing Pi Roam to work in it.",
+		machineRemoveTitle: "Remove Portainer Machine",
+		machineRemoveKeep:
+			"Detach this Machine to close Pi Roam access. Docker keeps the container unless you explicitly choose to delete it.",
+		machineRemoveDetach: "Detach Machine",
+		machineRemoveDelete: "Detach and delete container",
+		machineRemoveAlsoDelete: "Also stop and delete the Docker container",
+		machineRemoveWarning:
+			"Other connections and running work can stop. Deleting the container loses data in its writable layer and tmpfs. Docker volumes are left alone.",
+		machineRemoveReview: "Review container deletion",
+		machineRemoveReviewFirst: "Review the original container before choosing to delete it.",
+		machineRemoveReviewed: (source: string, environment: number, container: string) =>
+			`${source ? `${source} · ` : ""}Docker host #${environment} · Container ${container}`,
+		machineRemovalResultHint:
+			"Check Recent Machine removals in Your preferences → Portainer after Settings closes. If the result is unconfirmed, inspect the reviewed host before taking further action.",
+		machineRemovalHistory: "Recent Machine removals",
+		machineRemovalHistoryLoading: "Opening removal results",
+		machineRemovalReadHistory: "Read or refresh removal results",
+		machineRemovalHistoryEmpty: "No recent container deletion requests.",
+		machineRemovalWhen: (when: string, status: string) => `${when} · ${status}`,
+		machineRemovalStatus: (
+			status: "removal-unconfirmed" | "not-detached" | "container-unconfirmed" | "container-deleted",
+		) =>
+			({
+				"removal-unconfirmed": "Detachment was not confirmed. No container deletion was started by this request.",
+				"not-detached": "This request did not detach the Machine or send a Docker write.",
+				"container-unconfirmed": "Machine detached. Docker deletion is not confirmed; inspect the reviewed host.",
+				"container-deleted": "Machine detached and container deletion confirmed. Volumes were kept.",
+			})[status],
 		machineSource: "Source Portainer endpoint",
 		machineSourceChecking: "Checking the saved Portainer source",
 		machineChooseEligibleSource: "Choose an eligible Portainer source before reviewing or making this Machine.",

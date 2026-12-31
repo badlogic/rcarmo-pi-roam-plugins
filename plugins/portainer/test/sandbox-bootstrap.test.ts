@@ -12,7 +12,7 @@ import { createSavedConnectionGate } from "../../../shared/saved-connection/guar
 import { CHECK_MS } from "../machine-client.server.ts";
 import { bootstrapExec, transferConsole, verifyReadback } from "../sandbox-console.server.ts";
 import { PI_ENV_LICENSE, PI_ENV_NOTICES } from "../sandbox-daemon-notices.ts";
-import { inspectBeforeStockWrite } from "../sandbox-dispatch.server.ts";
+import { inspectBeforeMachineWrite } from "../sandbox-dispatch.server.ts";
 import { readPullProgress, reviewedBase } from "../sandbox-pull.server.ts";
 import { digestOf, resolveStockImage } from "../sandbox-registry.server.ts";
 import { daemonFromArchive, downloadStockDaemon } from "../sandbox-release.server.ts";
@@ -304,7 +304,7 @@ it("runs a 4-second same-source heartbeat while slower stock inspections are out
 	let inspected = false;
 	let sent = false;
 	const making = gate.run(source, AbortSignal.timeout(10000), saved, saved, async (_state, guard) => {
-		const writes = inspectBeforeStockWrite(
+		const writes = inspectBeforeMachineWrite(
 			{ ...savedAuth, dispatch: guard.dispatch },
 			async () => {
 				for (let i = 0; i < 4; i++)
@@ -355,7 +355,7 @@ it("refuses stale inspections, revoked permissions and changed revisions at queu
 			async () => revision,
 			async () => revision,
 			async (_state, guard) => {
-				const checked = inspectBeforeStockWrite(
+				const checked = inspectBeforeMachineWrite(
 					{
 						...savedAuth,
 						dispatch: (start, approve) => {

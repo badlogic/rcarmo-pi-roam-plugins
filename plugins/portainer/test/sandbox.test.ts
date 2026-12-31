@@ -17,6 +17,7 @@ import {
 	Workspace,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
+import { callerKey, Things } from "@earendil-works/pi-roam/v1/server";
 import {
 	builtInPlugin,
 	owner,
@@ -37,6 +38,7 @@ import {
 	SandboxDraft,
 } from "../machine-contract.ts";
 import { endpointProblems, inspectContainer, WORKLOAD_LABEL } from "../machine-policy.ts";
+import { MachineRemoval, MachineRemovalReports } from "../machine-removal.ts";
 import { MachineTargets } from "../machine-targets.ts";
 import { rollbackCreatedMachine } from "../sandbox-client.server.ts";
 import { PI_ENV_LICENSE, PI_ENV_NOTICES } from "../sandbox-daemon-notices.ts";
@@ -55,6 +57,7 @@ import {
 	validateSandboxRequest,
 } from "../sandbox-policy.ts";
 import { inspectStockHost, pullStockImage } from "../sandbox-pull.server.ts";
+import { RemovalProbe, stageRemovalGate } from "./fixtures/machine-removal-probe.ts";
 import { stageMachineStoreProbe } from "./fixtures/machine-store-stage.ts";
 import { SandboxStoreProbe } from "./fixtures/sandbox-store-probe.ts";
 import { archivePin, packageWith } from "./fixtures/stock-archive.ts";
@@ -97,7 +100,7 @@ type CreateBody = {
 
 // Docker's --tmpfs mounts are represented in HostConfig.Tmpfs only. Privileged Docker
 // returns null masked/read-only paths and can report unconfined AppArmor/SELinux labels.
-function dockerInspect(body: CreateBody, id: string, running: boolean) {
+function dockerInspect(body: CreateBody, id: string, running: boolean, started = running) {
 	const host = structuredClone(body.HostConfig);
 	const privileged = host.Privileged === true;
 	return {
@@ -109,7 +112,7 @@ function dockerInspect(body: CreateBody, id: string, running: boolean) {
 		AppArmorProfile: privileged ? "unconfined" : "docker-default",
 		ProcessLabel: privileged ? "system_u:system_r:spc_t:s0" : "",
 		State: {
-			Status: running ? "running" : "created",
+			Status: running ? "running" : started ? "exited" : "created",
 			Running: running,
 			Paused: false,
 			Restarting: false,
@@ -390,7 +393,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 	const cert = await readFile(certPath, "utf8");
 	const ca = getCACertificates("default");
 	setDefaultCACertificates([...ca, cert]);
-	const containers = new Map<string, { name: string; body: CreateBody; running: boolean }>();
+	const containers = new Map<string, { name: string; body: CreateBody; running: boolean; started: boolean }>();
 	const execs = new Map<
 		string,
 		{
@@ -423,7 +426,9 @@ async function fakePortainer(t: TestContext, dir: string) {
 		beforeAdmin: undefined as (() => Promise<void>) | undefined,
 		beforeCreate: undefined as (() => Promise<void>) | undefined,
 		stopCalls: 0,
+		beforeStop: undefined as (() => Promise<void>) | undefined,
 		deleteCalls: 0,
+		deleteUrls: [] as URL[],
 		listReads: 0,
 		listStatus: 200,
 		volumes: {} as Record<string, object>,
@@ -561,7 +566,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 				return void send({ message: "name in use" }, 409);
 			const id = createHash("sha256").update(`${name}:${record.creates}`).digest("hex");
 			record.creates++;
-			containers.set(id, { name, body, running: false });
+			containers.set(id, { name, body, running: false, started: false });
 			return void send(record.createLosesId ? {} : { Id: id }, 201);
 		}
 		const containerMatch = path.match(new RegExp(`^${ROUTE}/containers/([a-f0-9]{64})/(json|start|stop|exec)$`));
@@ -578,7 +583,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 			if (!entry || record.engine !== "fixture-engine")
 				return void send({ message: `No such container: ${id}` }, 404);
 			if (request.method === "GET" && action === "json") {
-				const inspected = dockerInspect(entry.body, id, entry.running);
+				const inspected = dockerInspect(entry.body, id, entry.running, entry.started);
 				if (record.stock.inheritedEntrypoint) inspected.Config.Entrypoint = ["/bin/false"];
 				if (record.stock.restarted) inspected.State.StartedAt = "2026-12-01T04:30:09.001Z";
 				if (record.driftMemory) inspected.HostConfig.Memory = (inspected.HostConfig.Memory as number) / 2;
@@ -587,10 +592,12 @@ async function fakePortainer(t: TestContext, dir: string) {
 			if (request.method === "POST" && action === "start") {
 				record.startCalls++;
 				if (record.startFails) return void send({ message: "cannot start" }, 500);
-				containers.get(id)!.running = true;
+				entry.running = true;
+				entry.started = true;
 				return void res.writeHead(204).end();
 			}
 			if (request.method === "POST" && action === "stop") {
+				await record.beforeStop?.();
 				if (record.stopFails) return void send({ message: "cannot stop" }, 500);
 				containers.get(id)!.running = false;
 				return void res.writeHead(204).end();
@@ -632,6 +639,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 		}
 		if (request.method === "DELETE") {
 			record.deleteCalls++;
+			record.deleteUrls.push(url);
 			if (record.deleteFails) return void send({ message: "cannot delete" }, 500);
 			if (record.deleteProxy404) return void send({ message: "proxy route not found" }, 404);
 			const id = path.slice(`${ROUTE}/containers/`.length);
@@ -1546,6 +1554,305 @@ it(
 			}
 		} finally {
 			await server.close(ctx).catch(() => undefined);
+		}
+	},
+);
+
+it(
+	"requires a confirmed person-scoped detach and immutable review before explicit container deletion",
+	{ timeout: 120_000 },
+	async (t) => {
+		const dir = await mkdtemp(join(tmpdir(), "pm-removal-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const fixture = await fakePortainer(t, dir);
+		const root = join(dir, "stage");
+		const plugin = await stagePlugin(root, "portainer");
+		await stageRemovalGate(plugin);
+		let server = await testServer({ plugins: [root, TEST_MODEL_PROVIDER] }, ctx);
+		try {
+			const h = await testHarness(server, { plugins: [plugin, builtInPlugin("environments")] }, ctx);
+			try {
+				const by = await owner(server, ctx);
+				const outsider = await person(server, { name: "Other viewer", in: [h.workspace], role: "viewer" }, ctx);
+				const things = await thingsStore(server.host, ctx);
+				const run = <T>(principal: PiRoamPrincipal, fn: Parameters<typeof server.host.root<T>>[0]) =>
+					server.host.root(fn, ctx, { principal });
+				const source = await run(by, async (c) => {
+					const place = await c.get(Workspace, { workspace: h.workspace });
+					const { keyHandle } = await (await c.get(PortainerDraft, {})).stageKey({ secret: KEY }, c);
+					return (
+						await place.makeThing!(
+							{
+								kind: EndpointKind.name,
+								name: "Removal source",
+								input: { baseUrl: fixture.url, keyHandle, readOnly: false, allowDestructive: true },
+							},
+							c,
+						)
+					).thing as EndpointId;
+				});
+				const create = (name: string) =>
+					run(by, async (c) => {
+						const plan = await (await c.get(SandboxDraft, { workspace: h.workspace })).review(
+							{ ...request(), source, verifiedHttp1: true },
+							c,
+						);
+						const made = await (await c.get(Workspace, { workspace: h.workspace })).makeThing!(
+							{ kind: ContainerMachine.name, name, input: { review: plan.review } },
+							c,
+						);
+						return made.thing as ContainerMachineId;
+					});
+				const review = (machine: ContainerMachineId, principal: PiRoamPrincipal = by) =>
+					run(principal, async (c) =>
+						(await c.get(MachineRemoval, { workspace: h.workspace })).review({ machine }, c),
+					);
+				const confirm = (token: string, principal: PiRoamPrincipal = by) =>
+					run(principal, async (c) =>
+						(await c.get(MachineRemoval, { workspace: h.workspace })).deleteReviewed({ review: token }, c),
+					);
+				const detach = (machine: ContainerMachineId) =>
+					run(by, async (c) => (await c.get(MachineRemoval, { workspace: h.workspace })).detach({ machine }, c));
+				const recent = (principal: PiRoamPrincipal = by) =>
+					run(principal, async (c) => (await c.get(MachineRemovalReports, {})).recent({}, c));
+				const lookup = (machine: ContainerMachineId) =>
+					run(by, async (c) =>
+						(await c.get(Things, {})).answerOf(
+							{ workspace: h.workspace, thing: machine, callerKey: callerKey(by) },
+							c,
+						),
+					);
+				const writeCounts = () => [fixture.record.stopCalls, fixture.record.deleteCalls];
+				const probe = async (action: "resume" | "waiting", lost = false) =>
+					server.host.root(async (c) => {
+						const gate = await c.get(RemovalProbe, {});
+						return action === "waiting" ? gate.waiting({}, c) : gate.resume({ lost }, c);
+					}, ctx);
+				function pause(at: "before" | "after") {
+					return server.host.root(async (c) => (await c.get(RemovalProbe, {})).pause({ at }, c), ctx);
+				}
+				async function reached(pending: Promise<unknown>) {
+					for (let i = 0; i < 80; i++) {
+						if (await probe("waiting")) return;
+						await Promise.race([
+							delay(50),
+							pending.then(() => assert.fail("Remove did not wait at the tested boundary")),
+						]);
+					}
+					assert.fail("Remove never reached its native commit boundary");
+				}
+
+				const kept = await create("Keep Docker");
+				await assert.rejects(review(kept, outsider));
+				const nothing = await review(kept);
+				assert.deepEqual(writeCounts(), [0, 0], "review and cancellation send no Docker writes");
+				assert.ok(await lookup(kept));
+				await run(by, async (c) =>
+					(await c.get(MachineRemoval, { workspace: h.workspace })).cancel({ review: nothing.review }, c),
+				);
+				await assert.rejects(confirm(nothing.review), /stale/);
+				assert.ok(await lookup(kept));
+				await detach(kept);
+				assert.equal(await lookup(kept), null);
+				assert.ok(fixture.record.containers.has(nothing.target.container), "keep detaches without deleting");
+				await assert.rejects(confirm(nothing.review));
+				assert.deepEqual(writeCounts(), [0, 0]);
+
+				const race = await create("Concurrent native detach");
+				const raced = await review(race);
+				await pause("before");
+				const losing = confirm(raced.review);
+				const lost = assert.rejects(losing);
+				try {
+					await reached(losing);
+					assert.deepEqual(writeCounts(), [0, 0]);
+					await run(by, async (c) =>
+						(await c.get(Workspace, { workspace: h.workspace })).removeThing!({ thing: race }, c),
+					);
+				} finally {
+					await probe("resume");
+				}
+				await lost;
+				assert.ok(fixture.record.containers.has(raced.target.container));
+				assert.equal((await recent()).find((r) => r.review === raced.review)?.outcome, "not-detached");
+
+				const moved = await create("Move during deletion");
+				const moving = await review(moved);
+				await pause("before");
+				const beforeMove = confirm(moving.review);
+				const missed = assert.rejects(beforeMove);
+				try {
+					await reached(beforeMove);
+					await things.move({ thing: moved, from: h.workspace, workspace: things.pi }, ctx);
+				} finally {
+					await probe("resume");
+				}
+				await missed;
+				assert.ok(fixture.record.containers.has(moving.target.container));
+				assert.deepEqual(writeCounts(), [0, 0]);
+
+				const editor = await person(server, { name: "Move editor", in: [h.workspace], role: "editor" }, ctx);
+				const permission = {
+					workspace: h.workspace,
+					party: { kind: "person", person: editor.person },
+					source: { kind: "manual" },
+					by: { kind: "person", person: by.person },
+				} as const;
+				const losingMove = await create("Move withdrawn at native commit");
+				const reviewedByEditor = await review(losingMove, editor);
+				await pause("before");
+				const noMove = confirm(reviewedByEditor.review, editor);
+				const deniedMove = assert.rejects(noMove);
+				try {
+					await reached(noMove);
+					await things.setRole({ ...permission, role: "viewer" }, ctx);
+				} finally {
+					await probe("resume");
+				}
+				await deniedMove;
+				assert.ok(await lookup(losingMove), "native removal rechecks the real caller's Move at commit");
+				assert.deepEqual(writeCounts(), [0, 0]);
+
+				const ambiguous = await create("Detach acknowledgment lost");
+				const ambiguousReview = await review(ambiguous);
+				await pause("after");
+				const lostAck = confirm(ambiguousReview.review);
+				const rejectedAck = assert.rejects(lostAck);
+				try {
+					await reached(lostAck);
+					assert.equal(await lookup(ambiguous), null);
+				} finally {
+					await probe("resume", true);
+				}
+				await rejectedAck;
+				assert.ok(fixture.record.containers.has(ambiguousReview.target.container));
+				assert.deepEqual(
+					writeCounts(),
+					[0, 0],
+					"a detach without an acknowledgment never authorizes a Docker write",
+				);
+				assert.equal(
+					(await recent()).find((r) => r.review === ambiguousReview.review)?.outcome,
+					"removal-unconfirmed",
+				);
+
+				const changed = await create("Changed Docker Engine");
+				const drifted = await review(changed);
+				fixture.record.engine = "different-engine";
+				await assert.rejects(confirm(drifted.review), /changed/);
+				fixture.record.engine = "fixture-engine";
+				assert.ok(await lookup(changed));
+				assert.deepEqual(writeCounts(), [0, 0]);
+
+				const revoked = await create("Source revoked after detach");
+				const revokedReview = await review(revoked);
+				const setReadOnly = (readOnly: boolean) =>
+					run(by, async (c) =>
+						(await c.get(EndpointKind.contract, { workspace: h.workspace, thing: source })).setSafety!(
+							{ readOnly },
+							c,
+						),
+					);
+				await pause("after");
+				const revokedRequest = confirm(revokedReview.review);
+				try {
+					await reached(revokedRequest);
+					assert.equal(await lookup(revoked), null);
+					assert.deepEqual(writeCounts(), [0, 0]);
+					await setReadOnly(true);
+				} finally {
+					await probe("resume");
+				}
+				assert.deepEqual(await revokedRequest, { outcome: "container-unconfirmed" });
+				assert.ok(fixture.record.containers.has(revokedReview.target.container));
+				assert.deepEqual(writeCounts(), [0, 0], "post-detach authorization denied every Docker write");
+				await setReadOnly(false);
+
+				await things.setRole({ ...permission, role: "editor" }, ctx);
+				const revokedEdit = await create("Source Edit withdrawn after detach");
+				const editReview = await review(revokedEdit, editor);
+				await pause("after");
+				const noEdit = confirm(editReview.review, editor);
+				try {
+					await reached(noEdit);
+					await things.setRole({ ...permission, thing: source, role: "viewer" }, ctx);
+				} finally {
+					await probe("resume");
+				}
+				assert.deepEqual(await noEdit, { outcome: "container-unconfirmed" });
+				assert.deepEqual(writeCounts(), [0, 0]);
+
+				const moveOnly = await create("Detaching with Move only");
+				await things.setRole({ ...permission, thing: moveOnly, role: "viewer" }, ctx);
+				await assert.rejects(review(moveOnly, editor), /Use on the Machine/);
+				await run(editor, async (c) =>
+					(await c.get(MachineRemoval, { workspace: h.workspace })).detach({ machine: moveOnly }, c),
+				);
+				assert.equal(await lookup(moveOnly), null);
+				assert.deepEqual(writeCounts(), [0, 0]);
+
+				const restarted = await create("Docker container restarted since review");
+				const restartReview = await review(restarted);
+				fixture.record.stock.restarted = true;
+				await assert.rejects(confirm(restartReview.review), /changed/);
+				fixture.record.stock.restarted = false;
+				assert.ok(await lookup(restarted));
+				assert.deepEqual(writeCounts(), [0, 0]);
+
+				const between = await create("Backend changes after stop");
+				const dispatchReview = await review(between);
+				fixture.record.beforeStop = async () => {
+					fixture.record.backend = "tcp://different.invalid:2376";
+				};
+				assert.deepEqual(await confirm(dispatchReview.review), { outcome: "container-unconfirmed" });
+				fixture.record.beforeStop = undefined;
+				fixture.record.backend = "tcp://engine.invalid:2376";
+				assert.equal(await lookup(between), null);
+				assert.equal(fixture.record.containers.get(dispatchReview.target.container)?.running, false);
+				assert.deepEqual(
+					writeCounts(),
+					[1, 0],
+					"DELETE did not follow a changed route even after a confirmed stop",
+				);
+
+				const clean = await create("Delete Docker explicitly");
+				const first = await review(clean);
+				const reviewed = await review(clean);
+				await assert.rejects(confirm(first.review));
+				await assert.rejects(confirm(reviewed.review, outsider));
+				assert.deepEqual(await recent(outsider), []);
+				fixture.record.beforeStop = async () => {
+					assert.equal(await lookup(clean), null, "Docker receives stop only after native remove commits");
+				};
+				assert.deepEqual(await confirm(reviewed.review), { outcome: "container-deleted" });
+				fixture.record.beforeStop = undefined;
+				assert.equal(fixture.record.containers.has(reviewed.target.container), false);
+				assert.deepEqual(writeCounts(), [2, 1]);
+				assert.equal(fixture.record.deleteUrls[0]?.search, "", "delete is not forced and no volume flag is sent");
+				await assert.rejects(confirm(reviewed.review));
+				assert.deepEqual(writeCounts(), [2, 1]);
+
+				const partial = await create("Docker refuses after stop");
+				const problem = await review(partial);
+				fixture.record.deleteFails = true;
+				assert.deepEqual(await confirm(problem.review), { outcome: "container-unconfirmed" });
+				assert.equal(await lookup(partial), null);
+				assert.equal(fixture.record.containers.get(problem.target.container)?.running, false);
+				assert.deepEqual(writeCounts(), [3, 2]);
+				await h.close(ctx);
+				server = await server.restart(ctx);
+				assert.deepEqual(writeCounts(), [3, 2], "no rollback or deletion is retried on restart");
+				assert.equal((await recent()).find((r) => r.review === problem.review)?.outcome, "container-unconfirmed");
+				assert.equal((await recent()).find((r) => r.review === reviewed.review)?.outcome, "container-deleted");
+				assert.deepEqual(await recent(outsider), []);
+			} finally {
+				await server.host
+					.root(async (c) => (await c.get(RemovalProbe, {})).resume({ lost: false }, c), ctx)
+					.catch(() => undefined);
+				await h.close(ctx);
+			}
+		} finally {
+			await server.close(ctx);
 		}
 	},
 );

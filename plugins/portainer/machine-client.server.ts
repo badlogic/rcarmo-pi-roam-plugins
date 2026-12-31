@@ -12,6 +12,7 @@ import {
 	portainerInstance,
 	refused,
 	type Selection,
+	sameTarget,
 	type TargetPin,
 } from "./machine-policy.ts";
 import { dockerRoute, upgradeDocker, verifiedBase } from "./machine-wire.server.ts";
@@ -121,6 +122,30 @@ export async function inspectTarget(
 	checkHost?.(host);
 	const container = inspectContainer(await readJson(auth, signal, `${route}/containers/${id}/json`), id, profile);
 	return { selection, revision, instance: host.instance, backend: host.backend, engine: host.engine, ...container };
+}
+
+/** Verify the exact enrolled identity, including its original Docker start, even after an orderly stop. */
+export async function inspectRemovalTarget(
+	auth: PortainerAuthConfig,
+	pin: TargetPin,
+	revision: string,
+	signal: AbortSignal,
+	profile?: ContainerProfile,
+): Promise<"running" | "exited"> {
+	const drift = () => refused("the reviewed container or its source connection changed");
+	if (revision !== pin.revision) throw drift();
+	const { selection } = pin;
+	const host = await inspectMachineHost(auth, selection.environment, signal, ({ instance, backend }) => {
+		if (instance !== pin.instance || backend !== pin.backend) throw drift();
+	});
+	if (host.engine !== pin.engine) throw drift();
+	const id = fullId(selection.container);
+	const value = await readJson(auth, signal, `${dockerRoute(selection.environment)}/containers/${id}/json`);
+	const state = field(field(value).State).Status;
+	if (state !== "running" && state !== "exited") throw refused("the reviewed container is not running or stopped");
+	const checked = inspectContainer(value, id, profile, state);
+	if (!sameTarget(pin, { selection, revision, ...host, ...checked })) throw drift();
+	return state;
 }
 
 export async function createExec(auth: PortainerAuthConfig, pin: TargetPin, token: string, signal: AbortSignal) {

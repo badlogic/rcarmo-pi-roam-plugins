@@ -195,7 +195,7 @@ export function inspectContainer(
 	value: unknown,
 	expected: string,
 	profile: ContainerProfile = ENROLLED_PROFILE,
-	phase: "created" | "running" = "running",
+	phase: "created" | "running" | "exited" = "running",
 ) {
 	const container = field(value);
 	const {
@@ -229,7 +229,7 @@ export function inspectContainer(
 	if (typeof Image !== "string" || !/^sha256:[a-f0-9]{64}$/.test(Image)) throw refused("the image ID is missing");
 	const user = nonRoot(c.User);
 	const network = field(NetworkSettings);
-	const networks = Object.keys(field(phase === "created" ? (network.Networks ?? {}) : network.Networks));
+	const networks = Object.keys(field(phase !== "running" ? (network.Networks ?? {}) : network.Networks));
 	// Docker reports --tmpfs mounts in HostConfig.Tmpfs, not the top-level Mounts list.
 	const tmpfsConfig = h.Tmpfs == null ? {} : field(h.Tmpfs);
 	const tmpfsConfigOk =
@@ -327,7 +327,7 @@ export function inspectContainer(
 		workload,
 		image: Image,
 		user,
-		started: phase === "running" ? time(state.StartedAt) : "",
+		started: phase === "created" ? "" : time(state.StartedAt),
 		created: time(Created),
 	};
 }

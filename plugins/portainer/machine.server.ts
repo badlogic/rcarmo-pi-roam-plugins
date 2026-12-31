@@ -77,6 +77,7 @@ import {
 	machineDiscoveryPin,
 } from "./machine-discovery.server.ts";
 import { type ContainerProfile, fullId, PI_ENV, refused, sameTarget, TargetPin } from "./machine-policy.ts";
+import { type MachineSourceAccess, serveMachineRemoval } from "./machine-removal.server.ts";
 import type { MachineSourceProblem } from "./machine-source.ts";
 import { watchStanding } from "./machine-standing.server.ts";
 import { MachineTargets } from "./machine-targets.ts";
@@ -94,7 +95,7 @@ import {
 	verifySandboxHost,
 } from "./sandbox-client.server.ts";
 import { installStockDaemon } from "./sandbox-console.server.ts";
-import { inspectBeforeStockWrite } from "./sandbox-dispatch.server.ts";
+import { inspectBeforeMachineWrite } from "./sandbox-dispatch.server.ts";
 import {
 	formatBytes,
 	legacySandboxProfile,
@@ -140,14 +141,6 @@ const Enrolment = portainerPlugin.thingValue(ContainerMachine, "target", {
 	schema: union([EnrolmentSchema, nul()]),
 	empty: null,
 });
-type SourceAccess = <T>(
-	source: EndpointId,
-	ctx: Ctx<PiRoamPrincipal>,
-	context: Context,
-	run: (auth: PortainerAuthConfig, revision: string, signal: AbortSignal) => Promise<T>,
-	publish?: (result: T) => Promise<void>,
-) => Promise<T>;
-
 type Grant = { machine: ContainerMachineId; source: EndpointId; stop: AbortController };
 
 function liveWork(self: AdmitSelf, workspace: WorkspaceId, machine: ContainerMachineId, principal: PiRoamPrincipal) {
@@ -168,7 +161,7 @@ function liveWork(self: AdmitSelf, workspace: WorkspaceId, machine: ContainerMac
 /** An enrolment is immutable and revocable by removal; a source edit never retargets it. */
 export function serveContainerMachines(
 	host: FacetHost<PiRoamPrincipal>,
-	withSource: SourceAccess,
+	withSource: MachineSourceAccess,
 	sourceProblems: (source: EndpointId, ctx: Ctx<PiRoamPrincipal>, context: Context) => Promise<MachineSourceProblem[]>,
 ) {
 	const active = new Set<Grant>();
@@ -1061,7 +1054,7 @@ export function serveContainerMachines(
 						// Only local authority and receipt checks run in the saved-source queue. Keep
 						// their deadline below the live Machine heartbeat's inspection deadline.
 						const localApproval = () => checkAuthority(1000);
-						const writes = stock ? inspectBeforeStockWrite(auth, inspectForWrite, localApproval, signal) : auth;
+						const writes = stock ? inspectBeforeMachineWrite(auth, inspectForWrite, localApproval, signal) : auth;
 						const requireInspection = stock ? async () => {} : localApproval;
 
 						let stockEnv: readonly string[] | undefined;
@@ -1101,7 +1094,7 @@ export function serveContainerMachines(
 						// Record Docker's immutable ID before any start or exec, even if the request was cancelled.
 						await noteSetup("created", withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT));
 						const startAccess = stock
-							? inspectBeforeStockWrite(
+							? inspectBeforeMachineWrite(
 									auth,
 									async () => {
 										await checkHost(auth);
@@ -1243,6 +1236,8 @@ export function serveContainerMachines(
 			await machineGone(thing, ctx);
 		},
 	});
+
+	serveMachineRemoval(host, { owner, load, sourceAvailable, withSource });
 
 	return {
 		invalidateSource: (source: EndpointId) => retire((entry) => entry.source === source),
