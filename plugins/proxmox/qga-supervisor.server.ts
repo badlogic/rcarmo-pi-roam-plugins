@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { outboundLifetime, untilAborted } from "../../shared/outbound-http/lifetime.server.ts";
 import { type GuestAccountPin, pinnedGuestCommand } from "./qga-account.server.ts";
+import { QGA_CANCEL_UNCONFIRMED, QGA_COMMAND_TIMEOUT } from "./qga-limits.ts";
 import { decodeQgaFrame, type qgaTransport } from "./qga-transport.server.ts";
 
 type Transport = ReturnType<typeof qgaTransport>;
@@ -175,7 +176,7 @@ export async function supervisedGuestRun({
 }) {
 	const runId = randomUUID();
 	const command = guestRunCommands(runId, seconds).start;
-	const budget = outboundLifetime(signal, { ms: (seconds + 8) * 1_000, message: "Guest command timed out." });
+	const budget = outboundLifetime(signal, { ms: (seconds + 8) * 1_000, message: QGA_COMMAND_TIMEOUT });
 	let sent = false;
 	let finished = false;
 	try {
@@ -201,11 +202,12 @@ export async function supervisedGuestRun({
 				cleanup.check();
 				if (result === "pending") throw invalid();
 			} catch {
-				throw new Error("Pi could not confirm the guest command stopped. Its in-guest time limit still applies.");
+				throw new Error(QGA_CANCEL_UNCONFIRMED);
 			} finally {
 				cleanup.close();
 			}
 		}
+		budget.signal.throwIfAborted();
 		throw error;
 	} finally {
 		budget.close();

@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
 import { inspectGuestAccount, parseGuestAccount, pinnedGuestCommand } from "../qga-account.server.ts";
 
@@ -69,3 +73,57 @@ it("never probes a root or unsafe login and refuses uncertain or nonzero probe o
 	assert.equal((await inspectGuestAccount(transport, "fixture", signal)).boot, boot);
 	assert.equal(starts, 2);
 });
+
+it(
+	"falls back from a noisy sudo refusal to runuser or su only during the fixed identity probe",
+	{ skip: process.platform !== "linux" },
+	async (t) => {
+		const root = await mkdtemp(join(tmpdir(), "qga-account-fixture-"));
+		t.after(() => rm(root, { recursive: true, force: true }));
+		const sudo = join(root, "sudo");
+		const runuser = join(root, "runuser");
+		const su = join(root, "su");
+		const refusal = "#!/bin/sh\nprintf '%s\\n' 'fixture switcher denied' >&2\nexit 1\n";
+		const accept = `#!/bin/sh
+for nonce; do :; done
+printf '%s\\n' "$nonce" "\${0##*/}" fixture 1001 1002 ${boot} /home/fixture
+`;
+		await writeFile(sudo, refusal, { mode: 0o700 });
+		await writeFile(runuser, accept, { mode: 0o700 });
+		await writeFile(su, accept, { mode: 0o700 });
+		const paths = (wrapper: string) =>
+			wrapper
+				.replaceAll("/usr/bin/sudo ", `${sudo} `)
+				.replaceAll("/usr/sbin/runuser ", `${runuser} `)
+				.replaceAll("/bin/su ", `${su} `);
+		const signal = AbortSignal.timeout(5_000);
+		let result: SpawnSyncReturns<string>;
+		const transport = {
+			start: async (argv: readonly string[]) => {
+				assert.equal(argv[0], "/bin/sh");
+				result = spawnSync(argv[0], [argv[1]!, paths(argv[2]!), ...argv.slice(3)], {
+					encoding: "utf8",
+					timeout: 1_000,
+				});
+				return 123;
+			},
+			status: async () => ({
+				exited: true as const,
+				exitCode: result.status,
+				signal: null,
+				stdout: result.stdout,
+				stderr: result.stderr,
+			}),
+		};
+		const pin = await inspectGuestAccount(transport, "fixture", signal);
+		assert.equal(pin.switcher, "runuser");
+		await writeFile(runuser, refusal);
+		assert.equal((await inspectGuestAccount(transport, "fixture", signal)).switcher, "su");
+		const command = pinnedGuestCommand(pin, "exit 0", []);
+		const attempted = spawnSync(command[0]!, [command[1]!, paths(command[2]!), ...command.slice(3)], {
+			encoding: "utf8",
+		});
+		assert.equal(attempted.status, 1);
+		assert.match(attempted.stderr, /fixture switcher denied/);
+	},
+);

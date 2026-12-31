@@ -614,7 +614,7 @@ export type GuestReadiness = Static<typeof GuestReadiness>;
 const GuestReadinessSource = union([str({ min: 1, max: 128 }), nul()]);
 
 // A read-only identity snapshot, not an enrolment or execution grant.
-const ClusterKindV3 = ClusterKindV2.evolve((e) =>
+export const ClusterKindV3 = ClusterKindV2.evolve((e) =>
 	e
 		.addState("guestReadinessSource", GuestReadinessSource)
 		.addMethod(

@@ -7,6 +7,8 @@ import {
 	method,
 	nul,
 	obj,
+	oneOf,
+	opt,
 	type PersonId,
 	Server,
 	type Static,
@@ -16,6 +18,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import type { ClusterId } from "./contract.ts";
+import { messages } from "./messages.ts";
 import { proxmoxPlugin } from "./plugin.ts";
 
 const source = str<ClusterId>({ min: 1, max: 200 });
@@ -51,7 +54,16 @@ export const GuestMachine = proxmoxPlugin.thing("guest-machine", {
 	version: 1,
 	make: { atLeast: editor, for: "people" },
 	input: obj({ review: handle }),
-	ticks: {},
+	state: { revoked: bool() },
+	methods: { disconnect: method(obj({ mode: oneOf("disconnect", "revoke") }), bool()) },
+	ticks: {
+		manage: {
+			label: messages.message("guestMachineManage"),
+			for: "people",
+			atLeast: editor,
+			gives: ["disconnect", "revoked"],
+		},
+	},
 });
 export type GuestMachineId = IdOf<typeof GuestMachine>;
 
@@ -70,6 +82,7 @@ export const GuestMachineBinding = obj({
 	owner: str<PersonId>(),
 	source,
 	revision: union([str({ min: 1, max: 128 }), nul()]),
+	epoch: opt(union([handle, nul()])),
 	guest: GuestVm,
 	registration,
 	hostPid: uid,
@@ -87,6 +100,11 @@ export type GuestMachineBinding = Static<typeof GuestMachineBinding>;
 // Only the session worker can hold this. Every operation rechecks machine Work and source Use.
 const machine = str<GuestMachineId>({ min: 1, max: 200 });
 const Script = obj({ script: str({ min: 1, max: 49_152 }), seconds: int({ min: 1, max: 120 }) });
+const TimedScript = obj({
+	script: str({ min: 1, max: 49_152 }),
+	seconds: int({ min: 1, max: 120 }),
+	timeoutMs: opt(int({ min: 1, max: 120_000 })),
+});
 export const GuestMachineWork = proxmoxPlugin.remote("guest-machine-work", {
 	version: 1,
 	params: { workspace, machine, binding: handle },
@@ -96,7 +114,7 @@ export const GuestMachineWork = proxmoxPlugin.remote("guest-machine-work", {
 	methods: {
 		info: method(undefined, obj({ home: str({ min: 1, max: 1024 }), uploads: str({ min: 1, max: 1100 }) })),
 		run: method(
-			Script,
+			TimedScript,
 			obj({ exitCode: int({ min: 0, max: 255 }), stdout: str({ max: 524_288 }), stderr: str({ max: 65_536 }) }),
 		),
 		hold: method(Script, handle),

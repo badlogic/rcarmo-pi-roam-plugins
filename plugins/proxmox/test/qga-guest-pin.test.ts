@@ -66,8 +66,27 @@ it("uses a verified UID/rtime or the older-PVE host PID without relaxing the run
 });
 
 it("requires an explicit, unambiguous enabled agent property", () => {
-	for (const field of [true, 1, "1", "1,type=virtio", "enabled=1,freeze-fs-on-backup=0"])
+	for (const field of [
+		true,
+		1,
+		"1",
+		"1,type=virtio",
+		"enabled=1,freeze-fs-on-backup=0",
+		"1,sync-time-on-resume=0",
+		"1,sync-time-on-resume=1",
+	])
 		assert.equal(qgaAgentEnabled(field), true);
-	for (const field of [0, false, "0", "type=virtio", "1,enabled=0", "enabled=1,unknown=1", "1,type=wrong", {}, "1,1"])
+	for (const field of [
+		0,
+		false,
+		"0",
+		"type=virtio",
+		"1,enabled=0",
+		"enabled=1,unknown=1",
+		"1,type=wrong",
+		{},
+		"1,1",
+		"1,sync-time-on-resume=2",
+	])
 		assert.equal(qgaAgentEnabled(field), false);
 });

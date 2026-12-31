@@ -59,7 +59,7 @@ import {
 	type ProxmoxTimeframe,
 } from "./contract.ts";
 import { ProxmoxPane, proxmoxPaneRoute } from "./contract.web.ts";
-import { ProxmoxGuestMachineMake } from "./guest-machine.web.tsx";
+import { ProxmoxGuestMachineMake, ProxmoxGuestMachineSettings } from "./guest-machine.web.tsx";
 import { GuestMachine } from "./guest-machine-contract.ts";
 import { ProxmoxIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
@@ -162,6 +162,7 @@ export default defineFacet((host, self) => {
 		icon: ProxmoxIcon,
 		views: [],
 		make: { component: ProxmoxGuestMachineMake },
+		settings: { component: ProxmoxGuestMachineSettings },
 	});
 
 	let setMenuVisible: ((inMenu: boolean) => void) | undefined;

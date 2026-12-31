@@ -45,7 +45,7 @@ import {
 } from "../contract.ts";
 import { proxmoxPaneRoute } from "../contract.web.ts";
 import { ProxmoxGuestMachineMake } from "../guest-machine.web.tsx";
-import { GuestMachineDraft } from "../guest-machine-contract.ts";
+import { GuestMachine, GuestMachineDraft, type GuestMachineId } from "../guest-machine-contract.ts";
 import proxmoxWeb, { ProxmoxClusterMake, ProxmoxIcon, ProxmoxSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -2091,4 +2091,58 @@ it("stores personal Proxmox disclosures and typed pins across source changes and
 		[],
 	);
 	assert.deepEqual(page.errors, []);
+});
+
+it("disconnects and requires explicit confirmation to revoke a guest Machine delegation", async (t) => {
+	const machine = ids.thing("guest-work-files") as GuestMachineId;
+	const revoked = standInValue<boolean>(false);
+	const requests: string[] = [];
+	const page = await fixturePage(
+		{
+			as: { person: ids.person("guest-machine-owner"), name: "Fixture owner", owner: true },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Fixture",
+				things: [{ thing: machine, kind: GuestMachine.name, name: "Fixture VM", ticks: ["read", "use", "manage"] }],
+			},
+			serve: [
+				standIn(GuestMachine, ({ self }) => ({
+					status: constant("ready" as const),
+					revoked: () => revoked.watch(self),
+					disconnect: async ({ mode }) => {
+						requests.push(mode);
+						if (mode === "revoke") revoked.set(true);
+						return true;
+					},
+				})),
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.proxmox", facet: proxmoxWeb }],
+			viewport: DESKTOP,
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	page.render(<ThingPart part="Settings" thing={machine} workspace={pi} />);
+	await page.loaded();
+	const { screen, user } = page;
+	await page.behavior.setViewport(DESKTOP, "light");
+	const disconnect = await screen.findByRole("button", { name: /^Disconnect$/ });
+	disconnect.focus();
+	await user.keyboard("{Enter}");
+	await waitFor(() => assert.deepEqual(requests, ["disconnect"]));
+	const revoke = await screen.findByRole("button", { name: "Revoke delegation" });
+	await user.click(revoke);
+	await screen.findByRole("dialog");
+	await page.behavior.setViewport(PHONE, "dark");
+	assert.equal(screen.getByRole("dialog").contains(document.activeElement), true);
+	assert.deepEqual(requests, ["disconnect"]);
+	await user.keyboard("{Escape}");
+	await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+	assert.equal(document.activeElement === revoke, true);
+	await user.keyboard("{Enter}");
+	await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Revoke delegation" }));
+	await screen.findByText("Guest Machine delegation was revoked.");
+	assert.deepEqual(requests, ["disconnect", "revoke"]);
 });

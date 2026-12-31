@@ -26,19 +26,27 @@ account=$1
 method=$2
 program=$3
 shift 3
+switch_account() {
+  candidate=$1
+  shift
+  case "$candidate" in
+    sudo) exec /usr/bin/sudo -n -H -u "$account" -- /bin/sh -c "$program" pi-proxmox "$candidate" "$account" "$@" ;;
+    runuser) exec /usr/sbin/runuser -u "$account" -- /bin/sh -c "$program" pi-proxmox "$candidate" "$account" "$@" ;;
+    su) exec /bin/su -s /bin/sh -c 'exec "$@"' -- "$account" pi-proxmox /bin/sh -c "$program" pi-proxmox "$candidate" "$account" "$@" ;;
+    *) exit 126 ;;
+  esac
+}
 if [ "$method" = probe ]; then
-  if [ -x /usr/bin/sudo ]; then method=sudo
-  elif [ -x /usr/sbin/runuser ]; then method=runuser
-  elif [ -x /bin/su ]; then method=su
-  else exit 126
-  fi
+  # Only this fixed, side-effect-free identity probe tries another switcher when one refuses.
+  for candidate in sudo runuser su; do
+    if proof=$(switch_account "$candidate" "$@" 2>/dev/null); then
+      printf '%s\\n' "$proof"
+      exit 0
+    fi
+  done
+  exit 126
 fi
-case "$method" in
-  sudo) exec /usr/bin/sudo -n -H -u "$account" -- /bin/sh -c "$program" pi-proxmox "$method" "$account" "$@" ;;
-  runuser) exec /usr/sbin/runuser -u "$account" -- /bin/sh -c "$program" pi-proxmox "$method" "$account" "$@" ;;
-  su) exec /bin/su -s /bin/sh -c 'exec "$@"' -- "$account" pi-proxmox /bin/sh -c "$program" pi-proxmox "$method" "$account" "$@" ;;
-  *) exit 126 ;;
-esac`;
+switch_account "$method" "$@"`;
 
 // Check the actual execution identity after switching, including real IDs and effective IDs.
 // A second method is never invoked after an uncertain QGA reply.
@@ -122,7 +130,7 @@ export async function inspectGuestAccount(transport: Transport, account: string,
 			request.check();
 			const checked = await transport.status(pid, request.signal);
 			if (checked.exited) {
-				if (checked.exitCode !== 0 || checked.stderr !== "") throw invalidAccount();
+				if (checked.exitCode !== 0) throw invalidAccount();
 				return parseGuestAccount(checked.stdout, nonce, account);
 			}
 			await delay(200, undefined, { signal: request.signal });

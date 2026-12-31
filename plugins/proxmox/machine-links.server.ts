@@ -68,7 +68,6 @@ export async function readGuestRegistration(
 	guest: GuestMachineSelection,
 	signal: AbortSignal,
 	refused: (key: RegistrationRefusal, cause?: unknown) => Error = refuse,
-	requireRunning = false,
 ) {
 	const { body } = await requestProxmoxApi(
 		auth,
@@ -86,7 +85,6 @@ export async function readGuestRegistration(
 		rows.length !== 1 ||
 		row.type !== guest.type ||
 		row.node !== guest.node ||
-		(requireRunning && row.status !== "running") ||
 		(typeof row.name === "string" && row.name.trim() ? row.name.trim() : `${row.type}-${row.vmid}`) !== guest.name
 	) {
 		throw refused("machineLinkGuestChanged");

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import {
 	BACKGROUND_CONTEXT as ctx,
@@ -14,6 +15,7 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { Files } from "@earendil-works/pi-roam/v1/files";
+import { ThingBlocks } from "@earendil-works/pi-roam/v1/server";
 import { MachineHosts } from "@earendil-works/pi-roam/v1/server/environments";
 import {
 	builtInPlugin,
@@ -26,11 +28,11 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { MachineEnvs } from "@earendil-works/pi-roam/v1/worker/environments";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
-import { type ClusterId, ClusterKind, ProxmoxDraft } from "../contract.ts";
+import { type ClusterId, ClusterKind, ClusterKindV3, ProxmoxDraft } from "../contract.ts";
 import { GuestMachine, GuestMachineDraft, type GuestMachineId } from "../guest-machine-contract.ts";
 
 it(
-	"enrols a pinned fixture, admits native Work and Files, and retires them after a saved source edit",
+	"pins native Work and Files, cancels after live revocation, and retires on disconnect, rollback and source edits",
 	{ timeout: 110_000 },
 	async (t) => {
 		const root = await mkdtemp(join(tmpdir(), "proxmox-guest-machine-test-"));
@@ -70,6 +72,20 @@ it(
 		let registration = 1_800_000_000_001;
 		let serial = 100;
 		let starts = 0;
+		let cancelResult = "stopped\n";
+		let cancels = 0;
+		let needDispatch = Promise.withResolvers<void>();
+		const reached = (run: Promise<unknown>, label: string) =>
+			Promise.race([
+				needDispatch.promise,
+				run.then(() => {
+					throw new Error(`${label}: command finished before QGA dispatch`);
+				}),
+				delay(6_000, undefined, { ref: false }).then(() => {
+					throw new Error(`${label}: no dispatch`);
+				}),
+			]);
+		const running = new Set<number>();
 		const replies = new Map<number, unknown>();
 		const calls: string[] = [];
 		const pve = createServer({ key, cert }, async (request, response) => {
@@ -88,6 +104,9 @@ it(
 					return answer({ agent: "1,type=virtio" });
 				case "/nodes/pve1/qemu/117/status/current":
 					return answer({ status: "running", qmpstatus: "running", pid: 4321 });
+				case "/nodes/pve1/qemu/117/snapshot/fixture/rollback":
+					response.writeHead(503);
+					return answer(null); // The caller cannot know whether the guest changed.
 				case "/nodes/pve1/qemu/117/agent/exec": {
 					let data = "";
 					for await (const chunk of request) data += String(chunk);
@@ -98,13 +117,23 @@ it(
 					let output: string;
 					if (mode === "probe")
 						output = `${call.command.at(-1)}\nrunuser\nfixture\n1001\n1002\n12345678-9abc-4def-8123-456789abcdef\n${home}\n`;
-					else {
+					else if (call.command.length === 13 && call["input-data"] === "") {
+						cancels++;
+						output = cancelResult;
+					} else {
 						const body = Buffer.from(call["input-data"], "base64").toString();
+						if (body.includes("fixture-block") || body.includes("mkfifo -m 600")) {
+							running.add(pid);
+							needDispatch.resolve();
+							return answer({ pid });
+						}
 						const runId = call.command.at(-2);
 						const result = body.includes("realpath -ez")
 							? `${home}\0`
 							: body.includes("stat -c")
-								? "d:0:1\n"
+								? body.includes("/proc/")
+									? "1:1\n"
+									: "d:0:1\n"
 								: "fixture work";
 						output = `pi-qga:${runId}:0\n${Buffer.from(result).toString("base64")}\n\n`;
 					}
@@ -113,6 +142,7 @@ it(
 				}
 				case "/nodes/pve1/qemu/117/agent/exec-status": {
 					const pid = Number(url.searchParams.get("pid"));
+					if (running.has(pid)) return answer({ exited: 0 });
 					const read = replies.get(pid);
 					replies.delete(pid);
 					return answer(read);
@@ -129,7 +159,12 @@ it(
 		assert.ok(addr && typeof addr !== "string");
 		const staged = join(root, "stage");
 		const plugin = await stagePlugin(staged, "proxmox", ["@xterm/xterm", "@xterm/addon-fit"]);
-		const server = await testServer({ plugins: [staged, TEST_MODEL_PROVIDER] }, ctx);
+		const admin = join(root, "admin");
+		await mkdir(admin);
+		const config = join(admin, "pi.json");
+		await writeFile(config, "{}\n");
+		let server = await testServer({ plugins: [staged, TEST_MODEL_PROVIDER], admin: { folder: admin } }, ctx);
+		let blockedTarget: { source: ClusterId; machine: GuestMachineId } | undefined;
 		try {
 			const h = await testHarness(server, { plugins: [plugin, builtInPlugin("environments")] }, ctx);
 			try {
@@ -159,6 +194,10 @@ it(
 						c,
 					);
 					return made.thing as ClusterId;
+				});
+				await run(by, async (c) => {
+					const v3 = await c.get(ClusterKindV3.contract, { workspace: h.workspace, thing: source });
+					assert.equal(v3.summary?.value.allowDestructive, true);
 				});
 				const review = (principal: PiRoamPrincipal) =>
 					run(principal, async (c) =>
@@ -217,17 +256,39 @@ it(
 					);
 					assert.equal(output, "fixture work");
 					const access = await thingsStore(server.host, ctx);
-					await access.setRole(
-						{
-							workspace: h.workspace,
-							thing: source,
-							party: { kind: "agent", session: h.session },
-							role: "none",
-							source: { kind: "manual" },
-							by: { kind: "person", person: by.person },
-						},
-						ctx,
-					);
+					const role = (thing: ClusterId | GuestMachineId) => ({
+						workspace: h.workspace,
+						thing,
+						party: { kind: "agent", session: h.session } as const,
+					});
+					const revoke = (thing: ClusterId | GuestMachineId) =>
+						access.setRole(
+							{
+								...role(thing),
+								role: "none",
+								source: { kind: "manual" },
+								by: { kind: "person", person: by.person },
+							},
+							ctx,
+						);
+					const restore = (thing: ClusterId | GuestMachineId) => access.unsetRole({ ...role(thing) }, ctx);
+					const machineControl = (
+						principal: PiRoamPrincipal,
+						target: GuestMachineId,
+						mode: "disconnect" | "revoke",
+					) =>
+						run(principal, async (c) =>
+							(await c.get(GuestMachine.contract, { workspace: h.workspace, thing: target })).disconnect!(
+								{ mode },
+								c,
+							),
+						);
+					const confirmed = worker.exec(["fixture-block"], undefined, ctx);
+					await reached(confirmed, "source loss");
+					await revoke(source);
+					assert.equal((await confirmed).ok, false);
+					assert.equal(cancels, 1, "server-side cleanup still runs after the acting source Use is revoked");
+
 					const beforeDenied = starts;
 					assert.equal((await worker.exec(["fixture-command"], undefined, ctx)).ok, false);
 					assert.equal(starts, beforeDenied);
@@ -236,24 +297,111 @@ it(
 						true,
 						"standing Files does not borrow the worker's denied tick",
 					);
+					await restore(source);
+					needDispatch = Promise.withResolvers<void>();
+					const machineRevoked = worker.exec(["fixture-block"], undefined, ctx);
+					await reached(machineRevoked, "machine Work loss");
+					await revoke(machine);
+					assert.equal((await machineRevoked).ok, false);
+					for (let i = 0; i < 50 && cancels < 2; i++) await delay(50);
+					assert.equal(cancels, 2, "machine Work revocation must not block a previously dispatched run's cleanup");
+					await restore(machine);
+					cancelResult = "pending\n";
+					needDispatch = Promise.withResolvers<void>();
+					const refreshedWorker = await envs.env(machine, h.workspace, { machine, folder: native.host.home }, ctx);
+					const uncertain = refreshedWorker.exec(["fixture-block"], undefined, ctx);
+					await reached(uncertain, "uncertain cleanup");
+					await revoke(source);
+					const abandoned = await uncertain;
+					assert.ok(!abandoned.ok);
+					assert.match(abandoned.error.message, /could not confirm the guest command stopped/);
+					assert.equal(cancels, 3);
+					await restore(source);
+					cancelResult = "stopped\n";
+
+					const readers = [];
+					for (let i = 0; i < 4; i++) {
+						const reader = await native.host.env.openBinaryReader("fixture-reader", undefined, ctx);
+						assert.ok(reader.ok, "each held-reader lease can still probe its metadata at the pool limit");
+						readers.push(reader.value);
+					}
+					assert.equal((await native.host.env.openBinaryReader("fixture-reader", undefined, ctx)).ok, false);
+					assert.ok(
+						(await native.host.env.fileInfo(home, ctx)).ok,
+						"held readers do not occupy ordinary command slots",
+					);
+					await Promise.all(readers.map((reader) => reader.close(ctx)));
+
 					await ownerStore.setOwner({ person: delegate.person, owner: false }, ctx);
 					const beforeOwnerLoss = starts;
 					assert.equal((await native.host.env.fileInfo(home, ctx)).ok, false);
 					assert.equal(starts, beforeOwnerLoss, "shared Files cannot borrow a revoked owner's source");
 					await ownerStore.setOwner({ person: delegate.person, owner: true }, ctx);
+					await assert.rejects(machineControl(by, machine, "revoke"), /authority/);
+					assert.equal(await machineControl(delegate, machine, "disconnect"), true);
+					assert.equal((await native.host.env.fileInfo(home, ctx)).ok, false);
+					await run(by, async (c) => {
+						const ref = await c.get(Files, { workspace: h.workspace, machine });
+						assert.equal(
+							(await ref.info({ path: home }, c)).kind,
+							"directory",
+							"the native Files keeper reconnects after disconnect",
+						);
+					});
+					const reconnected = await hosts.connect(machine, ctx);
+					reconnected.close();
+
+					const staleReview = await review(delegate);
+					await assert.rejects(
+						run(by, async (c) => {
+							const link = await c.get(ClusterKind.contract, { workspace: h.workspace, thing: source });
+							await link.request!({ method: "POST", path: "/nodes/pve1/qemu/117/snapshot/fixture/rollback" }, c);
+						}),
+						/503/,
+					);
+					assert.equal(
+						calls.filter((call) => call.endsWith("/rollback")).length,
+						1,
+						"an uncertain mutation is not retried",
+					);
+					await assert.rejects(make(staleReview.review));
+					await assert.rejects(hosts.connect(machine, ctx), /review/);
+					const replacement = await make((await review(delegate)).review);
+					assert.equal(await machineControl(delegate, replacement, "revoke"), true);
+					await assert.rejects(hosts.connect(replacement, ctx));
+					const changedSource = await make((await review(delegate)).review);
+
 					await run(by, async (c) => {
 						const link = await c.get(ClusterKind.contract, { workspace: h.workspace, thing: source });
 						await link.setSafety!({ allowDestructive: false }, c);
 						await link.setSafety!({ allowDestructive: true }, c);
 					});
 					assert.equal((await native.host.env.fileInfo(home, ctx)).ok, false);
-					await assert.rejects(hosts.connect(machine, ctx));
+					await assert.rejects(hosts.connect(changedSource, ctx));
 				} finally {
 					native.close();
 				}
 				assert.ok(calls.every((call) => !/file-(?:read|write)|termproxy/.test(call)));
+				blockedTarget = { source, machine: await make((await review(delegate)).review) };
 			} finally {
 				await h.close(ctx);
+			}
+			assert.ok(blockedTarget);
+			for (const [kind, thing] of [
+				[GuestMachine.name, blockedTarget.machine],
+				[ClusterKind.name, blockedTarget.source],
+			] as const) {
+				await writeFile(config, JSON.stringify({ kinds: { [kind]: { make: "none" } } }));
+				server = await server.restart(ctx);
+				await server.host.root(async (c) => {
+					const blocks = await c.get(ThingBlocks, { kind, thing });
+					assert.equal(blocks.judged.value.block?.reason, "noMake");
+				}, ctx);
+				const provider = (await server.host.registry(MachineHosts, ctx)).value.get(GuestMachine.name);
+				assert.ok(provider);
+				const before: number = starts;
+				await assert.rejects(provider.connect(blockedTarget.machine, ctx));
+				assert.equal(starts, before, `server Files refuses device policy on ${kind} before any guest command`);
 			}
 		} finally {
 			await server.close(ctx);

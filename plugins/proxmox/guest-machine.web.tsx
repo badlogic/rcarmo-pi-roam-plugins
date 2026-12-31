@@ -3,11 +3,13 @@ import { type WorkspaceId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import {
 	AddThing,
 	CheckRow,
+	ConfirmSheet,
 	ErrorLine,
 	type MakeProps,
 	type MakeState,
 	RowList,
 	RowNote,
+	type ThingSettingsProps,
 	useAction,
 	useHeld,
 	useMakeState,
@@ -206,6 +208,48 @@ export function ProxmoxGuestMachineMake({ workspace, onState, blocked }: MakePro
 						</RowList>
 					)}
 				</>
+			)}
+		</Stack>
+	);
+}
+
+export function ProxmoxGuestMachineSettings({ held, readOnly }: ThingSettingsProps<typeof GuestMachine>) {
+	const { t } = useMessages(messages);
+	const me = useMe();
+	const manage = held.can.manage;
+	const revoked = useWatch(manage?.revoked);
+	const action = useAction(manage);
+	const [confirm, setConfirm] = useState(false);
+	if (readOnly || me?.kind !== "person" || !me.owner || !manage || revoked === undefined) return null;
+	if (revoked) return <RowNote>{t("guestMachineRevoked")}</RowNote>;
+	return (
+		<Stack gap="small">
+			<RowNote>{t("guestMachineManageNote")}</RowNote>
+			<div>
+				<Button
+					type="button"
+					hierarchy="secondary"
+					pending={action.pending}
+					disabled={confirm}
+					onClick={() => void action.run((ctx) => manage.disconnect({ mode: "disconnect" }, ctx))}
+				>
+					{t("guestMachineDisconnect")}
+				</Button>{" "}
+				<Button type="button" hierarchy="tertiary" disabled={action.pending} onClick={() => setConfirm(true)}>
+					{t("guestMachineRevoke")}
+				</Button>
+			</div>
+			<ErrorLine text={action.error} />
+			{confirm && (
+				<ConfirmSheet
+					title={t("guestMachineRevokeTitle")}
+					text={t("guestMachineRevokeNote")}
+					act={t("guestMachineRevoke")}
+					onClose={() => setConfirm(false)}
+					onConfirm={async (ctx) => {
+						await manage.disconnect({ mode: "revoke" }, ctx);
+					}}
+				/>
 			)}
 		</Stack>
 	);

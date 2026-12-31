@@ -11,21 +11,27 @@ import {
 	deny,
 	type FacetHost,
 	forbidden,
+	invalid,
+	type KindName,
 	nul,
 	type PersonId,
 	type PiRoamPrincipal,
+	type ThingId,
 	union,
+	until,
 	type WorkspaceId,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import {
+	bindsServer,
 	callerKey,
 	callerOfPrincipal,
 	Gives,
 	OwnerAccess,
 	placedFolder,
 	ServerRuntime,
+	ThingBlocks,
 	Things,
 	thingServer,
 } from "@earendil-works/pi-roam/v1/server";
@@ -34,11 +40,13 @@ import {
 	machineAvailable,
 	machineGone,
 	machineStatus,
+	reconnectMachine,
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { outboundLifetime, untilAborted } from "../../shared/outbound-http/lifetime.server.ts";
 import type { SavedConnectionGuard } from "../../shared/saved-connection/guard.server.ts";
 import type { ProxmoxAuthConfig } from "./client.ts";
 import { type ClusterId, ClusterKind } from "./contract.ts";
+import { type Epoch, GuestEpoch, guestEpoch } from "./guest-lifecycle.ts";
 import {
 	GuestMachine,
 	GuestMachineBinding,
@@ -50,6 +58,7 @@ import { proxmoxPlugin } from "./plugin.ts";
 import { type GuestAccountPin, inspectGuestAccount } from "./qga-account.server.ts";
 import { type GuestEnvBackend, qgaExecutionEnv } from "./qga-env.ts";
 import { inspectQgaGuest, sameQgaGuest } from "./qga-guest-pin.server.ts";
+import { QGA_CANCEL_UNCONFIRMED, QGA_COMMAND_TIMEOUT } from "./qga-limits.ts";
 import { cancelGuestRun, supervisedGuestRun } from "./qga-supervisor.server.ts";
 import { qgaTransport } from "./qga-transport.server.ts";
 
@@ -94,6 +103,7 @@ function workGrant(self: AdmitSelf, workspace: WorkspaceId, machine: GuestMachin
 
 export function serveGuestMachines(
 	host: FacetHost<PiRoamPrincipal>,
+	lifecyclePending: (source: ClusterId, vmid: number) => boolean,
 	sourceAccess: <T>(
 		source: ClusterId,
 		context: Ctx<PiRoamPrincipal>,
@@ -106,14 +116,25 @@ export function serveGuestMachines(
 	) => Promise<T>,
 ) {
 	const reviews = new Map<string, { binding: GuestMachineBinding; expires: number }>();
-	const active = new Map<AbortController, { machine: GuestMachineId; source: ClusterId }>();
+	type Target = { machine: GuestMachineId; source: ClusterId; vmid: number };
+	const active = new Map<AbortController, Target & { reader: boolean }>();
+	const connected = new Map<AbortController, Target>();
 	let stopped = false;
 	let runtime!: () => ServerRuntime;
 	const withSource: SourceAccess = (source, context, run, publish) =>
 		runtime().host.root((ctx) => sourceAccess(source, ctx, run, publish), context);
 
-	const retire = (match: (row: { machine: GuestMachineId; source: ClusterId }) => boolean) => {
+	const drop = (machine: GuestMachineId) =>
+		runtime().host.root((ctx) => reconnectMachine(machine, ctx), BACKGROUND_CONTEXT);
+	const retire = (match: (row: Target) => boolean) => {
 		for (const [cancel, row] of active) if (match(row)) cancel.abort(drift());
+		const closed = new Set<GuestMachineId>();
+		for (const [cancel, row] of connected)
+			if (match(row)) {
+				closed.add(row.machine);
+				cancel.abort(drift());
+			}
+		return closed;
 	};
 	async function check<T>(context: Context, fn: (bounded: Context) => Promise<T>) {
 		const limit = outboundLifetime(context.abortSignal, {
@@ -127,6 +148,36 @@ export function serveGuestMachines(
 		} finally {
 			limit.close();
 		}
+	}
+
+	async function unblocked(ctx: Ctx<PiRoamPrincipal>, thing: ThingId, kind: KindName) {
+		const blocks = await ctx.get(ThingBlocks, { thing, kind });
+		const { block } = await until(blocks.judged, () => true, ctx);
+		if (block !== null && bindsServer(block)) throw denied();
+	}
+
+	// Retiring an already-started run is not permission to start new work. It uses only an
+	// unchanged, server-visible source, and the original guest, account and process proof.
+	async function cleanupStanding(entry: GuestMachineBinding, context: Context) {
+		await check(context, (bounded) =>
+			runtime().host.root(async (ctx) => {
+				const things = await ctx.get(Things, {});
+				const key = callerKey({ kind: "server" });
+				const [source, origin] = await Promise.all([
+					things.answerOf({ workspace: entry.workspace, thing: entry.source, callerKey: key }, ctx),
+					things.answerOf({ workspace: entry.sourceParent, thing: entry.source, callerKey: key }, ctx),
+				]);
+				if (
+					source?.kind !== ClusterKind.name ||
+					source.version !== ClusterKind.contract.version ||
+					origin?.kind !== ClusterKind.name ||
+					origin.version !== ClusterKind.contract.version ||
+					origin.depth !== 0
+				)
+					throw denied();
+				await unblocked(ctx, entry.source, ClusterKind.name);
+			}, bounded),
+		);
 	}
 
 	async function authority(
@@ -158,6 +209,7 @@ export function serveGuestMachines(
 					!cluster.ticks.includes("use")
 				)
 					throw denied();
+				await unblocked(ctx, source, ClusterKind.name);
 				if (!machine && !here?.makes?.includes(GuestMachine.name)) throw denied();
 				if (machine) {
 					const answer = await things.answerOf(
@@ -171,6 +223,7 @@ export function serveGuestMachines(
 						answer.depth !== 0
 					)
 						throw denied();
+					await unblocked(ctx, machine, GuestMachine.name);
 				}
 				if (machine && acting) {
 					const worker = callerKey(acting.principal);
@@ -204,6 +257,18 @@ export function serveGuestMachines(
 			}, bounded),
 		);
 
+	function readEpoch(source: ClusterId, vmid: number, context: Context) {
+		return check(context, (bounded) =>
+			runtime().host.root(async (ctx) => {
+				if (lifecyclePending(source, vmid)) throw drift();
+				const store = await ctx.get(GuestEpoch["~owner"].Store, {});
+				const row = await store.values.get(source, ctx);
+				if (lifecyclePending(source, vmid)) throw drift();
+				return guestEpoch((row?.value ?? undefined) as Epoch | undefined, vmid);
+			}, bounded),
+		);
+	}
+
 	function guarded(
 		auth: ProxmoxAuthConfig,
 		guard: Pick<SavedConnectionGuard<unknown>, "signal" | "dispatch">,
@@ -226,15 +291,14 @@ export function serveGuestMachines(
 	}
 	function approval(entry: GuestMachineBinding, context: Context, machine?: GuestMachineId, acting?: Acting) {
 		return async (signal: AbortSignal) => {
-			const parent = await authority(
-				entry.owner,
-				entry.workspace,
-				entry.source,
-				withAbortSignal(signal, context),
-				machine,
-				acting,
-			);
-			if (parent !== entry.sourceParent) throw drift();
+			const bounded = withAbortSignal(signal, context);
+			const parent = await authority(entry.owner, entry.workspace, entry.source, bounded, machine, acting);
+			if (
+				parent !== entry.sourceParent ||
+				(entry.epoch ?? null) !== (await readEpoch(entry.source, entry.guest.vmid, bounded))
+			)
+				throw drift();
+			if (machine) await load(machine, bounded);
 		};
 	}
 	async function verify(
@@ -284,21 +348,21 @@ export function serveGuestMachines(
 		seconds: number,
 		context: Context,
 		acting?: Acting,
-		started?: () => void,
+		options: { started?: () => void; timeoutMs?: number } = {},
 	) {
 		const life = new AbortController();
-		if (
-			active.size >= MAX_ACTIVE ||
-			[...active.values()].filter((row) => row.machine === machine).length >= MAX_PER_MACHINE
-		)
+		const reader = options.started !== undefined;
+		const pool = [...active.values()].filter((row) => row.reader === reader);
+		if (pool.length >= MAX_ACTIVE || pool.filter((row) => row.machine === machine).length >= MAX_PER_MACHINE)
 			throw denied();
-		active.set(life, { machine, source: entry.source });
-		const current = withAbortSignal(life.signal, context);
+		active.set(life, { machine, source: entry.source, vmid: entry.guest.vmid, reader });
+		const deadline = options.timeoutMs === undefined ? undefined : AbortSignal.timeout(options.timeoutMs);
+		const current = withAbortSignal(deadline ? AbortSignal.any([life.signal, deadline]) : life.signal, context);
 		const approve = approval(entry, current, machine, acting);
 		async function cancel(runId: string, signal: AbortSignal) {
 			// Cleanup is a new bounded invocation. The same saved connection and standing must still hold.
 			const cleanup = withAbortSignal(signal, BACKGROUND_CONTEXT);
-			const canCancel = approval(entry, cleanup, machine, acting);
+			const canCancel = (signal: AbortSignal) => cleanupStanding(entry, withAbortSignal(signal, cleanup));
 			await canCancel(signal);
 			return withSource(
 				entry.source,
@@ -357,7 +421,7 @@ export function serveGuestMachines(
 							seconds,
 							signal,
 							cancel,
-							started,
+							started: options.started,
 						});
 						await inspect();
 						return result;
@@ -371,17 +435,26 @@ export function serveGuestMachines(
 					current.abortSignal!.throwIfAborted();
 				},
 			);
+		} catch (error) {
+			if (error instanceof Error && error.message === QGA_CANCEL_UNCONFIRMED)
+				throw invalid("args", QGA_CANCEL_UNCONFIRMED);
+			if (deadline?.aborted) throw invalid("args", QGA_COMMAND_TIMEOUT);
+			throw error;
 		} finally {
 			active.delete(life);
 			life.abort();
 		}
 	}
 
-	function backend(machine: GuestMachineId, entry: GuestMachineBinding, acting?: Acting) {
-		const lifetime = new AbortController();
+	function backend(
+		machine: GuestMachineId,
+		entry: GuestMachineBinding,
+		acting?: Acting,
+		lifetime = new AbortController(),
+	) {
 		const leases = new Map<string, { end: AbortController; done: Promise<unknown> }>();
-		const run: GuestEnvBackend["run"] = (script, seconds, context) =>
-			execute(machine, entry, script, seconds, withAbortSignal(lifetime.signal, context), acting);
+		const run: GuestEnvBackend["run"] = (script, seconds, context, timeoutMs) =>
+			execute(machine, entry, script, seconds, withAbortSignal(lifetime.signal, context), acting, { timeoutMs });
 		async function hold(script: string, seconds: number, context: Context) {
 			const id = randomUUID();
 			const end = new AbortController();
@@ -393,7 +466,7 @@ export function serveGuestMachines(
 				seconds,
 				withAbortSignal(AbortSignal.any([end.signal, lifetime.signal]), BACKGROUND_CONTEXT),
 				acting,
-				ready.resolve,
+				{ started: ready.resolve },
 			);
 			leases.set(id, { end, done: pending });
 			void pending.then(
@@ -443,7 +516,10 @@ export function serveGuestMachines(
 				const bounded = withAbortSignal(AbortSignal.timeout(20_000), context);
 				const entry = await load(machine, bounded);
 				await verify(entry, bounded, machine);
-				const access = backend(machine, entry);
+				const lifetime = new AbortController();
+				connected.set(lifetime, { machine, source: entry.source, vmid: entry.guest.vmid });
+				lifetime.signal.addEventListener("abort", () => connected.delete(lifetime), { once: true });
+				const access = backend(machine, entry, undefined, lifetime);
 				try {
 					const env = qgaExecutionEnv(`rcarmo.proxmox:${machine}`, entry.identity.home, {
 						run: access.run,
@@ -491,8 +567,13 @@ export function serveGuestMachines(
 				const owner = principal.person;
 				const bounded = withAbortSignal(AbortSignal.timeout(20_000), ctx);
 				const sourceParent = await authority(owner, workspace, source, bounded);
+				const epoch = await readEpoch(source, guest.vmid, bounded);
 				const approve = async (signal: AbortSignal) => {
-					if (sourceParent !== (await authority(owner, workspace, source, withAbortSignal(signal, bounded))))
+					const live = withAbortSignal(signal, bounded);
+					if (
+						sourceParent !== (await authority(owner, workspace, source, live)) ||
+						epoch !== (await readEpoch(source, guest.vmid, live))
+					)
 						throw drift();
 				};
 				const binding = await withSource(
@@ -507,7 +588,7 @@ export function serveGuestMachines(
 						);
 						if (!sameQgaGuest(before, await inspectQgaGuest(guarded(auth, guard, approve), guest, guard.signal)))
 							throw drift();
-						return { workspace, sourceParent, owner, source, revision, guest, ...before, identity };
+						return { workspace, sourceParent, owner, source, revision, epoch, guest, ...before, identity };
 					},
 					async (_value, publish) => approve(publish.abortSignal ?? bounded.abortSignal!),
 				);
@@ -551,7 +632,29 @@ export function serveGuestMachines(
 				await Enrolled.start(thing, review.binding, ctx);
 			});
 		},
-		implement: ({ thing, self }) => ({ status: machineStatus(self, thing) }),
+		implement: ({ thing, self, caller, workspace }) => {
+			const binding = Enrolled.at(self, thing);
+			return {
+				status: machineStatus(self, thing),
+				revoked: () => self.derive([binding.value], ([value]) => value === null),
+				disconnect: async ({ mode }, ctx) => {
+					if (
+						caller.kind !== "person" ||
+						ctx.principal?.kind !== "person" ||
+						ctx.principal.person !== caller.person
+					)
+						throw denied();
+					const entry = await load(thing, ctx);
+					if (entry.owner !== caller.person || workspace !== entry.workspace) throw denied();
+					const owner = await ctx.get(OwnerAccess, { callerKey: callerKey(ctx.principal) });
+					if (owner.state.value.kind !== "live" || !owner.owner.value) throw denied();
+					if (mode === "revoke") await binding.update(() => null, ctx);
+					retire((row) => row.machine === thing);
+					await drop(thing);
+					return true;
+				},
+			};
+		},
 		deleted: async (thing, ctx) => {
 			retire((row) => row.machine === thing);
 			await machineGone(thing, ctx);
@@ -585,8 +688,8 @@ export function serveGuestMachines(
 					});
 					return { home: entry.identity.home, uploads: `${entry.identity.home}/.local/share/pi-roam/uploads` };
 				},
-				run: async ({ script, seconds }, ctx) => {
-					const result = await (await access(ctx)).engine.run(script, seconds, ctx);
+				run: async ({ script, seconds, timeoutMs }, ctx) => {
+					const result = await (await access(ctx)).engine.run(script, seconds, ctx, timeoutMs);
 					return {
 						exitCode: result.exitCode,
 						stdout: Buffer.from(result.stdout).toString("base64"),
@@ -605,5 +708,10 @@ export function serveGuestMachines(
 		},
 	);
 
-	return { invalidateSource: (source: ClusterId) => retire((row) => row.source === source) };
+	return {
+		invalidateSource: (source: ClusterId, vmid?: number) => {
+			for (const machine of retire((row) => row.source === source && (vmid === undefined || row.vmid === vmid)))
+				void drop(machine).catch(() => undefined);
+		},
+	};
 }

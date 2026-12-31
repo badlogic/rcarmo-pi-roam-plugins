@@ -102,6 +102,15 @@ export const messages = proxmoxPlugin.messages({
 		guestReadinessRegistration: "Registration time (rtime)",
 		guestReadinessRoute: "This review does not verify a guest account, enable Work or Files, or start a console.",
 		guestMachineTitle: "Proxmox guest Machine",
+		guestMachineManage: "Manage delegation",
+		guestMachineDisconnect: "Disconnect",
+		guestMachineRevoke: "Revoke delegation",
+		guestMachineRevokeTitle: "Revoke this guest Machine's delegation?",
+		guestMachineRevokeNote:
+			"This ends the current Work and Files connections and prevents new ones. It does not change the guest. To grant access again, enrol a new Machine.",
+		guestMachineRevoked: "Guest Machine delegation was revoked.",
+		guestMachineManageNote:
+			"Disconnect ends current Work and Files connections. They can reconnect while access is still granted.",
 		guestMachineEnrol: "Enrol QEMU Machine",
 		guestMachineLead:
 			"Connect Work and Files to a running Linux QEMU VM using its guest agent. Choose an existing non-root guest account. This does not install anything or open a console.",

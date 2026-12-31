@@ -6,7 +6,7 @@ import type { SavedConnectionDispatch } from "../../shared/saved-connection/guar
 import { type ProxmoxAuthConfig, requestProxmoxApi } from "./client.ts";
 import { type GuestMachineSelection, messages } from "./contract.ts";
 import { type ConsoleTarget, openGuestConsoleTransport } from "./guest-console-transport.server.ts";
-import { readGuestRegistration } from "./machine-links.server.ts";
+import { readRunningGuestPid, readRunningGuestRegistration } from "./qga-guest-pin.server.ts";
 
 const MAX_SESSIONS = 8;
 const MAX_PER_PERSON = 2;
@@ -25,6 +25,8 @@ type Session = {
 	readonly id: string;
 	readonly actor: string;
 	readonly scope: string;
+	readonly cluster: string;
+	readonly vmid: number;
 	readonly life: AbortController;
 	readonly chunks: Buffer[];
 	wire?: ConsoleWire;
@@ -57,6 +59,7 @@ export function createGuestConsoles() {
 	return {
 		async open(
 			scope: Scope,
+			vmid: number,
 			parent: AbortSignal | undefined,
 			start: (
 				signal: AbortSignal,
@@ -75,6 +78,8 @@ export function createGuestConsoles() {
 				id: randomUUID(),
 				actor: scope.actor,
 				scope: key(scope),
+				cluster: scope.cluster,
+				vmid,
 				life: new AbortController(),
 				chunks: [],
 				queued: 0,
@@ -149,11 +154,47 @@ export function createGuestConsoles() {
 			const entry = sessions.get(id);
 			if (entry?.scope === key(scope)) close(entry);
 		},
+		closeSource(cluster: string, vmid?: number) {
+			for (const entry of sessions.values())
+				if (entry.cluster === cluster && (vmid === undefined || entry.vmid === vmid)) close(entry);
+		},
 		closeAll() {
 			stopped = true;
 			for (const entry of sessions.values()) close(entry);
 		},
 	};
+}
+
+export async function inspectGuestConsole(
+	auth: ProxmoxAuthConfig,
+	guest: GuestMachineSelection,
+	serial: "serial0" | "serial1" | "serial2" | "serial3",
+	signal: AbortSignal,
+) {
+	const registration = await readRunningGuestRegistration(auth, guest, signal);
+	const current = await requestProxmoxApi(
+		auth,
+		{
+			method: "GET",
+			path: `/nodes/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/config`,
+			query: { current: 1 },
+			timeoutMs: 5_000,
+		},
+		{ signal, maxResponseBytes: 64 * 1024 },
+	);
+	const config = (current.body as { data?: Record<string, unknown> } | null)?.data;
+	const mode = guest.type === "qemu" ? config?.[serial] : (config?.cmode ?? "tty");
+	if (
+		!config ||
+		Array.isArray(config) ||
+		config.lock !== undefined ||
+		(config.template !== undefined && config.template !== 0 && config.template !== false) ||
+		(guest.type === "qemu" ? mode !== "socket" : mode !== "tty" && mode !== "console" && mode !== "shell")
+	)
+		throw consoleUnavailable();
+	// A console never uses guest exec to attest a boot. On older PVE, bound it to the running host PID.
+	const hostPid = registration === null ? await readRunningGuestPid(auth, guest, signal) : null;
+	return { registration, mode, hostPid };
 }
 
 /** Inspect the running guest before opening, then recheck registration, config and authority while open. */
@@ -195,29 +236,9 @@ export async function connectGuestConsole({
 		const operation = outboundLifetime(life, { ms: 5_000, message: "Guest console verification took too long." });
 		try {
 			const guarded = authFor(operation.signal);
-			const pin = await readGuestRegistration(guarded, guest, operation.signal, consoleUnavailable, true);
-			const current = await requestProxmoxApi(
-				guarded,
-				{
-					method: "GET",
-					path: `/nodes/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/config`,
-					query: { current: 1 },
-					timeoutMs: 5_000,
-				},
-				{ signal: operation.signal, maxResponseBytes: 64 * 1024 },
-			);
-			const config = (current.body as { data?: Record<string, unknown> } | null)?.data;
-			const mode = guest.type === "qemu" ? config?.[serial] : (config?.cmode ?? "tty");
-			if (
-				!config ||
-				Array.isArray(config) ||
-				config.lock !== undefined ||
-				config.template === 1 ||
-				(guest.type === "qemu" ? mode !== "socket" : mode !== "tty" && mode !== "console" && mode !== "shell")
-			)
-				throw consoleUnavailable();
+			const pin = await inspectGuestConsole(guarded, guest, serial, operation.signal);
 			operation.check();
-			return { ...pin, mode };
+			return pin;
 		} finally {
 			operation.close();
 		}
@@ -230,7 +251,12 @@ export async function connectGuestConsole({
 	try {
 		const verify = async () => {
 			const current = await inspect(watch);
-			if (current.uid !== before.uid || current.registration !== before.registration || current.mode !== before.mode)
+			if (
+				current.hostPid !== before.hostPid ||
+				current.registration?.uid !== before.registration?.uid ||
+				current.registration?.rtime !== before.registration?.rtime ||
+				current.mode !== before.mode
+			)
 				throw consoleUnavailable();
 		};
 		await verify();

@@ -44,6 +44,7 @@ import {
 	type ProxmoxWorkflowResult,
 	type ProxmoxWorkflowTarget,
 } from "./contract.ts";
+import { lifecycleGuest } from "./guest-lifecycle.ts";
 
 export const DEFAULT_PROXMOX_POLL_MS = 1_500;
 export const DEFAULT_PROXMOX_TIMEOUT_MS = 120_000;
@@ -80,6 +81,7 @@ export interface ProxmoxAuthConfig {
 	readonly allowDestructive?: boolean;
 	/** Approve and start transport in the same saved connection queue turn. */
 	readonly dispatch?: SavedConnectionDispatch;
+	readonly beforeGuestLifecycle?: (vmid: number, signal: AbortSignal | undefined) => Promise<void>;
 }
 
 export interface ProxmoxLowLevelRequest extends OutboundHttpRequest {
@@ -248,6 +250,7 @@ export interface ProxmoxApiRequestInput {
 }
 
 interface PreparedRequest {
+	readonly vmid?: number;
 	readonly path: string;
 	readonly request: ProxmoxLowLevelRequest;
 }
@@ -298,6 +301,7 @@ function prepareRequest(config: ProxmoxAuthConfig, request: ProxmoxApiRequestInp
 	}
 	return {
 		path: path,
+		vmid: config.beforeGuestLifecycle ? lifecycleGuest(request.method, path, request.body, request.query) : undefined,
 		request: {
 			method: request.method,
 			url: url.href,
@@ -341,7 +345,11 @@ async function dispatchRequest(
 			options?.onDispatch?.();
 			return sendPreparedRequest(config, prepared, transport, signal, draftPin);
 		};
-		const response = await untilAborted(signal, () => (config.dispatch ? config.dispatch(start) : start()));
+		const before =
+			prepared.vmid === undefined || !config.beforeGuestLifecycle
+				? undefined
+				: () => config.beforeGuestLifecycle!(prepared.vmid!, signal);
+		const response = await untilAborted(signal, () => (config.dispatch ? config.dispatch(start, before) : start()));
 		scope?.check();
 		options?.check?.();
 		signal?.throwIfAborted();

@@ -23,7 +23,8 @@ export function qgaAgentEnabled(setting: unknown) {
 		if (
 			key === "type"
 				? !/^(?:virtio|isa)$/.test(value)
-				: !["enabled", "fstrim_cloned_disks", "freeze-fs"].includes(key) || !/^[01]$/.test(value)
+				: !["enabled", "fstrim_cloned_disks", "freeze-fs", "sync-time-on-resume"].includes(key) ||
+					!/^[01]$/.test(value)
 		)
 			return false;
 		values.set(key, value);
@@ -50,6 +51,31 @@ export async function inspectQgaGuest(
 		auth.readOnly !== false
 	)
 		throw drift();
+	const registration = await readRunningGuestRegistration(auth, guest, signal);
+	const path = `/nodes/${encodeURIComponent(guest.node)}/qemu/${guest.vmid}`;
+	const config = record(await getGuestData(auth, signal, `${path}/config`, { current: 1 }));
+	if (
+		config.lock !== undefined ||
+		(config.template !== undefined && config.template !== 0 && config.template !== false) ||
+		!qgaAgentEnabled(config.agent)
+	)
+		throw drift();
+	const hostPid = await readRunningGuestPid(auth, guest, signal);
+	// The older-PVE fallback only becomes a usable pin when combined with the non-root agent probe's boot ID.
+	return { hostPid, registration };
+}
+
+async function getGuestData(
+	auth: ProxmoxAuthConfig,
+	signal: AbortSignal,
+	path: string,
+	query?: Record<string, unknown>,
+) {
+	const reply = await requestProxmoxApi(auth, { method: "GET", path, query, timeoutMs: 5_000 }, { signal });
+	return record(reply.body).data;
+}
+
+function checkGuestAddress(guest: GuestMachineSelection) {
 	if (
 		!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(guest.node) ||
 		!Number.isSafeInteger(guest.vmid) ||
@@ -57,11 +83,15 @@ export async function inspectQgaGuest(
 		guest.vmid > 999_999_999
 	)
 		throw drift();
-	async function get(path: string, query?: Record<string, unknown>) {
-		const reply = await requestProxmoxApi(auth, { method: "GET", path, query, timeoutMs: 5_000 }, { signal });
-		return record(reply.body).data;
-	}
-	const rows = await get("/cluster/resources", { type: "vm" });
+}
+
+export async function readRunningGuestRegistration(
+	auth: ProxmoxAuthConfig,
+	guest: GuestMachineSelection,
+	signal: AbortSignal,
+) {
+	checkGuestAddress(guest);
+	const rows = await getGuestData(auth, signal, "/cluster/resources", { type: "vm" });
 	if (!Array.isArray(rows)) throw drift();
 	const matching = rows.filter(
 		(entry) => entry?.vmid === guest.vmid && (entry.type === "qemu" || entry.type === "lxc"),
@@ -69,9 +99,11 @@ export async function inspectQgaGuest(
 	if (matching.length !== 1) throw drift();
 	const selected = record(matching[0]);
 	if (
-		selected.type !== "qemu" ||
+		selected.type !== guest.type ||
 		selected.node !== guest.node ||
-		selected.name !== guest.name ||
+		(typeof selected.name === "string" && selected.name.trim()
+			? selected.name.trim()
+			: `${guest.type}-${guest.vmid}`) !== guest.name.trim() ||
 		selected.status !== "running" ||
 		selected.lock !== undefined ||
 		(selected.template !== undefined && selected.template !== 0 && selected.template !== false)
@@ -93,19 +125,22 @@ export async function inspectQgaGuest(
 			throw drift();
 		registration = { uid, rtime };
 	}
-	const path = `/nodes/${encodeURIComponent(guest.node)}/qemu/${guest.vmid}`;
-	const config = record(await get(`${path}/config`, { current: 1 }));
-	if (
-		config.lock !== undefined ||
-		(config.template !== undefined && config.template !== 0 && config.template !== false) ||
-		!qgaAgentEnabled(config.agent)
-	)
-		throw drift();
-	const status = record(await get(`${path}/status/current`));
+	return registration;
+}
+
+export async function readRunningGuestPid(auth: ProxmoxAuthConfig, guest: GuestMachineSelection, signal: AbortSignal) {
+	checkGuestAddress(guest);
+	const status = record(
+		await getGuestData(
+			auth,
+			signal,
+			`/nodes/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/status/current`,
+		),
+	);
 	const hostPid = status.pid;
 	if (
 		status.status !== "running" ||
-		status.qmpstatus !== "running" ||
+		(guest.type === "qemu" && status.qmpstatus !== "running") ||
 		status.lock !== undefined ||
 		(status.template !== undefined && status.template !== 0 && status.template !== false) ||
 		typeof hostPid !== "number" ||
@@ -115,8 +150,7 @@ export async function inspectQgaGuest(
 	)
 		throw drift();
 	signal.throwIfAborted();
-	// The older-PVE fallback only becomes a usable pin when combined with the non-root agent probe's boot ID.
-	return { hostPid, registration };
+	return hostPid;
 }
 
 export function sameQgaGuest(expected: QgaGuestPin, observed: QgaGuestPin) {

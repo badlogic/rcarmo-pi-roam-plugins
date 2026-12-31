@@ -103,6 +103,31 @@ export function readGuestFileRange(lease: string, offset: number, length: number
 verify || exit 74`;
 }
 
+export function prepareGuestWrite(path: string) {
+	return `set -eu
+file=${filePath(path)}
+[ ! -d "$file" ] || exit 72
+if [ -e "$file" ] && [ ! -f "$file" ]; then exit 75; fi
+parent=$(dirname -- "$file")
+ancestor=$parent
+while [ ! -d "$ancestor" ]; do
+  [ ! -e "$ancestor" ] && [ ! -L "$ancestor" ] || exit 71
+  ancestor=$(dirname -- "$ancestor")
+done
+mkdir -p -- "$parent" || exit 73`;
+}
+
+export function appendGuestFile(path: string, bytes: Uint8Array) {
+	if (bytes.byteLength > QGA_WRITE_CHUNK) throw invalid();
+	const data = guestShellArg(Buffer.from(bytes).toString("base64"));
+	return `set -eu
+file=${filePath(path)}
+[ ! -d "$file" ] || exit 72
+[ ! -L "$file" ] || exit 73
+if [ -e "$file" ] && [ ! -f "$file" ]; then exit 75; fi
+printf '%s' ${data} | base64 -d | dd of="$file" oflag=append,nofollow,nonblock conv=notrunc status=none || exit 73`;
+}
+
 function stage(path: string, id: string) {
 	if (!runId.test(id)) throw invalid();
 	return `file=${filePath(path)}
@@ -112,7 +137,7 @@ root=$parent/.pi-proxmox-upload.${id}
 }
 
 export function stageGuestWrite(path: string, id: string) {
-	return `set -eu
+	return `${prepareGuestWrite(path)}
 umask 077
 ${stage(path, id)}mkdir -m 700 -- "$root"
 ( set -C; : > "$root/data" )`;
@@ -140,6 +165,9 @@ export function commitGuestWrite(path: string, id: string, length: number) {
 	return `set -eu
 ${stage(path, id)}${inspectDir('"$root"')}[ -f "$root/data" ] && [ ! -L "$root/data" ] || exit 73
 [ "$(stat -c '%u:%h:%s' -- "$root/data")" = "$uid:1:${length}" ] || exit 73
+[ ! -d "$file" ] || exit 72
+[ ! -L "$file" ] || exit 73
+if [ -e "$file" ] && [ ! -f "$file" ]; then exit 75; fi
 sync -- "$root/data"
 mv -fT -- "$root/data" "$file"
 rmdir -- "$root"`;

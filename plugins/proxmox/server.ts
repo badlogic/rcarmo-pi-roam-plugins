@@ -68,6 +68,7 @@ import {
 	validateProxmoxTokenId,
 } from "./contract.ts";
 import { connectGuestConsole, consoleUnavailable, createGuestConsoles } from "./guest-console.server.ts";
+import { advanceGuestEpoch, GuestEpoch } from "./guest-lifecycle.ts";
 import { serveGuestMachines } from "./guest-machine.server.ts";
 import { checkGuestReadinessAuthority, readGuestReadinessRegistration } from "./guest-readiness.server.ts";
 import { createMachineLinkReviews, MachineLinkSchema, machineLinkMethods } from "./machine-links.server.ts";
@@ -249,7 +250,11 @@ export default defineFacet((host, self) => {
 		putSecretWithRetry,
 	);
 
-	const guestMachines = serveGuestMachines(host, async (thing, context, run, publish) => {
+	const lifecycleInFlight = new Map<string, number>();
+	const lifecycleKey = (source: ClusterId, vmid: number) => `${source}:${vmid}`;
+	const lifecyclePending = (source: ClusterId, vmid: number) => lifecycleInFlight.has(lifecycleKey(source, vmid));
+
+	const guestMachines = serveGuestMachines(host, lifecyclePending, async (thing, context, run, publish) => {
 		const nativeStore = await context.get(ClusterRecord["~owner"].Store, {});
 		const nativeSecrets = await context.get(Secrets, {});
 		const read = async () => (await nativeStore.values.get(thing, context))?.value as StoredClusterRecord | undefined;
@@ -372,8 +377,8 @@ export default defineFacet((host, self) => {
 	// 2. Workspace-inheritable `rcarmo.proxmox.cluster` Thing server.
 	thingServer(host, ClusterKind, {
 		policy: { restrict: {} },
-		accepts: { 1: {}, 2: {} },
-		values: [ClusterRecord],
+		accepts: { 1: {}, 2: {}, 3: {} },
+		values: [ClusterRecord, GuestEpoch],
 		making: async ({ thing, input, by }, ctx) => {
 			let baseUrl: string;
 			let origin: string;
@@ -421,6 +426,7 @@ export default defineFacet((host, self) => {
 		},
 		deleted: async (thing, ctx) => {
 			guestMachines.invalidateSource(thing);
+			guestConsoles.closeSource(thing);
 			gate.invalidate(thing);
 			overviewCache.delete(thing);
 			await gate.edit(thing, ctx.abortSignal, async () => {
@@ -463,8 +469,51 @@ export default defineFacet((host, self) => {
 				(await store.values.get(thing, ctx))?.value as StoredClusterRecord | undefined;
 			const invalidate = () => {
 				guestMachines.invalidateSource(thing);
+				guestConsoles.closeSource(thing);
 				overviewCache.delete(thing);
 				gate.invalidate(thing);
+			};
+
+			const epoch = GuestEpoch.at(objSelf, thing);
+			const withGuestLifecycle = async <T>(
+				auth: ProxmoxAuthConfig,
+				ctx: Ctx<PiRoamPrincipal>,
+				run: (auth: ProxmoxAuthConfig) => Promise<T>,
+			) => {
+				const fenced = new Set<number>();
+				try {
+					return await run({
+						...auth,
+						beforeGuestLifecycle: async (vmid, signal) => {
+							// This hook runs inside the saved-connection dispatch turn, before the first byte is sent.
+							signal?.throwIfAborted();
+							const token = randomUUID();
+							let all = false;
+							await epoch.update((value) => {
+								signal?.throwIfAborted();
+								const next = advanceGuestEpoch(value, vmid, token);
+								all = value.era !== next.era;
+								return next;
+							}, ctx);
+							guestMachines.invalidateSource(thing, all ? undefined : vmid);
+							guestConsoles.closeSource(thing, all ? undefined : vmid);
+							signal?.throwIfAborted();
+							if (!fenced.has(vmid)) {
+								fenced.add(vmid);
+								lifecycleInFlight.set(
+									lifecycleKey(thing, vmid),
+									(lifecycleInFlight.get(lifecycleKey(thing, vmid)) ?? 0) + 1,
+								);
+							}
+						},
+					});
+				} finally {
+					for (const vmid of fenced) {
+						const count = lifecycleInFlight.get(lifecycleKey(thing, vmid)) ?? 0;
+						if (count <= 1) lifecycleInFlight.delete(lifecycleKey(thing, vmid));
+						else lifecycleInFlight.set(lifecycleKey(thing, vmid), count - 1);
+					}
+				}
 			};
 
 			const credentialEdit = (current: StoredClusterRecord, expected: StoredClusterRecord) =>
@@ -729,7 +778,8 @@ export default defineFacet((host, self) => {
 					if (principal?.kind !== "person" || caller.kind !== "person" || principal.person !== caller.person)
 						throw consoleUnavailable();
 					await guestReadinessAuthority(ctx);
-					return guestConsoles.open(scope, ctx.abortSignal, (signal, output, publish) =>
+					if (lifecyclePending(thing, guest.vmid)) throw consoleUnavailable();
+					return guestConsoles.open(scope, guest.vmid, ctx.abortSignal, (signal, output, publish) =>
 						runtime.value.host.root(
 							async (session) => {
 								await withClusterAuth(
@@ -745,6 +795,7 @@ export default defineFacet((host, self) => {
 											output,
 											publish,
 											approve: async (beforeStart) => {
+												if (lifecyclePending(thing, guest.vmid)) throw consoleUnavailable();
 												await guestReadinessAuthority(session, withAbortSignal(beforeStart, session));
 											},
 										}),
@@ -852,7 +903,8 @@ export default defineFacet((host, self) => {
 				workflow: async (call, ctx) =>
 					withClusterAuth(
 						ctx,
-						(auth, _stored, signal) => runProxmoxWorkflow(auth, call, { signal }),
+						(auth, _stored, signal) =>
+							withGuestLifecycle(auth, ctx, (guarded) => runProxmoxWorkflow(guarded, call, { signal })),
 						(out) => {
 							const spec = out.workflow;
 							if (
@@ -867,7 +919,9 @@ export default defineFacet((host, self) => {
 					),
 
 				request: async (call, ctx) =>
-					withClusterAuth(ctx, (auth, _stored, signal) => executeProxmoxRequestCall(auth, call, { signal })),
+					withClusterAuth(ctx, (auth, _stored, signal) =>
+						withGuestLifecycle(auth, ctx, (guarded) => executeProxmoxRequestCall(guarded, call, { signal })),
+					),
 
 				setConnection,
 				setToken: (input, ctx) => setConnection(input, ctx),

@@ -4,20 +4,22 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import {
+	appendGuestFile,
 	appendGuestWrite,
 	commitGuestWrite,
 	discardGuestWrite,
 	guestFileInfo,
 	guestShellArg,
 	holdGuestFile,
+	prepareGuestWrite,
 	readGuestFileRange,
 	stageGuestWrite,
 } from "./qga-files.ts";
-import { QGA_READ_CHUNK, QGA_WRITE_CHUNK } from "./qga-limits.ts";
+import { QGA_CANCEL_UNCONFIRMED, QGA_COMMAND_TIMEOUT, QGA_READ_CHUNK, QGA_WRITE_CHUNK } from "./qga-limits.ts";
 
 export type GuestRunResult = { exitCode: number; stdout: Uint8Array; stderr: Uint8Array };
 export type GuestEnvBackend = {
-	run(script: string, seconds: number, context: Context): Promise<GuestRunResult>;
+	run(script: string, seconds: number, context: Context, timeoutMs?: number): Promise<GuestRunResult>;
 	hold(script: string, seconds: number, context: Context): Promise<{ close(context: Context): Promise<void> }>;
 	close(context: Context): Promise<void>;
 };
@@ -27,6 +29,14 @@ type FileInfo = Extract<Awaited<ReturnType<ExecutionEnv["fileInfo"]>>, { ok: tru
 type Reader = Extract<Awaited<ReturnType<ExecutionEnv["openBinaryReader"]>>, { ok: true }>["value"];
 type ExecError = Extract<Awaited<ReturnType<ExecutionEnv["exec"]>>, { ok: false }>["error"];
 const MAX_FILE = 16 * 1024 * 1024;
+const FILE_CODES = new Map<number, FileError["code"]>([
+	[71, "not_directory"],
+	[72, "is_directory"],
+	[73, "permission_denied"],
+	[74, "not_found"],
+	[75, "invalid"],
+]);
+const DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const OK = <T>(value: T) => ({ ok: true as const, value });
 const failure = (code: FileError["code"], message: string, path?: string) =>
 	Object.assign(new Error(message), { code, path });
@@ -59,10 +69,7 @@ export function qgaExecutionEnv(id: string, cwd: string, backend: GuestEnvBacken
 	async function checked(script: string, ctx: Context, path?: string) {
 		const answer = await backend.run(`export LC_ALL=C\numask 077\n${script}`, 10, ctx);
 		if (answer.exitCode !== 0) {
-			const code: FileError["code"] =
-				({ 71: "not_directory", 72: "is_directory", 73: "permission_denied", 74: "not_found" } as const)[
-					answer.exitCode as 71
-				] ?? "unknown";
+			const code = FILE_CODES.get(answer.exitCode) ?? "unknown";
 			throw failure(code, "The Proxmox guest file operation was refused.", path);
 		}
 		return answer.stdout;
@@ -142,11 +149,17 @@ find -H ${p} -mindepth 1 -maxdepth 1 \\( -type f -o -type d -o -type l \\) -prin
 			await reader.value.close(ctx);
 		}
 	}
+	async function writePath(path: string, ctx: Context) {
+		const resolved = text(await checked(`realpath -mz -- ${pathArg(path)} || exit 75`, ctx, path)).split("\0");
+		if (resolved.length !== 2 || !resolved[0]?.startsWith("/")) throw invalid(path);
+		return resolved[0];
+	}
+
 	async function write(path: string, contents: string | Uint8Array, ctx: Context) {
 		const bytes = Buffer.from(contents);
 		if (bytes.length > MAX_FILE) throw invalid(path);
 		const staged = randomUUID();
-		const chosen = pathOf(path);
+		const chosen = await writePath(path, ctx);
 		try {
 			await checked(stageGuestWrite(chosen, staged), ctx, chosen);
 			for (let offset = 0; offset < bytes.length; offset += QGA_WRITE_CHUNK)
@@ -231,6 +244,12 @@ find -H ${p} -mindepth 1 -maxdepth 1 \\( -type f -o -type d -o -type l \\) -prin
 				ctx,
 				async () => {
 					const selected = pathOf(path);
+					const arg = guestShellArg(selected);
+					await checked(
+						`[ ! -d ${arg} ] || exit 72\n[ -f ${arg} ] || exit 74${options?.noFollow ? `\n[ ! -L ${arg} ] || exit 75` : ""}`,
+						ctx,
+						selected,
+					);
 					const lease = randomUUID();
 					const opened = await backend.hold(holdGuestFile(selected, lease, options?.noFollow === true), 120, ctx);
 					let closed = false;
@@ -379,12 +398,12 @@ find -H ${p} -mindepth 1 -maxdepth 1 \\( -type f -o -type d -o -type l \\) -prin
 				ctx,
 				async () => {
 					const bytes = Buffer.from(content);
-					if (bytes.length > QGA_WRITE_CHUNK) throw invalid(path);
-					await checked(
-						`printf '%s' ${guestShellArg(bytes.toString("base64"))} | base64 -d >> ${pathArg(path)}`,
-						ctx,
-						path,
-					);
+					if (bytes.length > MAX_FILE) throw invalid(path);
+					const chosen = await writePath(path, ctx);
+					await checked(prepareGuestWrite(chosen), ctx, path);
+					if (!bytes.length) await checked(appendGuestFile(chosen, bytes), ctx, path);
+					for (let offset = 0; offset < bytes.length; offset += QGA_WRITE_CHUNK)
+						await checked(appendGuestFile(chosen, bytes.subarray(offset, offset + QGA_WRITE_CHUNK)), ctx, path);
 				},
 				path,
 			),
@@ -392,7 +411,7 @@ find -H ${p} -mindepth 1 -maxdepth 1 \\( -type f -o -type d -o -type l \\) -prin
 			mutation(
 				() => {
 					if (!Number.isSafeInteger(size) || size < 0 || size > MAX_FILE) throw invalid(path);
-					return `truncate -s ${size} -- ${pathArg(path)}`;
+					return `[ ! -d ${pathArg(path)} ] || exit 72\n[ -f ${pathArg(path)} ] || exit 74\ntruncate -c -s ${size} -- ${pathArg(path)}`;
 				},
 				ctx,
 				path,
@@ -443,21 +462,35 @@ find -H ${p} -mindepth 1 -maxdepth 1 \\( -type f -o -type d -o -type l \\) -prin
 		watch: async () => unsupported(),
 		cleanup: (ctx) => backend.close(ctx),
 		exec: async (command, options, ctx) => {
+			const fail = (code: ExecError["code"], message: string) => ({
+				ok: false as const,
+				error: Object.assign(new Error(message), { code }),
+			});
 			try {
+				ctx.abortSignal?.throwIfAborted();
 				const selected = pathOf(options?.cwd ?? env.cwd);
-				const vars = Object.entries(options?.env ?? {}).map(([name, value]) => {
+				const seconds = options?.timeout ?? 120;
+				if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 120)
+					return fail("timeout", "Guest command timeout must be greater than zero and at most 120 seconds.");
+				const spawnFailure = `pi-qga-cwd:${randomUUID()}`;
+				const entries = Object.entries(options?.env ?? {});
+				if (!entries.some(([key]) => key === "PATH")) entries.unshift(["PATH", DEFAULT_PATH]);
+				const vars = entries.map(([name, value]) => {
 					if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) throw invalid();
 					return guestShellArg(`${name}=${value}`);
 				});
 				const args = typeof command === "string" ? ["/bin/sh", "-c", command] : command;
 				if (!args.length || !args[0]) throw invalid();
 				const result = await backend.run(
-					`cd -- ${guestShellArg(selected)} || exit 72\nexec /usr/bin/env ${options?.inheritEnv === false ? "-i" : ""} -- ${vars.join(" ")} ${args.map(guestShellArg).join(" ")}`,
-					Math.max(1, Math.min(120, Math.ceil((options?.timeout ?? 120_000) / 1000))),
+					`cd -- ${guestShellArg(selected)} 2>/dev/null || { printf '%s' ${guestShellArg(spawnFailure)} >&2; exit 72; }\nexec /usr/bin/env ${options?.inheritEnv === false ? "-i" : ""} -- ${vars.join(" ")} ${args.map(guestShellArg).join(" ")}`,
+					Math.ceil(seconds),
 					ctx,
+					Math.ceil(seconds * 1000),
 				);
 				const stdout = new TextDecoder().decode(result.stdout);
 				const stderr = new TextDecoder().decode(result.stderr);
+				if (result.exitCode === 72 && !stdout && stderr === spawnFailure)
+					return fail("spawn_error", "The Proxmox guest working directory is unavailable.");
 				if (stdout) options?.onOutput?.(stdout, ctx, { stream: "stdout" });
 				if (stderr) options?.onOutput?.(stderr, ctx, { stream: "stderr" });
 				if (
@@ -471,12 +504,16 @@ find -H ${p} -mindepth 1 -maxdepth 1 \\( -type f -o -type d -o -type l \\) -prin
 					return OK({ exitCode: result.exitCode, spillPath: spill.value });
 				}
 				return OK({ exitCode: result.exitCode });
-			} catch {
-				const code: ExecError["code"] = ctx.abortSignal?.aborted ? "aborted" : "unknown";
-				return {
-					ok: false,
-					error: Object.assign(new Error("The Proxmox guest command did not complete successfully."), { code }),
-				};
+			} catch (error) {
+				const details = error instanceof Error ? error.message : "";
+				if (details.includes(QGA_CANCEL_UNCONFIRMED))
+					return fail(ctx.abortSignal?.aborted ? "aborted" : "unknown", QGA_CANCEL_UNCONFIRMED);
+				if (details.includes(QGA_COMMAND_TIMEOUT) || (error instanceof Error && error.name === "TimeoutError"))
+					return fail("timeout", QGA_COMMAND_TIMEOUT);
+				return fail(
+					ctx.abortSignal?.aborted ? "aborted" : "unknown",
+					"The Proxmox guest command did not complete successfully.",
+				);
 			}
 		},
 	};

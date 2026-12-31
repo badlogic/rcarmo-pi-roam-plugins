@@ -96,10 +96,13 @@ export function contributeGuestMachineEnvs(host: FacetHost<PiRoamPrincipal>) {
 						);
 					};
 					return qgaExecutionEnv(`rcarmo.proxmox:${machine}`, location.folder || info.home, {
-						run: async (script, seconds, ctx) => {
+						run: async (script, seconds, ctx, timeoutMs) => {
 							operations.throwIfAborted();
 							admission.timer?.refresh();
-							const answer = await admission.hold.run({ script, seconds }, withAbortSignal(operations, ctx));
+							const answer = await admission.hold.run(
+								{ script, seconds, ...(timeoutMs === undefined ? {} : { timeoutMs }) },
+								withAbortSignal(operations, ctx),
+							);
 							return {
 								exitCode: answer.exitCode,
 								stdout: Buffer.from(answer.stdout, "base64"),
