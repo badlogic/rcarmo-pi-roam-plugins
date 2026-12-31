@@ -9,7 +9,7 @@ import {
 	RowNote,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { BROWSE_MAX_PAGE, type BrowsePage, type BrowseQuery } from "./contract.ts";
 import { type TrackerClient as Client, ItemInspector } from "./item-details.tsx";
@@ -18,11 +18,13 @@ import styles from "./tracker.module.css";
 
 type Kind = BrowseQuery["kind"];
 type StateFilter = BrowseQuery["state"];
+type Navigation = Pick<BrowsePage, "page" | "hasNext">;
+type PageAction = "browse" | "previous" | "next";
 type Result =
 	| { kind: "idle" }
-	| { kind: "loading" }
+	| { kind: "loading"; from: Navigation | undefined; action: PageAction }
 	| { kind: "failed" }
-	| { kind: "ready"; query: BrowseQuery; page: BrowsePage };
+	| { kind: "ready"; page: BrowsePage };
 
 const stamp = (time: number) =>
 	new Date(time).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric" });
@@ -31,6 +33,7 @@ const visibility = {
 	public: "visibilityPublic",
 	internal: "visibilityInternal",
 	private: "visibilityPrivate",
+	unknown: "visibilityUnknown",
 } as const;
 
 // Explicit, owner-only paging beyond the recent window. Nothing here polls:
@@ -61,17 +64,11 @@ export function BrowseOlder({
 	const request = useRef(0);
 	const abort = useRef<AbortController>(undefined);
 
-	// Untracking the chosen repository (or reconnecting, which remounts the
-	// dashboard under a new binding) must not leave its page on screen.
-	useEffect(() => {
-		if (repo && !repos.includes(repo)) {
-			request.current++;
-			abort.current?.abort();
-			setRepo(repos[0] ?? "");
-			setResult({ kind: "idle" });
-			setDetail(undefined);
-		}
-	}, [repo, repos]);
+	const start = useRef<HTMLButtonElement>(null);
+	const previous = useRef<HTMLButtonElement>(null);
+	const next = useRef<HTMLButtonElement>(null);
+	const focused = useRef<HTMLButtonElement>(undefined);
+
 	useEffect(
 		() => () => {
 			request.current++;
@@ -83,22 +80,36 @@ export function BrowseOlder({
 	const discard = () => {
 		request.current++;
 		abort.current?.abort();
+		focused.current = undefined;
 		setResult({ kind: "idle" });
 		setDetail(undefined);
 	};
-	const load = (page: number) => {
-		if (!repo || !binding || rateLimited || result.kind === "loading") return;
+	const loading = result.kind === "loading";
+	const ready = result.kind === "ready" ? result.page : undefined;
+	const navigation = result.kind === "loading" ? result.from : ready;
+	useLayoutEffect(() => {
+		if (result.kind === "loading") return;
+		const source = focused.current;
+		focused.current = undefined;
+		if (!source || (source.isConnected && !source.disabled)) return;
+		const active = source.ownerDocument.activeElement;
+		if (active !== source && active !== source.ownerDocument.body) return;
+		[previous.current, next.current, start.current].find((button) => button && !button.disabled)?.focus();
+	}, [result]);
+
+	const load = (page: number, action: PageAction, source: HTMLButtonElement) => {
+		if (!repo || !binding || rateLimited || loading) return;
 		const query: BrowseQuery = { binding, repo, kind, state, page };
 		const ticket = ++request.current;
 		abort.current?.abort();
 		const controller = new AbortController();
 		abort.current = controller;
+		focused.current = source.ownerDocument.activeElement === source ? source : undefined;
 		setDetail(undefined);
-		setResult({ kind: "loading" });
+		setResult({ kind: "loading", action, from: ready && { page: ready.page, hasNext: ready.hasNext } });
 		void client.browse(query, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)).then(
 			(pageData) => {
-				if (request.current === ticket && !controller.signal.aborted)
-					setResult({ kind: "ready", query, page: pageData });
+				if (request.current === ticket && !controller.signal.aborted) setResult({ kind: "ready", page: pageData });
 			},
 			() => {
 				if (request.current === ticket && !controller.signal.aborted) setResult({ kind: "failed" });
@@ -106,14 +117,13 @@ export function BrowseOlder({
 		);
 	};
 
-	const ready = result.kind === "ready" ? result : undefined;
 	const meta = ready
 		? [
-				t(visibility[ready.page.repo.visibility]),
-				ready.page.repo.archived && t("archived"),
-				ready.page.repo.defaultBranch && t("defaultBranch", ready.page.repo.defaultBranch),
-				ready.page.repo.openIssues !== undefined && t("openIssues", ready.page.repo.openIssues),
-				ready.page.repo.stars !== undefined && t("starCount", ready.page.repo.stars),
+				t(visibility[ready.repo.visibility]),
+				ready.repo.archived && t("archived"),
+				ready.repo.defaultBranch && t("defaultBranch", ready.repo.defaultBranch),
+				ready.repo.openIssues !== undefined && t("openIssues", ready.repo.openIssues),
+				ready.repo.stars !== undefined && t("starCount", ready.repo.stars),
 			]
 				.filter(Boolean)
 				.join(" · ")
@@ -168,30 +178,29 @@ export function BrowseOlder({
 				<Button
 					density="compact"
 					hierarchy="secondary"
-					disabled={!repo || !binding || rateLimited || result.kind === "loading"}
-					onClick={() => load(1)}
+					ref={start}
+					disabled={!repo || !binding || rateLimited || loading}
+					pending={loading && result.action === "browse"}
+					onClick={(event) => load(1, "browse", event.currentTarget)}
 				>
 					{t("browseLoad")}
 				</Button>
-				{ready && (
-					<output aria-live="polite">
-						{ready.page.total === undefined
-							? t("browsePage", ready.page.page)
-							: t("browsePageTotal", ready.page.page, ready.page.total)}
-					</output>
-				)}
+				<output aria-live="polite">
+					{ready &&
+						(ready.total === undefined
+							? t("browsePage", ready.page)
+							: t("browsePageTotal", ready.page, ready.total))}
+				</output>
 			</div>
-			{result.kind === "loading" && <LoadingStatus label={t("browseLoading")} />}
+			{loading && <LoadingStatus label={t("browseLoading")} />}
 			{result.kind === "failed" && <ErrorLine text={t("browseFailed")} />}
-			{ready && (
+			{ready ? (
 				<>
 					{meta && <small>{meta}</small>}
-					{ready.page.repo.description && (
-						<p className={styles.browseDescription}>{ready.page.repo.description}</p>
-					)}
-					{ready.page.items.length ? (
-						<table className={styles.work} aria-label={t("browseList", ready.page.repo.name)}>
-							{ready.page.items.map((item) => {
+					{ready.repo.description && <p className={styles.browseDescription}>{ready.repo.description}</p>}
+					{ready.items.length ? (
+						<table className={styles.work} aria-label={t("browseList", ready.repo.name)}>
+							{ready.items.map((item) => {
 								const key = `${item.pr ? "pr" : "issue"}:${item.number}`;
 								const open = detail === key;
 								const inspector = `${id}-${key.replace(":", "-")}`;
@@ -202,7 +211,7 @@ export function BrowseOlder({
 								]
 									.filter(Boolean)
 									.join(" · ");
-								const url = `${origin}/${ready.page.repo.name.split("/").map(encodeURIComponent).join("/")}/${item.pr ? "pulls" : "issues"}/${item.number}`;
+								const url = `${origin}/${ready.repo.name.split("/").map(encodeURIComponent).join("/")}/${item.pr ? "pulls" : "issues"}/${item.number}`;
 								return (
 									<tbody key={key}>
 										<tr>
@@ -231,7 +240,7 @@ export function BrowseOlder({
 												<IconButton
 													density="compact"
 													hierarchy="tertiary"
-													aria-label={t("detailsLabel", ready.page.repo.name, itemKind, item.number)}
+													aria-label={t("detailsLabel", ready.repo.name, itemKind, item.number)}
 													title={t(open ? "hideDetails" : "showDetails")}
 													aria-expanded={open}
 													aria-controls={open ? inspector : undefined}
@@ -257,7 +266,7 @@ export function BrowseOlder({
 														id={inspector}
 														client={client}
 														binding={binding}
-														repo={ready.page.repo.name}
+														repo={ready.repo.name}
 														number={item.number}
 														pr={item.pr}
 													/>
@@ -271,25 +280,31 @@ export function BrowseOlder({
 					) : (
 						<RowNote>{t("browseEmpty")}</RowNote>
 					)}
-					<div className={styles.actions}>
-						<Button
-							density="compact"
-							hierarchy="tertiary"
-							disabled={ready.page.page <= 1 || rateLimited}
-							onClick={() => load(ready.page.page - 1)}
-						>
-							{t("browsePrevious")}
-						</Button>
-						<Button
-							density="compact"
-							hierarchy="tertiary"
-							disabled={!ready.page.hasNext || ready.page.page >= BROWSE_MAX_PAGE || rateLimited}
-							onClick={() => load(ready.page.page + 1)}
-						>
-							{t("browseNext")}
-						</Button>
-					</div>
 				</>
+			) : null}
+			{navigation && (
+				<div className={styles.actions}>
+					<Button
+						ref={previous}
+						density="compact"
+						hierarchy="tertiary"
+						disabled={navigation.page <= 1 || rateLimited || loading}
+						pending={loading && result.action === "previous"}
+						onClick={(event) => load(navigation.page - 1, "previous", event.currentTarget)}
+					>
+						{t("browsePrevious")}
+					</Button>
+					<Button
+						ref={next}
+						density="compact"
+						hierarchy="tertiary"
+						disabled={!navigation.hasNext || navigation.page >= BROWSE_MAX_PAGE || rateLimited || loading}
+						pending={loading && result.action === "next"}
+						onClick={(event) => load(navigation.page + 1, "next", event.currentTarget)}
+					>
+						{t("browseNext")}
+					</Button>
+				</div>
 			)}
 		</section>
 	);

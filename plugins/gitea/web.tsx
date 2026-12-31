@@ -201,6 +201,8 @@ export function Dashboard({ client, state, target }: Props & { target?: SendTarg
 				.join(" · ")
 		: "";
 	const selected = state.settings.repos.length > 0;
+	const failed = new Set(state.failed.map((name) => name.toLowerCase()));
+	const browseRepos = state.settings.repos.filter((name) => !failed.has(name.toLowerCase()));
 	const pending = state.busy || action.pending;
 	const rateLimited = now < state.rateUntil;
 	const empty = !origin
@@ -280,12 +282,13 @@ export function Dashboard({ client, state, target }: Props & { target?: SendTarg
 							rateLimited={rateLimited}
 						/>
 					))}
-				{origin && selected && (
+				{origin && browseRepos.length > 0 && (
 					<BrowseOlder
+						key={JSON.stringify([state.selectionRevision, browseRepos])}
 						client={client}
 						binding={state.binding}
 						origin={origin}
-						repos={state.settings.repos}
+						repos={browseRepos}
 						rateLimited={rateLimited}
 					/>
 				)}

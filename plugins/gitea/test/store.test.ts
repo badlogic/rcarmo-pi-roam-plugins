@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { it } from "node:test";
 import type { Sealed } from "@earendil-works/pi-roam/v1/server/secrets";
 import { ApiError, type Collected } from "../api.ts";
-import { DAY, type Settings } from "../contract.ts";
+import { type BrowsePage, DAY, type Settings } from "../contract.ts";
 import { due, rowFor, Store, type Vault } from "../store.ts";
 
 const origin = "https://gitea.local";
@@ -37,7 +37,7 @@ function fixture() {
 		collect: async (_name: string, at: number) => seen(at),
 		write: async () => "team/demo",
 		publicItem: async () => true,
-		browse: async (_name: string, _query: unknown, _signal?: AbortSignal) => ({
+		browse: async (_name: string, _query: unknown, _signal?: AbortSignal): Promise<BrowsePage> => ({
 			repo: {
 				name: "team/demo",
 				visibility: "private" as const,
@@ -548,6 +548,112 @@ it("discards a browse page that lands after the selection changes", async () => 
 		});
 		await pending;
 		assert.doesNotMatch(JSON.stringify(store.state) + readFileSync(store.file, "utf8"), /Late page/);
+	} finally {
+		f.clean();
+	}
+});
+
+it("revokes browsed identities and late page, details and diff reads when refresh loses access", async () => {
+	const f = fixture();
+	const started = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+	const release = Promise.withResolvers<void>();
+	try {
+		const store = f.make();
+		await store.connect(origin, "token", f.vault, "");
+		await store.discover(f.vault);
+		const { binding } = store.state;
+		store.configure(config, binding, store.state.settingsRevision);
+		await store.refresh(true, f.vault, undefined, f.now);
+		const pick = { binding, repo: "TEAM/demo" };
+		const query = { ...pick, kind: "all", state: "all", page: 1 } as const;
+		const older = { ...pick, number: 3, pr: true };
+		const diff = { ...pick, pull: 3 };
+		const result = await store.browse(query, f.vault);
+		const late = { ...result, items: result.items.map((row) => ({ ...row, number: 4, title: "Late history" })) };
+		const collect = f.remote.collect;
+		const revision = store.state.selectionRevision;
+		let calls = 0;
+		const delay = async <T>(index: number, value: T) => {
+			calls++;
+			started[index].resolve();
+			await release.promise;
+			return value;
+		};
+		f.remote.browse = async () => delay(0, late);
+		f.remote.details = async () => delay(1, { description: "Late details" });
+		f.remote.diff = async () => delay(2, "Late diff");
+		const pending = Promise.all([
+			assert.rejects(store.browse({ ...query, page: 2 }, f.vault), /Could not browse/),
+			assert.rejects(store.details(older, f.vault), /Could not read/),
+			assert.rejects(store.diff(diff, f.vault), /Could not read/),
+		]);
+		await Promise.all(started.map(({ promise }) => promise));
+		f.remote.collect = async () => {
+			throw new ApiError("denied");
+		};
+		await store.refresh(true, f.vault, undefined, f.now + 6000);
+		assert.deepEqual(store.state.failed, ["team/demo"]);
+		assert.ok(store.state.selectionRevision > revision);
+		await assert.rejects(store.browse(query, f.vault), /tracked repository to browse/);
+		await assert.rejects(store.details(older, f.vault), /current item/);
+		await assert.rejects(store.diff(diff, f.vault), /current item/);
+		assert.equal(calls, 3);
+
+		// Even quick recovery cannot re-admit old identities or late replies.
+		f.remote.collect = collect;
+		await store.refresh(true, f.vault, undefined, f.now + 12_000);
+		assert.deepEqual(store.state.failed, []);
+		release.resolve();
+		await pending;
+		await assert.rejects(store.details(older, f.vault), /current item/);
+		await assert.rejects(store.details({ ...older, number: 4 }, f.vault), /current item/);
+		await assert.rejects(store.diff(diff, f.vault), /current item/);
+		assert.equal(calls, 3);
+		assert.doesNotMatch(
+			JSON.stringify(store.state) + readFileSync(store.file, "utf8"),
+			/Late history|Late details|Late diff/,
+		);
+		f.remote.browse = async () => result;
+		await store.browse(query, f.vault);
+		assert.deepEqual(await store.details(older, f.vault), { description: "Late details" });
+	} finally {
+		release.resolve();
+		f.clean();
+	}
+});
+
+it("expires older details and diff access after 15 minutes, including an in-flight reply", async (test) => {
+	const f = fixture();
+	try {
+		let now = f.now;
+		test.mock.method(Date, "now", () => now);
+		const store = f.make();
+		await store.connect(origin, "token", f.vault, "");
+		await store.discover(f.vault);
+		const { binding } = store.state;
+		store.configure(config, binding, store.state.settingsRevision);
+		const pick = { binding, repo: "team/demo" };
+		const query = { ...pick, kind: "all", state: "all", page: 1 } as const;
+		await store.browse(query, f.vault);
+		const older = { ...pick, number: 3, pr: true };
+		const diff = { ...pick, pull: 3 };
+		now += 15 * 60_000 - 1;
+		assert.deepEqual(await store.details(older, f.vault), { description: "Fixture" });
+		const started = Promise.withResolvers<void>();
+		const reply = Promise.withResolvers<string>();
+		f.remote.diff = () => {
+			started.resolve();
+			return reply.promise;
+		};
+		const pending = assert.rejects(store.diff(diff, f.vault), /Could not read/);
+		await started.promise;
+		now++;
+		reply.resolve("Late diff");
+		await pending;
+		await assert.rejects(store.details(older, f.vault), /current item/);
+		await assert.rejects(store.diff(diff, f.vault), /current item/);
+		await store.browse(query, f.vault);
+		assert.deepEqual(await store.details(older, f.vault), { description: "Fixture" });
 	} finally {
 		f.clean();
 	}

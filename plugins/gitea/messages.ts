@@ -192,6 +192,7 @@ export const messages = giteaPlugin.messages({
 		visibilityPublic: "Public",
 		visibilityInternal: "Internal",
 		visibilityPrivate: "Private",
+		visibilityUnknown: "Visibility unverified",
 		archived: "Archived",
 		defaultBranch: (branch: string) => `Default branch ${branch}`,
 		openIssues: (n: number) => `${n} open ${n === 1 ? "issue" : "issues"}`,

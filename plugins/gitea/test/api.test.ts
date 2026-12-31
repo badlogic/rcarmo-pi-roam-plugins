@@ -929,7 +929,13 @@ test("browses one bounded older page with repository metadata and no recent-wind
 					description: "x".repeat(1500),
 				}),
 			),
-		() => result([older], 200, 26),
+		(url) => {
+			const headers = new Headers({ "x-total-count": "26" });
+			const first = new URL(url);
+			first.searchParams.set("page", "1");
+			headers.set("link", `<${first}>; rel="first",<${first}>; rel="prev"`);
+			return Response.json([older], { headers });
+		},
 	);
 	const page = await api.browse("team/project", { kind: "issues", state: "closed", page: 2 });
 	assert.equal(page.page, 2);
@@ -969,7 +975,10 @@ test("browse bounds the page, reports a next page without a total, and refuses r
 	const { api } = fixture(
 		() => result(repo()),
 		() => result(full),
+		() => result(repo()),
+		() => result(full),
 	);
+	assert.equal((await api.browse("Team/Project", { kind: "pulls", state: "open", page: 1 })).hasNext, true);
 	const page = await api.browse("Team/Project", { kind: "pulls", state: "open", page: 100 });
 	assert.equal(page.items.length, 25);
 	// The explicit page cap ends browsing even when Gitea has more rows.
@@ -1035,4 +1044,99 @@ test("browse bounds the page, reports a next page without a total, and refuses r
 		total: 0,
 	});
 	assert.equal(disabled.requests.length, 1);
+});
+
+test("keeps visibility unverified if Gitea omits its internal flag", async () => {
+	for (const [internal, visibility] of [
+		[undefined, "unknown"],
+		[true, "internal"],
+		[false, "public"],
+	] as const) {
+		const { api, requests } = fixture(
+			() => result(repo("Team/Project", { internal })),
+			() => result([], 200, 0),
+		);
+		assert.equal(
+			(await api.browse("Team/Project", { kind: "all", state: "all", page: 1 })).repo.visibility,
+			visibility,
+		);
+		assert.equal(requests.length, 2);
+	}
+});
+
+test("browses Gitea's effective 10-row pages with a requested limit of 25", async () => {
+	const query = { kind: "pulls", state: "open" } as const;
+	for (const page of [1, 2, 3]) {
+		const { api, requests } = fixture(
+			() => result(repo()),
+			(request) => {
+				const link = (number: number, rel: string) => {
+					const url = new URL(request);
+					url.searchParams.set("page", String(number));
+					url.searchParams.sort();
+					return `<${url}>; rel="${rel}"`;
+				};
+				const links = [
+					...(page < 3 ? [link(page + 1, "next"), link(3, "last")] : []),
+					...(page > 1 ? [link(1, "first"), link(page - 1, "prev")] : []),
+				];
+				const rows = Array.from({ length: 10 }, (_, n) => ({
+					...issue((page - 1) * 10 + n + 1, 80, true),
+					state: "open",
+				}));
+				return Response.json(rows, { headers: { "x-total-count": "30", link: links.join(",") } });
+			},
+		);
+		const found = await api.browse("Team/Project", { ...query, page });
+		assert.equal(found.items.length, 10);
+		assert.equal(found.total, 30);
+		assert.equal(found.hasNext, page < 3);
+		assert.equal(requests.length, 2);
+		assert.equal(requests[1].url.searchParams.get("limit"), "25");
+	}
+
+	// When the proxy omits Link, there is still enough evidence to allow page 3.
+	const noLink = fixture(
+		() => result(repo()),
+		() =>
+			result(
+				Array.from({ length: 10 }, (_, n) => issue(n + 11, 80)),
+				200,
+				30,
+			),
+	);
+	assert.equal((await noLink.api.browse("Team/Project", { kind: "all", state: "all", page: 2 })).hasNext, true);
+});
+
+test("rejects contradictions in historical page counts and validated links", async () => {
+	const query = { kind: "all", state: "all", page: 2 } as const;
+	const rows = Array.from({ length: 10 }, (_, n) => issue(n + 11, 80));
+	const link = (page: number, rel: string, state = "all") =>
+		`</api/v1/repos/Team/Project/issues?state=${state}&page=${page}&limit=25>; rel="${rel}"`;
+	for (const headers of [
+		{ "x-total-count": "19" }, // Even a clamped second page needs at least 20 matches.
+		{ "x-total-count": "invalid" },
+		{ "x-total-count": "30", link: link(4, "next") },
+		{ "x-total-count": "30", link: link(3, "next", "open") },
+		{ "x-total-count": "30", link: [link(3, "next"), link(4, "last")].join(",") },
+		{ "x-total-count": "20", link: link(3, "next") },
+		{ "x-total-count": "30", link: [link(3, "next"), link(3, "next")].join(",") },
+	]) {
+		const { api, requests } = fixture(
+			() => result(repo()),
+			() =>
+				Response.json(rows, {
+					headers: new Headers(
+						Object.entries(headers).filter((entry): entry is [string, string] => entry[1] !== undefined),
+					),
+				}),
+		);
+		await assert.rejects(api.browse("Team/Project", query), error("invalid"));
+		assert.equal(requests.length, 2);
+	}
+	const empty = fixture(
+		() => result(repo()),
+		() => result([], 200, 26),
+	);
+	await assert.rejects(empty.api.browse("Team/Project", query), error("invalid"));
 });

@@ -91,7 +91,7 @@ const browsePage = obj({
 	repo: obj({
 		name: str({ max: 201 }),
 		// Authenticated visibility only; never a public-sharing decision.
-		visibility: union([lit("public"), lit("internal"), lit("private")]),
+		visibility: union([lit("public"), lit("internal"), lit("private"), lit("unknown")]),
 		archived: bool(),
 		description: str({ max: 1000 }),
 		website: str({ max: 2048 }),
@@ -187,6 +187,7 @@ export type Repo = Static<typeof repo>;
 const snapshot = obj({
 	settings,
 	settingsRevision: int({ min: 0 }),
+	selectionRevision: int({ min: 0 }),
 	zone: str(),
 	last: int(),
 	busy: bool(),

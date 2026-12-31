@@ -271,6 +271,82 @@ function headerNumber(value: string | null): number | undefined {
 	return value !== null && /^\d+$/.test(value) ? nonNegative(Number(value)) : undefined;
 }
 
+// Gitea may clamp the limit without changing it in the pagination URLs.
+// Read only the page numbers from links for this query; never follow a link.
+function browsePagination(headers: Headers, request: URL, page: number, rows: number) {
+	const rawTotal = headers.get("x-total-count");
+	const total = headerNumber(rawTotal);
+	if (rawTotal !== null && total === undefined) throw new ApiError("invalid");
+	const link = headers.get("link");
+	const pages = new Map<string, number>();
+	if (link !== null) {
+		if (link.length > 4096) throw new ApiError("invalid");
+		for (const part of link.split(",")) {
+			const match = /^\s*<([^<>]+)>;\s*rel="(next|last|first|prev)"\s*$/.exec(part);
+			const target = match && URL.parse(match[1], request);
+			// AppURL may use a different host than the configured connection.
+			if (
+				!match ||
+				!target ||
+				!/^https?:$/.test(target.protocol) ||
+				target.username ||
+				target.password ||
+				target.pathname !== request.pathname ||
+				target.hash ||
+				pages.has(match[2])
+			)
+				throw new ApiError("invalid");
+			const params = target.searchParams;
+			const dest = headerNumber(params.get("page"));
+			if (!dest || params.getAll("page").length !== 1) throw new ApiError("invalid");
+			params.set("page", String(page));
+			params.sort();
+			const expected = new URLSearchParams(request.search);
+			expected.sort();
+			if (params.toString() !== expected.toString()) throw new ApiError("invalid");
+			pages.set(match[2], dest);
+		}
+	}
+	const first = pages.get("first");
+	const prev = pages.get("prev");
+	const next = pages.get("next");
+	const last = pages.get("last");
+	const linkedNext = next !== undefined || last !== undefined;
+	if (
+		(first !== undefined && (first !== 1 || page === 1)) ||
+		(prev !== undefined && (prev >= page || (rows > 0 && prev !== page - 1))) ||
+		(next !== undefined && next !== page + 1) ||
+		(last !== undefined && last <= page) ||
+		(linkedNext && rows === 0)
+	)
+		throw new ApiError("invalid");
+	let hasNext = link === null ? rows === BROWSE_PAGE_SIZE : linkedNext;
+	if (total !== undefined) {
+		// Validate the observed rows against all bounded effective page sizes.
+		// Links disambiguate a full clamped page from an equally long last page.
+		let possible = false;
+		hasNext = false;
+		for (let size = 1; size <= BROWSE_PAGE_SIZE; size++) {
+			const offset = (page - 1) * size;
+			if (rows !== Math.min(size, Math.max(0, total - offset))) continue;
+			const end = Math.ceil(total / size);
+			const more = page < end;
+			const current = Math.max(1, Math.min(page, end));
+			if (
+				(link !== null && linkedNext !== more) ||
+				(last !== undefined && last !== end) ||
+				(prev !== undefined && prev !== current - 1) ||
+				(first !== undefined && current === 1)
+			)
+				continue;
+			possible = true;
+			hasNext ||= more;
+		}
+		if (!possible) throw new ApiError("invalid");
+	}
+	return { total, hasNext: page < BROWSE_MAX_PAGE && hasNext };
+}
+
 function retryTime(headers: Headers, now: number): number {
 	const retry = headers.get("retry-after");
 	const seconds = headerNumber(retry);
@@ -466,7 +542,7 @@ export class GiteaApi {
 		auth = true,
 		write?: Request,
 		diff = false,
-	): Promise<{ data: unknown; total?: number }> {
+	): Promise<{ data: unknown; total?: number; headers: Headers }> {
 		const url = new URL(`${PREFIX}${path}`, this.#origin);
 		if (url.origin !== this.#origin || url.pathname + url.search !== PREFIX + path) throw new ApiError("invalid");
 		const bucket = auth ? "authenticated" : "anonymous";
@@ -507,7 +583,7 @@ export class GiteaApi {
 			if (diff && body && !/^text\/(?:plain|x-diff)(?:;|$)/i.test(headers.get("content-type") ?? ""))
 				throw new ApiError("invalid");
 			try {
-				return { data: diff ? body : JSON.parse(body), total: headerNumber(headers.get("x-total-count")) };
+				return { data: diff ? body : JSON.parse(body), total: headerNumber(headers.get("x-total-count")), headers };
 			} catch {
 				throw new ApiError("invalid");
 			}
@@ -879,7 +955,14 @@ export class GiteaApi {
 		const summary = repoSummary(row, canonical);
 		const repo: BrowsePage["repo"] = {
 			name: canonical,
-			visibility: row.private === true ? "private" : row.internal === true ? "internal" : "public",
+			visibility:
+				row.private === true
+					? "private"
+					: row.internal === true
+						? "internal"
+						: row.private === false && row.internal === false
+							? "public"
+							: "unknown",
 			archived: row.archived === true,
 			description: clip(this.#project(summary.description), 1000),
 			website: summary.website,
@@ -898,10 +981,15 @@ export class GiteaApi {
 			limit: String(BROWSE_PAGE_SIZE),
 			...(query.kind !== "all" && { type: query.kind }),
 		});
-		const { data: result, total } = await this.#send(`${path}/issues?${params}`, signal);
+		const issuePath = `${path}/issues?${params}`;
+		const { data: result, headers } = await this.#send(issuePath, signal);
 		if (!Array.isArray(result) || result.length > BROWSE_PAGE_SIZE) throw new ApiError("invalid");
-		const offset = (query.page - 1) * BROWSE_PAGE_SIZE;
-		if (total !== undefined && result.length > 0 && total < offset + result.length) throw new ApiError("invalid");
+		const pagination = browsePagination(
+			headers,
+			new URL(PREFIX + issuePath, this.#origin),
+			query.page,
+			result.length,
+		);
 		const seen = new Set<number>();
 		const items: Item[] = [];
 		for (const raw of result) {
@@ -930,16 +1018,7 @@ export class GiteaApi {
 				...(comments !== undefined && { comments }),
 			});
 		}
-		const hasNext =
-			query.page < BROWSE_MAX_PAGE &&
-			(total !== undefined ? offset + result.length < total : result.length === BROWSE_PAGE_SIZE);
-		const checked = this.#project({
-			repo,
-			items,
-			page: query.page,
-			hasNext,
-			total: positiveTotal(total, offset + items.length),
-		});
+		const checked = this.#project({ repo, items, page: query.page, ...pagination });
 		return { ...checked, items: checked.items.map((item) => ({ ...item, title: clip(item.title, 280) })) };
 	}
 
