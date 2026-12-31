@@ -2136,7 +2136,8 @@ it("disconnects and requires explicit confirmation to revoke a guest Machine del
 	await user.click(revoke);
 	await screen.findByRole("dialog");
 	await page.behavior.setViewport(PHONE, "dark");
-	assert.equal(screen.getByRole("dialog").contains(document.activeElement), true);
+	const focusedInside = screen.getByRole("dialog").contains(document.activeElement);
+	assert.equal(focusedInside, true);
 	assert.deepEqual(requests, ["disconnect"]);
 	await user.keyboard("{Escape}");
 	await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
