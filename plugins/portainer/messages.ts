@@ -19,6 +19,16 @@ export const messages = portainerPlugin.messages({
 		machineName: (id: string) => `Container ${id}`,
 		machineMakeLead: "Review a dedicated, prepared container before allowing Pi Roam to work in it.",
 		machineSource: "Source Portainer endpoint",
+		machineSourceChecking: "Checking the saved Portainer source",
+		machineChooseEligibleSource: "Choose an eligible Portainer source before reviewing or making this Machine.",
+		machineSourceConnection: "Save the Portainer connection with a current API key in endpoint Settings.",
+		machineSourceReadOnly: "Read-only mode is on. Choose a dedicated endpoint or ask its owner to turn it off.",
+		machineSourceDestructive:
+			"Allow destructive workflows is off. Choose a dedicated endpoint or ask its owner to enable it.",
+		machineSourceTls: "Allow self-signed TLS is on. Use a verified TLS connection and turn this setting off.",
+		machineSourceCheckFailed: "Could not check the saved source. Check your access and retry.",
+		machineSourceSettings: "Endpoint Settings",
+		machineRetrySource: "Retry source check",
 		machineSourceMissing: "No Portainer endpoint with Edit access is available here.",
 		machineTransportLead:
 			"Use a dedicated direct Docker environment with verified TLS and HTTP/1.1 upgrade support. Review does not start a container process.",
@@ -50,7 +60,7 @@ export const messages = portainerPlugin.messages({
 			`Selected Docker host #${id} is not available in this list. Choose another host or enter the original ID manually.`,
 		machineTargetMissing:
 			"The selected target is not in this host’s list. Choose another or enter its full reference manually.",
-		machineDiscoveryUnavailable: "Guided discovery is not available. You can enter the target manually.",
+		machineDiscoveryUnavailable: "Guided discovery is not available. Retry after the Portainer plugin is ready.",
 		machineInventoryLimited: "Only the first 60 results are shown. Enter the target manually if it is not listed.",
 		machineLaunchSandbox: "Create sandbox",
 		machineLaunchSandboxFor: (host: string) => `Create sandbox on ${host}`,
@@ -128,13 +138,12 @@ export const messages = portainerPlugin.messages({
 				cleanup: "Cleaning up after failed setup",
 			})[phase],
 		sandboxLead:
-			"Create a disposable container that is deleted when this Machine is removed or expires. Use a stock template for on-demand setup, or choose a local image that already provides pi-env at /usr/local/libexec/pi-env and a sleep command.",
+			"Create and enrol a restricted container. Removing the Machine only detaches it; manage the container in Portainer. Use a stock template for on-demand setup, or choose a local image that already provides pi-env at /usr/local/libexec/pi-env and a sleep command.",
 		sandboxImage: "Image on the Docker host (name:tag or name@sha256:…)",
 		sandboxPreset: "Size",
 		sandboxPresetSmall: "Small · 1 CPU · 2 GiB",
 		sandboxPresetMedium: "Medium · 2 CPU · 4 GiB",
 		sandboxPresetLarge: "Large · 4 CPU · 8 GiB",
-		sandboxTtl: "Lifetime (hours, then it is deleted)",
 		sandboxNetwork: "Network",
 		sandboxNetworkNone: "None",
 		sandboxNetworkEgress: "Egress (opt-in)",
@@ -151,15 +160,6 @@ export const messages = portainerPlugin.messages({
 		sandboxName: (preset: string, image: string) => `Sandbox ${preset} · ${image}`,
 		sandboxProblems: "Fix these before making the sandbox:",
 		sandboxCompose: "Generated Compose (audit copy; provisioning binds to the container ID)",
-		sandboxCleanup: "Clean up expired sandboxes",
-		sandboxCleanupBusy: "Sandbox cleanup is already running. Try again shortly.",
-		sandboxReconcileLead:
-			"If the original source was removed, select a replacement with a Portainer administrator key and choose the original Docker host or enter its environment ID manually. Reconciliation only checks for absence.",
-		sandboxReconcile: "Reconcile with selected source",
-		sandboxReconciled: (reconciled: number, blocked: number) => `Reconciled ${reconciled} · still blocked ${blocked}`,
-		sandboxCleaned: (removed: number, kept: number, blocked: number, manual: number) =>
-			`Removed ${removed} · kept ${kept} · blocked ${blocked}` +
-			(manual ? `. Check ${manual} unresolved sandbox record(s) manually on the original host in Portainer.` : ""),
 		viewTitle: "Containers & stacks",
 		paneTitle: "Portainer",
 		sectionTitle: "Portainer",

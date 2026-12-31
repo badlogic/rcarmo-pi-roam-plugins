@@ -6,7 +6,6 @@ import {
 	int,
 	lit,
 	method,
-	num,
 	obj,
 	oneOf,
 	opt,
@@ -17,6 +16,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import type { EndpointId } from "./contract.ts";
+import { MACHINE_SOURCE_PROBLEMS } from "./machine-source.ts";
 import { portainerPlugin } from "./plugin.ts";
 
 // Verified direct mTLS with dedicated Portainer HTTP/1.1 egress only. The Make review binds the person's
@@ -80,7 +80,6 @@ export const SandboxRequest = obj({
 	environment: int({ min: 1, max: 2147483647 }),
 	image: str({ min: 1, max: 255 }),
 	preset: oneOf("small", "medium", "large"),
-	ttlHours: num({ min: 0.25, max: 168 }),
 	network: oneOf("none", "egress"),
 	storage: oneOf("tmpfs", "layer"),
 	docker: bool(),
@@ -99,34 +98,20 @@ export const SandboxReview = obj({
 	imageId: str({ max: 71 }),
 	preset: oneOf("small", "medium", "large"),
 	summary: str({ max: 512 }),
-	expiresAt: int({ min: 0 }),
 	problems: arr(str({ max: 1024 })),
 	warnings: arr(str({ max: 1024 })),
 	compose: str({ max: 8192 }),
 });
 
-export const SandboxCleanup = obj({
-	busy: bool(),
-	removed: int({ min: 0 }),
-	kept: int({ min: 0 }),
-	blocked: int({ min: 0 }),
-	manual: int({ min: 0 }),
-});
-
 // Visible to a person opening the Make form. Every method checks the person's grants first.
 export const SandboxDraft = portainerPlugin.remote("sandbox-draft", {
-	version: 2,
+	version: 3,
 	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: {},
 	methods: {
 		review: method(SandboxRequest, SandboxReview),
-		cleanup: method(obj({}), SandboxCleanup),
-		reconcile: method(
-			obj({ source: str<EndpointId>({ min: 1, max: 200 }), environment: int({ min: 1, max: 2147483647 }) }),
-			SandboxCleanup,
-		),
 	},
 });
 
@@ -148,7 +133,7 @@ const StockDraftInput = obj({
 });
 const StockDraftPlan = obj({ review: str({ min: 32, max: 32 }), warnings: arr(str({ max: 1024 }), { max: 4 }) });
 export const SandboxBootstrap = portainerPlugin.remote("sandbox-bootstrap", {
-	version: 2,
+	version: 3,
 	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
 	hostAddress: () => Server(),
 	admission: obj({}),
@@ -161,12 +146,13 @@ export const SandboxBootstrap = portainerPlugin.remote("sandbox-bootstrap", {
 });
 
 export const MachineDiscovery = portainerPlugin.remote("machine-discovery", {
-	version: 1,
+	version: 2,
 	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: {},
 	methods: {
+		eligibility: method(obj({ source }), obj({ problems: arr(oneOf(...MACHINE_SOURCE_PROBLEMS)) })),
 		hosts: method(
 			obj({ source }),
 			obj({
@@ -200,28 +186,3 @@ export const SandboxHost = obj({
 });
 export type SandboxHost = Static<typeof SandboxHost>;
 export const STOCK_BOOTSTRAP = "stock-npm-v1";
-
-/** What a sandbox Machine was provisioned as; stored beside the enrolment, never agent-visible. */
-export const SandboxRecord = obj({
-	machine: str({ min: 1, max: 200 }),
-	workspace: str({ min: 1, max: 200 }),
-	source: str({ min: 1, max: 200 }),
-	environment: int({ min: 1, max: 2147483647 }),
-	container: str({ max: 64 }),
-	// Older records have no reviewed host. Cleanup cannot use them to authorise a deletion.
-	host: opt(SandboxHost),
-	bootstrap: opt(lit(STOCK_BOOTSTRAP)),
-	workload: str({ min: 36, max: 36 }),
-	ownerHash: str({ min: 16, max: 16 }),
-	image: str({ min: 1, max: 255 }),
-	imageId: str({ max: 71 }),
-	preset: oneOf("small", "medium", "large"),
-	network: oneOf("none", "egress"),
-	storage: oneOf("tmpfs", "layer"),
-	docker: bool(),
-	user: str({ min: 3, max: 21 }),
-	createdBy: str({ min: 1, max: 200 }),
-	createdAt: int({ min: 0 }),
-	expiresAt: int({ min: 0 }),
-	state: oneOf("provisioning", "active", "expired", "teardown-failed", "gone"),
-});

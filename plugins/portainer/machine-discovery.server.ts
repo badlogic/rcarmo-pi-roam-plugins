@@ -11,7 +11,6 @@ import {
 	WORKLOAD_LABEL,
 } from "./machine-policy.ts";
 import { dockerRoute } from "./machine-wire.server.ts";
-import { SANDBOX_LABEL } from "./sandbox-policy.ts";
 
 const MAX_CHOICES = 60;
 const CONTAINER_ID = /^[a-f0-9]{64}$/;
@@ -134,7 +133,6 @@ export async function listMachineTargets(
 				!CONTAINER_ID.test(id) ||
 				row.State !== "running" ||
 				!dedicatedWorkload(labels) ||
-				labels[SANDBOX_LABEL] === "1" ||
 				Object.keys(networks).some((network) => network !== "none") ||
 				(Array.isArray(row.Mounts) && row.Mounts.length > 0) ||
 				(Array.isArray(row.Ports) && row.Ports.some((port) => typeof record(port).PublicPort === "number"))

@@ -164,6 +164,7 @@ it("opens the native Add Thing sheet with only its launching host or container s
 						host.serve(
 							MachineDiscovery,
 							() => ({
+								eligibility: async () => ({ problems: [] }),
 								hosts: async () => ({ items: hosts, limited: false }),
 								bind: async () => ({ pin: PIN }),
 								targets: async (target) => {
@@ -290,6 +291,7 @@ it("uses the session destination for inherited endpoint launches and requires Ma
 						host.serve(
 							MachineDiscovery,
 							({ workspace }) => ({
+								eligibility: async () => ({ problems: [] }),
 								hosts: async ({ source }) => {
 									assert.equal(workspace, session);
 									assert.equal(source, endpointA);
@@ -381,12 +383,15 @@ it(
 		const page = await fixturePage(
 			{
 				...options,
+				as: { person: ids.person("owner"), name: "Owner", owner: true },
 				serve: [
+					dashboardEndpoint,
 					{
 						serve(host) {
 							host.serve(
 								MachineDiscovery,
 								() => ({
+									eligibility: async () => ({ problems: [] }),
 									hosts: async ({ source }) => {
 										if (source === endpointA) {
 											await (++readsOfA === 1 ? lateHosts.promise : automaticHosts.promise);
@@ -441,14 +446,11 @@ it(
 											imageId: IMAGE,
 											preset: "medium",
 											summary: "Verified fixture",
-											expiresAt: Date.now() + 100_000,
 											problems: [],
 											warnings: [],
 											compose: "",
 										};
 									},
-									cleanup: noWrite,
-									reconcile: noWrite,
 								}),
 								{ admit: () => constant(allow({})) },
 							);
@@ -582,6 +584,7 @@ it(
 							host.serve(
 								MachineDiscovery,
 								() => ({
+									eligibility: async () => ({ problems: [] }),
 									hosts: async () => ({ items: [hosts[0]!], limited: false }),
 									bind: async () => ({ pin: PIN }),
 									targets: async () => ({ items: [], limited: false, pin: PIN }),
@@ -696,5 +699,95 @@ it(
 		await choose(page, "Saved image template", "Nix — docker.io/nixos/nix:latest");
 		await checkTheme();
 		assert.equal(calls().length, 1);
+	},
+);
+
+it(
+	"explains every saved-source blocker inside native Add Thing and retries without bypassing the source",
+	{ timeout: 90000 },
+	async (t) => {
+		let fixed = false;
+		let reads = 0;
+		const page = await fixturePage(
+			{
+				...options,
+				as: { person: ids.person("owner"), name: "Owner", owner: true },
+				address: `/w/${pi}/t/${endpointA}?view=${EndpointView}`,
+				serve: [
+					dashboardEndpoint,
+					{
+						serve(host) {
+							host.serve(
+								MachineDiscovery,
+								() => ({
+									eligibility: async ({ source }) => ({
+										problems:
+											fixed || source === endpointB
+												? []
+												: [
+														"machineSourceConnection",
+														"machineSourceReadOnly",
+														"machineSourceDestructive",
+														"machineSourceTls",
+													],
+									}),
+									hosts: async () => {
+										reads++;
+										return { items: hosts, limited: false };
+									},
+									bind: async () => ({ pin: PIN }),
+									targets: async () => ({
+										items: [{ id: IMAGE, name: "fixture:test" }],
+										limited: false,
+										pin: PIN,
+									}),
+								}),
+								{ admit: () => constant(allow({})) },
+							);
+						},
+					},
+				],
+			},
+			context,
+		);
+		t.after(() => page.close(context));
+		page.render(<DashboardFixture />);
+		const { screen, user } = page;
+		await page.behavior.setViewport(PHONE, "dark");
+		await user.click(await screen.findByRole("button", { name: "Open standalone Machine form" }));
+		const sheet = within(await screen.findByRole("dialog"));
+		await choose(page, "Source Portainer endpoint", "Source A");
+		assert.ok(await sheet.findByText(/Save the Portainer connection/));
+		assert.ok(sheet.getByText(/Read-only mode is on/));
+		assert.ok(sheet.getByText(/Allow destructive workflows is off/));
+		assert.ok(sheet.getByText(/Allow self-signed TLS is on/));
+		assert.ok(sheet.getByRole("link", { name: /Endpoint Settings/ }));
+		assert.ok(sheet.getByRole<HTMLButtonElement>("combobox", { name: "Docker host" }).disabled);
+		assert.equal(
+			sheet.getByRole("checkbox", { name: "Enter target details manually" }).getAttribute("aria-disabled"),
+			"true",
+		);
+		assert.equal(reads, 0);
+		const retry = sheet.getByRole("button", { name: "Retry source check" });
+		retry.focus();
+		await page.behavior.setViewport(PHONE, "light");
+		assert.equal(document.activeElement === retry, true);
+		fixed = true;
+		await user.keyboard("{Enter}");
+		await waitFor(() =>
+			assert.equal(sheet.getByRole<HTMLButtonElement>("combobox", { name: "Docker host" }).disabled, false),
+		);
+		assert.equal(sheet.queryByText(/Allow self-signed TLS is on/), null);
+		await choose(page, "Docker host", "Second Docker (#2)");
+		assert.ok(await sheet.findByRole("combobox", { name: "Local Docker image" }));
+		await page.behavior.setViewport(DESKTOP, "dark");
+		assert.match(sheet.getByRole("combobox", { name: "Docker host" }).textContent ?? "", /Second Docker/);
+		assert.ok(sheet.queryByText(/Removing the Machine only detaches it/));
+		assert.equal(sheet.queryByText(/Clean up expired sandboxes/), null);
+		assert.deepEqual(
+			page.log.calls.filter((call) => /^(makeThing|review)$/.test(call.method)),
+			[],
+		);
+		assert.deepEqual(page.errors, []);
 	},
 );

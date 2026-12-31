@@ -1124,11 +1124,33 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 });
 
 const unexpectedMachineCall = async () => assert.fail("this contract is not part of the manual form exercise");
+const manualEndpoint = standIn(EndpointKind, () => ({
+	summary: () =>
+		constant({
+			baseUrlHost: "fixture.invalid",
+			keyConfigured: true,
+			keyHint: null,
+			allowInsecureTls: false,
+			readOnly: false,
+			allowDestructive: true,
+			status: EMPTY_PORTAINER_HEALTH_STATUS,
+		}),
+	config: () => assert.fail("manual form does not read endpoint configuration"),
+	overview: unexpectedMachineCall,
+	workflow: unexpectedMachineCall,
+	request: unexpectedMachineCall,
+	setConnection: unexpectedMachineCall,
+	setApiKey: unexpectedMachineCall,
+	clearApiKey: unexpectedMachineCall,
+	setSafety: unexpectedMachineCall,
+	testConnection: unexpectedMachineCall,
+}));
 const manualDiscovery: StandIn = {
 	serve(host) {
 		host.serve(
 			MachineDiscovery,
 			() => ({
+				eligibility: async () => ({ problems: [] }),
 				hosts: async () => ({ items: [], limited: false }),
 				bind: unexpectedMachineCall,
 				targets: unexpectedMachineCall,
@@ -1137,86 +1159,6 @@ const manualDiscovery: StandIn = {
 		);
 	},
 };
-
-it("reconciles an unavailable sandbox source using the selected replacement and environment", async (t) => {
-	const pending = Promise.withResolvers<void>();
-	let calls = 0;
-	const page = await fixturePage(
-		{
-			tree: {
-				workspace: pi,
-				kind: ids.kind("pi.things.pi"),
-				name: "Root",
-				things: [{ thing: endpointA, kind: EndpointKind.name, name: "Replacement Portainer", ticks: ["edit"] }],
-			},
-			serve: [
-				manualDiscovery,
-				{
-					serve(host) {
-						host.serve(MachineDraft, () => ({ review: unexpectedMachineCall }), {
-							admit: () => constant(allow({})),
-						});
-						host.serve(
-							SandboxDraft,
-							() => ({
-								review: async () => assert.fail("reconciliation must not review a new sandbox"),
-								cleanup: async () => assert.fail("reconciliation must not run destructive cleanup"),
-								reconcile: async (target) => {
-									assert.deepEqual(target, { source: endpointA, environment: 3 });
-									calls++;
-									if (calls === 1) return { busy: true, removed: 0, kept: 0, blocked: 0, manual: 0 };
-									await pending.promise;
-									return { busy: false, removed: 1, kept: 0, blocked: 1, manual: 1 };
-								},
-							}),
-							{ admit: () => constant(allow({})) },
-						);
-					},
-				},
-			],
-			builtIns: [...BUILT_INS],
-			facets: [{ name: "rcarmo.portainer", facet: portainerWeb }],
-		},
-		context,
-	);
-	t.after(() => page.close(context));
-	t.after(() => pending.resolve());
-	page.render(<ContainerMachineMake blocked={false} onState={NOOP} workspace={pi} />);
-	const { screen, user } = page;
-	const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Reconcile with selected source" });
-	assert.ok(button.disabled);
-	const picker = await screen.findByRole("combobox", { name: "Source Portainer endpoint" });
-	await waitFor(() => assert.match(picker.textContent ?? "", /Replacement Portainer/));
-	await user.click(screen.getByRole("checkbox", { name: "Enter target details manually" }));
-	assert.ok(button.disabled);
-	const environment = screen.getByRole<HTMLInputElement>("textbox", { name: "Docker environment ID" });
-	fireEvent.change(environment, { target: { value: "3" } });
-	await waitFor(() => assert.equal(button.disabled, false));
-	environment.focus();
-	for (const [viewport, scheme] of [
-		[DESKTOP, "light"],
-		[DESKTOP, "dark"],
-		[PHONE, "light"],
-		[PHONE, "dark"],
-	] as const) {
-		await page.behavior.setViewport(viewport, scheme);
-		assert.equal(document.activeElement === environment, true);
-		assert.equal(environment.value, "3");
-		assert.equal(button.disabled, false);
-	}
-	button.focus();
-	await user.keyboard("{Enter}");
-	assert.ok(await screen.findByText("Sandbox cleanup is already running. Try again shortly."));
-	assert.equal(screen.queryByText("Reconciled 0 · still blocked 0"), null);
-	await waitFor(() => assert.equal(button.disabled, false));
-	button.focus();
-	await user.keyboard("{Enter}");
-	await waitFor(() => assert.equal(calls, 2));
-	assert.ok(button.disabled);
-	pending.resolve();
-	assert.ok(await screen.findByText("Reconciled 1 · still blocked 1"));
-	assert.deepEqual(page.errors, []);
-});
 
 it("reviews a container only after explicit transport confirmation, with live source Edit access", async (t) => {
 	const container = "a".repeat(64);
@@ -1238,6 +1180,7 @@ it("reviews a container only after explicit transport confirmation, with live so
 				],
 			},
 			serve: [
+				manualEndpoint,
 				manualDiscovery,
 				{
 					serve(host) {
@@ -1245,8 +1188,6 @@ it("reviews a container only after explicit transport confirmation, with live so
 							SandboxDraft,
 							() => ({
 								review: unexpectedMachineCall,
-								cleanup: unexpectedMachineCall,
-								reconcile: unexpectedMachineCall,
 							}),
 							{ admit: () => constant(allow({})) },
 						);
@@ -1298,7 +1239,9 @@ it("reviews a container only after explicit transport confirmation, with live so
 	await user.click(await screen.findByRole("button", { name: "Enrol existing container" }));
 	const picker = await screen.findByRole("combobox", { name: "Source Portainer endpoint" });
 	await waitFor(() => assert.equal(picker.textContent, "Editable Portainer"));
-	await user.click(screen.getByRole("checkbox", { name: "Enter target details manually" }));
+	const manual = screen.getByRole<HTMLButtonElement>("checkbox", { name: "Enter target details manually" });
+	await waitFor(() => assert.notEqual(manual.getAttribute("aria-disabled"), "true"));
+	await user.click(manual);
 	const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Full Docker container ID" });
 	fireEvent.change(screen.getByRole("textbox", { name: "Docker environment ID" }), { target: { value: "3" } });
 	fireEvent.change(input, { target: { value: container } });
