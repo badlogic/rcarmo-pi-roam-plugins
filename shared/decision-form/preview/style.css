@@ -17,6 +17,12 @@
 	overflow-wrap: anywhere;
 }
 
+/* The gallery reads as a page. Do not nest the live pane’s capped scroller. */
+.df [data-decision-scroll] {
+	max-block-size: none;
+	overflow-y: visible;
+}
+
 .df textarea {
 	max-inline-size: 100%;
 	overflow-wrap: anywhere;

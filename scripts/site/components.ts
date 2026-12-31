@@ -24,6 +24,14 @@ const contracts = new Map([
 ]);
 const contractNames = new Map([...contracts].map(([name, file]) => [file, name]));
 
+// TypeScript source can use emitted JavaScript extensions in relative specifiers.
+function resolveSource(file: string, specifier: string) {
+	const target = resolve(dirname(file), specifier);
+	const suffixes = target.endsWith(".jsx") ? [".tsx"] : target.endsWith(".js") ? [".ts", ".tsx"] : [];
+	const stem = target.replace(/\.jsx?$/, "");
+	return suffixes.map((suffix) => stem + suffix).find(existsSync) ?? target;
+}
+
 /** Follow facet imports and re-exports without evaluating plugin source. Count type dependencies too. */
 export async function componentConsumers(cwd: string, plugins: readonly { slug: string; path: string }[]) {
 	const usage = new Map<string, Set<string>>();
@@ -36,7 +44,9 @@ export async function componentConsumers(cwd: string, plugins: readonly { slug: 
 			if (cached) return cached;
 			const source = readFileSync(file, "utf8");
 			const parser = file.endsWith(".tsx") ? scan.tsx : scan.ts;
-			const refs = new Set(parser.scanImports(source).map(({ path }) => path));
+			// Bun’s standalone scanner rejects a shebang even though it is valid source.
+			const scanSource = source.replace(/^#![^\r\n]*/, "");
+			const refs = new Set(parser.scanImports(scanSource).map(({ path }) => path));
 			// Bun does not report imports that vanish at emit (including type-only re-exports).
 			const lease = await api.createSourceFile(file, source);
 			try {
@@ -71,7 +81,7 @@ export async function componentConsumers(cwd: string, plugins: readonly { slug: 
 						usage.set(key, users);
 					}
 				}
-				for (const ref of await references(file)) await visit(resolve(dirname(file), ref));
+				for (const ref of await references(file)) await visit(resolveSource(file, ref));
 			}
 			for (const facet of ["web.tsx", "server.ts", "worker.ts"]) {
 				const file = join(cwd, plugin.path, facet);

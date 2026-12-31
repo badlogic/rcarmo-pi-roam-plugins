@@ -214,6 +214,34 @@ describe("static catalog site layout & copy hygiene", () => {
 		}
 	});
 
+	test("discovers shebang facets and resolves relative JavaScript specifiers to TypeScript source", async () => {
+		const root = mkdtempSync(join(tmpdir(), "component-source-"));
+		const put = (path: string, text: string) => {
+			const file = join(root, path);
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, text);
+		};
+		try {
+			put("plugins/demo/worker.ts", `#!/usr/bin/env bun\r\nexport const load = () => import("./loader.js");`);
+			put(
+				"plugins/demo/loader.ts",
+				`export type { Plan } from "../../shared/plan-contract.js";
+				export { View } from "../../shared/pane/view.jsx";
+				export { Other } from "../../shared/other/view.js";`,
+			);
+			put("plugins/demo/loader.tsx", 'export type { Usage } from "../../shared/usage-contract.ts";');
+			put("shared/plan-contract.ts", "export type Plan = string;");
+			put("shared/usage-contract.ts", "export type Usage = string;");
+			put("shared/pane/view.tsx", "export const View = () => <div />;");
+			put("shared/other/view.tsx", "export const Other = () => <span />;");
+			const users = await componentConsumers(root, [{ slug: "demo", path: "plugins/demo" }]);
+			expect([...users.keys()].sort()).toEqual(["other", "pane", "plan-contract"]);
+			for (const slugs of users.values()) expect([...slugs]).toEqual(["demo"]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	test("ships styled pane content before the gallery script runs", () => {
 		const html = readFileSync(join(DOCS, "components/index.html"), "utf8");
 		const { window } = new JSDOM(html);
