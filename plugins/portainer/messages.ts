@@ -78,6 +78,8 @@ export const messages = portainerPlugin.messages({
 			"Your saved templates changed in another window. This draft is still here. Cancel and reopen to edit the latest list.",
 		sandboxTemplatesInvalid:
 			"Give each template a name and a Docker image reference with a tag or sha256 digest, such as docker.io/library/debian:latest. Do not enter a URL or credentials.",
+		sandboxTemplatesTooLong: (name: number, image: number) =>
+			`Use at most ${name} characters for a name and ${image} for an image reference. Your draft was kept.`,
 		sandboxTemplatesLimit: (limit: number) => `You can save up to ${limit} templates.`,
 		sandboxTemplateRow: (n: number) => `Template ${n}`,
 		sandboxTemplateName: (n: number) => `Name for template ${n}`,

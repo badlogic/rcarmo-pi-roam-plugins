@@ -7,7 +7,7 @@ import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { fixturePage } from "../../../shared/test/component.ts";
-import { PortainerSandboxTemplatesPreference as preference } from "../sandbox-templates.ts";
+import { MAX_TEMPLATE_IMAGE, PortainerSandboxTemplatesPreference as preference } from "../sandbox-templates.ts";
 import portainerWeb, { PortainerPreferenceSection } from "../web.tsx";
 
 it("edits personal sandbox templates, retains a refused or stale draft, and can clear all defaults", async (t) => {
@@ -61,6 +61,27 @@ it("edits personal sandbox templates, retains a refused or stale draft, and can 
 	await user.click(save());
 	assert.ok(await view.findByText(/Do not enter a URL or credentials/));
 	assert.equal(sets().length, 0);
+	// The first 255 characters are themselves a valid mutable tag. A native paste must
+	// retain the digest suffix rather than truncate the input to that tag.
+	const tag = `${"a".repeat(MAX_TEMPLATE_IMAGE - ":stable".length)}:stable`;
+	const pinned = `${tag}@sha256:${"a".repeat(64)}`;
+	const reference = image(5);
+	const priorClipboard = await navigator.clipboard.readText();
+	try {
+		await navigator.clipboard.writeText(pinned);
+		reference.focus();
+		reference.select();
+		const modifier = /mac/i.test(navigator.platform) ? "Meta" : "Control";
+		await user.keyboard(`{${modifier}>}v{/${modifier}}`);
+		await waitFor(() => assert.equal(reference.value, pinned));
+	} finally {
+		await navigator.clipboard.writeText(priorClipboard);
+	}
+	await user.click(save());
+	assert.ok(await view.findByText(/255 for an image reference. Your draft was kept/));
+	assert.equal(reference.value, pinned);
+	assert.equal(name(1).value, "Edited Alpine");
+	assert.equal(sets().length, 0, "an overlong paste writes neither the pin nor a truncated tag");
 	fireEvent.change(image(5), { target: { value: "registry.example:5000/team/base:test" } });
 	page.calls.refuse(MyPreferences, "set", invalid("args", "Fixture refusal"));
 	await user.click(save());

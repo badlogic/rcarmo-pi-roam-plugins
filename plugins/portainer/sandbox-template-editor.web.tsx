@@ -48,7 +48,12 @@ export function SandboxTemplateEditor() {
 
 	const conflict = draft !== undefined && savedKey !== undefined && draft.base !== savedKey;
 	const value = draft?.rows.map(({ name, image }) => ({ name: name.trim(), image: image.trim() }));
-	const dirty = draft !== undefined && value !== undefined && listKey(value) !== draft.base;
+	// Keep pasted text intact. maxlength can turn an overlong digest pin into a valid tag
+	// before validation ever sees the user's original reference.
+	const overlong = draft?.rows.some(
+		({ name, image }) => name.length > MAX_TEMPLATE_NAME || image.length > MAX_TEMPLATE_IMAGE,
+	);
+	const dirty = draft !== undefined && value !== undefined && (overlong || listKey(value) !== draft.base);
 	const change = (rows: Row[]) => {
 		if (!draft || action.pending) return;
 		setDraft({ ...draft, rows });
@@ -62,7 +67,7 @@ export function SandboxTemplateEditor() {
 	};
 	const save = () => {
 		if (!draft || value === undefined || !ready || !dirty || conflict || action.pending) return;
-		if (checkValue(preference.schema, value) !== undefined) {
+		if (overlong || checkValue(preference.schema, value) !== undefined) {
 			setInvalidDraft(true);
 			return;
 		}
@@ -106,7 +111,6 @@ export function SandboxTemplateEditor() {
 											}}
 											value={row.name}
 											autoComplete="off"
-											maxLength={MAX_TEMPLATE_NAME}
 											onValueChange={(name) =>
 												change(
 													draft.rows.map((entry) => (entry.id === row.id ? { ...entry, name } : entry)),
@@ -120,7 +124,6 @@ export function SandboxTemplateEditor() {
 											value={row.image}
 											autoComplete="off"
 											spellCheck={false}
-											maxLength={MAX_TEMPLATE_IMAGE}
 											onValueChange={(image) =>
 												change(
 													draft.rows.map((entry) => (entry.id === row.id ? { ...entry, image } : entry)),
@@ -166,7 +169,15 @@ export function SandboxTemplateEditor() {
 					)}
 					{draft.rows.length === 0 && <RowNote>{t("sandboxTemplatesEmpty")}</RowNote>}
 					{conflict && <ErrorLine text={t("sandboxTemplatesConflict")} />}
-					{invalidDraft && <ErrorLine text={t("sandboxTemplatesInvalid")} />}
+					{invalidDraft && (
+						<ErrorLine
+							text={
+								overlong
+									? t("sandboxTemplatesTooLong", MAX_TEMPLATE_NAME, MAX_TEMPLATE_IMAGE)
+									: t("sandboxTemplatesInvalid")
+							}
+						/>
+					)}
 					{showRefusal && <ErrorLine text={action.error} />}
 					<Stack gap="small">
 						<Button
