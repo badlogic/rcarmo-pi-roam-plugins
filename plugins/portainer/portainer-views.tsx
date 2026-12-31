@@ -693,7 +693,16 @@ export function PortainerEndpointDashboard({
 	const panel = useRef<HTMLElement>(null);
 	const detailsId = useId();
 	const [selected, setSelected] = useState<number>();
-	const [overview, setOverview] = useState<PortainerOverview | null>(null);
+	const connectionKey = JSON.stringify([
+		thing,
+		summary.baseUrlHost,
+		summary.keyConfigured,
+		summary.allowInsecureTls,
+		summary.keyHint,
+		summary.connectionStamp,
+	]);
+	const [loadedOverview, setOverview] = useState<{ connectionKey: string; overview: PortainerOverview } | null>(null);
+	const overview = loadedOverview?.connectionKey === connectionKey ? loadedOverview.overview : null;
 	const [refresh, setRefresh] = useState(0);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -711,7 +720,7 @@ export function PortainerEndpointDashboard({
 			try {
 				const next = await overviewReads.consume(
 					access,
-					JSON.stringify([thing, host, force]),
+					JSON.stringify([connectionKey, host, force]),
 					(signal) =>
 						access.overview(
 							{ refresh: force, ...(host === undefined ? {} : { environmentId: host }) },
@@ -722,10 +731,13 @@ export function PortainerEndpointDashboard({
 				);
 				if (running.signal.aborted) return;
 				setSelected(next.selectedEnvironmentId ?? undefined);
-				setOverview(next);
+				setOverview({ connectionKey, overview: next });
 				if (force) setRefresh((n) => n + 1);
 			} catch (err) {
-				if (!running.signal.aborted) setError(err instanceof Error ? err.message : String(err));
+				if (!running.signal.aborted) {
+					setOverview(null);
+					setError(err instanceof Error ? err.message : String(err));
+				}
 			} finally {
 				if (request.current === running) {
 					request.current = null;
@@ -733,7 +745,7 @@ export function PortainerEndpointDashboard({
 				}
 			}
 		},
-		[access, summary.keyConfigured, thing],
+		[access, connectionKey, summary.keyConfigured],
 	);
 
 	useEffect(() => {
@@ -766,6 +778,7 @@ export function PortainerEndpointDashboard({
 
 	const activeSummary = overview?.summary ?? summary;
 	const status = activeSummary.status;
+	const loading = !overview && !error;
 	const statusLabel = t(
 		(
 			{
@@ -779,7 +792,6 @@ export function PortainerEndpointDashboard({
 	const environments = overview?.environments ?? [];
 	const host = environments.find((env) => env.id === selected);
 	const hostOverview = overview?.selectedEnvironmentId === selected ? overview : null;
-	const loading = !overview && !error;
 	const settingsHref = links.href({ kind: "thing", workspace, thing }, { kind: "settings" });
 	// Only the selected, loaded host's visible readings; never copy endpoint/host names or inventory payloads.
 	const sendContext =
@@ -817,10 +829,16 @@ export function PortainerEndpointDashboard({
 						<span>{activeSummary.baseUrlHost || t("kindTitle")}</span>
 					</span>
 					<span>
-						<span aria-hidden="true" className={styles.dot} data-state={error ? "error" : status.state} />
+						<span
+							aria-hidden="true"
+							className={styles.dot}
+							data-state={
+								error ? "error" : access && summary.keyConfigured && loading ? "unknown" : status.state
+							}
+						/>
 						{error
 							? t("refreshFailed")
-							: busy
+							: busy || (access && summary.keyConfigured && loading)
 								? t(host && !hostOverview ? "loadingHost" : "refreshing")
 								: statusLabel}
 					</span>
@@ -870,7 +888,15 @@ export function PortainerEndpointDashboard({
 					<MetricGrid data={{ "data-portainer-kpis": "" }}>
 						<MetricCell
 							label={t("metricInstance")}
-							value={status.portainerVersion ? `v${status.portainerVersion}` : statusLabel}
+							value={
+								error
+									? t("statusError")
+									: loading
+										? t("metricLoading")
+										: status.portainerVersion
+											? `v${status.portainerVersion}`
+											: statusLabel
+							}
 						/>
 						<MetricCell
 							label={t("hostsHeading")}

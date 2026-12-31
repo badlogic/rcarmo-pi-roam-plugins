@@ -166,7 +166,8 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const summary = endpoint.kind === "ready" && endpoint.held.can.edit ? endpoint.held.data.summary : undefined;
 	// Connection safety changes invalidate any in-flight discovery and review for this source.
 	const sourceSafety =
-		summary && `${summary.keyConfigured}:${summary.allowInsecureTls}:${summary.readOnly}:${summary.allowDestructive}`;
+		summary &&
+		`${summary.connectionStamp ?? ""}:${summary.keyConfigured}:${summary.allowInsecureTls}:${summary.readOnly}:${summary.allowDestructive}`;
 	const eligibilityRead = useMemo(
 		() =>
 			discovery && from !== undefined && canMake

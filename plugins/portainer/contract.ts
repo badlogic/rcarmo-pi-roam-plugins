@@ -183,6 +183,7 @@ export const EMPTY_PORTAINER_HEALTH_STATUS: PortainerHealthStatus = {
 };
 
 export const PortainerEndpointSummarySchema = obj({
+	connectionStamp: opt(str()),
 	baseUrlHost: str(),
 	keyConfigured: bool(),
 	keyHint: union([str(), nul()]),

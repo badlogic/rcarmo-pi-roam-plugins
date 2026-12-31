@@ -12,12 +12,15 @@ import { it, mock, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import {
+	type Ctx,
 	BACKGROUND_CONTEXT as ctx,
 	type PiRoamPrincipal,
+	until,
 	Workspace,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { callerKey, Things } from "@earendil-works/pi-roam/v1/server";
+import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import {
 	builtInPlugin,
 	owner,
@@ -29,7 +32,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { createSavedConnectionGate } from "../../../shared/saved-connection/guard.server.ts";
-import { type EndpointId, EndpointKind, PortainerDraft } from "../contract.ts";
+import { type EndpointId, EndpointKind, PortainerDraft, type SecretHandle } from "../contract.ts";
 import {
 	ContainerMachine,
 	type ContainerMachineId,
@@ -522,6 +525,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 		};
 		if (request.method === "GET" && path === `/prefix/api/endpoints/${ENV}`) return void send(endpoint);
 		if (request.method === "GET" && path === "/prefix/api/endpoints") {
+			if (!url.search) return void send([endpoint], record.listStatus);
 			if (url.searchParams.get("excludeSnapshots") !== "true" || url.searchParams.get("limit") !== "61")
 				return void send({}, 400);
 			return void send([
@@ -1849,6 +1853,167 @@ it(
 				await server.host
 					.root(async (c) => (await c.get(RemovalProbe, {})).resume({ lost: false }, c), ctx)
 					.catch(() => undefined);
+				await h.close(ctx);
+			}
+		} finally {
+			await server.close(ctx);
+		}
+	},
+);
+
+it(
+	"cold-migrates a bound legacy endpoint without editing its credential, and revokes old pins on real edits",
+	{ timeout: 120_000 },
+	async (t) => {
+		const dir = await mkdtemp(join(tmpdir(), "pm-legacy-endpoint-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const fixture = await fakePortainer(t, dir);
+		const root = join(dir, "stage");
+		const plugin = await stagePlugin(root, "portainer");
+		const file = join(plugin, "server.ts");
+		const modern = await readFile(file, "utf8");
+		// The legacy record really has the old schema and is migrated when the fixed server opens it.
+		const legacy = modern
+			.replace(
+				"import { Secrets, valueUnavailable, withSecret }",
+				"import { Sealed as SealedSchema, Secrets, valueUnavailable, withSecret }",
+			)
+			.replace(
+				"connectionRevision: union([str(), nul()]),\n\tcredentialWriteFence: union([str(), nul()]),\n\tbaseUrl: str(),\n\torigin: str(),\n\tsecretToken: union([str(), nul()]),",
+				"baseUrl: str(),\n\torigin: str(),\n\tsecretToken: union([str(), nul()]),\n\tpendingSealed: union([SealedSchema, nul()]),",
+			)
+			.replace('"record", {\n\tversion: 3,', '"record", {\n\tversion: 1,')
+			.replace("empty: EMPTY_STORED_ENDPOINT,", "empty: legacyRecord(EMPTY_STORED_ENDPOINT),")
+			.replace(
+				"await EndpointRecord.start(thing, initial, ctx);",
+				"await EndpointRecord.start(thing, legacyRecord(initial), ctx);",
+			);
+		assert.ok(legacy.includes("version: 1,\n\tschema: StoredEndpointRecordSchema"));
+		assert.ok(legacy.includes("pendingSealed: union([SealedSchema, nul()])"));
+		await writeFile(
+			file,
+			`${legacy}\nfunction legacyRecord({ connectionRevision, credentialWriteFence, ...stored }) { return { ...stored, pendingSealed: null }; }\n`,
+		);
+		let server = await testServer({ plugins: [root, TEST_MODEL_PROVIDER] }, ctx);
+		try {
+			const h = await testHarness(server, { plugins: [plugin, builtInPlugin("environments")] }, ctx);
+			const { workspace } = h;
+			try {
+				const by = await owner(server, ctx);
+				const run = <T>(call: Parameters<typeof server.host.root<T>>[0]) =>
+					server.host.root(call, ctx, { principal: by });
+				const source = await run(async (c) => {
+					const { keyHandle } = await (await c.get(PortainerDraft, {})).stageKey({ secret: KEY }, c);
+					const space = await c.get(Workspace, { workspace });
+					return (
+						await space.makeThing!(
+							{
+								kind: EndpointKind.name,
+								name: "Legacy connection",
+								input: { baseUrl: fixture.url, keyHandle, readOnly: false, allowDestructive: true },
+							},
+							c,
+						)
+					).thing as EndpointId;
+				});
+				await h.close(ctx);
+				await writeFile(file, modern);
+				server = await server.restart(ctx);
+
+				const endpoint = (c: Ctx<PiRoamPrincipal>) => c.get(EndpointKind.contract, { workspace, thing: source });
+				const summary = () => run(async (c) => until((await endpoint(c)).summary!, () => true, c));
+				const eligibility = () =>
+					run(async (c) => (await c.get(MachineDiscovery, { workspace })).eligibility({ source }, c));
+				const hostChoice = () =>
+					run(async (c) => {
+						const result = await (await c.get(MachineDiscovery, { workspace })).hosts({ source }, c);
+						assert.equal(result.items[0]?.id, ENV);
+						const choice = result.items[0]?.choice;
+						assert.ok(choice);
+						return choice;
+					});
+				const bind = (choice: string) =>
+					run(async (c) =>
+						(await c.get(MachineDiscovery, { workspace })).bind({ source, environment: ENV, choice }, c),
+					);
+				const review = () =>
+					run(async (c) =>
+						(await c.get(SandboxDraft, { workspace })).review({ ...request(), source, verifiedHttp1: true }, c),
+					);
+				const make = (review: string) =>
+					run(async (c) =>
+						(await c.get(Workspace, { workspace })).makeThing!(
+							{ kind: ContainerMachine.name, name: "Must not make", input: { review } },
+							c,
+						),
+					);
+				const save = (allowInsecureTls: boolean, keyHandle?: SecretHandle) =>
+					run(async (c) =>
+						(await endpoint(c)).setConnection!(
+							{ baseUrl: fixture.url, allowInsecureTls, ...(keyHandle ? { keyHandle } : {}) },
+							c,
+						),
+					);
+				assert.equal((await summary()).connectionStamp, undefined, "the legacy digest stays server-only");
+				assert.deepEqual(await eligibility(), { problems: [] });
+				assert.equal(fixture.record.requests, 0, "eligibility only opens the saved key locally");
+				const legacyChoice = await hostChoice();
+				const legacyPin = (await bind(legacyChoice)).pin;
+				await save(false);
+				assert.deepEqual(await eligibility(), { problems: [] });
+				assert.equal((await summary()).connectionStamp, undefined, "no-op Save leaves the legacy record untouched");
+				server = await server.restart(ctx);
+				assert.equal(await hostChoice(), legacyChoice, "legacy connection identity survives a second cold start");
+				assert.equal((await bind(legacyChoice)).pin, legacyPin, "a no-op Save does not rotate a legacy pin");
+				const legacyReview = (await review()).review;
+				assert.ok(legacyReview);
+				await save(true);
+				const b = (await summary()).connectionStamp;
+				assert.match(b ?? "", /^[0-9a-f-]{36}$/);
+				assert.deepEqual(await eligibility(), { problems: ["machineSourceTls"] });
+				await save(false);
+				const a = (await summary()).connectionStamp;
+				assert.match(a ?? "", /^[0-9a-f-]{36}$/);
+				assert.notEqual(a, b, "A→B→A creates two different saved revisions");
+				await assert.rejects(bind(legacyChoice), /changed/);
+				await assert.rejects(make(legacyReview), /changed|review/);
+				const currentChoice = await hostChoice();
+				const currentReview = (await review()).review;
+				assert.ok(currentReview);
+				const { keyHandle } = await run(async (c) =>
+					(await c.get(PortainerDraft, {})).stageKey({ secret: KEY }, c),
+				);
+				await save(false, keyHandle);
+				assert.notEqual(
+					(await summary()).connectionStamp,
+					a,
+					"replacing even a same-hint key rotates the revision",
+				);
+				await assert.rejects(bind(currentChoice), /changed/);
+				await assert.rejects(make(currentReview), /changed|review/);
+				assert.equal(fixture.record.creates, 0);
+
+				const overview = (refresh = false) => run(async (c) => (await endpoint(c)).overview!({ refresh }, c));
+				assert.equal((await overview()).summary.status.state, "connected");
+				fixture.record.listStatus = 503;
+				await assert.rejects(overview(true), /Could not load the Portainer overview/);
+				assert.equal((await summary()).status.state, "error");
+				fixture.record.listStatus = 200;
+				assert.equal((await overview(true)).summary.status.state, "connected");
+				await server.host.root(async (c) => (await c.get(Secrets, {})).keepOnly({ thing: source }, c), ctx);
+				const count = fixture.record.requests;
+				assert.deepEqual(await eligibility(), { problems: ["machineSourceVault"] });
+				await assert.rejects(hostChoice(), /Check the vault or replace the key/);
+				await assert.rejects(overview(), /Check the vault or replace the key/);
+				assert.equal(
+					fixture.record.requests,
+					count,
+					"the lost vault binding blocks even cached overview and never dispatches",
+				);
+				const after = await summary();
+				assert.equal(after.status.state, "error");
+				assert.equal(JSON.stringify(after).includes(KEY), false);
+			} finally {
 				await h.close(ctx);
 			}
 		} finally {

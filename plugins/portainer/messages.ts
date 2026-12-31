@@ -49,6 +49,8 @@ export const messages = portainerPlugin.messages({
 		machineSource: "Source Portainer endpoint",
 		machineSourceChecking: "Checking the saved Portainer source",
 		machineChooseEligibleSource: "Choose an eligible Portainer source before reviewing or making this Machine.",
+		machineSourceVault:
+			"Pi could not unlock the saved API key. Check the vault or replace the key in endpoint Settings.",
 		machineSourceConnection: "Save the Portainer connection with a current API key in endpoint Settings.",
 		machineSourceReadOnly: "Read-only mode is on. Choose a dedicated endpoint or ask its owner to turn it off.",
 		machineSourceDestructive:
