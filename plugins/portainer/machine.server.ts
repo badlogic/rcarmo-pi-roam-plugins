@@ -16,6 +16,7 @@ import {
 	type FacetHost,
 	type Host,
 	int,
+	type JsonValue,
 	nul,
 	obj,
 	oneOf,
@@ -139,13 +140,23 @@ const Enrolment = portainerPlugin.thingValue(ContainerMachine, "target", {
 	schema: union([EnrolmentSchema, nul()]),
 	empty: null,
 });
+const SandboxValueSchema = union([SandboxRecord, nul()]);
+type SandboxRecordValue = Static<typeof SandboxRecord>;
+
+// v2 adds an optional bootstrap marker. Keep everything already on disk, including
+// null, absent fields and markers written by a v1 rollout. Chord validates the result.
+function keepSandboxV1<T extends JsonValue>(old: JsonValue, from: number): T {
+	if (from !== 1) throw new Error(`Unsupported Portainer sandbox schema version ${from}`);
+	return old as T;
+}
+
 // A separate value, so existing enrolments need no migration. Null for enrolled containers.
 const SandboxValue = portainerPlugin.thingValue(ContainerMachine, "sandbox", {
-	version: 1,
-	schema: union([SandboxRecord, nul()]),
+	version: 2,
+	schema: SandboxValueSchema,
 	empty: null,
+	migrate: keepSandboxV1<Static<typeof SandboxValueSchema>>,
 });
-type SandboxRecordValue = Static<typeof SandboxRecord>;
 const AuditEvent = obj({
 	at: int({ min: 0 }),
 	event: oneOf("created", "expired", "torn-down", "teardown-failed", "refused", "orphan-reported", "reconciled"),
@@ -160,10 +171,12 @@ const AuditEvent = obj({
 });
 // Server-only registry of provisioned sandboxes: quotas, expiry and teardown survive a
 // reload, and the audit trail records lifecycle events without keys or environment values.
+const SandboxRegistrySchema = obj({ records: arr(SandboxRecord), audit: arr(AuditEvent) });
 const SandboxRegistry = portainerPlugin.document("sandboxes", {
-	version: 1,
-	schema: obj({ records: arr(SandboxRecord), audit: arr(AuditEvent) }),
+	version: 2,
+	schema: SandboxRegistrySchema,
 	initial: () => ({ records: [], audit: [] }),
+	migrate: keepSandboxV1<Static<typeof SandboxRegistrySchema>>,
 	persist: true,
 	checkpointWhen: () => true,
 });
