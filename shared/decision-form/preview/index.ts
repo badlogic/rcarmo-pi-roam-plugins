@@ -1,13 +1,18 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
+import styles from "../decision-form.module.css";
 import { DecisionForm } from "../decision-form.tsx";
-import { EMPTY_REPLY } from "../decisions.ts";
+import { EMPTY_REPLY, MAX } from "../decisions.ts";
 import { BLOCKER, CHECKLIST } from "../fixtures.ts";
 import { PREVIEW_LABELS as labels } from "../labels.ts";
 
 const noop = () => {};
-const form = (decision: typeof CHECKLIST, mode: "full" | "compact", extra = {}) =>
-	render(
+// Supply the preview's own fields for rows whose live component reveals them on demand.
+
+const form = (decision: typeof CHECKLIST, mode: "full" | "compact", extra = {}) => {
+	const ownWords = decision.questions.filter(({ choices }) => choices !== undefined);
+	let at = 0;
+	return render(
 		h(DecisionForm, {
 			decision,
 			labels,
@@ -21,7 +26,25 @@ const form = (decision: typeof CHECKLIST, mode: "full" | "compact", extra = {}) 
 			...extra,
 		}),
 		{ identifierPrefix: `decision-${mode}-` },
-	);
+	).replace(/(<button[^>]* data-decision-say=""[^>]*>[^<]*<\/button>)/g, (button) => {
+		const question = ownWords[at++];
+		if (!question) return button;
+		return (
+			button +
+			render(
+				h("textarea", {
+					className: styles.field,
+					"aria-label": labels.wordsFor(question.question),
+					"data-df-words": "",
+					hidden: true,
+					maxLength: MAX.words,
+					placeholder: labels.orWordsPlaceholder,
+					rows: 1,
+				}),
+			)
+		);
+	});
+};
 
 export default {
 	group: "collaborate",

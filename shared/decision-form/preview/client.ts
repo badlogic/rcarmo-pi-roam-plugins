@@ -21,7 +21,7 @@ function read(form: HTMLElement, decision: Decision): Reply {
 			const picks = [...(row?.querySelectorAll<HTMLInputElement>("input:checked") ?? [])].map(
 				(input) => input.closest<HTMLElement>("[data-choice]")!.dataset.choice!,
 			);
-			return [id, { picks, words: row?.querySelector("textarea")?.value ?? "" }];
+			return [id, { picks, words: row?.querySelector<HTMLTextAreaElement>("textarea:not([hidden])")?.value ?? "" }];
 		}),
 	);
 	return { each, all: form.querySelector<HTMLTextAreaElement>("[data-decision-general] textarea")?.value ?? "" };
@@ -37,7 +37,7 @@ export default function mount(root: HTMLElement) {
 			event.preventDefault();
 			const reply = read(form, decision);
 			const checked = checkReply(decision, reply);
-			const note = form.querySelector<HTMLOutputElement>("footer output")!;
+			const note = form.querySelector<HTMLOutputElement>("[data-decision-note]")!;
 			note.value = checked.ok ? "" : checked.issue === "empty" ? "Pick something, or write" : "Check the answer";
 			// Preview only: the text a caller could place. This page sends nothing.
 			out.value = checked.ok
@@ -48,11 +48,30 @@ export default function mount(root: HTMLElement) {
 					)
 				: "";
 		});
+		for (const toggle of form.querySelectorAll<HTMLButtonElement>("[data-decision-say]")) {
+			const field = toggle.parentElement?.querySelector<HTMLTextAreaElement>("[data-df-words]");
+			if (!field) continue;
+			toggle.addEventListener("click", () => {
+				field.hidden = false;
+				toggle.hidden = true;
+				field.focus();
+			});
+			field.addEventListener("keydown", (event) => {
+				if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat || field.value)
+					return;
+				event.preventDefault();
+				field.hidden = true;
+				toggle.hidden = false;
+				toggle.focus();
+			});
+		}
 		form.querySelector("[data-decision-suggested]")?.addEventListener("click", () => {
 			const filled = withSuggested(decision, read(form, decision), ids);
 			for (const row of form.querySelectorAll<HTMLElement>("[data-question-id]")) {
 				const suggested = saidAt(filled.each, row.dataset.questionId!)?.picks ?? [];
-				const unanswered = !row.querySelector(":checked");
+				const unanswered =
+					!row.querySelector(":checked") &&
+					!row.querySelector<HTMLTextAreaElement>("textarea:not([hidden])")?.value.trim();
 				for (const input of row.querySelectorAll<HTMLInputElement>("input")) {
 					const choice = input.closest<HTMLElement>("[data-choice]")!.dataset.choice!;
 					if (unanswered && suggested.includes(choice)) input.checked = true;

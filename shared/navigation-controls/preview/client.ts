@@ -23,7 +23,7 @@ export default function wireOverview(root: HTMLElement) {
 		});
 	});
 	map.addEventListener("click", (event) => {
-		const r = map.getBoundingClientRect();
+		const r = map.querySelector("svg")!.getBoundingClientRect();
 		x = event.detail === 0 ? 94 : (188 * (event.clientX - r.left)) / r.width;
 		y = event.detail === 0 ? 58 : (116 * (event.clientY - r.top)) / r.height;
 		paint();

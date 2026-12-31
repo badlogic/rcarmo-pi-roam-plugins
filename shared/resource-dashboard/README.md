@@ -10,7 +10,7 @@ For a paginated popover, pass `stablePaging` to keep the search field on its own
 
 `useDashboardRefresh` schedules one read after the previous load settles and defers a due read while the pane is hidden. Consumers own the read, cancellation and pending state. `RefreshMinutesField` uses Elanor’s native number control; `refreshInterval` scales the saved minutes per hour to Hour, Day or Week.
 
-Proxmox and Portainer use the dashboard controls in cluster and endpoint views. Daisy uses `DashboardAction`, `Freshness` and the binary byte formatter. The components are web-only; `refresh.ts` can also be used in preference schemas. Stage the catalog root with `shared/` in tests.
+Proxmox and Portainer use the dashboard controls in cluster and endpoint views. Daisy uses `DashboardAction`, `Freshness` and the binary byte formatter. Hydra uses the cards, freshness and shared time scales. Webterm uses `DashboardAction` for its folder terminal control. The components are web-only; `refresh.ts` can also be used in preference schemas. Stage the catalog root with `shared/` in tests.
 
 Use the stylesheet’s `compact` class on session dashboards for 11.5 px labels and 12.5 px headings at the default browser text size. It also sets the metric grid’s type scale, without changing host controls or full-page dashboards.
 

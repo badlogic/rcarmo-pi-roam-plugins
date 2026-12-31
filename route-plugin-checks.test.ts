@@ -41,6 +41,10 @@ describe("route-plugin-checks", () => {
 			"scripts/site/previews.ts",
 			"scripts/lib/catalog-order.ts",
 			"shared/README.md",
+			"shared/folder-terminal/README.md",
+			"shared/plan-contract/preview/index.ts",
+			"shared/steward-contract/preview/index.ts",
+			"shared/usage-contract/README.md",
 			"shared/send-to-agent/README.md",
 			"shared/metric-grid/preview/index.ts",
 			"shared/target-picker/preview/client.ts",
@@ -55,6 +59,7 @@ describe("route-plugin-checks", () => {
 		expect(selectPluginsForChangedFiles(["catalog.json"], slugs)).toEqual(slugs);
 		for (const file of [
 			"shared/send-to-agent/messages.ts",
+			"shared/usage-contract.ts",
 			"shared/target-picker/preview.ts",
 			"bun.lock",
 			"shared/metric-grid/test/fixture.md",

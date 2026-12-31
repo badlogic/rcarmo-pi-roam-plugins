@@ -1,10 +1,10 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { JSDOM } from "jsdom";
-import { validateExample } from "./scripts/site/components.ts";
+import { componentConsumers, validateExample } from "./scripts/site/components.ts";
 import { pluginsByLastChange } from "./scripts/lib/catalog-order.ts";
 import { wrapSocialDescription } from "./scripts/lib/social-cards.ts";
 import type { Catalog } from "./scripts/sync-catalog.ts";
@@ -128,6 +128,92 @@ describe("static catalog site layout & copy hygiene", () => {
 		expect(()=>validateExample("sparkline",{...sample,entry:"[Gone](gone.ts)"})).toThrow("Broken entry point");
 	});
 
+	test("catalogues the four existing contracts with their facet consumers and valid source links", () => {
+		const index = JSON.parse(readFileSync(join(DOCS, "components/index.json"), "utf8"));
+		const html = readFileSync(join(DOCS, "components/index.html"), "utf8");
+		const expected = {
+			"folder-terminal": ["folder-terminal.web.ts", ["daisy", "webterm"]],
+			"plan-contract": ["plan-contract.ts", ["goals", "plan"]],
+			"steward-contract": ["steward-contract.ts", ["steward", "subscriptions"]],
+			"usage-contract": ["usage-contract.ts", ["dream", "steward", "telemetry", "usage"]],
+		} as const;
+		for (const [name, [file, users]] of Object.entries(expected)) {
+			const entry = index.find((item: { name: string }) => item.name === name);
+			expect(entry.users).toEqual([...users]);
+			expect(entry.entry).toContain(`(../${file})`);
+			expect(entry.interactive).toBe(false);
+			expect(html).toContain(`href="https://github.com/rcarmo/pi-roam-plugins/blob/main/shared/${file}"`);
+		}
+		expect(index.some((item: { name: string }) => item.name.includes("shortcut-reference"))).toBe(false);
+	});
+
+	test("rejects parent traversal, URL ambiguity, directories and symlinks in entry links", () => {
+		const example = { group: "integrate", summary: "Contract", caption: "Example", html: "<p>Example</p>" } as const;
+		const link = (name: string, path: string) => validateExample(name, { ...example, entry: `[Source](${path})` });
+		expect(() => link("folder-terminal", "../folder-terminal.web.ts#L1-L2")).not.toThrow();
+		for (const path of [
+			"../plan-contract.ts",
+			"../README.md",
+			"%2e%2e/folder-terminal.web.ts",
+			".././folder-terminal.web.ts",
+			"../folder-terminal.web.ts?raw=1",
+			"preview",
+			"https://example.test/code.ts",
+			"/shared/folder-terminal.web.ts",
+		])
+			expect(() => link("folder-terminal", path), path).toThrow("Broken entry point");
+		expect(() => link("sparkline", "../folder-terminal.web.ts")).toThrow("Broken entry point");
+		const folder = join(ROOT, "shared/folder-terminal");
+		const temporary = mkdtempSync(join(folder, "link-test-"));
+		try {
+			symlinkSync(join(ROOT, "shared/plan-contract.ts"), join(temporary, "source.ts"));
+			expect(() => link("folder-terminal", `${relative(folder, temporary)}/source.ts`)).toThrow(
+				"Broken entry point",
+			);
+		} finally {
+			rmSync(temporary, { recursive: true, force: true });
+		}
+	});
+
+	test("follows type-only imports, barrels and cycles without counting comments, strings or test files", async () => {
+		const root = mkdtempSync(join(tmpdir(), "component-consumers-"));
+		const put = (path: string, text: string) => {
+			const file = join(root, path);
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, text);
+		};
+		try {
+			put(
+				"plugins/demo/web.tsx",
+				`import type { Plan } from "./barrel.ts";
+				// import type { Scare } from "../../shared/steward-contract.ts";
+				const text = 'export type { Scare } from "../../shared/steward-contract.ts"';
+				import {type Usage} from "../../shared/usage-contract.ts";
+				const dummy = <div />;`,
+			);
+			put(
+				"plugins/demo/barrel.ts",
+				`export type { Plan } from "../../shared/plan-contract.ts";
+				export { value } from "../../shared/pane/service.ts";
+				export * from "./cycle.ts";`,
+			);
+			put("plugins/demo/cycle.ts", 'export * from "./barrel.ts";');
+			put("plugins/demo/demo.test.ts", 'import "../../shared/steward-contract.ts";');
+			put("shared/plan-contract.ts", "export type Plan = string;");
+			put("shared/usage-contract.ts", "export type Usage = string;");
+			put("shared/steward-contract.ts", "throw new Error('must not execute');");
+			put("shared/pane/service.ts", "export const value = 1;");
+			const plugins = [{ slug: "demo", path: "plugins/demo" }];
+			const users = await componentConsumers(root, plugins);
+			expect([...users.keys()].sort()).toEqual(["pane", "plan-contract", "usage-contract"]);
+			for (const slugs of users.values()) expect([...slugs]).toEqual(["demo"]);
+			put("plugins/demo/barrel.ts", 'export type { Scare } from "../../shared/pane/preview/index.ts";');
+			await expect(componentConsumers(root, plugins)).rejects.toThrow("imports site-only");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	test("ships styled pane content before the gallery script runs", () => {
 		const html = readFileSync(join(DOCS, "components/index.html"), "utf8");
 		const { window } = new JSDOM(html);
@@ -204,6 +290,31 @@ describe("static catalog site layout & copy hygiene", () => {
 			doc.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
 			expect(doc.activeElement===open).toBe(true);
 		} finally {window.close()}
+	});
+
+	test("static sunburst has no inert controls and the decision preview can send private words", () => {
+		const { window } = new JSDOM(readFileSync(join(DOCS, "components/index.html"), "utf8"), {
+			runScripts: "outside-only",
+		});
+		try {
+			const doc = window.document;
+			expect(doc.querySelector("#sunburst svg[role=img]")).not.toBeNull();
+			expect(doc.querySelector("#sunburst .demo :is(button,[role=button],[tabindex])")).toBeNull();
+			const script = doc.querySelector('script[src*="examples-"]')!.getAttribute("src")!;
+			window.eval(readFileSync(join(DOCS, "components", script), "utf8"));
+			const host = doc.querySelector('[data-decision="checklist"]')!;
+			const open = host.querySelector<HTMLButtonElement>("[data-decision-say]")!;
+			open.click();
+			const field = host.querySelector<HTMLTextAreaElement>("[data-df-words]:not([hidden])")!;
+			expect(doc.activeElement === field).toBe(true);
+			field.value = "Review with the team";
+			host.querySelector<HTMLButtonElement>("[data-decision-suggested]")!.click();
+			expect(field.closest("[data-question-id]")!.querySelector(":checked")).toBeNull();
+			host.querySelector<HTMLFormElement>("form")!.dispatchEvent(new window.Event("submit", { cancelable: true }));
+			expect(host.querySelector<HTMLOutputElement>("[data-df-out]")!.value).toContain("Review with the team");
+		} finally {
+			window.close();
+		}
 	});
 
 	test("preserves catalogue landmarks around rendered design Markdown", () => {
