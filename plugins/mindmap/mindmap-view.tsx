@@ -1,4 +1,4 @@
-import { Button, EmptyState, Field, IconButton, Input } from "@earendil-works/elanor-react";
+import { Button, EmptyState, Field, IconButton, Input, Link } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
@@ -42,15 +42,19 @@ import {
 	useRegistry,
 	VisibilityIcon,
 } from "@earendil-works/pi-roam/v1/web";
+import { MeModalRoute, meRoute } from "@earendil-works/pi-roam/v1/web/chrome";
 import { type SessionTabs, useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { FilePane } from "@earendil-works/pi-roam/v1/web/files";
+import { useModalRouteHref } from "@earendil-works/pi-roam/v1/web/kit";
 import { type PaneId, usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
+import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type SidePartProps, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	type MouseEvent as ReactMouseEvent,
 	type PointerEvent as ReactPointerEvent,
+	type RefObject,
 	useCallback,
 	useEffect,
 	useId,
@@ -143,8 +147,9 @@ import {
 	updateNodeText,
 	validReparentTargets,
 } from "./mindmap-model.ts";
-import { useNavigationKeys } from "./navigation-keys.ts";
+import { useNavigationKeys, useNavigationReference } from "./navigation-keys.ts";
 import { MindmapPresencePublisher, useMindmapRoom } from "./presence.web.tsx";
+import { ShortcutReference } from "./shortcut-reference.tsx";
 import { type MindmapColorScheme, rasterizeMindmapSvgToPng, renderMindmapExportSvg } from "./svg-export.ts";
 
 const EMPTY_READ = [] as const;
@@ -425,6 +430,7 @@ interface CheckedRouteRecord {
 
 export function MindmapSidePane({ session, conversation, route }: SidePartProps<MindmapSpot | undefined>) {
 	const { t } = useMessages(messages);
+	const paneRef = useRef<HTMLElement>(null);
 	const hold = useHeld(MindmapService, {}, EMPTY_READ);
 	const client = hold.kind === "ready" ? hold.held.plain : undefined;
 	const tabs = useSessionTabs();
@@ -854,6 +860,7 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 			className={styles.pane}
 			data-coding-session={session}
 			data-mindmap-pane="ready"
+			ref={paneRef}
 		>
 			<div className={styles.finderBar}>
 				<WorkspacePathFinder
@@ -901,6 +908,7 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 				</section>
 			) : verifiedSpot ? (
 				<MindmapDocumentHost
+					paneRef={paneRef}
 					client={readyClient}
 					closeKey={verifiedCloseKey}
 					key={`${session}\0${verifiedSpot.machine}\0${verifiedSpot.path}`}
@@ -928,12 +936,14 @@ export function MindmapSidePane({ session, conversation, route }: SidePartProps<
 }
 
 function MindmapDocumentHost({
+	paneRef,
 	client,
 	target,
 	sendTarget,
 	closeKey,
 	onUnsavedChange,
 }: {
+	readonly paneRef: RefObject<HTMLElement | null>;
 	readonly client: MindmapClient;
 	readonly target: FrozenTarget;
 	readonly closeKey: string;
@@ -1035,6 +1045,7 @@ function MindmapDocumentHost({
 		<>
 			<ErrorLine text={reloadError} />
 			<MindmapEditorSurface
+				paneRef={paneRef}
 				client={client}
 				closeKey={closeKey}
 				key={`${loaded.snapshot.revision}\0${loaded.epoch}`}
@@ -1050,6 +1061,7 @@ function MindmapDocumentHost({
 }
 
 function MindmapEditorSurface({
+	paneRef,
 	client,
 	target,
 	sendTarget,
@@ -1059,6 +1071,7 @@ function MindmapEditorSurface({
 	onReloadDisk,
 	onUnsavedChange,
 }: {
+	readonly paneRef: RefObject<HTMLElement | null>;
 	readonly client: MindmapClient;
 	readonly target: FrozenTarget;
 	readonly snapshot: MindmapFileSnapshot;
@@ -1142,6 +1155,7 @@ function MindmapEditorSurface({
 	return (
 		<CommandScope>
 			<MindmapValidCanvas
+				paneRef={paneRef}
 				client={client}
 				closeKey={closeKey}
 				initialDoc={initialParsed.document}
@@ -1266,6 +1280,7 @@ function wireIdentity(local: MindmapDocument, persisted: MindmapDocument) {
 }
 
 function MindmapValidCanvas({
+	paneRef,
 	client,
 	target,
 	snapshot,
@@ -1280,6 +1295,7 @@ function MindmapValidCanvas({
 	onReloadDisk,
 	onUnsavedChange,
 }: {
+	readonly paneRef: RefObject<HTMLElement | null>;
 	readonly client: MindmapClient;
 	readonly target: FrozenTarget;
 	readonly snapshot: MindmapFileSnapshot;
@@ -1356,6 +1372,15 @@ function MindmapValidCanvas({
 	const movePopup = usePopup();
 	const linksPopup = usePopup();
 	const exportPopup = usePopup();
+	const shortcutPopup = usePopup();
+	// Use the registered native preference section; hosted previews may not have it.
+	const keySettings = useRegistry(PreferenceSections)?.find((section) => section.name === "keys");
+	const modalHref = useModalRouteHref();
+	const shortcutTrigger = useRef<HTMLButtonElement>(null);
+	const shortcutInvoker = useRef<HTMLElement | null>(null);
+	const restoreShortcutFocus = useRef(false);
+	const restoringShortcutFocus = useRef(false);
+	const shortcutEscapeHeld = useRef(false);
 	const [linkTargetChoice, setLinkTargetChoice] = useState("");
 	const [pendingNewLinkDrafts, setPendingNewLinkDrafts] = useState<
 		Readonly<Record<string, { readonly from: string; readonly to: string; readonly label: string }>>
@@ -1465,6 +1490,7 @@ function MindmapValidCanvas({
 	const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number }>();
 	const moving = (hand || space) && !editingNodeId;
 	const touchNavigation = useRef(false);
+	const touchContacts = useRef(new Set<number>());
 	const [showOverview, setShowOverview] = useState<boolean>();
 	const [viewportSize, setViewportSize] = useState(EMPTY_STAGE);
 	const overviewOpen = showOverview ?? (layoutResult.nodes.length > 1 && viewportSize.width >= 780);
@@ -2397,6 +2423,7 @@ function MindmapValidCanvas({
 	// The tree supplies default arrow navigation only when Pi has no command or chord for the press.
 	const handleCanvasKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
 		if (
+			shortcutPopup.open ||
 			editingNodeId ||
 			reloading ||
 			event.target !== event.currentTarget ||
@@ -3032,19 +3059,25 @@ function MindmapValidCanvas({
 				return { ...current, panX: current.panX + x, panY: current.panY + y };
 			});
 		const clear = () => {
+			touchContacts.current.clear();
+			shortcutEscapeHeld.current = false;
 			tapSpace.current = null;
 			setSpace(false);
 			cancelActiveDrag();
 			stopMotion();
 		};
 		const up = (e: KeyboardEvent) => {
+			if (e.key === "Escape" || e.code === "Escape") shortcutEscapeHeld.current = false;
 			if (e.code === "Space" || e.key === " ") {
 				setSpace(false);
 
 				tapSpace.current = null;
 			}
 		};
+		const endTouch = (e: PointerEvent) => touchContacts.current.delete(e.pointerId);
 		window.addEventListener("keyup", up);
+		window.addEventListener("pointerup", endTouch, true);
+		window.addEventListener("pointercancel", endTouch, true);
 		window.addEventListener("blur", clear);
 		const detach = attachGestures(el, {
 			wheel: "grid",
@@ -3155,6 +3188,8 @@ function MindmapValidCanvas({
 		return () => {
 			detach();
 			window.removeEventListener("keyup", up);
+			window.removeEventListener("pointerup", endTouch, true);
+			window.removeEventListener("pointercancel", endTouch, true);
 			window.removeEventListener("blur", clear);
 		};
 	}, [cancelActiveDrag, stopMotion]);
@@ -3281,7 +3316,7 @@ function MindmapValidCanvas({
 		action();
 	};
 	const command = (action: () => void) => () => {
-		if (!dragRef.current && !touchNavigation.current && !actionsBlocked) navigate(action);
+		if (!shortcutPopup.open && !dragRef.current && !touchNavigation.current && !actionsBlocked) navigate(action);
 	};
 	const nodeCommand = (action: () => void) =>
 		canvasFocus === "node" && writable
@@ -3353,6 +3388,43 @@ function MindmapValidCanvas({
 				}
 			: undefined,
 	);
+	const shortcutGroups = useNavigationReference(keys, writable);
+	const shortcutGestureActive = () =>
+		!!dragRef.current || touchNavigation.current || touchContacts.current.size > 0 || space;
+	const changeShortcutPopup: typeof shortcutPopup.onOpenChange = (open, details) => {
+		if (open) {
+			if (!shown || reloading || shortcutGestureActive()) return;
+			shortcutInvoker.current = shortcutTrigger.current;
+		} else {
+			const reason = details && "reason" in details ? details.reason : undefined;
+			restoreShortcutFocus.current =
+				reason === "escape-key" || reason === "close-press" || reason === "trigger-press";
+			if (reason === "escape-key") shortcutEscapeHeld.current = true;
+		}
+		shortcutPopup.onOpenChange(open, details);
+	};
+	useLayoutEffect(() => {
+		if (shortcutPopup.open) {
+			if (!shown || reloading) shortcutPopup.onOpenChange(false);
+			return;
+		}
+		const from = shortcutInvoker.current;
+		shortcutInvoker.current = null;
+		if (!restoreShortcutFocus.current) return;
+		restoreShortcutFocus.current = false;
+		if (!shown || reloading) return;
+		const usable = (node: HTMLElement | null | undefined): node is HTMLElement =>
+			!!node?.isConnected &&
+			!!editorRootRef.current?.contains(node) &&
+			!node.closest("[hidden],[inert],:disabled") &&
+			node.getClientRects().length > 0;
+		const selected = nodeElementsRef.current.get(selectedNodeId);
+		const focus = usable(from) ? from : usable(selected) ? selected : viewportRef.current;
+		// Restoring the same invoking focus must not reveal a card the person had panned away from.
+		restoringShortcutFocus.current = true;
+		focus?.focus({ preventScroll: true });
+		restoringShortcutFocus.current = false;
+	}, [shortcutPopup, shown, reloading, selectedNodeId]);
 	const focusNode = (node: PositionedMindmapNode) =>
 		navigate(() => {
 			setTransform({
@@ -3375,6 +3447,7 @@ function MindmapValidCanvas({
 				)
 			}
 			onKeyUpCapture={(e) => {
+				if (shortcutPopup.open) return;
 				if (
 					e.key === " " &&
 					tapSpace.current === e.target &&
@@ -3384,7 +3457,12 @@ function MindmapValidCanvas({
 					handleToggleCollapsed(selectedNodeId);
 			}}
 			onKeyDownCapture={(e) => {
-				if (e.defaultPrevented) return;
+				if (e.key === "Escape") {
+					if (!e.repeat) shortcutEscapeHeld.current = false;
+					else if (shortcutEscapeHeld.current && !e.nativeEvent.isComposing && e.keyCode !== 229)
+						e.preventDefault();
+				}
+				if (shortcutPopup.open || e.defaultPrevented) return;
 				if (
 					!actionsBlocked &&
 					!e.nativeEvent.isComposing &&
@@ -3397,6 +3475,27 @@ function MindmapValidCanvas({
 					const key = e.key.toLowerCase();
 					if (commandTakes(e.nativeEvent)) return;
 					const mod = e.ctrlKey || e.metaKey;
+					if (
+						e.key === "?" &&
+						!mod &&
+						!e.altKey &&
+						!e.repeat &&
+						shown &&
+						document.activeElement === e.target &&
+						(e.target === viewportRef.current || e.target.matches('[role="treeitem"][data-node-id]')) &&
+						!e.target.closest('[role="dialog"], [role="menu"]') &&
+						!isComposingRef.current &&
+						!shortcutGestureActive() &&
+						!movePopup.open &&
+						!linksPopup.open &&
+						!exportPopup.open
+					) {
+						// Pi still needs the prevented event to clear an unmatched first step.
+						e.preventDefault();
+						shortcutInvoker.current = e.target;
+						shortcutPopup.onOpenChange(true, { event: e.nativeEvent });
+						return;
+					}
 					if (!mod && !e.altKey && key === " ") {
 						if (!e.repeat) {
 							setSpace(true);
@@ -3406,7 +3505,7 @@ function MindmapValidCanvas({
 						e.stopPropagation();
 						return;
 					}
-					if (key === "escape") setGroup(undefined);
+					if (key === "escape" && !e.repeat) setGroup(undefined);
 				}
 				if (e.key === "Tab" || e.key.startsWith("Arrow")) {
 					setFollowing(null);
@@ -3775,23 +3874,48 @@ function MindmapValidCanvas({
 							<OpenInNewIcon />
 						</IconButton>
 					) : null}
-					<Popover.Root>
-						<Popover.Trigger render={<IconButton title={t("shortcuts")} aria-label={t("shortcuts")} />}>
+					<Popover.Root
+						modal="trap-focus"
+						popup={draftPopup({ ...shortcutPopup, onOpenChange: changeShortcutPopup })}
+					>
+						<Popover.Trigger
+							render={<IconButton ref={shortcutTrigger} title={t("shortcuts")} aria-label={t("shortcuts")} />}
+						>
 							<KeyboardIcon />
 						</Popover.Trigger>
-						<Popover.Portal>
-							<Popover.Positioner align="end" side="bottom" sideOffset={4}>
-								<Popover.Popup
-									className={styles.popoverBody}
-									data-mindmap-shortcuts=""
-									aria-label={t("shortcuts")}
-								>
-									<h4 className={styles.popoverHeading}>{t("shortcuts")}</h4>
-									<span>{t("navigationHint")}</span>
-									{writable ? <span>{t("shortcutsHint")}</span> : null}
-								</Popover.Popup>
-							</Popover.Positioner>
-						</Popover.Portal>
+						<ShortcutReference
+							pane={paneRef}
+							labels={{
+								title: t("shortcuts"),
+								close: t("shortcutClose"),
+								action: t("shortcutAction"),
+								shortcut: t("shortcutKey"),
+								unassigned: t("shortcutUnassigned"),
+							}}
+							groups={shortcutGroups}
+							footerAction={
+								keySettings ? (
+									<Link
+										data-mindmap-shortcut-settings=""
+										href={modalHref(
+											MeModalRoute,
+											meRoute.format({ kind: "section", name: keySettings.name }),
+										)}
+										onClick={(event) => {
+											if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey)
+												shortcutPopup.onOpenChange(false);
+										}}
+									>
+										{t("shortcutPreferences")}
+									</Link>
+								) : undefined
+							}
+							notes={[
+								t("shortcutSettings"),
+								t("shortcutFallbacks"),
+								...(writable ? [t("shortcutPrimary")] : []),
+							]}
+						/>
 					</Popover.Root>
 				</div>
 			</div>
@@ -4003,7 +4127,7 @@ function MindmapValidCanvas({
 			<ErrorLine text={mutationError ?? exportError} />
 			{!writable && editingNodeId !== null ? <RowNote>{t("liveWriteAccessLost")}</RowNote> : null}
 
-			<div className={styles.workspaceSplit}>
+			<div className={styles.workspaceSplit} inert={shortcutPopup.open}>
 				<div className={styles.stage}>
 					<CanvasMenu
 						disabled={!writable || actionsBlocked}
@@ -4035,6 +4159,7 @@ function MindmapValidCanvas({
 								}
 							}}
 							onPointerDownCapture={(e) => {
+								if (e.pointerType === "touch") touchContacts.current.add(e.pointerId);
 								ignoreDragClick.current = false;
 								if (e.target === e.currentTarget && e.pointerType !== "touch" && !editingNodeId)
 									e.currentTarget.focus({ preventScroll: true });
@@ -4225,7 +4350,11 @@ function MindmapValidCanvas({
 												if (writable) startEditing(item.id);
 											}}
 											onFocus={(e) => {
-												if (!isEditing && e.target.matches(":focus-visible"))
+												if (
+													!restoringShortcutFocus.current &&
+													!isEditing &&
+													e.target.matches(":focus-visible")
+												)
 													revealFocus(e.currentTarget, e.target);
 												if (e.target === e.currentTarget && selectedNodeIdRef.current !== item.id) {
 													setSelectedNodeId(item.id);
