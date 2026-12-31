@@ -67,15 +67,15 @@ export async function readGuestRegistration(
 	auth: ProxmoxAuthConfig,
 	guest: GuestMachineSelection,
 	signal: AbortSignal,
-	refused: (key: RegistrationRefusal) => Error = refuse,
+	refused: (key: RegistrationRefusal, cause?: unknown) => Error = refuse,
 ) {
 	const { body } = await requestProxmoxApi(
 		auth,
 		{ method: "GET", path: "/cluster/resources", query: { type: "vm" }, timeoutMs: 5_000 },
 		{ signal },
-	).catch(() => {
+	).catch((cause) => {
 		signal.throwIfAborted();
-		throw refused("machineLinkUnavailable");
+		throw refused("machineLinkUnavailable", cause);
 	});
 	const data = (body as { data?: unknown } | null)?.data;
 	if (!Array.isArray(data)) throw refused("machineLinkIdentityMissing");

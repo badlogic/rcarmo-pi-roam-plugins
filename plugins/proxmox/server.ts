@@ -67,12 +67,8 @@ import {
 	type SetProxmoxConnection,
 	validateProxmoxTokenId,
 } from "./contract.ts";
-import {
-	createMachineLinkReviews,
-	MachineLinkSchema,
-	machineLinkMethods,
-	readGuestRegistration,
-} from "./machine-links.server.ts";
+import { checkGuestReadinessAuthority, readGuestReadinessRegistration } from "./guest-readiness.server.ts";
+import { createMachineLinkReviews, MachineLinkSchema, machineLinkMethods } from "./machine-links.server.ts";
 import { retainOverview } from "./overview-cache.ts";
 import { proxmoxPlugin } from "./plugin.ts";
 import { ProxmoxSecretStaging } from "./staging.ts";
@@ -385,26 +381,28 @@ export default defineFacet((host, self) => {
 			const person = caller.kind === "person" ? caller.person : undefined;
 			const things = objSelf.get(Things, {});
 
-			const guestReadinessAuthority = async (ctx: Ctx<PiRoamPrincipal>) => {
-				const refused = () =>
-					forbidden("Proxmox guest readiness requires a Pi owner with cluster Edit", {
-						message: messages.message("guestReadinessAuthority"),
-					});
-				ctx.abortSignal?.throwIfAborted();
-				if (caller.kind !== "person") throw refused();
-				const callerKey = callerKeyOf(caller);
-				const owner = await ctx.get(OwnerAccess, { callerKey });
-				const cluster = await things.answerOf({ workspace, thing, callerKey }, ctx);
-				ctx.abortSignal?.throwIfAborted();
-				if (
-					owner.state.value.kind !== "live" ||
-					!owner.owner.value ||
-					cluster?.kind !== ClusterKind.name ||
-					!cluster.ticks.includes("edit")
-				)
-					throw refused();
-				return cluster;
-			};
+			const guestReadinessAuthority = (ctx: Ctx<PiRoamPrincipal>, context: Context = ctx) =>
+				checkGuestReadinessAuthority(context, async (bounded) => {
+					const refused = () =>
+						forbidden("Proxmox guest readiness requires a Pi owner with cluster Edit", {
+							message: messages.message("guestReadinessAuthority"),
+						});
+					if (caller.kind !== "person") throw refused();
+					const callerKey = callerKeyOf(caller);
+					const owner = await ctx.get(OwnerAccess, { callerKey });
+					bounded.abortSignal?.throwIfAborted();
+					const cluster = await things.answerOf({ workspace, thing, callerKey }, bounded);
+					bounded.abortSignal?.throwIfAborted();
+					if (
+						owner.state.value.kind !== "live" ||
+						!owner.owner.value ||
+						cluster?.kind !== ClusterKind.name ||
+						cluster.version !== ClusterKind.contract.version ||
+						!cluster.ticks.includes("edit")
+					)
+						throw refused();
+					return cluster.name;
+				});
 
 			const store = objSelf.get(ClusterRecord["~owner"].Store, {});
 			const readCurrent = async (ctx: Context) =>
@@ -474,7 +472,12 @@ export default defineFacet((host, self) => {
 
 			const withClusterAuth = async <T>(
 				ctx: Ctx<PiRoamPrincipal>,
-				run: (auth: ProxmoxAuthConfig, stored: StoredClusterRecord, signal: AbortSignal) => Promise<T>,
+				run: (
+					auth: ProxmoxAuthConfig,
+					stored: StoredClusterRecord,
+					signal: AbortSignal,
+					guard: SavedConnectionGuard<StoredClusterRecord>,
+				) => Promise<T>,
 				publish?: (
 					result: T,
 					stored: StoredClusterRecord,
@@ -513,6 +516,7 @@ export default defineFacet((host, self) => {
 										},
 										stored,
 										guard.signal,
+										guard,
 									),
 								withAbortSignal(guard.signal, ctx),
 							);
@@ -621,29 +625,18 @@ export default defineFacet((host, self) => {
 					await guestReadinessAuthority(ctx);
 					return withClusterAuth(
 						ctx,
-						async (auth, _stored, signal) => {
-							const cluster = await guestReadinessAuthority(ctx);
-							signal.throwIfAborted();
-							const registration = await readGuestRegistration(auth, guest, signal, (key) => {
-								const note = (
-									{
-										machineLinkUnavailable: "guestReadinessUnavailable",
-										machineLinkGuestChanged: "guestReadinessChanged",
-										machineLinkIdentityMissing: "guestReadinessMissing",
-									} as const
-								)[key];
-								return invalid("args", `Proxmox: ${note}`, { message: messages.message(note) });
-							});
-							return {
-								cluster: thing,
-								clusterName: cluster.name,
+						async (auth, _stored, signal, guard) => {
+							const registration = await readGuestReadinessRegistration(
+								auth,
+								guard.dispatch,
 								guest,
-								...registration,
-								route: "unavailable" as const,
-							};
+								signal,
+								() => guestReadinessAuthority(ctx, withAbortSignal(signal, ctx)),
+							);
+							return { cluster: thing, guest, ...registration, route: "unavailable" as const };
 						},
-						async () => {
-							await guestReadinessAuthority(ctx);
+						async (_result, _stored, guard) => {
+							await guestReadinessAuthority(ctx, withAbortSignal(guard.signal, ctx));
 						},
 						(stored) => {
 							if (stored.connectionRevision !== sourceRevision) {

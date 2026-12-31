@@ -20,7 +20,7 @@ import {
 import { Machine, type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { makeThing, makeWorkspace, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { SshHost } from "@earendil-works/pi-roam/v1/ssh";
-import { ids, owner, Place, person, TEST_PLACES, testServer } from "@earendil-works/pi-roam/v1/testing";
+import { ids, owner, Place, person, TEST_PLACES, testServer, thingsStore } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { setProxmoxTransportForTests } from "../client.ts";
 import { ClusterKind, EMPTY_PROXMOX_HEALTH_STATUS, ProxmoxDraft } from "../contract.ts";
@@ -439,7 +439,51 @@ it("links one reviewed guest registration in one source and workspace with nativ
 			}
 			rows = [registered];
 			assert.equal(await http.machineLinkRevision!(slot, ctx), revision);
+
+			const held = holdNextRead();
+			const stale = assert.rejects(
+				tls.reviewGuestReadiness!({ guest, sourceRevision }, ctx),
+				/credentials or safety settings changed/,
+			);
+			try {
+				await held.seen;
+				// The same source can be edited before the remote inventory reply is released.
+				await tls.setConnection!({ allowInsecureTls: true }, ctx);
+				assert.notEqual(await source(tls), sourceRevision);
+			} finally {
+				held.release();
+				await stale;
+			}
+			await tls.setConnection!({ allowInsecureTls: false }, ctx);
 		}, context);
+		const store = await thingsStore(server.host, context);
+		const reviewer = await person(server, { name: "Publication reviewer", role: "admin", in: [here] }, context);
+		await store.setOwner({ person: reviewer.person, owner: true }, context);
+		try {
+			await (await server.client(reviewer, context)).root(async (ctx) => {
+				const link = await ctx.get(ClusterKind.contract, { ...parts, thing: secureCluster });
+				const source = await link.guestReadinessSource!.watch(ctx);
+				try {
+					assert.ok(source.value);
+					const held = holdNextRead();
+					const refused = assert.rejects(
+						link.reviewGuestReadiness!({ guest, sourceRevision: source.value }, ctx),
+						/requires a Pi owner with cluster Edit|its admission changed/,
+					);
+					try {
+						await held.seen;
+						await store.setOwner({ person: reviewer.person, owner: false }, context);
+					} finally {
+						held.release();
+						await refused;
+					}
+				} finally {
+					await source.stop();
+				}
+			}, context);
+		} finally {
+			await store.setOwner({ person: reviewer.person, owner: false }, context);
+		}
 		assert.ok(calls.slice(requestCount).every((call) => call === "GET /api2/json/cluster/resources?type=vm"));
 		assert.equal(sshCalls, 0);
 	});
