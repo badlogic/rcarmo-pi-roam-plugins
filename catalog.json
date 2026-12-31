@@ -235,7 +235,7 @@
       "pluginName": "rcarmo.flint",
       "packageName": "@rcarmo/pi-roam-plugin-flint",
       "title": "Flint",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Obsidian-style Markdown vault editor with cursor-aware live preview, typed properties, wikilinks, editable tables, image insert/resize/crop, outline, backlinks and autosave.",
       "icon": "edit_square",
       "iconSvg": "plugins/flint/icon.svg",
@@ -272,7 +272,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.flint"
       },
-      "updatedAt": "2026-12-29",
+      "updatedAt": "2026-12-31",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
@@ -284,7 +284,7 @@
       "pluginName": "rcarmo.gitea",
       "packageName": "@rcarmo/pi-roam-plugin-gitea",
       "title": "Gitea Tracker",
-      "version": "1.0.0",
+      "version": "1.3.0",
       "description": "Track recent issues, pull requests and daily activity on a self-hosted Gitea instance, and manage repositories.",
       "icon": "cloud_sync",
       "iconSvg": "plugins/gitea/icon.svg",
@@ -303,6 +303,7 @@
         "pi.preferences",
         "pi.secrets",
         "pi.sessions",
+        "pi.things",
         "pi.transcript"
       ],
       "tags": [
@@ -320,7 +321,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.gitea"
       },
-      "updatedAt": "2026-12-29",
+      "updatedAt": "2026-12-31",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
@@ -1249,7 +1250,7 @@
       "pluginName": "rcarmo.themes",
       "packageName": "@rcarmo/pi-roam-plugin-themes",
       "title": "Themes",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "Fifty-six UI, syntax, and terminal colour palettes for Pi Roam, plus editable theme Things that theme a folder and below.",
       "icon": "visibility",
       "iconSvg": "plugins/themes/icon.svg",

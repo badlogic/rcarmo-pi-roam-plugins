@@ -23,9 +23,12 @@ import { portainerPlugin } from "./plugin.ts";
 // transport confirmation to the target. Stock h2 and unauthorised routes fail closed at the fixed upgrade.
 export const PORTAINER_MACHINE_RELEASED: boolean = true;
 
+const source = str<EndpointId>({ min: 1, max: 200 });
+const environment = int({ min: 1, max: 2147483647 });
+const discoveryPin = str({ min: 64, max: 64 });
 export const MachineSelection = obj({
-	source: str<EndpointId>({ min: 1, max: 200 }),
-	environment: int({ min: 1, max: 2147483647 }),
+	source,
+	environment,
 	container: str({ min: 64, max: 64 }),
 	verifiedHttp1: lit(true),
 });
@@ -55,7 +58,18 @@ export const MachineDraft = portainerPlugin.remote("machine-draft", {
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: {},
-	methods: { review: method(MachineSelection, MachineReview) },
+	methods: {
+		review: method(
+			obj({
+				source,
+				environment,
+				container: str({ min: 64, max: 64 }),
+				verifiedHttp1: lit(true),
+				discovery: opt(discoveryPin),
+			}),
+			MachineReview,
+		),
+	},
 });
 
 // A provisioned sandbox: the person chooses source, environment and an owner-reviewed image;
@@ -73,6 +87,7 @@ export const SandboxRequest = obj({
 	dockerConfirm: opt(str({ max: 64 })),
 	user: str({ min: 3, max: 21 }),
 	verifiedHttp1: lit(true),
+	discovery: opt(discoveryPin),
 });
 
 export const SandboxReview = obj({
@@ -115,12 +130,76 @@ export const SandboxDraft = portainerPlugin.remote("sandbox-draft", {
 	},
 });
 
+export const StockSetupPhase = oneOf(
+	"waiting",
+	"resolving",
+	"pulling",
+	"creating",
+	"downloading",
+	"installing",
+	"verifying",
+	"enrolling",
+	"cleanup",
+);
+const StockDraftInput = obj({
+	form: str({ min: 32, max: 32, pattern: "^[a-f0-9]{32}$" }),
+	sequence: int({ min: 1, max: 2147483647 }),
+	request: SandboxRequest,
+});
+const StockDraftPlan = obj({ review: str({ min: 32, max: 32 }), warnings: arr(str({ max: 1024 }), { max: 4 }) });
+export const SandboxBootstrap = portainerPlugin.remote("sandbox-bootstrap", {
+	version: 2,
+	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: {},
+	methods: {
+		// Read-only draft: never downloads or mutates. The native Make consumes the opaque plan.
+		plan: method(StockDraftInput, StockDraftPlan),
+		progress: method(MachineMakeInput, obj({ phase: StockSetupPhase })),
+	},
+});
+
+export const MachineDiscovery = portainerPlugin.remote("machine-discovery", {
+	version: 1,
+	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: {},
+	methods: {
+		hosts: method(
+			obj({ source }),
+			obj({
+				items: arr(
+					obj({
+						id: environment,
+						name: str({ max: 120 }),
+						issue: opt(str({ max: 500 })),
+						choice: opt(discoveryPin),
+					}),
+				),
+				limited: bool(),
+			}),
+		),
+		bind: method(obj({ source, environment, choice: discoveryPin }), obj({ pin: discoveryPin })),
+		targets: method(
+			obj({ source, environment, mode: oneOf("sandbox", "enrol"), choice: discoveryPin, enginePin: discoveryPin }),
+			obj({
+				items: arr(obj({ id: str({ max: 71 }), name: str({ max: 140 }) })),
+				limited: bool(),
+				pin: discoveryPin,
+			}),
+		),
+	},
+});
+
 export const SandboxHost = obj({
 	instance: str({ min: 1, max: 128 }),
 	engine: str({ min: 1, max: 128 }),
 	backend: str({ min: 1, max: 300 }),
 });
 export type SandboxHost = Static<typeof SandboxHost>;
+export const STOCK_BOOTSTRAP = "stock-npm-v1";
 
 /** What a sandbox Machine was provisioned as; stored beside the enrolment, never agent-visible. */
 export const SandboxRecord = obj({
@@ -131,6 +210,7 @@ export const SandboxRecord = obj({
 	container: str({ max: 64 }),
 	// Older records have no reviewed host. Cleanup cannot use them to authorise a deletion.
 	host: opt(SandboxHost),
+	bootstrap: opt(lit(STOCK_BOOTSTRAP)),
 	workload: str({ min: 36, max: 36 }),
 	ownerHash: str({ min: 16, max: 16 }),
 	image: str({ min: 1, max: 255 }),
