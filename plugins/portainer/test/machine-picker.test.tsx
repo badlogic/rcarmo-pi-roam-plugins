@@ -340,11 +340,32 @@ it("uses the session destination for inherited endpoint launches and requires Ma
 async function choose(page: FixturePage, trigger: string, option: string) {
 	const picker = await page.screen.findByRole("combobox", { name: trigger });
 	picker.focus();
-	await page.user.keyboard("{Enter}");
-	const item = await page.screen.findByRole("option", { name: option });
-	const index = page.screen.getAllByRole("option").indexOf(item);
+	await page.user.keyboard("{ArrowDown}");
+	const list = within(await page.screen.findByRole("listbox"));
+	const item = await list.findByRole("option", { name: option });
+	const options = list.getAllByRole("option");
+	const index = options.indexOf(item);
 	assert.ok(index >= 0);
-	await page.user.keyboard(`{Home}${"{ArrowDown}".repeat(index)}{Enter}`);
+	// Rendering the options is not proof that the popup has taken keyboard focus.
+	// In particular, reopening a selected picker can focus the old option a frame later.
+	await waitFor(() =>
+		assert.equal(
+			options.some((entry) => entry === document.activeElement),
+			true,
+			`${trigger}: focus entered the list`,
+		),
+	);
+	await page.user.keyboard("{Home}");
+	await waitFor(() =>
+		assert.equal(document.activeElement === options[0], true, `${trigger}: Home focused the first option`),
+	);
+	for (let step = 1; step <= index; step++) {
+		await page.user.keyboard("{ArrowDown}");
+		await waitFor(() =>
+			assert.equal(document.activeElement === options[step], true, `${trigger}: reached option ${step + 1}`),
+		);
+	}
+	await page.user.keyboard("{Enter}");
 	await waitFor(() => assert.equal(picker.textContent, option));
 }
 
@@ -485,6 +506,7 @@ it(
 		await waitFor(() => assert.equal(latest?.kind, "ready"));
 		const bindings = () => page.log.calls.filter((call) => call.method === "bind").length;
 		const beforeReturning = bindings();
+		assert.equal(screen.getByRole("combobox", { name: "Docker host" }).textContent, "Second Docker (#2)");
 		await choose(page, "Docker host", "First Docker (#1)");
 		await screen.findByRole("combobox", { name: "Local Docker image" });
 		assert.equal(bindings(), beforeReturning, "returning to the same host choice keeps its Engine pin");
