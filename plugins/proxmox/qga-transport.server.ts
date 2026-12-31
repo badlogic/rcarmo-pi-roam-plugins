@@ -12,9 +12,6 @@ const MAX_COMMAND_BYTES = 48 * 1024;
 const MAX_STDIN_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
-export const QGA_READ_CHUNK = 256 * 1024;
-export const QGA_WRITE_CHUNK = 32 * 1024;
-
 export type QgaTarget = { readonly node: string; readonly vmid: number };
 export type QgaExit = {
 	readonly exited: true;

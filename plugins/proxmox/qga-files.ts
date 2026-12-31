@@ -1,4 +1,4 @@
-import { QGA_READ_CHUNK, QGA_WRITE_CHUNK } from "./qga-transport.server.ts";
+import { QGA_READ_CHUNK, QGA_WRITE_CHUNK } from "./qga-limits.ts";
 
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const invalid = () => new Error("Invalid bounded guest file operation.");

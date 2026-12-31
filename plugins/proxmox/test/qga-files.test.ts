@@ -14,7 +14,7 @@ import {
 	holdGuestFile,
 	readGuestFileRange,
 	stageGuestWrite,
-} from "../qga-files.server.ts";
+} from "../qga-files.ts";
 
 const unprivilegedLinux = process.platform === "linux" && process.getuid?.() !== 0;
 const run = (script: string) => spawnSync("/bin/sh", ["-c", script], { timeout: 5000 });
