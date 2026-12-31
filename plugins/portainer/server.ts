@@ -40,6 +40,7 @@ import {
 	DraftProbePolicyError,
 	executePortainerRequestCall,
 	fetchPortainerOverview,
+	overviewFailureMessage,
 	type PortainerAuthConfig,
 	probePortainerConnection,
 	runPortainerWorkflow,
@@ -158,8 +159,6 @@ function effectiveConnectionRevision(stored: StoredEndpointRecord): string {
 const EDIT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const KEY_UNAVAILABLE =
 	"Pi could not unlock the saved Portainer API key. Check the vault or replace the key in endpoint Settings.";
-const OVERVIEW_UNAVAILABLE =
-	"Could not load the Portainer overview. Check the connection in endpoint Settings and retry.";
 const vaultUnavailable = (error: unknown) =>
 	valueUnavailable(error) || (error instanceof PluginError && error.code === "pi.secrets.vault-failed");
 
@@ -186,10 +185,6 @@ function toEndpointSummary(stored: StoredEndpointRecord): PortainerEndpointSumma
 	const keyConfigured = hasStoredCredential(stored);
 	return {
 		baseUrlHost: stored.baseUrl ? extractPortainerHostLabel(stored.baseUrl) : "",
-		// This stamp is a random edit ID, never the legacy digest or the vault item reference.
-		...(stored.connectionRevision && EDIT_UUID.test(stored.connectionRevision)
-			? { connectionStamp: stored.connectionRevision }
-			: {}),
 		keyConfigured,
 		keyHint: keyConfigured ? stored.keyHint : null,
 		allowInsecureTls: stored.allowInsecureTls,
@@ -420,6 +415,7 @@ export default defineFacet((host, self) => {
 
 	// 2. Workspace-inheritable `rcarmo.portainer.endpoint` Thing server.
 	thingServer(host, EndpointKind, {
+		accepts: { 1: {} },
 		policy: { restrict: {} },
 		values: [EndpointRecord],
 		making: async ({ thing, input, by }, ctx) => {
@@ -679,6 +675,13 @@ export default defineFacet((host, self) => {
 
 			return {
 				summary: () => objSelf.derive([record.value], ([stored]) => toEndpointSummary(stored)),
+				// Only a random saved edit ID, never the legacy digest or vault item reference.
+				connectionStamp: () =>
+					objSelf.derive([record.value], ([stored]) =>
+						stored.connectionRevision && EDIT_UUID.test(stored.connectionRevision)
+							? stored.connectionRevision
+							: null,
+					),
 				config: () => objSelf.derive([record.value], ([stored]) => toEndpointConfig(stored)),
 
 				overview: async ({ refresh, environmentId }, ctx) => {
@@ -701,9 +704,11 @@ export default defineFacet((host, self) => {
 									kind: "fresh",
 									...(await fetchPortainerOverview(auth, summary, { environmentId, signal })),
 								};
-							} catch {
+							} catch (error) {
 								signal.throwIfAborted();
-								return { kind: "failed", message: OVERVIEW_UNAVAILABLE };
+								const message = overviewFailureMessage(auth, error);
+								if (message === undefined) throw error;
+								return { kind: "failed", message };
 							}
 						},
 						async (result, stored, guard) => {

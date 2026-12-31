@@ -68,6 +68,7 @@ import { MachineRemovalOutcomes, MachineRemovalSettings } from "./machine-remova
 import { messages } from "./messages.ts";
 import { portainerPlugin } from "./plugin.ts";
 import {
+	DASHBOARD_READ,
 	PortainerEndpointMake,
 	PortainerEndpointSettings,
 	PortainerEndpointStatus,
@@ -154,7 +155,7 @@ export default defineFacet((host, self) => {
 				title: messages.message("viewTitle"),
 				area: "main",
 				component: PortainerEndpointView,
-				read: SUMMARY_READ,
+				read: DASHBOARD_READ,
 			},
 		],
 		make: { component: PortainerEndpointMake },

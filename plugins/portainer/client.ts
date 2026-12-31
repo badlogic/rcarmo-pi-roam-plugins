@@ -234,6 +234,11 @@ function makeSecretRedactor(config: PortainerAuthConfig): (text: string) => stri
 	return (text) => ordered.reduce((out, variant) => out.replaceAll(variant, "[REDACTED]"), text);
 }
 
+/** Diagnostic for an expected overview read failure, never a guard refusal or raw response body. */
+export function overviewFailureMessage(config: PortainerAuthConfig, error: unknown): string | undefined {
+	return error instanceof PortainerRequestError ? makeSecretRedactor(config)(error.message) : undefined;
+}
+
 type ResponsePurpose = "public-response" | "stack-list" | "stack-file" | "container-inspect";
 
 /** Retain only the exact server-to-server deployment fields that the client reads later. */
@@ -599,7 +604,7 @@ function toNullableNonNegInt(value: unknown): number | null {
 }
 
 function requireEnvironmentList(body: JsonValue): JsonValue[] {
-	if (!Array.isArray(body)) throw new Error("Portainer did not return an environment list.");
+	if (!Array.isArray(body)) throw new PortainerRequestError("Portainer did not return an environment list.", false);
 	return body;
 }
 

@@ -308,6 +308,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 					},
 				},
 				standIn(EndpointKind, ({ self, thing }) => ({
+					connectionStamp: () => constant(null),
 					summary: () => (thing === endpointA ? summaryCell : edgeSummaryCell).watch(self),
 					config: () => configCell.watch(self),
 					overview: async ({ environmentId, refresh }) => {
@@ -538,7 +539,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	assert.ok(document.activeElement === search);
 	assert.ok(screen.getByRole("heading", { name: /^Containers\s*2 of 3$/ }));
 
-	// A failed overview hides the stale inventory and samples. Reopen details after a fresh success.
+	// Refresh in place. A refusal preserves the old sample and filter; a success reloads only the expanded container.
 	await user.type(search, "kuma");
 	await screen.findByText("268.44 MB");
 	const previousStatsRequests = statsRequests.length;
@@ -546,15 +547,14 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	refuseOverview = true;
 	await user.click(refresh);
 	await screen.findByText("Refresh failed");
-	assert.equal(screen.queryByRole("searchbox", { name: searchName }), null);
-	assert.equal(screen.queryByText("268.44 MB"), null);
+	assert.equal(search.value, "kuma");
+	assert.ok(screen.getByText("268.44 MB"));
 	assert.equal(statsRequests.length, previousStatsRequests);
 	refuseOverview = false;
 	await user.click(refresh);
-	const recovered = await screen.findByRole("button", { name: "Show details for uptime-kuma" });
-	assert.equal(recovered.getAttribute("aria-expanded"), "false");
-	await user.click(recovered);
 	await waitFor(() => assert.equal(statsRequests.length, previousStatsRequests + 1));
+	assert.equal(open.getAttribute("aria-expanded"), "true");
+	assert.equal(search.value, "kuma");
 
 	// Selecting the other host hides the previous host's resources, even while the read is pending.
 	const envName = "Docker environment";
@@ -752,6 +752,7 @@ it("renders editable EndpointSettings with Edit tick, surfaces refusals, and fal
 					},
 				},
 				standIn(EndpointKind, ({ self }) => ({
+					connectionStamp: () => constant(null),
 					summary: () => summaryCell.watch(self),
 					config: () => configCell.watch(self),
 					overview: async () => makeOverview(1),
@@ -1146,6 +1147,7 @@ it("stores personal Portainer pins and disclosures per endpoint and Docker envir
 			},
 			serve: [
 				standIn(EndpointKind, () => ({
+					connectionStamp: () => constant(null),
 					summary: () => constant(summary),
 					config: () => constant(SAMPLE_CONFIG),
 					workflow: unexpected,
@@ -1343,6 +1345,7 @@ it("stores personal Portainer pins and disclosures per endpoint and Docker envir
 
 it("reloads dashboard inventory for each connection change and clears stale data on failure", async (t) => {
 	const current = standInValue<PortainerEndpointSummary>(SAMPLE_SUMMARY);
+	const stamp = standInValue<string | null>(null);
 	let reply = Promise.withResolvers<boolean>();
 	let requests = 0;
 	const page = await fixturePage(
@@ -1355,6 +1358,7 @@ it("reloads dashboard inventory for each connection change and clears stale data
 			},
 			serve: [
 				standIn(EndpointKind, ({ self }) => ({
+					connectionStamp: () => stamp.watch(self),
 					summary: () => current.watch(self),
 					config: () => constant(SAMPLE_CONFIG),
 					overview: async () => {
@@ -1399,15 +1403,23 @@ it("reloads dashboard inventory for each connection change and clears stale data
 	await waitFor(() => assert.equal(requests, 2));
 	reply.resolve(true);
 	await waitFor(() => assert.equal(hasSample(), true));
-	const changes: ReadonlyArray<Partial<PortainerEndpointSummary>> = [
+	current.set({ ...current.value, status: { ...current.value.status, state: "error" } });
+	await waitFor(() => assert.equal(status(), "error"));
+	assert.equal(hasSample(), true, "same-connection health errors mark but retain the previous sample");
+	assert.equal(requests, 2, "a health change alone does not reload the dashboard");
+	current.set({ ...current.value, status: SAMPLE_SUMMARY.status });
+	await waitFor(() => assert.equal(status(), "connected"));
+	const changes: ReadonlyArray<Partial<PortainerEndpointSummary> & { stamp?: string }> = [
 		{ keyHint: "ptr_••••1234" },
 		{ allowInsecureTls: true },
 		{ baseUrlHost: "other-portainer.example" },
-		{ connectionStamp: "4cf9c336-33fd-4507-be88-d7ad9cc5ffe0" },
+		{ stamp: "4cf9c336-33fd-4507-be88-d7ad9cc5ffe0" },
 	];
 	for (const [index, change] of changes.entries()) {
 		reply = Promise.withResolvers<boolean>();
-		current.set({ ...current.value, ...change });
+		const { stamp: nextStamp, ...summary } = change;
+		if (nextStamp !== undefined) stamp.set(nextStamp);
+		else current.set({ ...current.value, ...summary });
 		await waitFor(() => assert.equal(requests, index + 3));
 		assert.equal(hasSample(), false, `connection change clears cards before the read: ${JSON.stringify(change)}`);
 		assert.notEqual(status(), "connected");

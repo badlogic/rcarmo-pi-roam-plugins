@@ -74,6 +74,7 @@ import { machineSourceProblems } from "./machine-source.ts";
 import styles from "./portainer.module.css";
 
 export const SUMMARY_READ = ["summary"] as const;
+export const DASHBOARD_READ = ["summary", "connectionStamp"] as const;
 const EMPTY_READ = [] as const;
 
 function useConnectionMessage() {
@@ -653,13 +654,13 @@ export function PortainerEndpointDashboard({
 }: {
 	readonly workspace: WorkspaceId;
 	readonly thing: EndpointId;
-	readonly held: Held<typeof EndpointKind.contract, typeof SUMMARY_READ>;
+	readonly held: Held<typeof EndpointKind.contract, typeof DASHBOARD_READ>;
 	readonly compact?: boolean;
 	readonly sendTarget?: SendTarget;
 }) {
 	const { t } = useMessages(messages);
 	const links = useLinks();
-	const { summary } = held.data;
+	const { summary, connectionStamp } = held.data;
 	const access = held.can.use;
 	const canEdit = held.can.edit !== undefined;
 	const destination = useWorkspace(workspace, EMPTY_READ);
@@ -699,7 +700,7 @@ export function PortainerEndpointDashboard({
 		summary.keyConfigured,
 		summary.allowInsecureTls,
 		summary.keyHint,
-		summary.connectionStamp,
+		connectionStamp,
 	]);
 	const [loadedOverview, setOverview] = useState<{ connectionKey: string; overview: PortainerOverview } | null>(null);
 	const overview = loadedOverview?.connectionKey === connectionKey ? loadedOverview.overview : null;
@@ -734,10 +735,7 @@ export function PortainerEndpointDashboard({
 				setOverview({ connectionKey, overview: next });
 				if (force) setRefresh((n) => n + 1);
 			} catch (err) {
-				if (!running.signal.aborted) {
-					setOverview(null);
-					setError(err instanceof Error ? err.message : String(err));
-				}
+				if (!running.signal.aborted) setError(err instanceof Error ? err.message : String(err));
 			} finally {
 				if (request.current === running) {
 					request.current = null;
@@ -777,7 +775,8 @@ export function PortainerEndpointDashboard({
 	};
 
 	const activeSummary = overview?.summary ?? summary;
-	const status = activeSummary.status;
+	// A failure published by another view still marks this retained sample as stale.
+	const status = summary.status.state === "error" ? summary.status : activeSummary.status;
 	const loading = !overview && !error;
 	const statusLabel = t(
 		(
@@ -981,7 +980,7 @@ export function PortainerEndpointView({
 	workspace,
 	thing,
 	held,
-}: ThingViewProps<typeof EndpointKind, typeof SUMMARY_READ>) {
+}: ThingViewProps<typeof EndpointKind, typeof DASHBOARD_READ>) {
 	return <PortainerEndpointDashboard held={held} key={thing} thing={thing} workspace={workspace} />;
 }
 
@@ -993,7 +992,7 @@ function SelectedEndpointPaneBody({
 	readonly endpointId: EndpointId;
 }) {
 	const { t } = useMessages(messages);
-	const hold = useThing(EndpointKind, sendTarget.session, endpointId, SUMMARY_READ);
+	const hold = useThing(EndpointKind, sendTarget.session, endpointId, DASHBOARD_READ);
 
 	if (hold.kind === "loading") {
 		return <LoadingStatus label={t("loading")} />;

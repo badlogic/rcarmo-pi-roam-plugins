@@ -32,7 +32,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { createSavedConnectionGate } from "../../../shared/saved-connection/guard.server.ts";
-import { type EndpointId, EndpointKind, PortainerDraft, type SecretHandle } from "../contract.ts";
+import { type EndpointId, EndpointKind, EndpointKindV1, PortainerDraft, type SecretHandle } from "../contract.ts";
 import {
 	ContainerMachine,
 	type ContainerMachineId,
@@ -434,6 +434,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 		deleteUrls: [] as URL[],
 		listReads: 0,
 		listStatus: 200,
+		beforeOverviewList: undefined as (() => Promise<void>) | undefined,
 		volumes: {} as Record<string, object>,
 		listMalformed: false,
 		createLosesId: false,
@@ -525,7 +526,13 @@ async function fakePortainer(t: TestContext, dir: string) {
 		};
 		if (request.method === "GET" && path === `/prefix/api/endpoints/${ENV}`) return void send(endpoint);
 		if (request.method === "GET" && path === "/prefix/api/endpoints") {
-			if (!url.search) return void send([endpoint], record.listStatus);
+			if (!url.search) {
+				await record.beforeOverviewList?.();
+				return void send(
+					record.listStatus === 200 ? [endpoint] : { message: `Rejected ${KEY}` },
+					record.listStatus,
+				);
+			}
 			if (url.searchParams.get("excludeSnapshots") !== "true" || url.searchParams.get("limit") !== "61")
 				return void send({}, 400);
 			return void send([
@@ -1872,8 +1879,26 @@ it(
 		const plugin = await stagePlugin(root, "portainer");
 		const file = join(plugin, "server.ts");
 		const modern = await readFile(file, "utf8");
+		const contractFile = join(plugin, "contract.ts");
+		const modernContract = await readFile(contractFile, "utf8");
+		const declaration = /^export const EndpointKind = EndpointKindV1\.evolve\([\s\S]+?^\);/m;
+		assert.match(modernContract, declaration);
+		await writeFile(contractFile, modernContract.replace(declaration, "export const EndpointKind = EndpointKindV1;"));
+		const discoveryFile = join(plugin, "machine-contract.ts");
+		const modernDiscovery = await readFile(discoveryFile, "utf8");
+		const discoveryV3 = 'remote("machine-discovery", {\n\tversion: 3,';
+		assert.ok(modernDiscovery.includes(discoveryV3));
+		await writeFile(
+			discoveryFile,
+			modernDiscovery.replace(discoveryV3, 'remote("machine-discovery", {\n\tversion: 2,'),
+		);
+		const problemsFile = join(plugin, "machine-source.ts");
+		const modernProblems = await readFile(problemsFile, "utf8");
+		await writeFile(problemsFile, modernProblems.replace('\t"machineSourceVault",\n', ""));
 		// The legacy record really has the old schema and is migrated when the fixed server opens it.
 		const legacy = modern
+			.replace("\t\taccepts: { 1: {} },\n", "")
+			.replace(/\t{4}\/\/ Only a random saved edit ID[\s\S]+?(?=\t{4}config:)/, "")
 			.replace(
 				"import { Secrets, valueUnavailable, withSecret }",
 				"import { Sealed as SealedSchema, Secrets, valueUnavailable, withSecret }",
@@ -1917,11 +1942,57 @@ it(
 					).thing as EndpointId;
 				});
 				await h.close(ctx);
-				await writeFile(file, modern);
+				const endpointVersion = () =>
+					run(
+						async (c) =>
+							(
+								await (
+									await c.get(Things, {})
+								).answerOf({ workspace, thing: source, callerKey: callerKey(by) }, c)
+							)?.version,
+					);
+				assert.equal(await endpointVersion(), 1);
+				const openedOld = Promise.withResolvers<void>();
+				const tryOld = Promise.withResolvers<void>();
+				const liveOld = run(async (c) => {
+					const held = await c.get(EndpointKindV1.contract, { workspace, thing: source });
+					assert.equal((await until(held.summary!, () => true, c)).keyConfigured, true);
+					openedOld.resolve();
+					await tryOld.promise;
+					const overview = await held.overview!({}, c);
+					assert.equal(overview.summary.status.state, "connected");
+					assert.equal("connectionStamp" in overview.summary, false);
+				});
+				try {
+					await Promise.race([openedOld.promise, liveOld]);
+					await Promise.all([
+						writeFile(file, modern),
+						writeFile(contractFile, modernContract),
+						writeFile(discoveryFile, modernDiscovery),
+						writeFile(problemsFile, modernProblems),
+					]);
+					const applied = await server.apply(ctx);
+					const loaded = applied.steps
+						.find((step) => step.name === "server")
+						?.hosts.find((host) => host.kind === "reloaded");
+					assert.ok(loaded?.kind === "reloaded", JSON.stringify(applied));
+					assert.deepEqual(loaded.report.failed, []);
+					assert.equal(await endpointVersion(), 2);
+				} finally {
+					tryOld.resolve();
+					await liveOld;
+				}
 				server = await server.restart(ctx);
 
 				const endpoint = (c: Ctx<PiRoamPrincipal>) => c.get(EndpointKind.contract, { workspace, thing: source });
 				const summary = () => run(async (c) => until((await endpoint(c)).summary!, () => true, c));
+				const stamp = () => run(async (c) => until((await endpoint(c)).connectionStamp!, () => true, c));
+				const legacyEndpoint = (c: Ctx<PiRoamPrincipal>) =>
+					c.get(EndpointKindV1.contract, { workspace, thing: source });
+				assert.deepEqual(
+					await run(async (c) => until((await legacyEndpoint(c)).summary!, () => true, c)),
+					await summary(),
+				);
 				const eligibility = () =>
 					run(async (c) => (await c.get(MachineDiscovery, { workspace })).eligibility({ source }, c));
 				const hostChoice = () =>
@@ -1954,25 +2025,26 @@ it(
 							c,
 						),
 					);
-				assert.equal((await summary()).connectionStamp, undefined, "the legacy digest stays server-only");
+				assert.equal(await stamp(), null, "the legacy digest stays server-only");
+				const beforeEligibility = fixture.record.requests;
 				assert.deepEqual(await eligibility(), { problems: [] });
-				assert.equal(fixture.record.requests, 0, "eligibility only opens the saved key locally");
+				assert.equal(fixture.record.requests, beforeEligibility, "eligibility only opens the saved key locally");
 				const legacyChoice = await hostChoice();
 				const legacyPin = (await bind(legacyChoice)).pin;
 				await save(false);
 				assert.deepEqual(await eligibility(), { problems: [] });
-				assert.equal((await summary()).connectionStamp, undefined, "no-op Save leaves the legacy record untouched");
+				assert.equal(await stamp(), null, "no-op Save leaves the legacy record untouched");
 				server = await server.restart(ctx);
 				assert.equal(await hostChoice(), legacyChoice, "legacy connection identity survives a second cold start");
 				assert.equal((await bind(legacyChoice)).pin, legacyPin, "a no-op Save does not rotate a legacy pin");
 				const legacyReview = (await review()).review;
 				assert.ok(legacyReview);
 				await save(true);
-				const b = (await summary()).connectionStamp;
+				const b = await stamp();
 				assert.match(b ?? "", /^[0-9a-f-]{36}$/);
 				assert.deepEqual(await eligibility(), { problems: ["machineSourceTls"] });
 				await save(false);
-				const a = (await summary()).connectionStamp;
+				const a = await stamp();
 				assert.match(a ?? "", /^[0-9a-f-]{36}$/);
 				assert.notEqual(a, b, "A→B→A creates two different saved revisions");
 				await assert.rejects(bind(legacyChoice), /changed/);
@@ -1984,21 +2056,45 @@ it(
 					(await c.get(PortainerDraft, {})).stageKey({ secret: KEY }, c),
 				);
 				await save(false, keyHandle);
-				assert.notEqual(
-					(await summary()).connectionStamp,
-					a,
-					"replacing even a same-hint key rotates the revision",
-				);
+				assert.notEqual(await stamp(), a, "replacing even a same-hint key rotates the revision");
 				await assert.rejects(bind(currentChoice), /changed/);
 				await assert.rejects(make(currentReview), /changed|review/);
 				assert.equal(fixture.record.creates, 0);
 
 				const overview = (refresh = false) => run(async (c) => (await endpoint(c)).overview!({ refresh }, c));
-				assert.equal((await overview()).summary.status.state, "connected");
+				const v1Overview = await run(async (c) => (await legacyEndpoint(c)).overview!({}, c));
+				assert.equal(v1Overview.summary.status.state, "connected");
+				assert.equal("connectionStamp" in v1Overview.summary, false);
+				assert.deepEqual((await overview()).summary, v1Overview.summary);
 				fixture.record.listStatus = 503;
-				await assert.rejects(overview(true), /Could not load the Portainer overview/);
+				await assert.rejects(overview(true), /HTTP 503/);
 				assert.equal((await summary()).status.state, "error");
+				assert.equal((await summary()).status.lastError, "Portainer API GET failed with HTTP 503.");
+				fixture.record.listStatus = 401;
+				await assert.rejects(overview(true), /HTTP 401/);
+				assert.equal((await summary()).status.lastError, "Portainer API GET failed with HTTP 401.");
 				fixture.record.listStatus = 200;
+				const entered = Promise.withResolvers<void>();
+				const release = Promise.withResolvers<void>();
+				fixture.record.beforeOverviewList = async () => {
+					entered.resolve();
+					await release.promise;
+				};
+				const pending = assert.rejects(overview(true), /changed/);
+				try {
+					await entered.promise;
+					await save(true);
+					await pending;
+					assert.equal(
+						(await summary()).status.state,
+						"unknown",
+						"a retired connection cannot publish error health",
+					);
+				} finally {
+					fixture.record.beforeOverviewList = undefined;
+					release.resolve();
+				}
+				await save(false);
 				assert.equal((await overview(true)).summary.status.state, "connected");
 				await server.host.root(async (c) => (await c.get(Secrets, {})).keepOnly({ thing: source }, c), ctx);
 				const count = fixture.record.requests;

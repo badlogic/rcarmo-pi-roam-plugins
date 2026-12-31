@@ -3,7 +3,7 @@
 ## [1.2.1] - 2026-12-31
 
 - Use working API keys saved by older Portainer versions when making a Machine, without re-entering the key. If Pi cannot unlock the key, Machine setup points to Vault or endpoint Settings before contacting Portainer.
-- Reload dashboard inventory after connection changes and clear old inventory when a refresh fails.
+- Reload dashboard inventory after connection changes and clear inventory from the old connection. A failed refresh on the same connection reports the failure and keeps the last sample.
 
 ## [1.2.0] - 2026-12-31
 
