@@ -2,7 +2,14 @@ import { createHash } from "node:crypto";
 import type { PortainerAuthConfig } from "./client.ts";
 import { dockerRequest, inspectMachineHost } from "./machine-client.server.ts";
 import type { SandboxHost } from "./machine-contract.ts";
-import { dedicatedWorkload, endpointProblems, refused, WORKLOAD_LABEL } from "./machine-policy.ts";
+import {
+	dedicatedWorkload,
+	endpointProblems,
+	inspectEndpoint,
+	portainerInstance,
+	refused,
+	WORKLOAD_LABEL,
+} from "./machine-policy.ts";
 import { dockerRoute } from "./machine-wire.server.ts";
 import { SANDBOX_LABEL } from "./sandbox-policy.ts";
 
@@ -30,7 +37,16 @@ async function inventory(auth: PortainerAuthConfig, signal: AbortSignal, path: s
 	return value;
 }
 
-export async function listMachineHosts(auth: PortainerAuthConfig, signal: AbortSignal) {
+function machineHostChoice(target: Pick<SandboxHost, "instance" | "backend">, revision: string, environment: number) {
+	return createHash("sha256")
+		.update(JSON.stringify([revision, environment, target.instance, target.backend]))
+		.digest("hex");
+}
+
+export async function listMachineHosts(auth: PortainerAuthConfig, revision: string, signal: AbortSignal) {
+	const status = await dockerRequest(auth, signal, "/status");
+	if (status.status !== 200) throw refused("the selected Portainer instance could not be verified");
+	const instance = portainerInstance(status.value);
 	const rows = await inventory(auth, signal, `/endpoints?excludeSnapshots=true&limit=${MAX_CHOICES + 1}`);
 	const seen = new Set<number>();
 	const items = rows.slice(0, MAX_CHOICES).flatMap((raw) => {
@@ -39,7 +55,18 @@ export async function listMachineHosts(auth: PortainerAuthConfig, signal: AbortS
 		if (typeof id !== "number" || !Number.isInteger(id) || id < 1 || id > 2147483647 || seen.has(id)) return [];
 		seen.add(id);
 		const [issue] = endpointProblems(entry, id);
-		return [{ id, name: label(entry.Name, auth.apiKey), ...(issue ? { issue } : {}) }];
+		const name = label(entry.Name, auth.apiKey);
+		return [
+			{
+				id,
+				name,
+				...(issue
+					? { issue }
+					: {
+							choice: machineHostChoice({ instance, backend: inspectEndpoint(entry, id) }, revision, id),
+						}),
+			},
+		];
 	});
 	return { items, limited: rows.length > MAX_CHOICES };
 }
@@ -56,9 +83,14 @@ export async function listMachineTargets(
 	revision: string,
 	environment: number,
 	mode: "sandbox" | "enrol",
+	choice: string,
 	signal: AbortSignal,
 ) {
-	const host = () => inspectMachineHost(auth, environment, signal);
+	const host = () =>
+		inspectMachineHost(auth, environment, signal, (target) => {
+			if (machineHostChoice(target, revision, environment) !== choice)
+				throw refused("the saved source or Docker host changed. Refresh Docker hosts and select the host again");
+		});
 	const pin = machineDiscoveryPin(await host(), revision, environment);
 	const route = dockerRoute(environment);
 	const filters = encodeURIComponent(JSON.stringify({ status: ["running"], label: [WORKLOAD_LABEL] }));

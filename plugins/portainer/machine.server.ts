@@ -827,10 +827,12 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		MachineDiscovery,
 		({ workspace }, principal) => ({
 			hosts: ({ source }, ctx) =>
-				discover(principal, workspace, source, ctx, (auth, _, signal) => listMachineHosts(auth, signal)),
-			targets: ({ source, environment, mode }, ctx) =>
 				discover(principal, workspace, source, ctx, (auth, revision, signal) =>
-					listMachineTargets(auth, revision, environment, mode, signal),
+					listMachineHosts(auth, revision, signal),
+				),
+			targets: ({ source, environment, mode, choice }, ctx) =>
+				discover(principal, workspace, source, ctx, (auth, revision, signal) =>
+					listMachineTargets(auth, revision, environment, mode, choice, signal),
 				),
 		}),
 		{ admit: (_params, principal) => constant(principal.kind === "person" ? ON : OFF) },

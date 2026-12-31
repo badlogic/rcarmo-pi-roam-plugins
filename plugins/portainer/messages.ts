@@ -37,6 +37,7 @@ export const messages = portainerPlugin.messages({
 		machineImagesLoading: "Loading local Docker images",
 		machineContainersLoading: "Loading prepared containers",
 		machineRetryHosts: "Retry loading hosts",
+		machineRefreshHosts: "Refresh Docker hosts",
 		machineRetryTargets: "Retry loading targets",
 		machineHostsEmpty: "No eligible Docker hosts are listed for this source.",
 		machineImagesEmpty: "No local images are listed on this host. Pi Roam does not pull images.",

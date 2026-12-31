@@ -13,7 +13,7 @@ import {
 	useMessages,
 	useThings,
 } from "@earendil-works/pi-roam/v1/web";
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import { type EndpointId, EndpointKind } from "./contract.ts";
@@ -110,6 +110,8 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const [manual, setManual] = useState(false);
 	const [source, setSource] = useState<EndpointId | null>(start?.source ?? null);
 	const [environment, setEnvironment] = useState(start ? String(start.environment) : "");
+	const [selectedHostChoice, setHostChoice] = useState<string>();
+	const [autoHost, setAutoHost] = useState(!start);
 	const [container, setContainer] = useState(start?.container ?? "");
 	const [image, setImage] = useState("");
 	const [preset, setPreset] = useState<Preset>("medium");
@@ -134,18 +136,21 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		[discovery, from, manual],
 	);
 	const hosts = useInventory(hostRead);
-	const eligibleHosts = hosts.value?.items.filter((entry) => !entry.issue) ?? [];
-	const soleHost = eligibleHosts.length === 1 && !hosts.value?.limited ? eligibleHosts[0]?.id : undefined;
-	const guidedHost = eligibleHosts.some((entry) => entry.id === host);
-	const hostValid = manual
-		? /^[1-9][0-9]{0,9}$/.test(environment) && Number.isInteger(host) && host <= 2147483647
-		: guidedHost;
+	const eligibleHosts = hosts.value?.items.filter((entry) => entry.choice !== undefined && !entry.issue) ?? [];
+	const soleHost = eligibleHosts.length === 1 && !hosts.value?.limited ? eligibleHosts[0] : undefined;
+	const candidateHost = eligibleHosts.find((entry) => String(entry.id) === environment);
+	const hostChoice =
+		selectedHostChoice === undefined || candidateHost?.choice === selectedHostChoice
+			? candidateHost?.choice
+			: undefined;
+	const canonicalEnvironment = /^[1-9][0-9]{0,9}$/.test(environment) && Number.isInteger(host) && host <= 2147483647;
+	const hostValid = manual ? canonicalEnvironment : hostChoice !== undefined;
 	const targetRead = useMemo(
 		() =>
-			discovery && from !== undefined && !manual && guidedHost
-				? (ctx: Context) => discovery.targets({ source: from, environment: host, mode }, ctx)
+			discovery && from !== undefined && !manual && hostChoice !== undefined
+				? (ctx: Context) => discovery.targets({ source: from, environment: host, mode, choice: hostChoice }, ctx)
 				: null,
-		[discovery, from, guidedHost, host, manual, mode],
+		[discovery, from, hostChoice, host, manual, mode],
 	);
 	const targets = useInventory(targetRead);
 	const chosen = targets.value?.items.find((entry) => entry.id === (mode === "sandbox" ? image : container));
@@ -175,49 +180,87 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 			: sandboxValid
 				? t("sandboxName", preset, chosen?.name || (manual ? image.trim() : image.slice(0, 19)))
 				: "";
+	const invalidateReview = useCallback((targetChanged = false) => {
+		latest.current++;
+		setReview(undefined);
+		setSandboxReview(undefined);
+		if (targetChanged) {
+			confirmHttp1(false);
+			setDockerConfirm(false);
+		}
+	}, []);
 	const changed =
-		<T,>(next: (value: T) => void, backendChanged = false) =>
+		<T,>(next: (value: T) => void, targetChanged = false) =>
 		(value: T) => {
-			latest.current++;
-			setReview(undefined);
-			setSandboxReview(undefined);
-			if (backendChanged) confirmHttp1(false);
+			invalidateReview(targetChanged);
 			next(value);
 		};
-	const changeHost = (next: string) => {
-		if (next === environment) return;
-		changed(setEnvironment, true)(next);
+	const clearTarget = () => {
 		setContainer("");
 		setImage("");
+	};
+	const changeHost = (next: string) => {
+		const choice = manual ? undefined : eligibleHosts.find((entry) => String(entry.id) === next)?.choice;
+		if (next === environment && choice === selectedHostChoice) return;
+		changed(setEnvironment, true)(next);
+		setHostChoice(choice);
+		clearTarget();
 	};
 	const changeSource = (next: EndpointId) => {
 		if (next === source) return;
 		changed(setSource, true)(next);
+		setAutoHost(true);
+		setHostChoice(undefined);
 		setEnvironment("");
-		setContainer("");
-		setImage("");
+		clearTarget();
+	};
+	const changeManual = (next: boolean) => {
+		changed(setManual, true)(next);
+		setHostChoice(undefined);
+		if (!next && environment && !canonicalEnvironment) {
+			setEnvironment("");
+			setAutoHost(false);
+			clearTarget();
+		}
+	};
+	const changeImage = (value: string) => {
+		if (value !== image) setDockerConfirm(false);
+		changed(setImage)(value);
+	};
+	const refreshHosts = () => {
+		invalidateReview(true);
+		setEnvironment("");
+		setHostChoice(undefined);
+		setAutoHost(false);
+		clearTarget();
+		hosts.retry();
 	};
 	useLayoutEffect(() => {
 		if (source === null && soleSource !== undefined) setSource(soleSource);
 	}, [source, soleSource]);
+	const autoHostId = soleHost?.id;
+	const autoHostChoice = soleHost?.choice;
 	useLayoutEffect(() => {
-		if (!manual && !environment && soleHost !== undefined) setEnvironment(String(soleHost));
-	}, [manual, environment, soleHost]);
+		if (manual || !autoHost || environment || autoHostId === undefined || autoHostChoice === undefined) return;
+		invalidateReview(true);
+		setEnvironment(String(autoHostId));
+		setHostChoice(autoHostChoice);
+	}, [manual, autoHost, environment, autoHostId, autoHostChoice, invalidateReview]);
+	useLayoutEffect(() => {
+		// Bind a prefilled or manual canonical ID only on its first guided listing.
+		if (!manual && hostChoice !== undefined && selectedHostChoice === undefined) setHostChoice(hostChoice);
+	}, [manual, hostChoice, selectedHostChoice]);
 	useLayoutEffect(() => {
 		// A refused or replaced inventory cannot leave a reviewed guided selection ready.
-		if (manual || (guidedHost && chosen)) return;
-		latest.current++;
-		setReview(undefined);
-		setSandboxReview(undefined);
-	}, [manual, guidedHost, chosen]);
+		if (manual || (hostChoice !== undefined && chosen)) return;
+		invalidateReview();
+		setDockerConfirm(false);
+	}, [manual, hostChoice, chosen, invalidateReview]);
 	// Returning to Edit after a refused or retiring hold is a fresh review, including for a reply in flight.
 	useLayoutEffect(() => {
 		if (source === null || (from !== undefined && activeHold.kind === "ready")) return;
-		latest.current++;
-		confirmHttp1(false);
-		setReview(undefined);
-		setSandboxReview(undefined);
-	}, [source, from, activeHold.kind]);
+		invalidateReview(true);
+	}, [source, from, activeHold.kind, invalidateReview]);
 	useEffect(() => {
 		if (!review && !sandboxReview) return;
 		const expires = setTimeout(() => {
@@ -322,7 +365,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 			<SegmentedControl.Root<Mode>
 				value={[mode]}
 				onValueChange={([next]) => {
-					if (next) changed(setMode)(next);
+					if (next && next !== mode) changed(setMode, true)(next);
 				}}
 				aria-label={t("machineTitle")}
 			>
@@ -342,7 +385,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 					/>
 				</fieldset>
 			)}
-			<CheckRow checked={manual} disabled={busy} label={t("machineManual")} onChange={changed(setManual, true)} />
+			<CheckRow checked={manual} disabled={busy} label={t("machineManual")} onChange={changeManual} />
 			{manual ? (
 				<>
 					<Field.Root disabled={busy}>
@@ -357,7 +400,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 					) : (
 						<Field.Root disabled={busy}>
 							<Field.Label>{t("sandboxImage")}</Field.Label>
-							<Input autoComplete="off" value={image} onValueChange={changed(setImage)} />
+							<Input autoComplete="off" value={image} onValueChange={changeImage} />
 						</Field.Root>
 					)}
 				</>
@@ -372,7 +415,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 					{hosts.error && (
 						<>
 							<ErrorLine text={hosts.error} />
-							<Button type="button" hierarchy="tertiary" disabled={busy} onClick={hosts.retry}>
+							<Button type="button" hierarchy="tertiary" disabled={busy} onClick={refreshHosts}>
 								{t("machineRetryHosts")}
 							</Button>
 						</>
@@ -386,12 +429,17 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 								}))}
 								label={t("machineHostPicker")}
 								placeholder={t("machineHostPicker")}
-								value={guidedHost ? environment : null}
+								value={hostChoice === undefined ? null : environment}
 								onChange={changeHost}
 								disabled={busy || !eligibleHosts.length}
 							/>
 							{!eligibleHosts.length && <RowNote>{t("machineHostsEmpty")}</RowNote>}
-							{environment && !guidedHost && <RowNote>{t("machineHostMissing", environment)}</RowNote>}
+							{environment && hostChoice === undefined && (
+								<RowNote>{t("machineHostMissing", environment)}</RowNote>
+							)}
+							<Button type="button" hierarchy="tertiary" disabled={busy} onClick={refreshHosts}>
+								{t("machineRefreshHosts")}
+							</Button>
 							{hosts.value.limited && <RowNote>{t("machineInventoryLimited")}</RowNote>}
 							{hosts.value.items.some((entry) => entry.issue) && (
 								<details>
@@ -433,7 +481,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 								label={t(mode === "sandbox" ? "machineImagePicker" : "machineContainerPicker")}
 								placeholder={t(mode === "sandbox" ? "machineImagePicker" : "machineContainerPicker")}
 								value={chosen?.id ?? null}
-								onChange={(next) => changed(mode === "sandbox" ? setImage : setContainer)(next)}
+								onChange={mode === "sandbox" ? changeImage : changed(setContainer)}
 								disabled={busy || !targets.value.items.length}
 							/>
 							{!targets.value.items.length && (

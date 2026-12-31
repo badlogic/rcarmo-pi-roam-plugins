@@ -87,10 +87,16 @@ async function readJson(
 	}
 }
 
-export async function inspectMachineHost(auth: PortainerAuthConfig, environment: number, signal: AbortSignal) {
+export async function inspectMachineHost(
+	auth: PortainerAuthConfig,
+	environment: number,
+	signal: AbortSignal,
+	checkEndpoint?: (target: { instance: string; backend: string }) => void,
+) {
 	const route = dockerRoute(environment);
 	const instance = portainerInstance(await readJson(auth, signal, "/status"));
 	const backend = inspectEndpoint(await readJson(auth, signal, `/endpoints/${environment}`), environment);
+	checkEndpoint?.({ instance, backend });
 	const engine = inspectEngine(await readJson(auth, signal, `${route}/info`));
 	return { instance, backend, engine };
 }

@@ -2,10 +2,16 @@
 // catalogue-test: server
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { allow, constant, BACKGROUND_CONTEXT as context, type Static } from "@earendil-works/pi-roam/v1";
-import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
-import { AddThing, type MakeState, PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
-import { waitFor, within } from "@testing-library/dom";
+import {
+	allow,
+	constant,
+	BACKGROUND_CONTEXT as context,
+	type SessionId,
+	type Static,
+} from "@earendil-works/pi-roam/v1";
+import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
+import { AddThing, type MakeState, PageView, useHostedRoute, usePageView } from "@earendil-works/pi-roam/v1/web";
+import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
 import { type FixturePage, fixturePage, standIn } from "../../../shared/test/component.ts";
 import {
@@ -15,9 +21,10 @@ import {
 	type PortainerEndpointSummary,
 	type PortainerEnvironmentSummary,
 } from "../contract.ts";
+import { portainerPaneRoute } from "../contract.web.ts";
 import { ContainerMachineMake } from "../machine.web.tsx";
 import { ContainerMachine, MachineDiscovery, type MachineMakeInput, SandboxDraft } from "../machine-contract.ts";
-import portainerWeb from "../web.tsx";
+import portainerWeb, { PortainerSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
 const endpointA = ids.thing("source-a", EndpointKind);
@@ -25,9 +32,10 @@ const endpointB = ids.thing("source-b", EndpointKind);
 const IMAGE = `sha256:${"a".repeat(64)}`;
 const CONTAINER = "b".repeat(64);
 const PIN = "c".repeat(64);
+const EXTRA_IMAGE = `sha256:${"e".repeat(64)}`;
 const hosts = [
-	{ id: 1, name: "First Docker" },
-	{ id: 2, name: "Second Docker" },
+	{ id: 1, name: "First Docker", choice: "1".repeat(64) },
+	{ id: 2, name: "Second Docker", choice: "2".repeat(64) },
 ];
 const summary: PortainerEndpointSummary = {
 	baseUrlHost: "fixture.invalid",
@@ -81,6 +89,38 @@ const treeHost = ({ id, name }: (typeof hosts)[number]): PortainerEnvironmentSum
 	volumeCount: 0,
 });
 
+const dashboardEndpoint = standIn(EndpointKind, () => ({
+	summary: () => constant(summary),
+	config: () => constant({ ...summary, baseUrl: "https://fixture.invalid/api", origin: "https://fixture.invalid" }),
+	overview: async (target) => ({
+		summary,
+		environments: hosts.map(treeHost),
+		selectedEnvironmentId: target.environmentId ?? 2,
+		stacks: [],
+		diskUsage: null,
+		warnings: [],
+		containers: [
+			{
+				id: CONTAINER,
+				shortId: CONTAINER.slice(0, 12),
+				name: "Prepared app",
+				image: "fixture:test",
+				state: "running",
+				status: "Up",
+				ports: "",
+				stack: null,
+			},
+		],
+	}),
+	workflow: noWrite,
+	request: noWrite,
+	setConnection: noWrite,
+	setApiKey: noWrite,
+	clearApiKey: noWrite,
+	setSafety: noWrite,
+	testConnection: noWrite,
+}));
+
 function DashboardFixture() {
 	const page = usePageView();
 	const [direct, setDirect] = useState(false);
@@ -110,38 +150,7 @@ it("opens the native Add Thing sheet with only its launching host or container s
 			as: { person: ids.person("owner"), name: "Owner", owner: true },
 			address: `/w/${pi}/t/${endpointA}?view=${EndpointView}`,
 			serve: [
-				standIn(EndpointKind, () => ({
-					summary: () => constant(summary),
-					config: () =>
-						constant({ ...summary, baseUrl: "https://fixture.invalid/api", origin: "https://fixture.invalid" }),
-					overview: async (target) => ({
-						summary,
-						environments: hosts.map(treeHost),
-						selectedEnvironmentId: target.environmentId ?? 2,
-						stacks: [],
-						diskUsage: null,
-						warnings: [],
-						containers: [
-							{
-								id: CONTAINER,
-								shortId: CONTAINER.slice(0, 12),
-								name: "Prepared app",
-								image: "fixture:test",
-								state: "running",
-								status: "Up",
-								ports: "",
-								stack: null,
-							},
-						],
-					}),
-					workflow: noWrite,
-					request: noWrite,
-					setConnection: noWrite,
-					setApiKey: noWrite,
-					clearApiKey: noWrite,
-					setSafety: noWrite,
-					testConnection: noWrite,
-				})),
+				dashboardEndpoint,
 				{
 					serve(host) {
 						host.serve(
@@ -151,6 +160,7 @@ it("opens the native Add Thing sheet with only its launching host or container s
 								targets: async (target) => {
 									assert.equal(target.source, endpointA);
 									assert.equal(target.environment, target.mode === "sandbox" ? 1 : 2);
+									assert.equal(target.choice, hosts[target.environment - 1]?.choice);
 									return {
 										items:
 											target.mode === "sandbox"
@@ -226,6 +236,76 @@ it("opens the native Add Thing sheet with only its launching host or container s
 	assert.deepEqual(page.errors, []);
 });
 
+const EMPTY_ROUTE = [] as const;
+const noRouteChange = () => {};
+function InheritedPane({ session }: { session: SessionId }) {
+	const route = useHostedRoute(portainerPaneRoute, EMPTY_ROUTE, noRouteChange);
+	return <PortainerSidePane session={session} conversation={ROOT_CONVERSATION} route={route} />;
+}
+
+it("uses the session destination for inherited endpoint launches and requires Make as well as Edit", async (t) => {
+	const session = ids.session("machine-destination");
+	const page = await fixturePage(
+		{
+			...options,
+			tree: {
+				...options.tree,
+				things: options.tree.things.slice(0, 1),
+				children: [{ workspace: session, kind: ids.kind("pi.sessions.session"), name: "Machine destination" }],
+			},
+			serve: [
+				dashboardEndpoint,
+				{
+					serve(host) {
+						host.serve(
+							MachineDiscovery,
+							({ workspace }) => ({
+								hosts: async ({ source }) => {
+									assert.equal(workspace, session);
+									assert.equal(source, endpointA);
+									return { items: hosts, limited: false };
+								},
+								targets: async ({ environment }) => {
+									assert.equal(environment, 1);
+									return { items: [{ id: IMAGE, name: "fixture:test" }], limited: false, pin: PIN };
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+					},
+				},
+			],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	page.render(
+		<main style={{ display: "flex", flexDirection: "column", height: "100dvh", minHeight: 0 }}>
+			<InheritedPane session={session} />
+		</main>,
+	);
+	const { screen, user } = page;
+	const launch = await screen.findByRole("button", { name: "Create sandbox on First Docker" });
+	launch.focus();
+	await user.keyboard("{Enter}");
+	const dialog = await screen.findByRole("dialog");
+	const form = within(dialog);
+	await form.findByRole("combobox", { name: "Local Docker image" });
+	assert.equal(dialog.querySelector("[data-things-add-thing]")?.getAttribute("data-things-add-thing"), session);
+	assert.match(form.getByRole("combobox", { name: "Source Portainer endpoint" }).textContent ?? "", /Source A/);
+	await user.keyboard("{Escape}");
+	await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+	await page.setRole("viewer");
+	await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Create sandbox on First Docker" }), null));
+	assert.ok(screen.getByRole("button", { name: "Open Portainer settings" }), "source Edit is still present");
+	assert.equal(screen.queryByRole("button", { name: "Enrol Prepared app as Machine" }), null);
+	assert.deepEqual(
+		page.log.calls.filter((call) => /^(makeThing|review)$/.test(call.method)),
+		[],
+	);
+	assert.deepEqual(page.errors, []);
+});
+
 async function choose(page: FixturePage, trigger: string, option: string) {
 	const picker = await page.screen.findByRole("combobox", { name: trigger });
 	picker.focus();
@@ -243,6 +323,8 @@ it(
 	async (t) => {
 		const lateHosts = Promise.withResolvers<void>();
 		const lateImages = Promise.withResolvers<void>();
+		const automaticHosts = Promise.withResolvers<void>();
+		let readsOfA = 0;
 		let latest: MakeState<Static<typeof MachineMakeInput>> | undefined;
 		const page = await fixturePage(
 			{
@@ -255,8 +337,11 @@ it(
 								() => ({
 									hosts: async ({ source }) => {
 										if (source === endpointA) {
-											await lateHosts.promise;
-											return { items: [{ id: 11, name: "Stale source" }], limited: false };
+											await (++readsOfA === 1 ? lateHosts.promise : automaticHosts.promise);
+											return {
+												items: [{ id: 11, name: "Other Docker", choice: "b".repeat(64) }],
+												limited: false,
+											};
 										}
 										return {
 											items: [...hosts, { id: 3, name: "Offline Docker", issue: "Bring it online." }],
@@ -272,7 +357,14 @@ it(
 												pin: PIN,
 											};
 										}
-										return { items: [{ id: IMAGE, name: "fixture:test" }], limited: false, pin: PIN };
+										return {
+											items: [
+												{ id: IMAGE, name: "fixture:test" },
+												{ id: EXTRA_IMAGE, name: "extra:test" },
+											],
+											limited: false,
+											pin: PIN,
+										};
 									},
 								}),
 								{ admit: () => constant(allow({})) },
@@ -313,6 +405,7 @@ it(
 		t.after(async () => {
 			lateHosts.resolve();
 			lateImages.resolve();
+			automaticHosts.resolve();
 			await page.close(context);
 		});
 		page.render(
@@ -342,6 +435,13 @@ it(
 		await screen.findByRole("combobox", { name: "Local Docker image" });
 		lateImages.resolve();
 		await choose(page, "Local Docker image", `fixture:test · ${"a".repeat(12)}`);
+		const privileged = () => screen.getByRole("checkbox", { name: /I understand: enable privileged Docker/ });
+		await user.click(screen.getByRole("checkbox", { name: /Docker support \(privileged/ }));
+		await user.click(privileged());
+		await choose(page, "Local Docker image", `extra:test · ${"e".repeat(12)}`);
+		assert.equal(privileged().getAttribute("aria-checked"), "false");
+		await choose(page, "Local Docker image", `fixture:test · ${"a".repeat(12)}`);
+		await user.click(privileged());
 		const confirm = () => screen.getByRole("checkbox", { name: /verified that.*HTTP\/1\.1 only/ });
 		await user.click(confirm());
 		const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review sandbox" });
@@ -353,6 +453,43 @@ it(
 		assert.equal(confirm().getAttribute("aria-checked"), "false");
 		assert.ok(review.disabled);
 		assert.equal(screen.queryByText("Verified fixture"), null);
+		assert.equal(privileged().getAttribute("aria-checked"), "false");
+		await user.click(privileged());
+		const manual = () => screen.getByRole("checkbox", { name: "Enter target details manually" });
+		await user.click(manual());
+		assert.equal(privileged().getAttribute("aria-checked"), "false");
+		const manualHost = screen.getByRole("textbox", { name: "Docker environment ID" });
+		fireEvent.change(manualHost, { target: { value: "01" } });
+		await user.click(manual());
+		await waitFor(() =>
+			assert.equal(screen.getByRole("combobox", { name: "Docker host" }).textContent, "Docker host"),
+		);
+		assert.equal(screen.queryByRole("combobox", { name: "Local Docker image" }), null);
+		await user.click(privileged());
+		await choose(page, "Source Portainer endpoint", "Source A");
+		assert.equal(privileged().getAttribute("aria-checked"), "false");
+		await screen.findByText("Loading Docker hosts");
+		await user.click(confirm());
+		await user.click(privileged());
+		automaticHosts.resolve();
+		await waitFor(() =>
+			assert.equal(screen.getByRole("combobox", { name: "Docker host" }).textContent, "Other Docker (#11)"),
+		);
+		assert.equal(
+			confirm().getAttribute("aria-checked"),
+			"false",
+			"automatic host selection resets transport confirmation",
+		);
+		assert.equal(privileged().getAttribute("aria-checked"), "false");
+		await user.click(screen.getByRole("button", { name: "Refresh Docker hosts" }));
+		await waitFor(() =>
+			assert.equal(screen.getByRole("combobox", { name: "Docker host" }).textContent, "Docker host"),
+		);
+		assert.equal(
+			screen.queryByRole("combobox", { name: "Local Docker image" }),
+			null,
+			"refresh does not reselect the old host",
+		);
 		assert.deepEqual(page.errors, []);
 	},
 );

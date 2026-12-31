@@ -451,6 +451,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 		imageMissing: false,
 		afterDiscoveryRead: undefined as (() => void) | undefined,
 		imageRows: [] as unknown[],
+		imageReads: 0,
 		containerRows: [] as unknown[],
 		startFails: false,
 		probeFails: false,
@@ -510,6 +511,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 			});
 		}
 		if (request.method === "GET" && path === `${ROUTE}/images/json`) {
+			record.imageReads++;
 			record.afterDiscoveryRead?.();
 			return void send(record.imageRows);
 		}
@@ -673,24 +675,51 @@ it(
 					});
 					const hosts = (principal: PiRoamPrincipal, workspace = h.workspace) =>
 						run(principal, async (c) => (await c.get(MachineDiscovery, { workspace })).hosts({ source }, c));
-					const targets = (mode: "sandbox" | "enrol", environment = ENV, principal: PiRoamPrincipal = by) =>
+					let choice = "a".repeat(64);
+					const targets = (
+						mode: "sandbox" | "enrol",
+						environment = ENV,
+						principal: PiRoamPrincipal = by,
+						workspace = h.workspace,
+					) =>
 						run(principal, async (c) =>
-							(await c.get(MachineDiscovery, { workspace: h.workspace })).targets(
-								{ source, environment, mode },
-								c,
-							),
+							(await c.get(MachineDiscovery, { workspace })).targets({ source, environment, mode, choice }, c),
 						);
 					const worker = { kind: "worker", session: other.session } as const;
 					await assert.rejects(hosts(worker));
 					await assert.rejects(hosts(viewer));
 					await assert.rejects(hosts(by, other.workspace));
 					await assert.rejects(targets("enrol", ENV, viewer));
+					await assert.rejects(targets("enrol", ENV, by, other.workspace));
 					assert.equal(fixture.record.requests, 0);
 					const listed = await hosts(by);
-					assert.deepEqual(listed.items[0], { id: ENV, name: "Fixture Docker" });
+					const selected = listed.items[0];
+					assert.ok(selected?.choice);
+					assert.equal(selected.id, ENV);
+					assert.equal(selected.name, "Fixture Docker");
+					assert.match(selected.choice, /^[a-f0-9]{64}$/);
+					choice = selected.choice;
 					assert.match(listed.items[1]?.issue ?? "", /Portainer Agent/);
 					assert.ok(!/secret\.invalid|engine\.invalid|TLSConfig/.test(JSON.stringify(listed)));
 					await assert.rejects(targets("sandbox", ENV + 99));
+					const beforeDrift = fixture.record.imageReads;
+					fixture.record.backend = "tcp://replacement.invalid:2376";
+					await assert.rejects(targets("sandbox"), /host changed.*Refresh Docker hosts/);
+					assert.equal(fixture.record.imageReads, beforeDrift, "do not list images on a retargeted environment");
+					fixture.record.backend = "tcp://engine.invalid:2376";
+					await run(by, async (c) => {
+						const saved = await c.get(EndpointKind.contract, { workspace: h.workspace, thing: source });
+						await saved.setSafety!({ readOnly: true }, c);
+						await saved.setSafety!({ readOnly: false }, c);
+					});
+					await assert.rejects(targets("sandbox"), /source or Docker host changed/);
+					assert.equal(
+						fixture.record.imageReads,
+						beforeDrift,
+						"an old choice cannot cross saved source revisions",
+					);
+					choice = (await hosts(by)).items[0]!.choice!;
+					assert.notEqual(choice, selected.choice);
 					fixture.record.imageRows = [
 						{ Id: IMAGE_ID, RepoTags: ["fixtures/base:stable", "<none>:<none>"], Config: { Env: [KEY] } },
 						{ Id: "sha256:truncated", RepoTags: ["not-selectable:latest"] },

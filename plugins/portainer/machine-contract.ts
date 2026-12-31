@@ -140,12 +140,19 @@ export const MachineDiscovery = portainerPlugin.remote("machine-discovery", {
 		hosts: method(
 			obj({ source }),
 			obj({
-				items: arr(obj({ id: environment, name: str({ max: 120 }), issue: opt(str({ max: 500 })) })),
+				items: arr(
+					obj({
+						id: environment,
+						name: str({ max: 120 }),
+						issue: opt(str({ max: 500 })),
+						choice: opt(discoveryPin),
+					}),
+				),
 				limited: bool(),
 			}),
 		),
 		targets: method(
-			obj({ source, environment, mode: oneOf("sandbox", "enrol") }),
+			obj({ source, environment, mode: oneOf("sandbox", "enrol"), choice: discoveryPin }),
 			obj({
 				items: arr(obj({ id: str({ max: 71 }), name: str({ max: 140 }) })),
 				limited: bool(),
