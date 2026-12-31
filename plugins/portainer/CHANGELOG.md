@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.0] - 2026-12-30
+
+- Create disposable sandbox Machines through Portainer: pick a source, Docker environment and an image already on the host, review the desired CPU, RAM, PID and storage limits with a generated Compose audit copy, and Pi Roam provisions, verifies and enrols the container. Sandboxes have no network by default, expire and are deleted automatically, and are removed with their Machine. Egress and privileged Docker-in-Docker are people-only per-sandbox opt-ins with a confirm step; quotas count unresolved teardowns per verified Docker Engine, even across replacement sources. Cleanup checks the reviewed Docker host and never deletes a container based only on its labels. If the original source is removed, read-only reconciliation can confirm absence through an administrator connection to the same host. Enrolled container Machines are unchanged.
+
 ## [1.0.0] - 2026-12-29
 
 - Mark the Docker inventory dashboard and permission-checked management tools as the 1.0 release.

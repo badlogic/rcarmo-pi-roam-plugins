@@ -1,6 +1,6 @@
 # Portainer container Machines
 
-Enrol a dedicated Linux container to make it available in Pi Roam’s Machine picker for Files and agent execution. Enrolment is separate from the endpoint dashboard. The server and session worker must run on the same Linux device.
+Enrol a dedicated Linux container to make it available in Pi Roam’s Machine picker for Files and agent execution. Enrolment is separate from the endpoint dashboard. The server and session worker must run on the same Linux device. To have Pi Roam create a disposable container that already meets these requirements instead of preparing one by hand, see [sandbox Machines](sandbox-machines.md).
 
 ## Required deployment
 
@@ -16,7 +16,7 @@ Make **Portainer container Machine** in the destination workspace’s **Settings
 
 The Machine is separate from the source endpoint. Endpoint **Use** grants no Machine access. Machine **Read** lets people see it and use native place-scoped Files reads; those reads can start the fixed daemon. Machine **Use** grants hands-on access and location selection through Pi Roam. Machine **Work** grants the session’s agents execution through Pi Roam at the workspace where they have that tick. Native inheritance applies. The Machine itself must stay in the workspace where it was reviewed, and the source must remain visible there from its original parent. The source key stays in Pi’s vault and is used only by the server. An admitted same-device Linux worker gets a private, expiring, single-use local stream to the fixed, non-TTY exec. It receives no Portainer API key or arbitrary API route.
 
-This path supports native Files, session folders and worker execution via `pi-env`. It offers no kept terminals, remote HTTP, or standalone MCP process attachment. It does not install software, create or restart containers, add a host to Portainer, or provide a general container console.
+This path supports native Files, session folders and worker execution via `pi-env`. It offers no kept terminals, remote HTTP, or standalone MCP process attachment. Enrolment itself does not install software, create or restart containers, add a host to Portainer, or provide a general container console; [sandbox Machines](sandbox-machines.md) provision disposable containers to this same profile.
 
 ## Revocation
 
