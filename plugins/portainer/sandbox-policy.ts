@@ -13,6 +13,7 @@
 // on inspect, enrolment fails closed and the sandbox is queued for cleanup.
 
 import { createHash } from "node:crypto";
+import type { STOCK_BOOTSTRAP } from "./machine-contract.ts";
 import { type ContainerProfile, PI_ENV, refused, WORKLOAD_LABEL } from "./machine-policy.ts";
 
 export const SANDBOX_LABEL = "dev.pi-roam.sandbox";
@@ -21,6 +22,10 @@ export const SANDBOX_EXPIRES_LABEL = "dev.pi-roam.sandbox.expires";
 export const SANDBOX_PRESET_LABEL = "dev.pi-roam.sandbox.preset";
 export const SANDBOX_DOCKER_LABEL = "dev.pi-roam.sandbox.docker";
 export const SANDBOX_HOME = "/home/sandbox";
+export const BOOTSTRAP_DIR = "/usr/local/libexec";
+export const BOOTSTRAP_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/nix/var/nix/profiles/default/bin";
+export const BOOTSTRAP_TMPFS = "rw,exec,nosuid,nodev,size=20971520,uid=0,gid=0,mode=755";
+const BOOTSTRAP_ENV = [`PATH=${BOOTSTRAP_PATH}`, `HOME=${SANDBOX_HOME}`, "PI_ROAM_SANDBOX=1"] as const;
 export const DOCKER_CONFIRM = "enable-privileged-docker";
 
 const GiB = 1024 ** 3;
@@ -136,6 +141,7 @@ export function validateSandboxRequest(request: SandboxRequest): SandboxRequest 
 		throw refused("sandbox storage must be a capped tmpfs home or a quota-capped writable layer");
 	if (
 		typeof request.user !== "string" ||
+		request.user.trim() !== request.user ||
 		!USER.test(request.user) ||
 		request.user.split(":").some((id) => Number(id) >= 4294967295)
 	)
@@ -149,9 +155,11 @@ export function validateSandboxRequest(request: SandboxRequest): SandboxRequest 
 
 export function planSandbox(
 	request: SandboxRequest,
-	identity: { workload: string; ownerHash: string; createdAt: number },
+	identity: { workload: string; ownerHash: string; createdAt: number; bootstrap?: typeof STOCK_BOOTSTRAP },
 ): SandboxPlan {
 	validateSandboxRequest(request);
+	if (identity.bootstrap && request.docker)
+		throw refused("stock bootstrap does not support privileged Docker; use a prepared Docker-in-Docker image");
 	if (!WORKLOAD.test(identity.workload)) throw refused("a workload UUID is required");
 	if (!/^[a-f0-9]{16}$/.test(identity.ownerHash)) throw refused("a sandbox owner binding is required");
 	const limits = SANDBOX_PRESETS[request.preset];
@@ -173,7 +181,9 @@ export function planSandbox(
 			tmpfs["/run"] = tmpfsOption(256 * MiB, request.user, false);
 		}
 	}
+	if (identity.bootstrap) tmpfs[BOOTSTRAP_DIR] = BOOTSTRAP_TMPFS;
 	const profile: ContainerProfile = {
+		...(identity.bootstrap ? { bootstrap: { env: BOOTSTRAP_ENV, cwd: SANDBOX_HOME } } : {}),
 		network: request.network === "egress" ? "bridge" : "none",
 		privileged: request.docker,
 		readonlyRootfs: request.storage === "tmpfs",
@@ -237,14 +247,19 @@ function tmpfsOption(bytes: number, user: string, exec: boolean): string {
  * request: no host mounts, no Docker socket, no devices, no published ports, no added
  * capabilities and no environment secrets can be expressed.
  */
-export function sandboxCreateBody(plan: SandboxPlan, imageId: string): Record<string, unknown> {
+export function sandboxCreateBody(
+	plan: SandboxPlan,
+	imageId: string,
+	stockEnv: readonly string[] = [],
+): Record<string, unknown> {
 	const { request, limits } = plan;
 	const { tmpfs } = plan.profile;
 	return {
 		Image: imageId,
 		User: request.user,
 		WorkingDir: SANDBOX_HOME,
-		Env: [`HOME=${SANDBOX_HOME}`, "PI_ROAM_SANDBOX=1"],
+		Env: plan.profile.bootstrap ? [...stockEnv, ...BOOTSTRAP_ENV] : [`HOME=${SANDBOX_HOME}`, "PI_ROAM_SANDBOX=1"],
+		...(plan.profile.bootstrap ? { Entrypoint: [""], Healthcheck: { Test: ["NONE"] } } : {}),
 		Cmd: ["sleep", "infinity"],
 		Labels: { ...plan.labels },
 		HostConfig: {

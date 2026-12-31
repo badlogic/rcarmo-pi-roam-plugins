@@ -168,6 +168,8 @@ export interface ContainerProfile {
 	};
 	/** Labels that must be present with exactly these values. */
 	labels?: Readonly<Record<string, string>>;
+	/** Exact stock bootstrap process defaults; the base cannot supply an entrypoint, health check or environment values. */
+	bootstrap?: { env: readonly string[]; cwd: string };
 	/** Expected Config.Cmd; the sandbox keep-alive. */
 	cmd?: readonly string[];
 }
@@ -178,7 +180,23 @@ export const ENROLLED_PROFILE: ContainerProfile = {
 	tmpfs: {},
 };
 
-export function inspectContainer(value: unknown, expected: string, profile: ContainerProfile = ENROLLED_PROFILE) {
+/** Inventory can rule out obvious mismatches; full inspection still verifies the selected container. */
+export function dedicatedWorkload(labels: unknown): string | undefined {
+	if (labels === null || typeof labels !== "object" || Array.isArray(labels)) return undefined;
+	const workload = (labels as Record<string, unknown>)[WORKLOAD_LABEL];
+	return typeof workload === "string" &&
+		WORKLOAD.test(workload) &&
+		!Object.keys(labels).some((label) => label.startsWith("com.docker.swarm.") || label.startsWith("io.kubernetes."))
+		? workload
+		: undefined;
+}
+
+export function inspectContainer(
+	value: unknown,
+	expected: string,
+	profile: ContainerProfile = ENROLLED_PROFILE,
+	phase: "created" | "running" = "running",
+) {
 	const container = field(value);
 	const {
 		Config,
@@ -199,26 +217,19 @@ export function inspectContainer(value: unknown, expected: string, profile: Cont
 	if (
 		fullId(Id) !== expected ||
 		Platform !== "linux" ||
-		state.Running !== true ||
-		state.Status !== "running" ||
+		state.Running !== (phase === "running") ||
+		state.Status !== phase ||
 		state.Paused !== false ||
 		state.Restarting !== false ||
 		state.Dead !== false
 	)
-		throw refused("the selected Linux container must be running");
-	const workload = field(c.Labels)[WORKLOAD_LABEL];
-	if (
-		typeof workload !== "string" ||
-		!WORKLOAD.test(workload) ||
-		Object.keys(field(c.Labels)).some(
-			(label) => label.startsWith("com.docker.swarm.") || label.startsWith("io.kubernetes."),
-		)
-	)
-		throw refused("a dedicated workload label is required");
+		throw refused(`the selected Linux container must be ${phase}`);
+	const workload = dedicatedWorkload(c.Labels);
+	if (!workload) throw refused("a dedicated workload label is required");
 	if (typeof Image !== "string" || !/^sha256:[a-f0-9]{64}$/.test(Image)) throw refused("the image ID is missing");
 	const user = nonRoot(c.User);
 	const network = field(NetworkSettings);
-	const networks = Object.keys(field(network.Networks));
+	const networks = Object.keys(field(phase === "created" ? (network.Networks ?? {}) : network.Networks));
 	// Docker reports --tmpfs mounts in HostConfig.Tmpfs, not the top-level Mounts list.
 	const tmpfsConfig = h.Tmpfs == null ? {} : field(h.Tmpfs);
 	const tmpfsConfigOk =
@@ -235,10 +246,12 @@ export function inspectContainer(value: unknown, expected: string, profile: Cont
 		h.Privileged !== profile.privileged ||
 		h.NetworkMode !== profile.network ||
 		h.PublishAllPorts !== false ||
-		networks.length !== 1 ||
-		networks[0] !== profile.network ||
+		(phase === "running"
+			? networks.length !== 1 || networks[0] !== profile.network
+			: networks.some((name) => name !== profile.network)) ||
 		!NO_MAP(h.PortBindings) ||
-		(network.Ports !== null && Object.values(field(network.Ports)).some((port) => port !== null)) ||
+		((phase === "running" ? network.Ports !== null : network.Ports != null) &&
+			Object.values(field(network.Ports)).some((port) => port !== null)) ||
 		!EMPTY(Mounts) ||
 		!EMPTY(h.Binds) ||
 		!EMPTY(h.VolumesFrom) ||
@@ -272,6 +285,23 @@ export function inspectContainer(value: unknown, expected: string, profile: Cont
 				(restart.Name !== "no" && restart.Name !== ""))) ||
 		(profile.labels !== undefined &&
 			Object.entries(profile.labels).some(([label, wanted]) => field(c.Labels)[label] !== wanted)) ||
+		(profile.bootstrap !== undefined &&
+			(!EMPTY(c.Entrypoint) ||
+				!ONE(field(c.Healthcheck).Test, "NONE") ||
+				c.WorkingDir !== profile.bootstrap.cwd ||
+				!Array.isArray(c.Env) ||
+				!c.Env.every(
+					(entry) =>
+						typeof entry === "string" &&
+						(profile.bootstrap!.env.includes(entry) ||
+							(entry.trim() === entry && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(entry))),
+				) ||
+				!profile.bootstrap.env.every((entry) =>
+					ONE(
+						(c.Env as unknown[]).filter((value) => value === entry),
+						entry,
+					),
+				))) ||
 		(profile.cmd !== undefined &&
 			(!Array.isArray(c.Cmd) ||
 				c.Cmd.length !== profile.cmd.length ||
@@ -293,7 +323,13 @@ export function inspectContainer(value: unknown, expected: string, profile: Cont
 		!pathPolicy(h.ReadonlyPaths, "/proc/sys")
 	)
 		throw refused("the container is outside the isolated execution profile");
-	return { workload, image: Image, user, started: time(state.StartedAt), created: time(Created) };
+	return {
+		workload,
+		image: Image,
+		user,
+		started: phase === "running" ? time(state.StartedAt) : "",
+		created: time(Created),
+	};
 }
 
 export function sameTarget(a: TargetPin, b: TargetPin) {
