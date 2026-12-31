@@ -358,7 +358,7 @@
     },
     "plugins/telemetry": {
       "name": "@rcarmo/pi-roam-plugin-telemetry",
-      "version": "0.3.7",
+      "version": "0.4.0",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },

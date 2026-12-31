@@ -4,6 +4,12 @@ If you run several Pis, see their token use and estimated costs together in the 
 
 [![Weekly token usage for three Pi Roam instances, with a combined total and a chart for each instance on the same scale.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/telemetry-tokens.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/telemetry-tokens.png)
 
+## Watch hardware meters
+
+In a session, choose **+ → Hardware** to check **This device**. Only Pi owners can view these readings. The Pi samples every two seconds while at least one owner has the pane visible in a foreground browser tab. When the last viewer leaves, sampling stops and the history clears. CPU and network rates need two samples.
+
+The pane shows CPU and memory use, plus disk capacity. On Linux, it also shows available pressure stall readings, temperatures, GPU utilisation and NPU presence. Network rates are Linux-only and cover the default-route interface, or the non-loopback interface with the highest byte count when no default route is available. Sensors that the host cannot read are marked unavailable. Hardware readings stay in the pane and are never exported.
+
 ## Connect a metrics server
 
 Enable [Usage (`rcarmo.usage`)](../usage/) first; on its own, Usage covers only this Pi. Use a trusted network or tunnel: Carbon TCP and HTTP queries send data in clear text without authentication.
