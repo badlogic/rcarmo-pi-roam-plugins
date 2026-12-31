@@ -470,8 +470,9 @@ find -H ${p} -mindepth 1 -maxdepth 1 \\( -type f -o -type d -o -type l \\) -prin
 				ctx.abortSignal?.throwIfAborted();
 				const selected = pathOf(options?.cwd ?? env.cwd);
 				const seconds = options?.timeout ?? 120;
-				if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 120)
-					return fail("timeout", "Guest command timeout must be greater than zero and at most 120 seconds.");
+				if (!Number.isFinite(seconds) || seconds <= 0)
+					return fail("timeout", "Guest command timeout must be a positive, finite number of seconds.");
+				if (seconds > 120) return fail("unknown", "Proxmox guest commands are limited to 120 seconds.");
 				const spawnFailure = `pi-qga-cwd:${randomUUID()}`;
 				const entries = Object.entries(options?.env ?? {});
 				if (!entries.some(([key]) => key === "PATH")) entries.unshift(["PATH", DEFAULT_PATH]);

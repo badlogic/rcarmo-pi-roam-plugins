@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { inspectGuestAccount, parseGuestAccount, pinnedGuestCommand } from "../qga-account.server.ts";
+import { cancelGuestRun } from "../qga-supervisor.server.ts";
 
 const boot = "12345678-9abc-4def-8123-456789abcdef";
 const prove = (
@@ -46,61 +47,81 @@ it("binds nonce, non-root Linux UID/GID, account, boot identity, home and switch
 	assert.match(argv[6]!, /\[ "\$boot" = "\$3" \]/);
 });
 
-it("never probes a root or unsafe login and refuses uncertain or nonzero probe output", async () => {
+it("never probes an unsafe account and does not fall back after an uncertain or invalid QGA result", async () => {
 	const signal = new AbortController().signal;
-	let starts = 0;
+	const attempts: string[] = [];
 	let nonce = "";
-	let exit = 126;
+	let method = "";
+	let outcome: "uncertain" | "mismatch" | "oversize" | "valid" = "uncertain";
 	const transport = {
 		start: async (argv: readonly string[], input: string) => {
-			starts++;
 			assert.equal(input, "");
-			assert.deepEqual(argv.slice(4, 6), ["fixture", "probe"]);
+			assert.equal(argv[4], "fixture");
+			method = argv[5]!;
+			attempts.push(method);
 			nonce = argv.at(-1)!;
 			return 123;
 		},
 		status: async (pid: number) => {
 			assert.equal(pid, 123);
-			return { exited: true as const, exitCode: exit, signal: null, stdout: prove(nonce), stderr: "" };
+			if (outcome === "uncertain") throw new Error("fixture outcome missing");
+			const stdout =
+				outcome === "oversize" ? "x".repeat(4_097) : prove(nonce, outcome === "mismatch" ? "sudo" : method);
+			return { exited: true as const, exitCode: 0, signal: null, stdout, stderr: "" };
 		},
 	};
 	for (const unsafe of ["root", "0", "../../guest", "fixture;root", "-u"])
 		await assert.rejects(inspectGuestAccount(transport, unsafe, signal), /approved Linux guest account/);
-	assert.equal(starts, 0);
+	assert.equal(attempts.length, 0);
+	await assert.rejects(inspectGuestAccount(transport, "fixture", signal), /fixture outcome missing/);
+	outcome = "mismatch";
 	await assert.rejects(inspectGuestAccount(transport, "fixture", signal), /approved Linux guest account/);
-	assert.equal(starts, 1, "a sent account probe is not repeated under a different switcher");
-	exit = 0;
+	outcome = "oversize";
+	await assert.rejects(inspectGuestAccount(transport, "fixture", signal), /approved Linux guest account/);
+	outcome = "valid";
 	assert.equal((await inspectGuestAccount(transport, "fixture", signal)).boot, boot);
-	assert.equal(starts, 2);
+	assert.deepEqual(attempts, Array(4).fill("runuser"));
 });
 
 it(
-	"falls back from a noisy sudo refusal to runuser or su only during the fixed identity probe",
+	"prefers a quiet runuser for work and cancellation and never pins sudo that exits successfully with a warning",
 	{ skip: process.platform !== "linux" },
 	async (t) => {
 		const root = await mkdtemp(join(tmpdir(), "qga-account-fixture-"));
 		t.after(() => rm(root, { recursive: true, force: true }));
 		const sudo = join(root, "sudo");
-		const runuser = join(root, "runuser");
+		const primary = join(root, "usr", "runuser");
+		const secondary = join(root, "runuser");
 		const su = join(root, "su");
+		await mkdir(join(root, "usr"));
 		const refusal = "#!/bin/sh\nprintf '%s\\n' 'fixture switcher denied' >&2\nexit 1\n";
 		const accept = `#!/bin/sh
-for nonce; do :; done
-printf '%s\\n' "$nonce" "\${0##*/}" fixture 1001 1002 ${boot} /home/fixture
+previous=
+for arg; do previous=$last; last=$arg; done
+case "$previous" in
+  *exact_group*) printf 'stopped\\n'; exit 0 ;;
+esac
+printf '%s\\n' "$last" "\${0##*/}" fixture 1001 1002 ${boot} /home/fixture
 `;
-		await writeFile(sudo, refusal, { mode: 0o700 });
-		await writeFile(runuser, accept, { mode: 0o700 });
+		const warning = `printf '%s\\n' 'fixture sudo hostname warning' >&2\n`;
+		await writeFile(sudo, accept.replace("#!/bin/sh\n", `#!/bin/sh\n${warning}`), { mode: 0o700 });
+		await writeFile(secondary, accept, { mode: 0o700 });
 		await writeFile(su, accept, { mode: 0o700 });
+		const commands: Record<string, string> = {
+			"/usr/sbin/runuser": primary,
+			"/sbin/runuser": secondary,
+			"/usr/bin/sudo": sudo,
+			"/bin/su": su,
+		};
 		const paths = (wrapper: string) =>
-			wrapper
-				.replaceAll("/usr/bin/sudo ", `${sudo} `)
-				.replaceAll("/usr/sbin/runuser ", `${runuser} `)
-				.replaceAll("/bin/su ", `${su} `);
+			wrapper.replace(/\/usr\/sbin\/runuser|\/sbin\/runuser|\/usr\/bin\/sudo|\/bin\/su/g, (name) => commands[name]!);
 		const signal = AbortSignal.timeout(5_000);
+		const attempts: string[] = [];
 		let result: SpawnSyncReturns<string>;
 		const transport = {
 			start: async (argv: readonly string[]) => {
 				assert.equal(argv[0], "/bin/sh");
+				attempts.push(argv[5]!);
 				result = spawnSync(argv[0], [argv[1]!, paths(argv[2]!), ...argv.slice(3)], {
 					encoding: "utf8",
 					timeout: 1_000,
@@ -116,14 +137,23 @@ printf '%s\\n' "$nonce" "\${0##*/}" fixture 1001 1002 ${boot} /home/fixture
 			}),
 		};
 		const pin = await inspectGuestAccount(transport, "fixture", signal);
-		assert.equal(pin.switcher, "runuser");
-		await writeFile(runuser, refusal);
+		assert.equal(pin.switcher, "runuser", "a valid /sbin/runuser wins over sudo");
+		assert.deepEqual(attempts, ["runuser"]);
+		const id = "33ba3970-15ab-41a3-88af-c086893f05d0";
+		assert.equal(await cancelGuestRun(transport, pin, id, signal), "stopped");
+		assert.deepEqual(attempts, ["runuser", "runuser"]);
+		await writeFile(primary, refusal, { mode: 0o700 });
 		assert.equal((await inspectGuestAccount(transport, "fixture", signal)).switcher, "su");
-		const command = pinnedGuestCommand(pin, "exit 0", []);
-		const attempted = spawnSync(command[0]!, [command[1]!, paths(command[2]!), ...command.slice(3)], {
-			encoding: "utf8",
-		});
-		assert.equal(attempted.status, 1);
-		assert.match(attempted.stderr, /fixture switcher denied/);
+		assert.deepEqual(
+			attempts.slice(2),
+			["runuser", "sudo", "su"],
+			"sudo stdout alone is not proof if stderr is nonempty",
+		);
+		await assert.rejects(cancelGuestRun(transport, pin, id, signal), /did not return a verified result/);
+		assert.deepEqual(
+			attempts.slice(5),
+			["runuser"],
+			"the original pin never tries another switcher during cancellation",
+		);
 	},
 );

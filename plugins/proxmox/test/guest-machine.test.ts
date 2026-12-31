@@ -115,7 +115,7 @@ it(
 					const pid = ++serial;
 					starts++;
 					let output: string;
-					if (mode === "probe")
+					if (call.command.length === 8 && mode === "runuser")
 						output = `${call.command.at(-1)}\nrunuser\nfixture\n1001\n1002\n12345678-9abc-4def-8123-456789abcdef\n${home}\n`;
 					else if (call.command.length === 13 && call["input-data"] === "") {
 						cancels++;

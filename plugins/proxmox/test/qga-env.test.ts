@@ -130,6 +130,16 @@ it("uses SDK timeout seconds, and distinguishes a confirmed timeout from uncerta
 		},
 		close: async () => {},
 	});
+	const tooLong = await env.exec("fixture", { timeout: 120.01 }, ctx);
+	assert.ok(!tooLong.ok);
+	assert.equal(tooLong.error.code, "unknown");
+	assert.match(tooLong.error.message, /limited to 120 seconds/);
+	for (const timeout of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+		const invalid = await env.exec("fixture", { timeout }, ctx);
+		assert.ok(!invalid.ok);
+		assert.equal(invalid.error.code, "timeout");
+	}
+	assert.equal(attempts, 0, "invalid and over-limit durations never reach the guest");
 	const timed = await env.exec("fixture", { timeout: 2.5 }, ctx);
 	assert.ok(!timed.ok);
 	assert.equal(timed.error.code, "timeout");
