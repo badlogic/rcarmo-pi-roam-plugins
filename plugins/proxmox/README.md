@@ -27,6 +27,21 @@ Pi Roam keeps the most recent 24 pins per list and 64 changed sections across yo
 
 Pi Roam verifies TLS certificates by default. Use **Allow self-signed TLS** only on a trusted network. Prefer HTTPS: an `http://` proxy URL sends the token to the proxy in clear text. If you change the API URL, enter the secret again.
 
+## Review guest readiness
+
+A Pi owner with cluster **Edit** can open a QEMU VM or LXC guest’s **Details** and select **Review guest readiness**. Pi reads the live inventory through the saved cluster connection over HTTPS with certificate verification. HTTP and connections with **Allow self-signed TLS** enabled cannot run this review. A successful review shows the cluster Thing, guest type, current node, VMID and unique registration (`uid` and `rtime`). The cluster token must have `VM.Audit` access to the guest. Pi refuses missing or conflicting registration data, templates, locked guests and a selection that no longer matches the inventory. Refresh the dashboard and review again after a move or restore, even if a restore preserves the registration.
+
+This review verifies identity only. It adds no Machine, starts no session and does not ask for a guest account. It is separate from SSH Machine association. The review stays in Guest Details and is cleared when the cluster connection changes or inventory refreshes. Send to Agent does not include it.
+
+| Route | What this review verifies |
+| --- | --- |
+| Proxmox inventory | A fresh guest registration through the authorised cluster connection. |
+| QEMU Guest Agent | No execution or account check. Existing workflows and their guardrails are unchanged. |
+| QEMU serial or LXC console | No console access or login test. |
+| Native Work and Files | Unavailable. Pi has no verified Proxmox transport for this route. |
+
+[Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the remaining work: a supported authenticated duplex transport for guest `pi-env`, approved account verification and workspace-scoped operation checks. A successful identity review establishes none of these.
+
 ## Use an SSH Machine with a guest
 
 In a guest’s **Details**, open **SSH Machine association**. **Add SSH host** opens Pi’s native SSH form if the workspace lets you add one. Enter the guest’s own SSH destination and approved account, preferably non-root, and verify its host-key fingerprint through a trusted channel before accepting it. **Open workspace settings** lets you find existing SSH hosts. These native controls work without a Proxmox association. Adding a host opens its settings; it does not associate it with the guest or move a conversation.
