@@ -944,10 +944,9 @@ it(
 						run(principal, async (c) =>
 							(await c.get(SandboxBootstrap, { workspace })).plan(
 								{
-									...request({ image }),
-									source,
-									discovery: enginePin,
-									verifiedHttp1: true,
+									form: "a".repeat(32),
+									sequence: 1,
+									request: { ...request({ image }), source, discovery: enginePin, verifiedHttp1: true },
 								},
 								c,
 							),
@@ -1121,7 +1120,8 @@ it(
 					).thing as EndpointId;
 				});
 				let hostPin: string | undefined;
-				const planStock = () =>
+				let sequence = 3;
+				const planStock = (form = "a".repeat(32), step = ++sequence, patch: Partial<SandboxRequest> = {}) =>
 					run(by, async (c) => {
 						if (!hostPin) {
 							const picker = await c.get(MachineDiscovery, { workspace: h.workspace });
@@ -1130,28 +1130,39 @@ it(
 						}
 						return (await c.get(SandboxBootstrap, { workspace: h.workspace })).plan(
 							{
-								...request({ image: STOCK.reference }),
-								source,
-								discovery: hostPin,
-								verifiedHttp1: true,
+								form,
+								sequence: step,
+								request: {
+									...request({ image: STOCK.reference, ...patch }),
+									source,
+									discovery: hostPin,
+									verifiedHttp1: true,
+								},
 							},
 							c,
 						);
 					});
-				const make = (input: { review: string }, principal = by) =>
+				const make = ({ review }: { review: string }, principal = by) =>
 					run(principal, async (c) =>
 						(await c.get(Workspace, { workspace: h.workspace })).makeThing!(
-							{ kind: ContainerMachine.name, name: "Stock Machine", input },
+							{ kind: ContainerMachine.name, name: "Stock Machine", input: { review } },
 							c,
 						),
 					);
 				const cleanup = () =>
 					run(by, async (c) => (await c.get(SandboxDraft, { workspace: h.workspace })).cleanup({}, c));
-				const progress = (input: { review: string }, principal = by) =>
+				const progress = ({ review }: { review: string }, principal = by) =>
 					run(principal, async (c) =>
-						(await c.get(SandboxBootstrap, { workspace: h.workspace })).progress(input, c),
+						(await c.get(SandboxBootstrap, { workspace: h.workspace })).progress({ review }, c),
 					);
-				const reviewed = await planStock();
+				const earlier = await planStock("a".repeat(32), 1);
+				const otherTab = await planStock("b".repeat(32), 1, { network: "egress", storage: "layer" });
+				const reviewed = await planStock("a".repeat(32), 2);
+				await assert.rejects(planStock("a".repeat(32), 1), /changed/);
+				await assert.rejects(make({ review: earlier.review }), /authority is missing/);
+				assert.match(reviewed.warnings.join(" "), /tmpfs home on|read-only root/);
+				assert.match(otherTab.warnings.join(" "), /default bridge/);
+				assert.match(otherTab.warnings.join(" "), /writable container layer/);
 				assert.equal(
 					record.stock.pulls.length + record.creates + record.stock.npmReads + record.stock.registryReads,
 					0,
@@ -1229,9 +1240,9 @@ it(
 				for (let i = 0; i < 30 && record.containers.size; i++) await delay(50);
 				assert.equal(record.containers.size, 0);
 
-				const drifted = await planStock();
 				record.architecture = "aarch64";
-				await assert.rejects(make(drifted), /changed/);
+				// The other form's token must still be admitted, then fail only on Engine drift.
+				await assert.rejects(make(otherTab), /changed/);
 				record.architecture = "x86_64";
 				assert.equal(record.stock.registryReads, 1);
 				record.stock.inheritedEntrypoint = true;

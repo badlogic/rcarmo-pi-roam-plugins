@@ -128,6 +128,7 @@ export async function installStockDaemon(
 	binary: Buffer,
 	parentSignal: AbortSignal,
 	beforeStart: () => Promise<void>,
+	beforeUpload: () => Promise<void>,
 ) {
 	const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(LIMIT)]);
 	const route = dockerRoute(environment);
@@ -180,7 +181,7 @@ export async function installStockDaemon(
 			try {
 				// The upgraded peer cannot receive payload bytes until authority and the started
 				// container identity are checked again. The guard still owns source cancellation.
-				if (input) await beforeStart();
+				if (input) await beforeUpload();
 				output = await transferConsole(stream, input, maxOutput, signal);
 			} finally {
 				if (!stream.destroyed) stream.destroy();

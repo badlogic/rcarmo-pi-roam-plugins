@@ -569,16 +569,27 @@ it(
 							host.serve(
 								SandboxBootstrap,
 								() => ({
-									plan: async (target) => {
+									plan: async ({ form, sequence, request: target }) => {
+										assert.match(form, /^[a-f0-9]{32}$/);
+										assert.ok(sequence >= 1);
 										assert.equal(target.source, endpointA);
 										assert.equal(target.environment, 1);
 										assert.equal(target.discovery, PIN);
 										assert.equal(target.verifiedHttp1, true);
-										assert.equal(target.network, "none");
 										assert.equal(target.docker, false);
 										plans.push(target.image);
 										if (target.image.includes("alpine")) await late.promise;
-										return { review: (target.image.includes("alpine") ? "a" : "e").repeat(32) };
+										return {
+											review: (target.image.includes("alpine") ? "a" : "e").repeat(32),
+											warnings: [
+												...(target.network === "egress"
+													? ["Egress is on: the sandbox can reach Docker's default bridge."]
+													: []),
+												target.storage === "tmpfs"
+													? "Tmpfs home uses the read-only root filesystem."
+													: "Writable container layer needs a quota-capable storage driver.",
+											],
+										};
 									},
 									progress: async () => ({ phase: "pulling" as const }),
 								}),
@@ -624,6 +635,15 @@ it(
 		assert.equal(form().queryByRole("button", { name: "Check Docker Hub digest" }), null);
 		assert.equal(form().queryByRole("button", { name: "Pull and prepare image" }), null);
 		assert.equal(form().queryByRole("button", { name: "Review sandbox" }), null);
+		assert.equal(calls().length, 0);
+		assert.ok(form().getByText(/sandbox has no network access/));
+		assert.ok(form().getByText(/Tmpfs home uses the read-only root filesystem/));
+		assert.ok(form().getByText(/Read, Use and Work roles/));
+		await user.click(form().getByRole("button", { name: "Egress (opt-in)" }));
+		await user.click(form().getByRole("button", { name: "Writable layer quota" }));
+		await form().findByText(/sandbox can reach Docker's default bridge/);
+		await form().findByText(/Writable container layer needs a quota-capable storage driver/);
+		assert.equal(form().queryByText(/sandbox has no network access/), null);
 		assert.equal(calls().length, 0);
 		const checkTheme = async () => {
 			const field = form().getByRole("textbox", { name: "Execution account (UID:GID)" });

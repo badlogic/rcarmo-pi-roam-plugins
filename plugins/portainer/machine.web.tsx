@@ -125,6 +125,10 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		templates.map((template) => [JSON.stringify([template.name, template.image]), template]),
 	);
 	const [templateChoice, setTemplateChoice] = useState<string>();
+	const [form] = useState(() =>
+		Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+	);
+	const stockSequence = useRef(0);
 	const stagedTemplate = templateChoice === undefined ? undefined : templateOptions.get(templateChoice);
 	const [source, setSource] = useState<EndpointId | null>(start?.source ?? null);
 	const [environment, setEnvironment] = useState(start ? String(start.environment) : "");
@@ -212,17 +216,21 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		return (ctx: Context) =>
 			bootstrap.plan(
 				{
-					source: from,
-					environment: host,
-					image: stockRef,
-					preset,
-					ttlHours,
-					network,
-					storage,
-					user: user.trim(),
-					docker: false,
-					verifiedHttp1: true,
-					discovery: enginePin,
+					form,
+					sequence: ++stockSequence.current,
+					request: {
+						source: from,
+						environment: host,
+						image: stockRef,
+						preset,
+						ttlHours,
+						network,
+						storage,
+						user: user.trim(),
+						docker: false,
+						verifiedHttp1: true,
+						discovery: enginePin,
+					},
 				},
 				ctx,
 			);
@@ -234,6 +242,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		enginePin,
 		stockRef,
 		optionsValid,
+		form,
 		docker,
 		host,
 		preset,
@@ -769,6 +778,16 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 				label={t("machineConfirmHttp1")}
 				onChange={changed(confirmHttp1)}
 			/>
+			{stockRef && (
+				<Stack gap="small">
+					{network === "none" && <RowNote>{t("sandboxStockOffline")}</RowNote>}
+					{stockPlan.value?.warnings.map((warning) => (
+						<RowNote key={warning}>{warning}</RowNote>
+					))}
+					<RowNote>{t("sandboxStockTmpfsInstall")}</RowNote>
+					<RowNote>{t("sandboxStockAccess")}</RowNote>
+				</Stack>
+			)}
 			{stockRef && blocked && token && <LoadingStatus label={t("sandboxStockProgress", phase)} />}
 			{!stockRef && (
 				<Button

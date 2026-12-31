@@ -6,9 +6,13 @@ import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
+import { createSavedConnectionGate } from "../../../shared/saved-connection/guard.server.ts";
+import { CHECK_MS } from "../machine-client.server.ts";
 import { bootstrapExec, transferConsole, verifyReadback } from "../sandbox-console.server.ts";
 import { PI_ENV_LICENSE, PI_ENV_NOTICES } from "../sandbox-daemon-notices.ts";
+import { inspectBeforeStockWrite } from "../sandbox-dispatch.server.ts";
 import { readPullProgress, reviewedBase } from "../sandbox-pull.server.ts";
 import { digestOf, resolveStockImage } from "../sandbox-registry.server.ts";
 import { daemonFromArchive, downloadStockDaemon } from "../sandbox-release.server.ts";
@@ -286,4 +290,110 @@ it("streams exact bytes with backpressure and no client EOF; refuses truncated, 
 	await assert.rejects(call(), /exceeded/);
 	behavior = () => {};
 	await assert.rejects(call(undefined, AbortSignal.timeout(100)), /aborted/);
+});
+
+const savedAuth = { apiKey: "synthetic", baseUrl: "https://fixture.invalid/api", allowInsecureTls: false };
+const changed = () => new Error("saved source changed");
+
+it("runs a 4-second same-source heartbeat while slower stock inspections are outstanding", async () => {
+	const gate = createSavedConnectionGate<string, string>((a, b) => a === b, changed);
+	const firstRead = Promise.withResolvers<void>();
+	const releaseSlowReads = Promise.withResolvers<void>();
+	const saved = async () => "saved";
+	const source = "shared-source";
+	let inspected = false;
+	let sent = false;
+	const making = gate.run(source, AbortSignal.timeout(10000), saved, saved, async (_state, guard) => {
+		const writes = inspectBeforeStockWrite(
+			{ ...savedAuth, dispatch: guard.dispatch },
+			async () => {
+				for (let i = 0; i < 4; i++)
+					await guard.dispatch(async () => {
+						if (i === 0) firstRead.resolve();
+						await Promise.all([pause(1100, undefined, { signal: guard.signal }), releaseSlowReads.promise]);
+					});
+				inspected = true;
+			},
+			async () => {},
+			guard.signal,
+		);
+		return writes.dispatch!(
+			async () => {
+				sent = true;
+				return "created";
+			},
+			async () => {},
+		);
+	});
+	try {
+		await firstRead.promise;
+		const heartbeat = await gate.run(source, AbortSignal.timeout(CHECK_MS), saved, saved, (_state, guard) =>
+			guard.dispatch(async () => "live"),
+		);
+		assert.equal(heartbeat, "live");
+		assert.equal(inspected, false);
+		assert.equal(sent, false);
+	} finally {
+		releaseSlowReads.resolve();
+	}
+	assert.equal(await making, "created");
+});
+
+it("refuses stale inspections, revoked permissions and changed revisions at queued dispatch", async () => {
+	for (const drift of ["inspection age", "authority", "revision", "plan expiry"] as const) {
+		const gate = createSavedConnectionGate<string, string>((a, b) => a === b, changed);
+		const queued = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		let time = 0;
+		let allowed = true;
+		let expired = false;
+		let revision = "first";
+		let writes = 0;
+		const result = gate.run(
+			"source",
+			AbortSignal.timeout(4000),
+			async () => revision,
+			async () => revision,
+			async (_state, guard) => {
+				const checked = inspectBeforeStockWrite(
+					{
+						...savedAuth,
+						dispatch: (start, approve) => {
+							const waiting = guard.dispatch(start, approve);
+							queued.resolve();
+							return waiting;
+						},
+					},
+					async () => {
+						void gate.edit("source", guard.signal, () => release.promise);
+					},
+					async () => {
+						if (!allowed) throw new Error("permissions revoked");
+					},
+					guard.signal,
+					() => time,
+				);
+				return checked.dispatch!(
+					async () => {
+						writes++;
+					},
+					async () => {
+						if (expired) throw new Error("plan expired");
+					},
+				);
+			},
+		);
+		const refused = assert.rejects(
+			result,
+			/inspection became stale|permissions revoked|saved source changed|plan expired/,
+		);
+		await queued.promise;
+		if (drift === "inspection age") time = 2000;
+		if (drift === "authority") allowed = false;
+		if (drift === "revision") revision = "replacement";
+		if (drift === "plan expiry") expired = true;
+		release.resolve();
+		await refused;
+		assert.equal(writes, 0, drift);
+	}
 });

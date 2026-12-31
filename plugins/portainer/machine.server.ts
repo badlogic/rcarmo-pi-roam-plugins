@@ -91,6 +91,7 @@ import {
 	verifySandboxHost,
 } from "./sandbox-client.server.ts";
 import { installStockDaemon } from "./sandbox-console.server.ts";
+import { inspectBeforeStockWrite } from "./sandbox-dispatch.server.ts";
 import {
 	checkSandboxQuota,
 	formatBytes,
@@ -241,6 +242,8 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		  }
 		| {
 				kind: "stock";
+				form: string;
+				sequence: number;
 				person: PersonId;
 				workspace: WorkspaceId;
 				sourceParent: WorkspaceId;
@@ -939,7 +942,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 	host.serve(
 		SandboxBootstrap,
 		({ workspace }, principal) => ({
-			plan: async (request, ctx) => {
+			plan: async ({ form, sequence, request }, ctx) => {
 				const stock = stockTemplate(request.image);
 				if (
 					principal.kind !== "person" ||
@@ -952,7 +955,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 						"stock setup requires a recognised Docker Hub template, a verified guided host and no privileged Docker",
 					);
 				const bounded = withAbortSignal(AbortSignal.timeout(START_MS), ctx);
-				planSandbox(request, {
+				const plan = planSandbox(request, {
 					bootstrap: STOCK_BOOTSTRAP,
 					workload: randomUUID(),
 					ownerHash: sandboxOwnerHash(request.source, workspace),
@@ -969,22 +972,25 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				});
 				if ((await sourceAvailable(workspace, source, ctx, bounded)) !== sourceParent) throw DRIFT();
 				cleanupReviews();
-				if (stopped || reviews.size >= 32) throw RESTRICT();
-				// A form needs at most one stock plan for this target and person. Replacing it
-				// cannot retarget or re-arm an already consumed plan.
-				for (const [handle, entry] of reviews) {
-					if (
-						entry.kind === "stock" &&
-						entry.person === person &&
-						entry.workspace === workspace &&
-						entry.source === source &&
-						entry.request.environment === request.environment
-					)
-						reviews.delete(handle);
+				// One unconsumed receipt per person's form. An earlier reply may arrive later;
+				// it must not supersede that form's newer plan, or any plan from another tab.
+				const previous = [...reviews].find(
+					([, draft]) =>
+						draft.kind === "stock" &&
+						draft.person === person &&
+						draft.workspace === workspace &&
+						draft.form === form,
+				);
+				if (stopped || (reviews.size >= 32 && !previous)) throw RESTRICT();
+				if (previous) {
+					if (previous[1].kind !== "stock" || previous[1].sequence >= sequence) throw DRIFT();
+					reviews.delete(previous[0]);
 				}
 				const review = randomBytes(16).toString("hex");
 				reviews.set(review, {
 					kind: "stock",
+					form,
+					sequence,
 					person,
 					workspace,
 					source,
@@ -994,7 +1000,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 					...selected,
 					expires: performance.now() + REVIEW_MS,
 				});
-				return { review };
+				return { review, warnings: plan.warnings };
 			},
 			progress: async ({ review }) => {
 				const active = stockActive.get(review);
@@ -1221,8 +1227,8 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 			const { source } = pending;
 			const stock = pending.kind === "stock" ? pending : undefined;
 			const bounded = withAbortSignal(AbortSignal.timeout(stock ? STOCK_SETUP_MS : 90_000), ctx);
-			const checkAuthority = async () => {
-				const live = withAbortSignal(AbortSignal.timeout(CHECK_MS), bounded);
+			const checkAuthority = async (ms = CHECK_MS) => {
+				const live = withAbortSignal(AbortSignal.timeout(ms), bounded);
 				await reviewAuthority(by.person, workspace, source, ctx, live);
 				if ((await sourceAvailable(workspace, source, ctx, live)) !== pending.sourceParent) throw DRIFT();
 				live.abortSignal?.throwIfAborted();
@@ -1297,9 +1303,6 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 									throw DRIFT();
 							} else await verifySandboxHost(target, environment, pending.host, signal);
 						};
-						// These reads run inside the saved-source dispatch turn without taking the same queue
-						// again. Portainer may still reroute between requests; never claim an atomic host lock.
-						const direct = { ...auth, dispatch: undefined };
 						let bootPin: TargetPin | undefined;
 						const checkStockTarget = (host: SandboxHost & { architecture: unknown }) => {
 							if (
@@ -1308,13 +1311,13 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 							)
 								throw DRIFT();
 						};
-						const beforeWrite = async () => {
+						const inspectForWrite = async () => {
 							if (bootPin) {
 								if (
 									!sameTarget(
 										bootPin,
 										await inspectTarget(
-											direct,
+											auth,
 											revision,
 											bootPin.selection,
 											signal,
@@ -1324,10 +1327,14 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 									)
 								)
 									throw DRIFT();
-							} else await checkHost(direct);
-							await checkAuthority();
-							signal.throwIfAborted();
+							} else await checkHost(auth);
 						};
+						// Only local authority and receipt checks run in the saved-source queue. Keep
+						// their deadline below the live Machine heartbeat's inspection deadline.
+						const localApproval = () => checkAuthority(1000);
+						const writes = stock ? inspectBeforeStockWrite(auth, inspectForWrite, localApproval, signal) : auth;
+						const requireInspection = async () => {};
+
 						const reserveSandbox = async () => {
 							await sandboxRegistry.change((draft) => {
 								checkSandboxQuota(draft.records, { ...record, engine: pending.host.engine });
@@ -1345,14 +1352,13 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 							const resolved = await resolveStockImage(stock.stock, stock.host.architecture, signal);
 							phase("pulling");
 							const base = await pullStockImage(
-								auth,
+								writes,
 								environment,
 								stock.host,
 								stock.stock,
 								resolved,
 								signal,
 								async () => {
-									await beforeWrite();
 									if (stock.expires <= performance.now())
 										throw refused("the stock setup plan expired before pulling; select Make again");
 								},
@@ -1382,35 +1388,40 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 						phase("creating");
 						if (!stock) createAttempted = true;
 						createdId = await createSandbox(
-							auth,
+							writes,
 							plan,
 							imageId,
 							signal,
 							stockEnv,
 							stock
 								? async () => {
-										await beforeWrite();
 										createAttempted = true;
 									}
 								: undefined,
 						);
 						// Use the runtime context so loss of the Make request does not lose Docker's ID.
 						await updateRecord(thing, { container: createdId });
+						const startAccess = stock
+							? inspectBeforeStockWrite(
+									auth,
+									async () => {
+										await checkHost(auth);
+										await inspectUnstartedStock(auth, plan, imageId, createdId, signal);
+									},
+									localApproval,
+									signal,
+								)
+							: auth;
 						const started = await startSandbox(
-							auth,
+							startAccess,
 							plan,
 							pending.host,
 							imageId,
 							createdId,
 							signal,
-							stock
-								? async () => {
-										await checkHost(direct);
-										await inspectUnstartedStock(direct, plan, imageId, createdId, signal);
-										await checkAuthority();
-									}
-								: undefined,
+							stock ? requireInspection : undefined,
 						);
+
 						const selection = { source, environment, container: createdId, verifiedHttp1: true as const };
 						if (stock) {
 							bootPin = { selection, revision, ...record.host!, ...started };
@@ -1420,23 +1431,27 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 							const binary = await downloadStockDaemon(stock.host.architecture, signal);
 							phase("installing");
 							await installStockDaemon(
-								auth,
+								writes,
 								environment,
 								createdId,
 								plan.request.user,
 								binary,
 								signal,
-								beforeWrite,
+								requireInspection,
+								async () => {
+									await inspectForWrite();
+									await checkAuthority();
+								},
 							);
 						}
 						phase("verifying");
 						await probePiEnv(
-							auth,
+							writes,
 							environment,
 							createdId,
 							plan.request.user,
 							signal,
-							stock ? beforeWrite : undefined,
+							stock ? requireInspection : undefined,
 						);
 						const pin = await inspectTarget(
 							auth,

@@ -42,7 +42,8 @@ export const messages = portainerPlugin.messages({
 		machineRefreshHosts: "Refresh Docker hosts",
 		machineRetryTargets: "Retry loading targets",
 		machineHostsEmpty: "No eligible Docker hosts are listed for this source.",
-		machineImagesEmpty: "No local images are listed on this host. Pi Roam does not pull images.",
+		machineImagesEmpty:
+			"No local images are listed on this host. Choose a supported saved template for on-demand setup, or enter a prepared image reference manually.",
 		machineContainersEmpty: "No running containers with the required workload label are listed on this host.",
 		machineHostsUnavailable: "Why some hosts are unavailable",
 		machineHostMissing: (id: string) =>
@@ -67,7 +68,7 @@ export const messages = portainerPlugin.messages({
 		sandboxModeCreate: "Create sandbox",
 		sandboxTemplatesHeading: "Sandbox image templates",
 		sandboxTemplatesLead:
-			"Your saved Docker image references. The stock templates need preparation on the Docker host. Saving a reference does not pull or prepare it.",
+			"Your saved Docker image references. Saving a reference does not contact a registry. Choose a supported stock template in the sandbox form and select Make for on-demand setup.",
 		sandboxTemplatesLoading: "Loading image templates",
 		sandboxTemplatesUnavailable: "Saved image templates are unavailable.",
 		sandboxTemplatesEmpty: "No saved image templates.",
@@ -98,6 +99,11 @@ export const messages = portainerPlugin.messages({
 		sandboxStockUnsupported:
 			"This reference is not eligible for automatic stock setup. Select a prepared local image or enter its full reference manually.",
 		sandboxStockNeedsHost: "Select an eligible Docker host, confirm HTTP/1.1 and check the sandbox options.",
+		sandboxStockOffline:
+			"The sandbox has no network access. The Docker host and Pi Roam server make the downloads described above.",
+		sandboxStockTmpfsInstall:
+			"The console installs pi-env into a separate 20 MiB tmpfs that counts toward the sandbox RAM cap.",
+		sandboxStockAccess: "Making this Thing grants native access according to its Read, Use and Work roles.",
 		sandboxStockProgress: (
 			phase:
 				| "waiting"

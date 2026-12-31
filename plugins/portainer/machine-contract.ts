@@ -141,15 +141,21 @@ export const StockSetupPhase = oneOf(
 	"enrolling",
 	"cleanup",
 );
+const StockDraftInput = obj({
+	form: str({ min: 32, max: 32, pattern: "^[a-f0-9]{32}$" }),
+	sequence: int({ min: 1, max: 2147483647 }),
+	request: SandboxRequest,
+});
+const StockDraftPlan = obj({ review: str({ min: 32, max: 32 }), warnings: arr(str({ max: 1024 }), { max: 4 }) });
 export const SandboxBootstrap = portainerPlugin.remote("sandbox-bootstrap", {
-	version: 1,
+	version: 2,
 	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: {},
 	methods: {
 		// Read-only draft: never downloads or mutates. The native Make consumes the opaque plan.
-		plan: method(SandboxRequest, MachineMakeInput),
+		plan: method(StockDraftInput, StockDraftPlan),
 		progress: method(MachineMakeInput, obj({ phase: StockSetupPhase })),
 	},
 });
