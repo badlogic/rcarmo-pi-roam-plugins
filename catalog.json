@@ -90,6 +90,47 @@
       "contributors": []
     },
     {
+      "slug": "decisions",
+      "pluginName": "rcarmo.decisions",
+      "packageName": "pi-roam-decisions",
+      "title": "Decision requests",
+      "version": "0.1.0",
+      "description": "Agents ask for a decision in chat and Inbox, with private drafts and replies in the original conversation.",
+      "icon": "how_to_vote",
+      "iconSvg": "plugins/decisions/icon.svg",
+      "default": "off",
+      "path": "plugins/decisions",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.harness",
+        "pi.sessions",
+        "pi.things",
+        "pi.transcript"
+      ],
+      "tags": [
+        "chat",
+        "collaboration",
+        "decisions",
+        "inbox"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/decisions/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.decisions"
+      },
+      "updatedAt": "2026-12-31",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "drawio",
       "pluginName": "rcarmo.drawio",
       "packageName": "@rcarmo/pi-roam-plugin-drawio",

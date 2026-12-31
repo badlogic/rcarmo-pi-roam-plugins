@@ -73,6 +73,10 @@ export interface DecisionFormProps {
 	readonly explanation?: string;
 	/** `compact` drops numbers and the "to all of it" field and hides the heading. */
 	readonly mode?: "compact" | "full";
+	/** A native request already names the decision above the form. Keep the full controls without repeating the heading. */
+	readonly hideHeading?: boolean;
+	/** Let a native sheet or drawer handle Escape instead of blurring the field. */
+	readonly hostEscape?: boolean;
 	/** Whether the first question takes the keys as it appears. Default false: never steals focus. */
 	readonly autoFocus?: boolean;
 	/** For decisions with predefined choices only. Never display or submit free text. */
@@ -94,6 +98,8 @@ export function DecisionForm({
 	error,
 	explanation,
 	mode = "full",
+	hideHeading = false,
+	hostEscape = false,
 	autoFocus = false,
 	choicesOnly = false,
 	choiceMarkdown,
@@ -175,6 +181,7 @@ export function DecisionForm({
 			}}
 			onKeyDown={(event) => {
 				if (keepDraft(event.nativeEvent)) return;
+				if (hostEscape && event.key === "Escape") return;
 				onKey(event, send);
 				if (event.defaultPrevented) event.stopPropagation();
 			}}
@@ -185,7 +192,7 @@ export function DecisionForm({
 			ref={form}
 		>
 			<div className={styles.scroll} data-decision-scroll="">
-				{mode === "full" ? <h3 className={styles.heading}>{decision.about}</h3> : null}
+				{mode === "full" && !hideHeading ? <h3 className={styles.heading}>{decision.about}</h3> : null}
 				{explanation === undefined ? null : <p className={styles.quiet}>{explanation}</p>}
 				<ol className={styles.questions}>
 					{open.map(({ one, at }, n) => (

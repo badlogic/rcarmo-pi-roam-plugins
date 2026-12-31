@@ -157,6 +157,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("plan"),
 	},
 	{
+		slug: "decisions",
+		title: "Decision requests",
+		pluginName: "rcarmo.decisions",
+		issueNumber: null,
+		tier: "tier1",
+		tierLabel: "CORE",
+		roamManifestIcon: "how_to_vote",
+		subtitle: "A decision in chat",
+		summary: "Review choices and answer in the originating conversation or Inbox.",
+		...itemPaths("decisions"),
+	},
+	{
 		slug: "notify",
 		title: "Notify",
 		pluginName: "rcarmo.notify",
@@ -745,6 +757,16 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 					[2, 1, "yellow"],
 				],
 			},
+		],
+	},
+	decisions: {
+		wire: [
+			`<path d="M16 17h32a4 4 0 0 1 4 4v19a4 4 0 0 1-4 4H29l-10 7v-7h-3a4 4 0 0 1-4-4V21a4 4 0 0 1 4-4Z"/>`,
+			`<path d="m18 28 3 3 5-6M18 37l6 0"/>`,
+		],
+		groups: [
+			{ originX: 30, originY: 25, cellSize: 5, cells: [[0, 0, "green"], [0, 1, "green"], [0, 2, "cyan"]] },
+			{ originX: 30, originY: 34.5, cellSize: 5, cells: [[0, 0, "blue"], [0, 1, "blue"]] },
 		],
 	},
 	plan: {

@@ -9,6 +9,7 @@ const components = [
 	"navigation-controls",
 	"guided-navigation",
 	"decision-form",
+	"decision-request",
 	"system-map",
 ];
 const files = components.flatMap((name) =>
