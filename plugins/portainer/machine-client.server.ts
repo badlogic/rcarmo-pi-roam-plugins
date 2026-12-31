@@ -97,8 +97,9 @@ export async function inspectMachineHost(
 	const instance = portainerInstance(await readJson(auth, signal, "/status"));
 	const backend = inspectEndpoint(await readJson(auth, signal, `/endpoints/${environment}`), environment);
 	checkEndpoint?.({ instance, backend });
-	const engine = inspectEngine(await readJson(auth, signal, `${route}/info`));
-	return { instance, backend, engine };
+	const info = await readJson(auth, signal, `${route}/info`);
+	const engine = inspectEngine(info);
+	return { instance, backend, engine, architecture: field(info).Architecture };
 }
 
 export async function inspectTarget(
@@ -112,7 +113,7 @@ export async function inspectTarget(
 	const route = dockerRoute(selection.environment);
 	const host = await inspectMachineHost(auth, selection.environment, signal);
 	const container = inspectContainer(await readJson(auth, signal, `${route}/containers/${id}/json`), id, profile);
-	return { selection, revision, ...host, ...container };
+	return { selection, revision, instance: host.instance, backend: host.backend, engine: host.engine, ...container };
 }
 
 export async function createExec(auth: PortainerAuthConfig, pin: TargetPin, token: string, signal: AbortSignal) {

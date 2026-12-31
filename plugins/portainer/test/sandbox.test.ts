@@ -22,8 +22,15 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { type EndpointId, EndpointKind, PortainerDraft } from "../contract.ts";
-import { ContainerMachine, type ContainerMachineId, MachineDiscovery, SandboxDraft } from "../machine-contract.ts";
+import {
+	ContainerMachine,
+	type ContainerMachineId,
+	MachineDiscovery,
+	SandboxDraft,
+	SandboxPreparation,
+} from "../machine-contract.ts";
 import { endpointProblems, inspectContainer, WORKLOAD_LABEL } from "../machine-policy.ts";
+import { inspectBuildHost, prepareStockImage } from "../sandbox-build.server.ts";
 import { teardownSandbox } from "../sandbox-client.server.ts";
 import {
 	checkSandboxQuota,
@@ -42,6 +49,7 @@ import {
 	sandboxOwnerHash,
 	validateSandboxRequest,
 } from "../sandbox-policy.ts";
+import { baseImage, builtImage, CHILD, RECIPE_FIXTURE, RESOLVED, STOCK } from "./fixtures/stock-image.ts";
 
 const KEY = "ptr_only_for_this_loopback_fixture_98441273";
 const ENV = 12;
@@ -449,6 +457,17 @@ async function fakePortainer(t: TestContext, dir: string) {
 		deleteFails: false,
 		deleteProxy404: false,
 		imageMissing: false,
+		architecture: "x86_64",
+		stock: {
+			pulls: [] as URL[],
+			builds: [] as Array<{ url: URL; bytes: Buffer; type: string | undefined; length: string | undefined }>,
+			base: baseImage() as object,
+			built: builtImage() as object,
+			pullResponse: '{"status":"Status: Downloaded newer image for alpine@fixture"}\n',
+			buildResponse: `${JSON.stringify({ aux: { ID: CHILD } })}\n`,
+			interrupt: false,
+			afterPull: undefined as (() => void) | undefined,
+		},
 		afterDiscoveryRead: undefined as (() => void) | undefined,
 		imageRows: [] as unknown[],
 		imageReads: 0,
@@ -467,7 +486,31 @@ async function fakePortainer(t: TestContext, dir: string) {
 		const path = url.pathname;
 		const chunks: Buffer[] = [];
 		for await (const chunk of request) chunks.push(chunk as Buffer);
-		const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+		const bytes = Buffer.concat(chunks);
+		if (request.method === "POST" && path === `${ROUTE}/build`) {
+			record.stock.builds.push({
+				url,
+				bytes,
+				type: request.headers["content-type"],
+				length: request.headers["content-length"],
+			});
+			res.writeHead(200, { "Content-Type": "application/json" });
+			if (record.stock.interrupt) {
+				res.write(record.stock.buildResponse);
+				return setImmediate(() => res.destroy());
+			}
+			return void res.end(record.stock.buildResponse);
+		}
+		if (request.method === "POST" && path === `${ROUTE}/images/create`) {
+			if (request.headers["x-registry-auth"] || bytes.length) return void send({}, 400);
+			record.stock.pulls.push(url);
+			record.stock.afterPull?.();
+			return void res.writeHead(200, { "Content-Type": "application/json" }).end(record.stock.pullResponse);
+		}
+		if (request.method === "GET" && path === `${ROUTE}/images/${RESOLVED.pinned}/json`)
+			return void send(record.stock.base);
+		if (request.method === "GET" && path === `${ROUTE}/images/${CHILD}/json`) return void send(record.stock.built);
+		const body = bytes.length ? JSON.parse(bytes.toString()) : undefined;
 		if (request.method === "GET" && path === "/prefix/api/users/me") {
 			await record.beforeAdmin?.();
 			return void send({ Id: 1, Role: record.role });
@@ -495,7 +538,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 			return void send({
 				OSType: "linux",
 				ID: record.engine,
-				Architecture: "x86_64",
+				Architecture: record.architecture,
 				Driver: "overlay2",
 				NCPU: 8,
 			});
@@ -641,6 +684,84 @@ it("requires administrator authority to confirm a recorded sandbox was removed o
 	assert.equal(fixture.record.deleteCalls, 0);
 });
 
+it("pulls only the reviewed pin and sends an exact bounded tar through verified Portainer HTTPS", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pm-stock-build-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const fixture = await fakePortainer(t, dir);
+	const record = fixture.record;
+	const auth = { baseUrl: fixture.url, apiKey: KEY, allowInsecureTls: false, readOnly: false, allowDestructive: true };
+	const signal = AbortSignal.timeout(10_000);
+	const host = await inspectBuildHost(auth, ENV, signal);
+	const prepare = (beforeSend = async () => {}) =>
+		prepareStockImage(auth, ENV, host, STOCK, RESOLVED, RECIPE_FIXTURE, signal, beforeSend);
+	assert.equal(record.stock.pulls.length, 0);
+	assert.equal(record.stock.builds.length, 0);
+	await assert.rejects(
+		prepare(async () => {
+			throw new Error("revoked");
+		}),
+		/pull was refused/,
+	);
+	assert.equal(record.stock.pulls.length, 0);
+	assert.equal(await prepare(), CHILD);
+	assert.equal(record.stock.pulls.length, 1);
+	assert.deepEqual(Object.fromEntries(record.stock.pulls[0]!.searchParams), {
+		fromImage: RESOLVED.pinned,
+		platform: "linux/amd64",
+	});
+	assert.equal(record.stock.builds.length, 1);
+	const [build] = record.stock.builds;
+	assert.equal(build!.type, "application/x-tar");
+	assert.equal(build!.length, String(RECIPE_FIXTURE.tar.length));
+	assert.deepEqual(build!.bytes, RECIPE_FIXTURE.tar);
+	assert.deepEqual(Object.fromEntries(build!.url.searchParams), {
+		version: "1",
+		dockerfile: "Dockerfile",
+		platform: "linux/amd64",
+		networkmode: "none",
+		pull: "0",
+		rm: "1",
+		forcerm: "1",
+		nocache: "1",
+	});
+	assert.equal(record.creates, 0);
+	assert.equal(record.deleteCalls, 0);
+
+	let writes = 0;
+	await assert.rejects(
+		prepare(async () => {
+			if (++writes === 2) throw new Error("source Edit revoked");
+		}),
+		/build was refused/,
+	);
+	assert.equal(record.stock.builds.length, 1);
+	for (const Config of [{ OnBuild: ["RUN invalid"] }, { Volumes: { "/unsafe": {} } }]) {
+		record.stock.base = { ...baseImage(), Config };
+		await assert.rejects(prepare(), /ONBUILD instructions or volumes/);
+		assert.equal(record.stock.builds.length, 1);
+	}
+	record.stock.base = baseImage();
+	record.stock.afterPull = () => {
+		record.architecture = "aarch64";
+	};
+	await assert.rejects(prepare(), /architecture changed/);
+	assert.equal(record.stock.builds.length, 1);
+	record.architecture = "x86_64";
+	record.stock.afterPull = undefined;
+	record.stock.buildResponse += '{"errorDetail":{"message":"never surface upstream diagnostics"}}\n';
+	await assert.rejects(prepare(), /build was refused/);
+	assert.equal(record.stock.builds.length, 2);
+	record.stock.buildResponse = `${JSON.stringify({ aux: { ID: CHILD } })}\n`;
+	record.stock.interrupt = true;
+	await assert.rejects(prepare(), /build was refused or interrupted/);
+	assert.equal(record.stock.builds.length, 3, "interrupted POST is not retried");
+	record.stock.interrupt = false;
+	record.stock.built = { ...builtImage(), Id: RESOLVED.baseId };
+	await assert.rejects(prepare(), /expected fixed-recipe image/);
+	assert.equal(record.stock.builds.length, 4);
+	assert.equal(record.creates, 0);
+});
+
 it(
 	"bounds guided discovery to a person's editable source and Make workspace and pins the listed host",
 	{ timeout: 60_000 },
@@ -705,6 +826,24 @@ it(
 					await assert.rejects(hosts(by, other.workspace));
 					await assert.rejects(targets("enrol", ENV, viewer));
 					await assert.rejects(targets("enrol", ENV, by, other.workspace));
+					const checkStock = (principal: PiRoamPrincipal, workspace = h.workspace, reference = STOCK.reference) =>
+						run(principal, async (c) =>
+							(await c.get(SandboxPreparation, { workspace })).check(
+								{
+									source,
+									environment: ENV,
+									reference,
+									hostPin: enginePin,
+									verifiedHttp1: true,
+								},
+								c,
+							),
+						);
+					await assert.rejects(checkStock(worker));
+					await assert.rejects(checkStock(viewer));
+					await assert.rejects(checkStock(by, other.workspace));
+					await assert.rejects(checkStock(by, h.workspace, "private.invalid/base:test"), /recognised Docker Hub/);
+
 					assert.equal(fixture.record.requests, 0);
 					const listed = await hosts(by);
 					const selected = listed.items[0];

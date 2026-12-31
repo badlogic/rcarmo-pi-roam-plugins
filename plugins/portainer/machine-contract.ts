@@ -130,6 +130,39 @@ export const SandboxDraft = portainerPlugin.remote("sandbox-draft", {
 	},
 });
 
+const StockImageCheckRequest = obj({
+	source,
+	environment,
+	reference: str({ min: 1, max: 255 }),
+	hostPin: discoveryPin,
+	verifiedHttp1: lit(true),
+});
+export const StockImageCheck = obj({
+	confirmation: str({ min: 32, max: 32 }),
+	reference: str({ max: 255 }),
+	registry: str({ max: 64 }),
+	manifestDigest: str({ min: 71, max: 71 }),
+	engine: str({ max: 128 }),
+	architecture: oneOf("amd64", "arm64"),
+	environment,
+	recipe: str({ max: 64 }),
+	daemonDigest: str({ min: 71, max: 71 }),
+	downloadBytes: int({ min: 1, max: 2147483648 }),
+	expiresAt: int({ min: 0 }),
+});
+// A separate people-only image preparation surface. Its output never makes a Machine.
+export const SandboxPreparation = portainerPlugin.remote("sandbox-preparation", {
+	version: 1,
+	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: {},
+	methods: {
+		check: method(StockImageCheckRequest, StockImageCheck),
+		prepare: method(obj({ confirmation: str({ min: 32, max: 32 }) }), obj({ imageId: str({ min: 71, max: 71 }) })),
+	},
+});
+
 export const MachineDiscovery = portainerPlugin.remote("machine-discovery", {
 	version: 1,
 	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },

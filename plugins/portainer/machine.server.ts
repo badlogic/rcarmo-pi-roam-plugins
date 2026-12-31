@@ -95,6 +95,7 @@ import {
 	sandboxCompose,
 	sandboxOwnerHash,
 } from "./sandbox-policy.ts";
+import { serveSandboxPreparation } from "./sandbox-preparation.server.ts";
 
 const START_MS = 12000;
 const REVIEW_MS = 2 * 60_000;
@@ -372,6 +373,16 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		context.abortSignal?.throwIfAborted();
 		return parent;
 	}
+
+	const stopPreparation = serveSandboxPreparation(
+		host,
+		withSource,
+		async (person, workspace, source, ctx, context) => {
+			await reviewAuthority(person, workspace, source, ctx, context);
+			return sourceAvailable(workspace, source, ctx, context);
+		},
+		spend,
+	);
 
 	async function verify(
 		pin: TargetPin,
@@ -657,6 +668,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 			},
 			() => {
 				stopped = true;
+				stopPreparation();
 				if (timer) clearInterval(timer);
 				reviews.clear();
 				retire(() => true);

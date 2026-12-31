@@ -25,10 +25,12 @@ import {
 	type MachineMakeInput,
 	type MachineReview,
 	SandboxDraft,
+	SandboxPreparation,
 	type SandboxReview,
+	type StockImageCheck,
 } from "./machine-contract.ts";
 import { messages } from "./messages.ts";
-import { PortainerSandboxTemplatesPreference } from "./sandbox-templates.ts";
+import { PortainerSandboxTemplatesPreference, stockTemplate } from "./sandbox-templates.ts";
 
 type InputValue = Static<typeof MachineMakeInput>;
 const EMPTY_READ = [] as const;
@@ -103,6 +105,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const discoveryHold = useHeld(MachineDiscovery, { workspace }, EMPTY_READ);
 	const discovery = discoveryHold.kind === "ready" ? discoveryHold.held.plain : undefined;
 	const action = useAction();
+	const preparationAction = useAction();
 	const candidates = useThings(workspace, { kind: EndpointKind });
 	const choices =
 		candidates.kind === "ready"
@@ -122,6 +125,15 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		templates.map((template) => [JSON.stringify([template.name, template.image]), template]),
 	);
 	const [templateChoice, setTemplateChoice] = useState<string>();
+	const [prepared, setPrepared] = useState<{ imageId: string; pin: string }>();
+	const [imageCheck, setImageCheck] = useState<Static<typeof StockImageCheck>>();
+	const [preparationError, setPreparationError] = useState<string>();
+	const [expiredCheck, setExpiredCheck] = useState(false);
+	const [preparingImage, setPreparingImage] = useState(false);
+	const prepLife = useRef<AbortController>(undefined);
+	const preparationButton = useRef<HTMLButtonElement>(null);
+	const preparedStatus = useRef<HTMLDivElement>(null);
+	const reviewButton = useRef<HTMLButtonElement>(null);
 	const stagedTemplate = templateChoice === undefined ? undefined : templateOptions.get(templateChoice);
 	const [source, setSource] = useState<EndpointId | null>(start?.source ?? null);
 	const [environment, setEnvironment] = useState(start ? String(start.environment) : "");
@@ -188,9 +200,51 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		[discovery, from, hostChoice, host, manual, mode, enginePin],
 	);
 	const targets = useInventory(targetRead);
-	const chosen = targets.value?.items.find((entry) => entry.id === (mode === "sandbox" ? image : container));
-	const discoveryPin = manual ? undefined : targets.value?.pin;
-	const targetValid = manual || (chosen !== undefined && discoveryPin !== undefined);
+	const preparedValid = !manual && mode === "sandbox" && prepared?.imageId === image && prepared.pin === enginePin;
+	const targetItems = targets.value?.items ?? [];
+	const availableTargets =
+		preparedValid && !targetItems.some((entry) => entry.id === prepared.imageId)
+			? [...targetItems, { id: prepared.imageId, name: t("sandboxPreparedImageName") }]
+			: targetItems;
+	const chosen = availableTargets.find((entry) => entry.id === (mode === "sandbox" ? image : container));
+	const discoveryPin = manual ? undefined : preparedValid ? prepared.pin : targets.value?.pin;
+	const targetValid = manual || preparedValid || (chosen !== undefined && discoveryPin !== undefined);
+	const canPrepare =
+		mode === "sandbox" &&
+		!manual &&
+		stagedTemplate !== undefined &&
+		stockTemplate(stagedTemplate.image) !== undefined;
+	const preparationHold = useHeld(SandboxPreparation, canPrepare ? { workspace } : undefined, EMPTY_READ);
+	const prepRemote = preparationHold.kind === "ready" ? preparationHold.held.plain : undefined;
+	const preparationScope =
+		canPrepare && verifiedHttp1 && from && hostChoice && enginePin
+			? JSON.stringify([from, host, hostChoice, enginePin, templateChoice])
+			: undefined;
+	useLayoutEffect(() => {
+		if (preparationScope && prepRemote) {
+			const request = new AbortController();
+			prepLife.current = request;
+			return () => {
+				request.abort();
+				prepLife.current = undefined;
+				setImageCheck(undefined);
+				setPreparationError(undefined);
+				setExpiredCheck(false);
+				setPreparingImage(false);
+			};
+		}
+	}, [preparationScope, prepRemote]);
+	useEffect(() => {
+		if (!imageCheck || preparingImage) return;
+		const timer = setTimeout(
+			() => {
+				setImageCheck(undefined);
+				setExpiredCheck(true);
+			},
+			Math.max(0, imageCheck.expiresAt - Date.now()),
+		);
+		return () => clearTimeout(timer);
+	}, [imageCheck, preparingImage]);
 	const ttlHours = Number(ttl);
 	const enrolValid = verifiedHttp1 && from !== undefined && hostValid && targetValid && /^[a-f0-9]{64}$/.test(id);
 	const sandboxValid =
@@ -206,7 +260,16 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		/^[1-9][0-9]{0,9}:[1-9][0-9]{0,9}$/.test(user.trim()) &&
 		(!docker || dockerConfirm);
 	const valid = mode === "enrol" ? enrolValid : sandboxValid;
-	const busy = blocked || action.pending;
+	const busy = blocked || action.pending || preparationAction.pending;
+	useLayoutEffect(() => {
+		if (preparedValid) {
+			if (reviewButton.current && !reviewButton.current.disabled) reviewButton.current.focus();
+			else preparedStatus.current?.focus();
+		}
+	}, [preparedValid]);
+	useLayoutEffect(() => {
+		if (preparationError || expiredCheck) preparationButton.current?.focus();
+	}, [preparationError, expiredCheck]);
 	const activeHold = mode === "enrol" ? hold : sandboxHold;
 	const name =
 		mode === "enrol"
@@ -234,6 +297,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const clearTarget = () => {
 		setContainer("");
 		setImage("");
+		setPrepared(undefined);
 		setTemplateChoice(undefined);
 	};
 	const changeHost = (next: string) => {
@@ -266,6 +330,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const changeImage = (value: string) => {
 		if (value !== image) setDockerConfirm(false);
 		setTemplateChoice(undefined);
+		setPrepared(undefined);
 		changed(setImage)(value);
 	};
 	const chooseTemplate = (key: string) => {
@@ -301,10 +366,10 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	}, [manual, hostChoice, selectedHostChoice]);
 	useLayoutEffect(() => {
 		// A refused or replaced inventory cannot leave a reviewed guided selection ready.
-		if (manual || (hostChoice !== undefined && chosen)) return;
+		if (manual || (hostChoice !== undefined && (chosen || preparedValid))) return;
 		invalidateReview();
 		setDockerConfirm(false);
-	}, [manual, hostChoice, chosen, invalidateReview]);
+	}, [manual, hostChoice, chosen, preparedValid, invalidateReview]);
 	// Returning to Edit after a refused or retiring hold is a fresh review, including for a reply in flight.
 	useLayoutEffect(() => {
 		if (source === null || (from !== undefined && activeHold.kind === "ready")) return;
@@ -320,7 +385,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	}, [review, sandboxReview]);
 
 	useMakeState(onState, (): MakeState<InputValue> => {
-		if (activeHold.kind === "loading" || candidates.kind === "loading" || action.pending)
+		if (activeHold.kind === "loading" || candidates.kind === "loading" || action.pending || preparationAction.pending)
 			return { kind: "waiting", name };
 		if (!choices.length) return { kind: "missing", name, line: t("machineSourceMissing") };
 		if (mode === "enrol") {
@@ -338,6 +403,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		candidates.kind,
 		choices.length,
 		action.pending,
+		preparationAction.pending,
 		name,
 		review,
 		sandboxReview,
@@ -385,6 +451,58 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 				if (request === latest.current) setSandboxReview(checked);
 			}
 		});
+	};
+
+	const checkImage = () => {
+		const scope = prepLife.current;
+		if (busy || !scope || !prepRemote || !stagedTemplate || !from || !enginePin || !preparationScope) return;
+		setImageCheck(undefined);
+		setPreparationError(undefined);
+		setExpiredCheck(false);
+		void preparationAction
+			.run((ctx) =>
+				prepRemote.check(
+					{
+						source: from,
+						environment: host,
+						reference: stagedTemplate.image,
+						hostPin: enginePin,
+						verifiedHttp1: true,
+					},
+					withAbortSignal(scope.signal, ctx),
+				),
+			)
+			.then((result) => {
+				if (scope.signal.aborted) return;
+				if (result.kind === "done") setImageCheck(result.value);
+				if (result.kind === "failed") setPreparationError(result.error);
+			});
+	};
+
+	const prepareImage = () => {
+		const scope = prepLife.current;
+		if (busy || !scope || !prepRemote || !preparationScope || !enginePin || !imageCheck) return;
+		if (imageCheck.expiresAt <= Date.now()) {
+			setImageCheck(undefined);
+			setExpiredCheck(true);
+			return;
+		}
+		setPreparingImage(true);
+		void preparationAction
+			.run((ctx) =>
+				prepRemote.prepare({ confirmation: imageCheck.confirmation }, withAbortSignal(scope.signal, ctx)),
+			)
+			.then((result) => {
+				if (scope.signal.aborted) return;
+				setPreparingImage(false);
+				if (result.kind === "busy") return;
+				setImageCheck(undefined);
+				if (result.kind === "failed") setPreparationError(result.error);
+				if (result.kind === "done") {
+					changeImage(result.value.imageId);
+					setPrepared({ imageId: result.value.imageId, pin: enginePin });
+				}
+			});
 	};
 
 	const requestCleanup = () => {
@@ -528,10 +646,10 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 							</Button>
 						</>
 					)}
-					{targets.value && (
+					{(targets.value || preparedValid) && (
 						<>
 							<TargetPicker
-								items={targets.value.items.map((entry) => ({
+								items={availableTargets.map((entry) => ({
 									value: entry.id,
 									label: t(
 										"machineTargetName",
@@ -543,15 +661,15 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 								placeholder={t(mode === "sandbox" ? "machineImagePicker" : "machineContainerPicker")}
 								value={chosen?.id ?? null}
 								onChange={mode === "sandbox" ? changeImage : changed(setContainer)}
-								disabled={busy || !targets.value.items.length}
+								disabled={busy || !availableTargets.length}
 							/>
-							{!targets.value.items.length && (
+							{!availableTargets.length && (
 								<RowNote>{t(mode === "sandbox" ? "machineImagesEmpty" : "machineContainersEmpty")}</RowNote>
 							)}
-							{(mode === "sandbox" ? image : container) && !chosen && (
+							{(mode === "sandbox" ? image : container) && !chosen && !preparedValid && (
 								<RowNote>{t("machineTargetMissing")}</RowNote>
 							)}
-							{targets.value.limited && <RowNote>{t("machineInventoryLimited")}</RowNote>}
+							{targets.value?.limited && <RowNote>{t("machineInventoryLimited")}</RowNote>}
 						</>
 					)}
 				</Stack>
@@ -579,6 +697,70 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 					)}
 				</Stack>
 			)}
+			{stagedTemplate && !canPrepare && <RowNote>{t("sandboxTemplateUnsupported")}</RowNote>}
+			{canPrepare && stagedTemplate && (
+				<Stack gap="small">
+					<RowNote>{t("sandboxTemplateCheckLead")}</RowNote>
+					{preparationHold.kind === "failed" && <RowNote>{t("sandboxTemplatePrepareUnavailable")}</RowNote>}
+					<Button
+						type="button"
+						disabled={busy || !prepRemote || !preparationScope}
+						pending={preparationAction.pending && !preparingImage}
+						ref={preparationButton}
+						onClick={checkImage}
+					>
+						{t("sandboxTemplateRegistryCheck")}
+					</Button>
+					{expiredCheck && <RowNote>{t("sandboxTemplatePrepareExpired")}</RowNote>}
+					{imageCheck && preparationScope && (
+						<Stack gap="small" style={{ overflowWrap: "anywhere" }}>
+							<Text>
+								<code>{imageCheck.reference}</code>
+							</Text>
+							<RowNote>{t("sandboxTemplatePrepareRegistry", imageCheck.registry)}</RowNote>
+							<Text>
+								{t("sandboxTemplatePrepareDigest")} <code>{imageCheck.manifestDigest}</code>
+							</Text>
+							<RowNote>
+								{t(
+									"sandboxTemplatePrepareTarget",
+									t("machineHostName", candidateHost?.name ?? "", imageCheck.environment),
+									imageCheck.engine,
+									imageCheck.architecture,
+								)}
+							</RowNote>
+							<RowNote>{t("sandboxTemplatePrepareRecipe", imageCheck.recipe)}</RowNote>
+							<Text>
+								{t("sandboxTemplatePrepareDaemon")} <code>{imageCheck.daemonDigest}</code>
+							</Text>
+							<RowNote>
+								{t("sandboxTemplatePrepareImpact", Math.ceil(imageCheck.downloadBytes / 1024 ** 2))}
+							</RowNote>
+							<RowNote>{t("sandboxTemplatePrepareCompat")}</RowNote>
+						</Stack>
+					)}
+					{(imageCheck || preparingImage) && (
+						<Button
+							type="button"
+							disabled={busy || !preparationScope}
+							pending={preparingImage}
+							onClick={prepareImage}
+						>
+							{t("sandboxTemplatePrepare")}
+						</Button>
+					)}
+					<ErrorLine text={preparationError} />
+				</Stack>
+			)}
+			{preparedValid && (
+				<Stack ref={preparedStatus} tabIndex={-1} gap="small" role="status" style={{ overflowWrap: "anywhere" }}>
+					<RowNote>{t("sandboxTemplatePrepared")}</RowNote>
+					<Text>
+						<code>{prepared.imageId}</code>
+					</Text>
+				</Stack>
+			)}
+
 			{mode === "sandbox" && (
 				<>
 					<Field.Root disabled={busy}>
@@ -661,6 +843,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 				type="button"
 				disabled={busy || !valid || activeHold.kind !== "ready"}
 				pending={action.pending}
+				ref={reviewButton}
 				onClick={requestReview}
 			>
 				{mode === "sandbox" ? t("sandboxReview") : t("machineReview")}

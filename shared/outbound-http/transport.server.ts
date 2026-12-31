@@ -2,11 +2,11 @@ import http from "node:http";
 import https from "node:https";
 import type { DraftAddressPin } from "./draft.server.ts";
 
-export interface OutboundHttpRequest {
+export interface OutboundHttpRequest<Body extends string | Uint8Array = string> {
 	readonly method: string;
 	readonly url: string;
 	readonly headers: Readonly<Record<string, string>>;
-	readonly body?: string;
+	readonly body?: Body;
 	readonly allowInsecureTls: boolean;
 	readonly timeoutMs: number;
 	readonly signal?: AbortSignal;
@@ -36,7 +36,7 @@ export function isTransientNetworkError(error: unknown): boolean {
 
 /** Keeps the original URL for HTTP Host and TLS checks. Node makes one request and follows no redirects. */
 export async function sendNodeHttp(
-	req: OutboundHttpRequest,
+	req: OutboundHttpRequest<string | Uint8Array>,
 	limits: {
 		readonly accepts: (status: number) => boolean;
 		readonly maxBytes: number;
@@ -65,7 +65,7 @@ export async function sendNodeHttp(
 				method: req.method,
 				headers: {
 					...req.headers,
-					...(req.body !== undefined ? { "Content-Length": String(Buffer.byteLength(req.body, "utf8")) } : {}),
+					...(req.body !== undefined ? { "Content-Length": String(Buffer.byteLength(req.body)) } : {}),
 				},
 				...(isHttps ? { rejectUnauthorized: !req.allowInsecureTls } : {}),
 				...(req.draftPin ? { agent: false, lookup: req.draftPin.lookup } : {}),

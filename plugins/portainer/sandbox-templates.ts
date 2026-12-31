@@ -13,6 +13,21 @@ const digest = "@sha256:[a-f0-9]{64}";
 // are not image references. The end assertion also rejects a final newline.
 const imageReference = `^(?:${registry}/)?${pathPart}(?:/${pathPart})*(?::${tag}(?:${digest})?|${digest})(?![\\s\\S])`;
 
+const stock =
+	/^(docker\.io\/(?:library\/(?:alpine|debian|fedora|ubuntu)|nixos\/nix))(?::([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?(?:@(sha256:[a-f0-9]{64}))?(?![\s\S])/;
+
+/** Automatic preparation is only for these fully-qualified Docker Hub repositories. */
+export function stockTemplate(reference: string) {
+	const match = stock.exec(reference);
+	if (!match || (!match[2] && !match[3])) return undefined;
+	return {
+		reference,
+		repository: match[1]!,
+		path: match[1]!.slice("docker.io/".length),
+		selector: (match[3] ?? match[2])!,
+	};
+}
+
 const TemplateName = str({
 	min: 1,
 	max: MAX_TEMPLATE_NAME,

@@ -92,7 +92,7 @@ export async function preflightSandbox(
 	const inspected = await dockerRequest(auth, signal, `${route}/images/${image}/json`);
 	if (inspected.status === 404)
 		problems.push(
-			`Image ${image} is not on this Docker host. Pi Roam never pulls images for a sandbox: pull or build the owner-reviewed image in Portainer first, then review again. The image must contain pi-env at /usr/local/libexec/pi-env and a sleep command.`,
+			`Image ${image} is not on this Docker host. Sandbox Review never pulls images. Use a prepared local image or check and separately prepare a supported stock template first. The image must contain pi-env at /usr/local/libexec/pi-env and a sleep command.`,
 		);
 	else if (inspected.status !== 200)
 		problems.push("Portainer could not inspect the image. Check the reference and the API key's access.");

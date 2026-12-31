@@ -91,8 +91,31 @@ export const messages = portainerPlugin.messages({
 		sandboxTemplateOption: (name: string, image: string) => `${name} — ${image}`,
 		sandboxTemplateStaged:
 			"Reference only. Stock templates need preparation before they can run as sandboxes. Select a prepared local image or enter its full reference manually to continue. Nothing has been pulled or prepared.",
+		sandboxTemplateRegistryCheck: "Check Docker Hub digest",
+		sandboxTemplatePrepare: "Pull and prepare image",
+		sandboxTemplateUnsupported:
+			"Automatic preparation is only available for the five stock Docker Hub repositories. Use a prepared local image for other references.",
+		sandboxTemplateCheckLead:
+			"Checking the digest contacts Docker Hub from Pi Roam. It does not pull, build or change anything on the Docker host. Confirm verified HTTP/1.1 below to enable the check.",
+		sandboxTemplatePrepareRegistry: (registry: string) => `Resolve registry: ${registry} (public Docker Hub)`,
+		sandboxTemplatePrepareTarget: (host: string, engine: string, arch: string) =>
+			`Target: ${host} · Engine ${engine} · linux/${arch}`,
+		sandboxTemplatePrepareRecipe: (recipe: string) =>
+			`Fixed recipe ${recipe}: add pi-env and its notices, set account 1000:1000, and reset startup and health checks. No build commands run.`,
+		sandboxTemplatePrepareDigest: "Resolved platform digest",
+		sandboxPreparedImageName: "Prepared stock image",
+		sandboxTemplatePrepareDaemon: "Packaged pi-env SHA-256",
+		sandboxTemplatePrepareImpact: (mib: number) =>
+			`The host can contact Docker Hub or its configured mirror to pull about ${mib} MiB in compressed layers. The build uses no network for build steps and does not force a second pull. Unpacked images and build cache use host disk and may remain after sandbox expiry or an interrupted preparation.`,
+		sandboxTemplatePrepareCompat:
+			"This checks image metadata, not runtime compatibility. Nix means nixos/nix, not NixOS. The normal sandbox Review and Make are still required.",
+		sandboxTemplatePrepareExpired: "The image check expired. Check the digest again before preparing.",
+		sandboxTemplatePrepared:
+			"Prepared image selected. Review the sandbox before making the Machine. Prepared images and build cache persist beyond sandbox expiry.",
+		sandboxTemplatePrepareUnavailable:
+			"Stock image preparation is not available here. You can still select a prepared local image.",
 		sandboxLead:
-			"Create a disposable sandbox container from an image already on the Docker host, enrol it as this Machine, and delete it when the Machine is removed or it expires. The image must contain pi-env at /usr/local/libexec/pi-env and a sleep command; Pi Roam never pulls images.",
+			"Create a disposable sandbox container from an image already on the Docker host, enrol it as this Machine, and delete it when the Machine is removed or it expires. The image must contain pi-env at /usr/local/libexec/pi-env and a sleep command; sandbox Review and Make never pull images.",
 		sandboxImage: "Image on the Docker host (name:tag or name@sha256:…)",
 		sandboxPreset: "Size",
 		sandboxPresetSmall: "Small · 1 CPU · 2 GiB",
