@@ -318,7 +318,7 @@
     },
     "plugins/steward": {
       "name": "@rcarmo/pi-roam-plugin-steward",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -328,7 +328,7 @@
     },
     "plugins/subscriptions": {
       "name": "@rcarmo/pi-roam-plugin-subscriptions",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },

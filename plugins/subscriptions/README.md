@@ -46,6 +46,12 @@ Pi Roam lists configured model providers (`ModelProvider` things) that reach the
 - For **OpenAI** with **Sign in with ChatGPT**, select [ChatGPT usage](https://chatgpt.com/settings/usage). This opens the account signed in to ChatGPT in your browser, which may differ from the one in Pi Roam. This sign-in does not grant access to the Codex usage endpoint.
 - **OpenAI Codex** shows its own usage windows in Pi Roam. Subscriptions skips OpenAI and OpenAI Codex accounts that use API keys, including keys that override stored sign-ins.
 
+### Accounts behind a Steward
+
+When a session can use a Steward but not the upstream provider it masks, Subscriptions still shows that upstream account's allowance, labelled with the masking relationship by counts only: "Via Steward Careful Steward · 1 exposed · 2 masked · 1 unavailable". The counts say how many upstream models the Steward exposes, masks and keeps saved but unavailable; model names are never shown in the pane, the footer or the agent tool. If the upstream is also directly visible, it appears once with the Steward label attached, never twice. A Steward that exposes no models, or whose upstream is missing, adds no account.
+
+Hidden accounts require Steward 0.2.2 or later and a current delegation. Subscriptions checks the delegation before opening credentials, before each provider request and before returning the result. If it cannot verify access, directly available accounts still work. Each account shows up to 32 Steward labels. Selecting any other authorised Steward for that account also brings it to the top.
+
 ### Check Codex credits
 
 Expand an OpenAI Codex account to see its prepaid balance, monthly credits used and available reset credits. The monthly amount lists the reported cap or **No cap** only when OpenAI confirms it. Dated reset credits show up to eight upcoming expiries; those without a usable date still count towards the reported total. The footer popover shows the next recorded expiry.

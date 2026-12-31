@@ -34,7 +34,7 @@ Auto advertises the input types, context size and thinking levels supported by e
 
 ## Masking hook
 
-Other plugins can read what each Steward masks from direct selection through the shared `rcarmo.steward.masking` contract: steward, place, upstream, exposed, masked and unavailable model ids, config revision and state, live as configuration changes. Admission is server-facet code only — never worker/session code, people or agents — so consumers must read it from their server facet and subagents cannot enumerate masked models. Subscriptions can use it to show usage via a steward masking an upstream.
+Other plugins can read what each Steward masks from direct selection through the shared `rcarmo.steward.masking` contract: steward, place, upstream, exposed, masked and unavailable model ids, config revision and state, live as configuration changes. Admission is server-facet code only — never worker/session code, people or agents — so consumers must read it from their server facet and subagents cannot enumerate masked models. Subscriptions also checks the current delegation through the server-only `rcarmo.steward.account-access` contract before showing a hidden account. The masking list alone grants no access.
 
 ```mermaid
 ---
