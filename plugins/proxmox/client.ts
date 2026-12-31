@@ -109,6 +109,7 @@ export function assertPublicProxmoxHost(baseUrl: string): void {
 interface RequestOptions {
 	readonly signal?: AbortSignal;
 	readonly transport?: ProxmoxHttpTransport;
+	readonly maxResponseBytes?: number;
 	readonly requirePublicAddress?: boolean;
 	readonly draftPin?: DraftAddressPin;
 	readonly resolveDraftDns?: DraftDnsLookup;
@@ -130,10 +131,13 @@ export function assertProxmoxJsonBounds(value: unknown, label: string, maxBytes:
 	}
 }
 
-async function nodeHttpTransport(req: ProxmoxLowLevelRequest): Promise<ProxmoxLowLevelResponse> {
+async function nodeHttpTransport(
+	req: ProxmoxLowLevelRequest,
+	maxBytes = MAX_PROXMOX_RESPONSE_BYTES,
+): Promise<ProxmoxLowLevelResponse> {
 	const { status, bytes } = await sendNodeHttp(req, {
 		accepts: (status) => status >= 200 && status < 300,
-		maxBytes: MAX_PROXMOX_RESPONSE_BYTES,
+		maxBytes,
 		tooLarge: () => new ProxmoxRequestError(`Proxmox response exceeded ${MAX_PROXMOX_RESPONSE_BYTES} bytes.`, false),
 		timedOut: () => new ProxmoxRequestError(`Proxmox request timed out after ${req.timeoutMs}ms.`, true),
 	});
@@ -313,7 +317,10 @@ async function dispatchRequest(
 	options?.check?.();
 	options?.signal?.throwIfAborted();
 	const { request } = prepared;
-	const transport = options?.transport ?? customTransport ?? nodeHttpTransport;
+	const transport =
+		options?.transport ??
+		customTransport ??
+		((req) => nodeHttpTransport(req, Math.min(options?.maxResponseBytes ?? Infinity, MAX_PROXMOX_RESPONSE_BYTES)));
 	// Probes supply one pin shared by all reads. A standalone guarded call owns its own pin.
 	const scope =
 		options?.requirePublicAddress && !options.draftPin
