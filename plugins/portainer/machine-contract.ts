@@ -146,7 +146,7 @@ export const SandboxBootstrap = portainerPlugin.remote("sandbox-bootstrap", {
 });
 
 export const MachineDiscovery = portainerPlugin.remote("machine-discovery", {
-	version: 2,
+	version: 3,
 	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
 	hostAddress: () => Server(),
 	admission: obj({}),

@@ -41,7 +41,7 @@ import { PortainerSandboxTemplatesPreference, stockTemplate } from "./sandbox-te
 type InputValue = Static<typeof MachineMakeInput>;
 const EMPTY_READ = [] as const;
 const CURRENT = ["current"] as const;
-const SUMMARY = ["summary"] as const;
+const SUMMARY = ["summary", "connectionStamp"] as const;
 const TEMPLATE_PARAMS = { key: PortainerSandboxTemplatesPreference.name };
 type Mode = "enrol" | "sandbox";
 type Preset = "small" | "medium" | "large";
@@ -163,10 +163,12 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const makes = useWatch(can?.present?.makes);
 	const canMake = Boolean(can?.make && makes?.includes(ContainerMachine.name));
 	const endpoint = useThing(EndpointKind, workspace, canMake ? from : undefined, SUMMARY);
-	const summary = endpoint.kind === "ready" && endpoint.held.can.edit ? endpoint.held.data.summary : undefined;
+	const saved = endpoint.kind === "ready" && endpoint.held.can.edit ? endpoint.held.data : undefined;
+	const summary = saved?.summary;
 	// Connection safety changes invalidate any in-flight discovery and review for this source.
 	const sourceSafety =
-		summary && `${summary.keyConfigured}:${summary.allowInsecureTls}:${summary.readOnly}:${summary.allowDestructive}`;
+		summary &&
+		`${saved?.connectionStamp ?? ""}:${summary.keyConfigured}:${summary.allowInsecureTls}:${summary.readOnly}:${summary.allowDestructive}`;
 	const eligibilityRead = useMemo(
 		() =>
 			discovery && from !== undefined && canMake

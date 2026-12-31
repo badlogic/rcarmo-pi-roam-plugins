@@ -1,5 +1,6 @@
 export const MACHINE_SOURCE_PROBLEMS = [
 	"machineSourceConnection",
+	"machineSourceVault",
 	"machineSourceReadOnly",
 	"machineSourceDestructive",
 	"machineSourceTls",

@@ -99,6 +99,7 @@ const treeHost = ({ id, name }: (typeof hosts)[number]): PortainerEnvironmentSum
 });
 
 const dashboardEndpoint = standIn(EndpointKind, () => ({
+	connectionStamp: () => constant(null),
 	summary: () => constant(summary),
 	config: () => constant({ ...summary, baseUrl: "https://fixture.invalid/api", origin: "https://fixture.invalid" }),
 	overview: async (target) => ({

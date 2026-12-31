@@ -308,6 +308,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 					},
 				},
 				standIn(EndpointKind, ({ self, thing }) => ({
+					connectionStamp: () => constant(null),
 					summary: () => (thing === endpointA ? summaryCell : edgeSummaryCell).watch(self),
 					config: () => configCell.watch(self),
 					overview: async ({ environmentId, refresh }) => {
@@ -751,6 +752,7 @@ it("renders editable EndpointSettings with Edit tick, surfaces refusals, and fal
 					},
 				},
 				standIn(EndpointKind, ({ self }) => ({
+					connectionStamp: () => constant(null),
 					summary: () => summaryCell.watch(self),
 					config: () => configCell.watch(self),
 					overview: async () => makeOverview(1),
@@ -1145,6 +1147,7 @@ it("stores personal Portainer pins and disclosures per endpoint and Docker envir
 			},
 			serve: [
 				standIn(EndpointKind, () => ({
+					connectionStamp: () => constant(null),
 					summary: () => constant(summary),
 					config: () => constant(SAMPLE_CONFIG),
 					workflow: unexpected,
@@ -1337,5 +1340,94 @@ it("stores personal Portainer pins and disclosures per endpoint and Docker envir
 		page.log.calls.filter(({ contract, method }) => contract === EndpointKind.contract.name && method !== "overview"),
 		[],
 	);
+	assert.deepEqual(page.errors, []);
+});
+
+it("reloads dashboard inventory for each connection change and clears stale data on failure", async (t) => {
+	const current = standInValue<PortainerEndpointSummary>(SAMPLE_SUMMARY);
+	const stamp = standInValue<string | null>(null);
+	let reply = Promise.withResolvers<boolean>();
+	let requests = 0;
+	const page = await fixturePage(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Fixture",
+				things: [{ thing: endpointA, kind: EndpointKind.name, name: "Lab Portainer", ticks: ["use"] }],
+			},
+			serve: [
+				standIn(EndpointKind, ({ self }) => ({
+					connectionStamp: () => stamp.watch(self),
+					summary: () => current.watch(self),
+					config: () => constant(SAMPLE_CONFIG),
+					overview: async () => {
+						const summary = current.value;
+						requests++;
+						if (!(await reply.promise)) throw invalid("args", "Fixture inventory unavailable");
+						return { ...makeOverview(), summary };
+					},
+					workflow: async () => assert.fail("dashboard unexpectedly runs a workflow"),
+					request: async () => assert.fail("dashboard unexpectedly runs a raw request"),
+					setConnection: async () => assert.fail("dashboard unexpectedly edits a connection"),
+					setApiKey: async () => assert.fail("dashboard unexpectedly sets a key"),
+					clearApiKey: async () => assert.fail("dashboard unexpectedly clears a key"),
+					setSafety: async () => assert.fail("dashboard unexpectedly edits safety"),
+					testConnection: async () => assert.fail("dashboard unexpectedly tests a connection"),
+				})),
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.portainer", facet: portainerWeb }],
+			address: `/w/${pi}/t/${endpointA}?view=${EndpointView}`,
+		},
+		context,
+	);
+	t.after(async () => {
+		reply.resolve(false);
+		await page.close(context);
+	});
+	page.render(<Page />);
+	const { screen, user } = page;
+	const hasSample = () => Boolean(screen.queryByText("gitea-web", { selector: "[data-portainer-container] strong" }));
+	const status = () =>
+		document.querySelector("[data-portainer-dashboard-summary] [data-state]")?.getAttribute("data-state");
+	await waitFor(() => assert.equal(requests, 1));
+	assert.equal(hasSample(), false, "a connected saved summary is not a fresh read");
+	assert.notEqual(status(), "connected");
+	reply.resolve(false);
+	await screen.findByText("Refresh failed");
+	assert.equal(hasSample(), false);
+	assert.equal(status(), "error", "a failed fresh mount must not show connected");
+	reply = Promise.withResolvers<boolean>();
+	await user.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => assert.equal(requests, 2));
+	reply.resolve(true);
+	await waitFor(() => assert.equal(hasSample(), true));
+	current.set({ ...current.value, status: { ...current.value.status, state: "error" } });
+	await waitFor(() => assert.equal(status(), "error"));
+	assert.equal(hasSample(), true, "same-connection health errors mark but retain the previous sample");
+	assert.equal(requests, 2, "a health change alone does not reload the dashboard");
+	current.set({ ...current.value, status: SAMPLE_SUMMARY.status });
+	await waitFor(() => assert.equal(status(), "connected"));
+	const changes: ReadonlyArray<Partial<PortainerEndpointSummary> & { stamp?: string }> = [
+		{ keyHint: "ptr_••••1234" },
+		{ allowInsecureTls: true },
+		{ baseUrlHost: "other-portainer.example" },
+		{ stamp: "4cf9c336-33fd-4507-be88-d7ad9cc5ffe0" },
+	];
+	for (const [index, change] of changes.entries()) {
+		reply = Promise.withResolvers<boolean>();
+		const { stamp: nextStamp, ...summary } = change;
+		if (nextStamp !== undefined) stamp.set(nextStamp);
+		else current.set({ ...current.value, ...summary });
+		await waitFor(() => assert.equal(requests, index + 3));
+		assert.equal(hasSample(), false, `connection change clears cards before the read: ${JSON.stringify(change)}`);
+		assert.notEqual(status(), "connected");
+		reply.resolve(index !== changes.length - 1);
+		if (index !== changes.length - 1) await waitFor(() => assert.equal(hasSample(), true));
+	}
+	await screen.findByText("Refresh failed");
+	assert.equal(hasSample(), false);
+	assert.equal(status(), "error");
 	assert.deepEqual(page.errors, []);
 });
