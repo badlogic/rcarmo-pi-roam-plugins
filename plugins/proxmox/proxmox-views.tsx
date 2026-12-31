@@ -969,12 +969,12 @@ export function ProxmoxClusterDashboard({
 											<GuestReadinessReview
 												access={readinessEdit}
 												busy={busy}
+												refresh={readinessRefresh}
 												sourceRevision={readinessSource}
 												guest={{ type: guest.type, vmid: guest.vmid, name: guest.name, node: guest.node }}
 												key={JSON.stringify([
 													"readiness",
 													readinessSource,
-													readinessRefresh,
 													me?.kind === "person" ? me.person : "",
 													workspace,
 													thing,

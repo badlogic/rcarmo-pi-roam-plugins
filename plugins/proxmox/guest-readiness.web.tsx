@@ -12,36 +12,41 @@ import {
 import { useLayoutEffect, useRef, useState } from "react";
 import { type ClusterKind, type GuestMachineSelection, type GuestReadiness, messages } from "./contract.ts";
 
+type Review = { refresh: number } & (
+	| { kind: "pending" }
+	| { kind: "done"; value: GuestReadiness }
+	| { kind: "failed"; error: string }
+);
+
 export function GuestReadinessReview({
 	access,
 	busy,
 	guest,
+	refresh,
 	sourceRevision,
 }: {
 	access: Access<typeof ClusterKind.contract, "edit">;
 	busy: boolean;
 	guest: GuestMachineSelection;
+	refresh: number;
 	sourceRevision: string | null;
 }) {
 	const { t } = useMessages(messages);
 	const action = useAction(access);
-	const [review, setReview] = useState<GuestReadiness>();
-	const panel = useRef<AbortController | null>(null);
-	const button = useRef<HTMLButtonElement>(null);
-	const restoreFocus = useRef(false);
-	useLayoutEffect(() => {
-		const controller = new AbortController();
-		panel.current = controller;
-		return () => {
-			controller.abort();
-			panel.current = null;
-		};
-	}, []);
-	useLayoutEffect(() => {
-		if (action.pending || !restoreFocus.current) return;
-		restoreFocus.current = false;
-		if (document.activeElement === document.body) button.current?.focus();
-	}, [action.pending]);
+	const [result, setResult] = useState<Review>();
+	const current = result?.refresh === refresh ? result : undefined;
+	const pending = current?.kind === "pending";
+	const review = current?.kind === "done" ? current.value : undefined;
+	const request = useRef<{ refresh: number; controller: AbortController } | null>(null);
+	useLayoutEffect(
+		() => () => {
+			const previous = request.current;
+			if (previous?.refresh !== refresh) return;
+			request.current = null;
+			previous.controller.abort();
+		},
+		[refresh],
+	);
 
 	return (
 		<Stack gap="small" data-proxmox-guest-readiness="">
@@ -49,29 +54,32 @@ export function GuestReadinessReview({
 			<RowNote>{t("guestReadinessRoute")}</RowNote>
 			<div>
 				<Button
-					ref={button}
 					density="compact"
 					hierarchy="secondary"
-					disabled={busy || action.pending}
-					pending={action.pending}
+					disabled={busy || pending}
+					focusableWhenDisabled
+					pending={pending}
 					onClick={() => {
-						const current = panel.current;
-						if (!current || busy || action.pending) return;
-						restoreFocus.current = document.activeElement === button.current;
-						setReview(undefined);
-						void action.run(async (ctx) => {
-							const checked = await access.reviewGuestReadiness(
-								{ guest, sourceRevision },
-								withAbortSignal(current.signal, ctx),
-							);
-							if (!current.signal.aborted) setReview(checked);
-						});
+						if (busy || request.current) return;
+						const controller = new AbortController();
+						request.current = { refresh, controller };
+						setResult({ refresh, kind: "pending" });
+						// A cancelled call might settle after a new review starts.
+						void action
+							.overlap((ctx) =>
+								access.reviewGuestReadiness({ guest, sourceRevision }, withAbortSignal(controller.signal, ctx)),
+							)
+							.then((checked) => {
+								if (controller.signal.aborted) return;
+								request.current = null;
+								setResult({ refresh, ...checked });
+							});
 					}}
 				>
 					{t("guestReadinessReview")}
 				</Button>
 			</div>
-			<ErrorLine text={action.error} />
+			<ErrorLine text={current?.kind === "failed" ? current.error : undefined} />
 			<RowNote>
 				<output>{review && t("guestReadinessVerified")}</output>
 			</RowNote>

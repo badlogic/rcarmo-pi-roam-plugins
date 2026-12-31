@@ -29,6 +29,7 @@ import {
 	EMPTY_PROXMOX_HEALTH_STATUS,
 	extractProxmoxOrigin,
 	messages,
+	ProxmoxAutoRefreshPreference,
 	type ProxmoxClusterConfig,
 	type ProxmoxClusterInput,
 	type ProxmoxClusterOverview,
@@ -37,6 +38,7 @@ import {
 	ProxmoxDefaultTimeframePreference,
 	ProxmoxDraft,
 	ProxmoxPanePreference,
+	ProxmoxRefreshMinutesPreference,
 	type ProxmoxWorkflowCall,
 	type ProxmoxWorkflowResult,
 	tryNormalizeProxmoxBaseUrl,
@@ -1135,10 +1137,13 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 	const oldInventory = Promise.withResolvers<void>();
 	const oldReview = Promise.withResolvers<void>();
 	const newInventory = Promise.withResolvers<void>();
+	const timedInventory = Promise.withResolvers<void>();
+	let timedStarted = false;
 	let delayOld = false;
 	let oldStarted = false;
 	let oldFinished = false;
 	let oldReviewFinished = false;
+	let oldReviewAborted = false;
 	let newStarted = false;
 	const page = await fixturePage(
 		{
@@ -1149,12 +1154,17 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 				name: "Fixture",
 				things: [{ thing: cluster, kind: ClusterKind.name, name: "Lab", ticks: ["use", "edit"] }],
 			},
+			preferences: [
+				[ProxmoxAutoRefreshPreference, true],
+				[ProxmoxDefaultTimeframePreference, "hour"],
+				[ProxmoxRefreshMinutesPreference, 1],
+			],
 			serve: [
 				standIn(ClusterKind, ({ self }) => ({
 					...NO_MACHINE_LINK,
 					summary: () => summary.watch(self),
 					config: () => constant(SAMPLE_CONFIG),
-					overview: async () => {
+					overview: async ({ refresh }) => {
 						if (source.value === "source-a") {
 							if (delayOld) {
 								oldStarted = true;
@@ -1165,6 +1175,10 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 						}
 						newStarted = true;
 						await newInventory.promise;
+						if (refresh) {
+							timedStarted = true;
+							await timedInventory.promise;
+						}
 						return second;
 					},
 					workflow: async () => ({ workflow: "metrics.vm", summary: "", result: [] }),
@@ -1175,11 +1189,18 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 					setSafety: NO_MACHINE_LINK.openMachineLink,
 					testConnection: NO_MACHINE_LINK.openMachineLink,
 					guestReadinessSource: () => source.watch(self),
-					reviewGuestReadiness: async ({ guest, sourceRevision }) => {
+					reviewGuestReadiness: async ({ guest, sourceRevision }, ctx) => {
 						assert.deepEqual(guest, { type: "qemu", vmid: 117, name: "k3s-worker", node: "pve1" });
 						assert.equal(sourceRevision, source.value);
 						if (++attempts > 3) throw refused();
 						if (attempts === 2) {
+							ctx.abortSignal?.addEventListener(
+								"abort",
+								() => {
+									oldReviewAborted = true;
+								},
+								{ once: true },
+							);
 							await oldReview.promise;
 							oldReviewFinished = true;
 						}
@@ -1201,6 +1222,24 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 		context,
 	);
 	t.after(() => page.close(context));
+	// Advance only the dashboard's one-minute timer; leave browser and RPC timing alone.
+	const clock: Window = window;
+	const { setTimeout, clearTimeout } = clock;
+	const refreshTimers = new Map<number, () => void>();
+	let timerId = 0;
+	clock.setTimeout = (handler, delay, ...args) => {
+		if (delay !== 60_000 || typeof handler !== "function") return setTimeout(handler, delay, ...args);
+		refreshTimers.set(--timerId, () => handler(...args));
+		return timerId;
+	};
+	clock.clearTimeout = (id) => {
+		if (id !== undefined && id < 0) refreshTimers.delete(id);
+		else clearTimeout(id);
+	};
+	t.after(() => {
+		clock.setTimeout = setTimeout;
+		clock.clearTimeout = clearTimeout;
+	});
 	page.render(
 		<ViewHostProvider value={{ open: (target, to) => opened.push({ target, to }) }}>
 			<Page />
@@ -1242,7 +1281,7 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 		await press(button);
 		await waitFor(() => assert.equal(attempts, 2));
 		await press(refresh);
-		await waitFor(() => assert.equal(oldStarted, true));
+		await waitFor(() => assert.equal(oldStarted && oldReviewAborted, true));
 		source.set("source-b");
 		summary.set(second.summary);
 		await waitFor(() => assert.equal(newStarted, true, "reload the new source without waiting for the old one"), {
@@ -1270,11 +1309,26 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 		oldReview.resolve();
 		newInventory.resolve();
 	}
-	await press(refresh);
-	await waitFor(() => assert.ok(!panel().queryByText("bcdefghijklmnopqrstu")));
 	const retry = await readinessButton();
-	await waitFor(() => assert.equal(retry.disabled, false));
-	await press(retry);
+	retry.focus();
+	await waitFor(() => assert.equal(refreshTimers.size, 1));
+	const [due] = refreshTimers.values();
+	assert.ok(due);
+	refreshTimers.clear();
+	try {
+		due();
+		await waitFor(() => assert.equal(timedStarted, true));
+		await waitFor(() => assert.ok(!panel().queryByText("bcdefghijklmnopqrstu")));
+		assert.equal(document.activeElement === retry, true, "timed refresh keeps focus on Review guest readiness");
+		assert.equal(retry.getAttribute("aria-disabled"), "true");
+		await user.keyboard("{Enter}");
+		assert.equal(attempts, 3, "keyboard activation cannot review while inventory is refreshing");
+	} finally {
+		timedInventory.resolve();
+	}
+	await waitFor(() => assert.notEqual(retry.getAttribute("aria-disabled"), "true"));
+	assert.equal(document.activeElement === retry, true);
+	await user.keyboard("{Enter}");
 	await panel().findByText(/could not verify a unique guest registration/);
 	assert.ok(!panel().queryByText("bcdefghijklmnopqrstu"));
 	assert.deepEqual(opened, []);
