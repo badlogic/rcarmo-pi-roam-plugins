@@ -101,7 +101,18 @@ export const messages = proxmoxPlugin.messages({
 		guestReadinessUid: "Registration UID",
 		guestReadinessRegistration: "Registration time (rtime)",
 		guestReadinessRoute:
-			"Native Work, Files and console are unavailable here. This review does not verify a guest account or a connection route.",
+			"Native Work and Files are unavailable. This review does not verify a guest account or start a console.",
+		guestConsoleRootWarning:
+			"Console only. An LXC console can open a root shell without a login prompt. Open it only if you intend to use that access.",
+		guestConsoleSerialNote:
+			"Console only. Opens the configured QEMU serial port. Pi does not enter a login or boot input.",
+		guestConsoleSerial: "Serial port",
+		guestConsoleOpenSerial: "Open serial console",
+		guestConsoleOpenLxc: "Open LXC console",
+		guestConsoleDisconnect: "Disconnect console",
+		guestConsoleTerminal: "Guest console terminal",
+		guestConsoleUnavailable:
+			"The guest console is unavailable. Check the cluster connection, token permissions and guest configuration.",
 		guestReadinessAuthority: "This review requires a Pi owner with cluster Edit in this workspace.",
 		guestReadinessSourceChanged: "The cluster connection changed. Review the guest again.",
 		guestReadinessVerifiedHttps:

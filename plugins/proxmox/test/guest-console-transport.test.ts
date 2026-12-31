@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { it } from "node:test";
 import type { SavedConnectionDispatch } from "../../../shared/saved-connection/guard.server.ts";
 import type { ProxmoxLowLevelRequest } from "../client.ts";
+import { createGuestConsoles } from "../guest-console.server.ts";
 import { openGuestConsoleTransport } from "../guest-console-transport.server.ts";
 
 const auth = {
@@ -155,4 +156,59 @@ it("disconnects instead of buffering unbounded console output", async () => {
 	socket.emit("message", Buffer.from("overflow"));
 	await wire.closed;
 	assert.equal(socket.readyState, 3);
+});
+
+it("keeps console output and disconnect scoped to the exact person, workspace, cluster and handle", async () => {
+	const sessions = createGuestConsoles();
+	const scope = { actor: "owner", workspace: "workspace-a", cluster: "pve-a" };
+	let closed = false;
+	const closedSignal = Promise.withResolvers<void>();
+	const id = await sessions.open(scope, undefined, async (signal, output, publish) => {
+		assert.equal(output(Buffer.from([0x00, 0x7f, 0xff])), true);
+		assert.equal(output(Buffer.alloc(256 * 1024)), false);
+		publish({
+			closed: closedSignal.promise,
+			close() {
+				closed = true;
+				closedSignal.resolve();
+			},
+			input: async () => {},
+			resize: async () => {},
+		});
+		await closedSignal.promise;
+		assert.equal(signal.aborted, true);
+	});
+	for (const other of [{ actor: "other" }, { workspace: "workspace-b" }, { cluster: "pve-b" }]) {
+		const wrong = { ...scope, ...other };
+		assert.deepEqual(sessions.read(wrong, id), { closed: true, output: "" });
+		assert.throws(() => sessions.wire(wrong, id), /guest console unavailable/);
+		sessions.close(wrong, id);
+		assert.equal(closed, false);
+	}
+	assert.deepEqual(sessions.read(scope, id), { closed: false, output: "AH//" });
+	assert.deepEqual(sessions.read(scope, id), { closed: false, output: "" });
+	sessions.close(scope, id);
+	await closedSignal.promise;
+	assert.equal(closed, true);
+	assert.deepEqual(sessions.read(scope, id), { closed: true, output: "" });
+});
+
+it("does not publish an open console after caller cancellation", async () => {
+	const sessions = createGuestConsoles();
+	const scope = { actor: "owner", workspace: "workspace-a", cluster: "pve-a" };
+	const cancel = new AbortController();
+	const captured = Promise.withResolvers<void>();
+	const late = Promise.withResolvers<void>();
+	const closed = Promise.withResolvers<void>();
+	const pending = sessions.open(scope, cancel.signal, async (_signal, _output, publish) => {
+		captured.resolve();
+		await late.promise;
+		publish({ closed: closed.promise, close: closed.resolve, input: async () => {}, resize: async () => {} });
+	});
+	const refused = assert.rejects(pending, /stopped by person/);
+	await captured.promise;
+	cancel.abort(new Error("stopped by person"));
+	await refused;
+	late.resolve();
+	await closed.promise;
 });

@@ -66,7 +66,18 @@ const BUILT_INS = [
 	"coding",
 ] as const;
 
+const NO_GUEST_CONSOLE = {
+	openGuestConsole: async () => {
+		throw invalid("args", "No guest console fixture");
+	},
+	readGuestConsole: async () => ({ closed: true, output: "" }),
+	inputGuestConsole: async () => null,
+	resizeGuestConsole: async () => null,
+	closeGuestConsole: async () => null,
+};
+
 const NO_MACHINE_LINK = {
+	...NO_GUEST_CONSOLE,
 	guestReadinessSource: () => constant(null),
 	reviewGuestReadiness: async () => {
 		throw invalid("args", "No guest readiness fixture");
@@ -1257,7 +1268,7 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 	const button = await readinessButton();
 	const panel = () => within(document.querySelector<HTMLElement>("[data-proxmox-guest-readiness]")!);
 	assert.equal(attempts, 0);
-	assert.ok(panel().getByText(/Native Work, Files and console are unavailable/));
+	assert.ok(panel().getByText(/Native Work and Files are unavailable/));
 	await press(button);
 	await panel().findByText("Guest registration verified");
 	await waitFor(() => assert.equal(document.activeElement === button, true));
@@ -1341,6 +1352,108 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 	await waitFor(() => assert.ok(!screen.queryByRole("button", { name: "Review guest readiness" })));
 });
 
+it("opens and disconnects a human guest console without exposing a Machine route", async (t) => {
+	const opens: { type: "qemu" | "lxc"; consent: boolean }[] = [];
+	const closes: string[] = [];
+	const inputs: string[] = [];
+	const handle = "07090789-0583-4f25-849d-fa88496c36db";
+	const source = standInValue<string>("verified-a");
+	const summary = { ...SAMPLE_SUMMARY, allowInsecureTls: false };
+	const page = await fixturePage(
+		{
+			as: { person: ids.person("guest-console-owner"), name: "Fixture owner", owner: true },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Fixture",
+				things: [{ thing: cluster, kind: ClusterKind.name, name: "Lab", ticks: ["use", "edit"] }],
+			},
+			serve: [
+				standIn(ClusterKind, ({ self }) => ({
+					...NO_MACHINE_LINK,
+					summary: () => constant(summary),
+					config: () => constant(SAMPLE_CONFIG),
+					overview: async () => ({ ...SAMPLE_OVERVIEW, summary }),
+					workflow: async () => ({ workflow: "metrics.vm", summary: "", result: [] }),
+					request: NO_MACHINE_LINK.openMachineLink,
+					setConnection: NO_MACHINE_LINK.openMachineLink,
+					setToken: NO_MACHINE_LINK.openMachineLink,
+					clearToken: NO_MACHINE_LINK.openMachineLink,
+					setSafety: NO_MACHINE_LINK.openMachineLink,
+					testConnection: NO_MACHINE_LINK.openMachineLink,
+					guestReadinessSource: () => source.watch(self),
+					openGuestConsole: async (args) => {
+						assert.equal(args.sourceRevision, source.value);
+						assert.equal(args.serial, "serial0");
+						opens.push({ type: args.guest.type, consent: args.acceptLxcRoot });
+						return handle;
+					},
+					readGuestConsole: async () => ({ closed: false, output: "" }),
+					inputGuestConsole: async ({ input }) => {
+						inputs.push(atob(input));
+						return null;
+					},
+					closeGuestConsole: async ({ console }) => {
+						closes.push(console);
+						return null;
+					},
+				})),
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.proxmox", facet: proxmoxWeb }],
+			address: `/w/${pi}/t/${cluster}?view=${ClusterView}`,
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	page.render(<Page />);
+	await page.loaded();
+	const { screen, user } = page;
+	const press = async (control: HTMLElement) => {
+		control.focus();
+		await user.keyboard("{Enter}");
+	};
+	await press(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
+	const launch = await screen.findByRole("button", { name: "Open serial console" });
+	assert.equal(opens.length, 0);
+	await press(launch);
+	const terminal = await screen.findByRole("textbox", { name: "Guest console terminal" });
+	await waitFor(() => assert.equal(document.activeElement === terminal, true));
+	assert.deepEqual(inputs, [], "no automatic login or boot input");
+	await user.keyboard("x");
+	await waitFor(() => assert.deepEqual(inputs, ["x"]));
+	for (const viewport of [DESKTOP, PHONE]) {
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(viewport, scheme);
+			assert.equal(document.activeElement === terminal, true);
+			assert.ok(
+				screen.getByRole("region", { name: "Guest console terminal" }).getBoundingClientRect().right <=
+					window.innerWidth,
+			);
+		}
+	}
+	await press(screen.getByRole("button", { name: "Disconnect console" }));
+	await waitFor(() => assert.deepEqual(closes, [handle]));
+	await waitFor(() =>
+		assert.equal(document.activeElement === screen.queryByRole("button", { name: "Open serial console" }), true),
+	);
+	await press(await screen.findByRole("button", { name: "Show details for dns-cache #201" }));
+	assert.ok(screen.getByText(/LXC console can open a root shell/));
+	await press(await screen.findByRole("button", { name: "Open LXC console" }));
+	await screen.findByRole("textbox", { name: "Guest console terminal" });
+	source.set("verified-b");
+	await waitFor(() => assert.equal(screen.queryByRole("textbox", { name: "Guest console terminal" }), null));
+	await waitFor(() => assert.deepEqual(closes, [handle, handle]));
+	assert.deepEqual(opens, [
+		{ type: "qemu", consent: false },
+		{ type: "lxc", consent: true },
+	]);
+	assert.equal(
+		page.log.calls.some(({ method }) => /^(reviewGuestReadiness|openMachineLink|saveMachineLink)$/.test(method)),
+		false,
+	);
+});
+
 it("uses the native SSH Thing picker, discards late or revoked reviews and opens only the native route", async (t) => {
 	const ssh = ids.thing("approved-ssh", SshHost);
 	const readOnlySsh = ids.thing("readable-ssh", SshHost);
@@ -1382,6 +1495,7 @@ it("uses the native SSH Thing picker, discards late or revoked reviews and opens
 					clearToken: async () => config.value,
 					setSafety: async () => config.value,
 					testConnection: NO_MACHINE_LINK.openMachineLink,
+					...NO_GUEST_CONSOLE,
 					guestReadinessSource: NO_MACHINE_LINK.guestReadinessSource,
 					reviewGuestReadiness: NO_MACHINE_LINK.reviewGuestReadiness,
 					machineLinkRevision: async () => saved,

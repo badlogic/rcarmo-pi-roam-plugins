@@ -42,6 +42,14 @@ This review verifies identity only. It adds no Machine, starts no session and do
 
 [Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the remaining work: a supported authenticated duplex transport for guest `pi-env`, approved account verification and workspace-scoped operation checks. A successful identity review establishes none of these.
 
+## Open a guest console
+
+A Pi owner with cluster **Edit** can open a running guest’s **Details** and select **Open serial console** or **Open LXC console**. This is **Console only**: it does not add a Machine or give agents access. Choose a configured QEMU serial socket, `serial0` through `serial3`. LXC uses the container’s configured console mode. In `shell` mode, it can open as root without a login prompt. Pi forwards your keyboard input and resizes, but does not enter a login or boot input for you.
+
+The saved cluster connection must use verified HTTPS, with read-only off and destructive workflows enabled. The API token needs `VM.Audit` and `VM.Console` on the guest. The inventory must report a unique registration UID and time. The PVE endpoint and any reverse proxy must pass the authenticated WebSocket upgrade. Pi does not retry a refused or interrupted connection. This route has synthetic protocol and browser coverage; interoperability with a live PVE endpoint has not been verified.
+
+Select **Disconnect console** to end the connection. Closing Details, losing access, or changing the saved connection also ends it. Pi rechecks the running guest’s registration and console configuration, and closes idle or expired sessions. A console lasts at most 30 minutes. Use a fresh review after a known restore. Tickets stay on the server; neither terminal bytes nor a session reference enter Send to Agent.
+
 ## Use an SSH Machine with a guest
 
 In a guest’s **Details**, open **SSH Machine association**. **Add SSH host** opens Pi’s native SSH form if the workspace lets you add one. Enter the guest’s own SSH destination and approved account, preferably non-root, and verify its host-key fingerprint through a trusted channel before accepting it. **Open workspace settings** lets you find existing SSH hosts. These native controls work without a Proxmox association. Adding a host opens its settings; it does not associate it with the guest or move a conversation.

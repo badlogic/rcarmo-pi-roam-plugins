@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.0] - 2026-12-31
+
+- Add a person-only **Console only** route for configured QEMU serial sockets and LXC consoles. Pi verifies the running guest and cluster authority, forwards human input, and keeps tickets and console data out of agent tools and previews.
+
 ## [1.1.0] - 2026-12-31
 
 - Pi owners with cluster **Edit** can review a guest’s current registration in **Details** over verified HTTPS. This read-only check does not enrol a Machine, verify a guest account or offer a console. SSH Machine association is unchanged.
