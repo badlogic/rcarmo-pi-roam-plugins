@@ -1622,7 +1622,9 @@ it("reviews the exact comment by keyboard at both widths and schemes, then cance
 	assert.equal(screen.queryByText("Synthetic PR title"), null);
 	button.focus();
 	await user.keyboard("{Enter}");
-	const dialog = within(await screen.findByRole("dialog", { name: "Review Gitea comment" }));
+	const review = { name: "Review Gitea comment" };
+	let frame = await screen.findByRole("dialog", review);
+	const dialog = within(frame);
 	for (const label of [
 		"Synthetic PR title",
 		"Fixture session agent",
@@ -1633,13 +1635,24 @@ it("reviews the exact comment by keyboard at both widths and schemes, then cance
 	])
 		dialog.getByText(label);
 	assert.equal(dialog.queryByText("Reported public by Gitea") === null, true);
+	const narrow = window.matchMedia("(width < 48rem)");
 	for (const viewport of [DESKTOP, PHONE]) {
+		const wasNarrow = narrow.matches;
 		await behavior.setViewport(viewport, "light");
-		const sheet = within(await screen.findByRole("dialog", { name: "Review Gitea comment" }));
+		assert.equal(narrow.matches, viewport === PHONE);
+		// The native sheet replaces its dialog at the breakpoint. The colour scheme can settle first.
+		if (narrow.matches !== wasNarrow) {
+			const previous = frame;
+			await waitFor(() => assert.equal(previous.isConnected, false));
+			frame = await screen.findByRole("dialog", review);
+		}
+		await waitFor(() => assert.ok(frame.contains(document.activeElement), "native focus is in the review dialog"));
+		const sheet = within(frame);
 		const body = sheet.getByRole("region", { name: "Exact comment text" });
 		const literal = body.querySelector("pre")!;
 		const cancel = sheet.getByRole("button", { name: "Cancel" });
 		cancel.focus();
+		assert.equal(document.activeElement === cancel, true, `${viewport.width}px: Cancel receives focus`);
 		const colours = new Set<string>();
 		for (const scheme of ["dark", "light"] as const) {
 			await behavior.setViewport(viewport, scheme);
@@ -1654,7 +1667,7 @@ it("reviews the exact comment by keyboard at both widths and schemes, then cance
 	}
 	await user.keyboard("{Enter}");
 	await waitFor(() => assert.deepEqual(cancelledComments, [commentId]));
-	await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Review Gitea comment" }) === null, true));
+	await waitFor(() => assert.equal(screen.queryByRole("dialog", review) === null, true));
 	await screen.findByText("Comment proposal dismissed.");
 	const heading = screen.getByRole("heading", { name: "Comment proposals" });
 	await waitFor(() => assert.equal(document.activeElement === heading, true));
