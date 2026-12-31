@@ -1,6 +1,10 @@
-import { type Command, useCommand, useCommandKeys } from "@earendil-works/pi-roam/v1/web";
+import { parseKey } from "@earendil-works/pi-roam/v1";
+import { type Command, useCommand, useCommandKeys, useMessages, useMessageText } from "@earendil-works/pi-roam/v1/web";
+import { appleDevice, keyLabel } from "@earendil-works/pi-roam/v1/web/kit";
+import { useMemo } from "react";
 import { messages } from "./messages.ts";
 import { mindmapPlugin } from "./plugin.ts";
+import type { ShortcutGroup, ShortcutRow } from "./shortcut-reference.tsx";
 
 function binding(id: string, title: Parameters<typeof messages.message>[0], ...keys: string[]): Command {
 	return {
@@ -69,4 +73,125 @@ export function useNavigationKeys(actions: Actions | undefined) {
 		foldAll: useBinding(c.foldAll, actions?.foldAll),
 		tidy: useBinding(c.tidy, actions?.tidy),
 	};
+}
+
+/** Command values come from the same resolver as the toolbar hints. Local gestures are separate. */
+export function useNavigationReference(keys: ReturnType<typeof useNavigationKeys>, writable: boolean) {
+	const { t } = useMessages(messages);
+	const text = useMessageText();
+	const apple = appleDevice();
+	const defaults = useMemo(
+		() =>
+			new Map(
+				Object.values(navigationCommands).map((command) => [
+					command.id,
+					(command.keys ?? []).flatMap((binding) => {
+						if (
+							typeof binding !== "string" &&
+							binding.platform !== undefined &&
+							(binding.platform === "mac") !== apple
+						)
+							return [];
+						const parsed = parseKey(typeof binding === "string" ? binding : binding.key);
+						return parsed.kind === "key" ? [{ key: parsed.text, label: keyLabel(parsed.steps, apple) }] : [];
+					}),
+				]),
+			),
+		[apple],
+	);
+	const command = (id: keyof typeof navigationCommands, action?: string): ShortcutRow => {
+		const declared = navigationCommands[id];
+		const current = keys[id] || null;
+		return {
+			id,
+			action: action ?? text(declared.title),
+			shortcut: current,
+			defaults:
+				defaults
+					.get(declared.id)
+					?.filter(({ label }) => label !== current)
+					.map(({ key, label }) => (key === "shift+=" ? `${label} (+)` : label)) ?? [],
+		};
+	};
+	const gesture = (id: string, action: string, shortcut: string): ShortcutRow => ({
+		id,
+		action,
+		shortcut,
+		gesture: true,
+	});
+	const groups: readonly ShortcutGroup[] = [
+		{
+			id: "view",
+			title: t("shortcutView"),
+			rows: [
+				{ id: "reference", action: t("shortcuts"), shortcut: "?" },
+				{ id: "arrows", action: t("shortcutArrows"), shortcut: "↑ ↓ ← →" },
+				command("hand"),
+				command("zoomIn"),
+				command("zoomOut"),
+				command("reset"),
+				command("fit"),
+				command("branch", t("shortcutFitSelection")),
+			],
+		},
+		{
+			id: "selection",
+			title: t("shortcutSelection"),
+			rows: [
+				command("select"),
+				command("all"),
+				{ id: "cancel", action: t("shortcutClearSelection"), shortcut: "Escape" },
+				command("fold", t("shortcutFold")),
+				command("foldAll", t("shortcutFoldAll")),
+				command("copy"),
+			],
+		},
+		...(writable
+			? [
+					{
+						id: "edit",
+						title: t("shortcutEdit"),
+						rows: (
+							[
+								"edit",
+								"child",
+								"sibling",
+								"remove",
+								"promote",
+								"up",
+								"down",
+								"cut",
+								"paste",
+								"undo",
+								"redo",
+								"tidy",
+							] as const
+						).map((id) => command(id)),
+					},
+				]
+			: []),
+		{
+			id: "pointer",
+			title: t("shortcutPointer"),
+			rows: [
+				gesture("pan-pointer", t("hand"), t("shortcutPanPointer")),
+				gesture("pan-space", t("hand"), t("shortcutHeldSpace")),
+				gesture("pan-sideways", t("shortcutPanSideways"), t("shortcutSidewaysGesture")),
+				gesture("pan-touch", t("shortcutPanTouch"), t("shortcutSwipe")),
+				gesture("zoom-pointer", t("zoomControls"), t("shortcutZoomPointer")),
+				gesture("fold-space", t("shortcutFold"), t("shortcutTapSpace")),
+				gesture("select-box", t("shortcutSelectBox"), t("shortcutDragBox")),
+				gesture("toggle-selection", t("shortcutToggleNode"), t("shortcutShiftClick")),
+				...(writable
+					? [
+							gesture("move-group", t("shortcutMoveGroup"), t("shortcutDragSelected")),
+							gesture("node-menu", t("shortcutNodeMenu"), t("shortcutMenuGesture")),
+							gesture("move-touch", t("shortcutMoveTouch"), t("shortcutTouchDrag")),
+							gesture("link", t("shortcutLink"), t("shortcutLinkGesture")),
+						]
+					: []),
+			],
+		},
+	];
+	return groups;
 }

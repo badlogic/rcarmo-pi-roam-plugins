@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { attachGestures } from "./gestures.ts";
+import { attachGestures, holdDismissedEscape } from "./gestures.ts";
 
 it("keeps node clicks and controls separate from local canvas navigation", async () => {
 	const page = await componentPage({ builtIns: [], viewport: { width: 800, height: 600, phone: false } });
@@ -262,6 +262,53 @@ it("owns just the cancelling Escape across grids until keyup, window blur or the
 	try {
 		assert.ok(down(true), "a new stage cannot inherit a stale press");
 	} finally {
+		detach();
+	}
+});
+
+it("retains a dismissed Escape through focus changes and the last grid detaching", async () => {
+	const page = await componentPage({ builtIns: [] });
+	page.render(
+		<>
+			<button type="button">Dismiss</button>
+			<input aria-label="Search" type="search" />
+		</>,
+	);
+	const button = await page.screen.findByText("Dismiss");
+	const field = await page.screen.findByLabelText("Search");
+	const detach = attachGestures(button, { wheel: "grid", camera: { panBy() {}, zoomBy() {} } });
+	const observed: string[] = [];
+	const listen = new AbortController();
+	window.addEventListener(
+		"keydown",
+		(event) => {
+			if (event.defaultPrevented) observed.push(event.key);
+		},
+		{ signal: listen.signal },
+	);
+	button.addEventListener("keydown", (event) => holdDismissedEscape(window, event));
+	const down = (target: HTMLElement, props: KeyboardEventInit = {}) =>
+		target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...props }));
+	try {
+		button.focus();
+		assert.equal(down(button), false);
+		field.focus();
+		detach();
+		assert.ok(down(field, { key: "?" }));
+		assert.ok(down(field, { repeat: true, isComposing: true }));
+		assert.ok(down(field, { repeat: true, keyCode: 229 }));
+		assert.equal(down(field, { repeat: true }), false);
+		assert.deepEqual(observed, ["Escape", "Escape"], "the original and the repeat both reach window bubble");
+		field.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", bubbles: true }));
+		assert.ok(down(field, { repeat: true }));
+		assert.equal(down(button), false);
+		window.dispatchEvent(new Event("blur"));
+		assert.ok(down(field, { repeat: true }));
+		assert.equal(down(button), false);
+		assert.ok(down(field), "a fresh press can recover a lost keyup");
+	} finally {
+		window.dispatchEvent(new Event("blur"));
+		listen.abort();
 		detach();
 	}
 });

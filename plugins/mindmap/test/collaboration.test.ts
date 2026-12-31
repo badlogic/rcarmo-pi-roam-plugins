@@ -47,7 +47,19 @@ import { persistedNodeIds } from "../mindmap-diff.ts";
 import { mindmapPlugin } from "../plugin.ts";
 import { stageMindmap } from "./stage.ts";
 
-const keyCodes = { ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9, Space: 32, a: 65, g: 71, h: 72, v: 86, "-": 189 };
+const keyCodes = {
+	ArrowLeft: 37,
+	ArrowUp: 38,
+	Enter: 13,
+	Escape: 27,
+	Tab: 9,
+	Space: 32,
+	a: 65,
+	g: 71,
+	h: 72,
+	v: 86,
+	"-": 189,
+};
 async function press(browser: Browser, key: keyof typeof keyCodes, modifiers = 0) {
 	const code = key === "-" ? "Minus" : key.length === 1 ? `Key${key.toUpperCase()}` : key;
 	for (const type of ["keyDown", "keyUp"])
@@ -1768,3 +1780,347 @@ it("lifts on a stationary hold, opens the card menu only on release and never sa
 	assert.equal(after.mtimeNs, stamp.mtimeNs);
 	assert.equal(after.ino, stamp.ino);
 });
+
+it(
+	"opens a centred shortcut reference in the focused Mindmap without changing the map",
+	{ ...browserCase, timeout: 140000 },
+	async (t) => {
+		const { browser, second, path, read, openFile, personRole } = await sharedMindmap(t, starter, {
+			[mindmapPlugin.id("fit")]: { remove: ["shift+1", "f"], add: ["g h"] },
+			[mindmapPlugin.id("fit-selection")]: { remove: ["shift+2", "b"] },
+			[mindmapPlugin.id("zoom-in")]: { add: ["escape"] },
+			[mindmapPlugin.id("hand")]: { add: ["shift+[KeyQ]", "g [IntlBackslash]"] },
+		});
+		const popup = "[data-mindmap-shortcuts][data-open]";
+		const dialog = `document.querySelector(${JSON.stringify(popup)})`;
+		const region = `${dialog}?.querySelector('section')`;
+		const trigger = (title: string) =>
+			`${root(title)}.closest('[data-mindmap-editor]').querySelector('[aria-label="Keyboard shortcuts"]')`;
+		const root = (title: string) => `document.querySelector(${JSON.stringify(card(title))})`;
+		const focus = (title: string) => browser.evaluate(`${root(title)}.focus()`);
+		const question = async (target: Browser = browser, code = "Slash", modifiers = 8, key = "?") => {
+			for (const type of ["keyDown", "keyUp"])
+				await target.call("Input.dispatchKeyEvent", {
+					type,
+					key,
+					code,
+					modifiers,
+					windowsVirtualKeyCode: code === "KeyQ" ? 81 : 191,
+					...(type === "keyDown" ? { text: key } : {}),
+				});
+		};
+		const waitOpen = (target: Browser = browser) =>
+			target.wait(
+				`document.activeElement===${region} && ${dialog}?.getBoundingClientRect().width>0 && getComputedStyle(${dialog}).opacity==='1'`,
+			);
+		const waitClosed = (target: Browser = browser) => target.wait(`!${dialog}`);
+		const bounds = (title: string) => `(()=>{
+		const pane=${root(title)}?.closest('[data-mindmap-pane]'); const box=${dialog};
+		if(!pane?.contains(box))return false;
+		const a=pane.getBoundingClientRect(), b=box.getBoundingClientRect();
+		return b.width>0 && b.height>0 && b.left>=a.left+6 && b.right<=a.right-6 && b.top>=a.top+6 && b.bottom<=a.bottom-6 &&
+		Math.abs((b.left+b.right-a.left-a.right)/2)<3 && Math.abs((b.top+b.bottom-a.top-a.bottom)/2)<3;
+	})()`;
+		const saved = await read();
+		const info = await stat(path, { bigint: true });
+		await browser.size({ width: 1440, height: 900, phone: false });
+		await focus("Plan");
+		await press(browser, "a", 2);
+		await browser.wait(`document.querySelectorAll('[data-mindmap-viewport] [aria-selected=true]').length===3`);
+		const state = `JSON.stringify([document.querySelector('[data-mindmap-zoom-layer]').getAttribute('transform'),
+		[...document.querySelectorAll('[data-mindmap-viewport] [aria-selected=true]')].map(e=>e.dataset.nodeId)])`;
+		const before = await browser.evaluate(state);
+		await question(browser, "KeyQ"); // A binding for this press wins even though its literal text is '?'.
+		await browser.wait(`document.querySelector('[data-mindmap-viewport]').hasAttribute('data-moving')`);
+		assert.ok(await browser.evaluate(`!${dialog}`));
+		await press(browser, "v");
+		await press(browser, "g");
+		await question(browser, "IntlBackslash", 0); // A pending two-step command also wins.
+		await browser.wait(`document.querySelector('[data-mindmap-viewport]').hasAttribute('data-moving')`);
+		assert.ok(await browser.evaluate(`!${dialog}`));
+		await press(browser, "v");
+		await question(browser, "Slash", 0, "/");
+		assert.ok(await browser.evaluate(`!${dialog}`));
+		for (const detail of [
+			{ isComposing: true },
+			{ keyCode: 229 },
+			{ repeat: true },
+			{ altKey: true },
+			{ ctrlKey: true },
+			{ metaKey: true },
+		]) {
+			await browser.evaluate(
+				`${root("Plan")}.dispatchEvent(new KeyboardEvent('keydown',${JSON.stringify({ key: "?", bubbles: true, cancelable: true, ...detail })}))`,
+			);
+			assert.ok(await browser.evaluate(`!${dialog}`));
+		}
+		await browser.evaluate(
+			`(()=>{const e=new KeyboardEvent('keydown',{key:'?',bubbles:true,cancelable:true});e.preventDefault();${root("Plan")}.dispatchEvent(e)})()`,
+		);
+		assert.ok(await browser.evaluate(`!${dialog}`));
+		await question();
+		await waitOpen();
+		await browser.wait(bounds("Plan"));
+		if (process.env.MINDMAP_SHORTCUT_SHOTS)
+			await browser.screenshot(join(process.env.MINDMAP_SHORTCUT_SHOTS, "reference-light.png"));
+		assert.deepEqual(await browser.evaluate(`[...${dialog}.querySelectorAll('thead th')].map(e=>e.textContent)`), [
+			"Action",
+			"Shortcut",
+		]);
+		assert.equal(
+			await browser.evaluate(`${dialog}.querySelector('[data-shortcut-row=fit] kbd')?.textContent`),
+			"G H",
+		);
+		assert.equal(
+			await browser.evaluate(
+				`${dialog}.querySelector('[data-shortcut-row=branch] [data-shortcut-current]')?.textContent`,
+			),
+			"Unassigned",
+		);
+		const defaults = (row: string) =>
+			browser.evaluate<string[]>(
+				`[...${dialog}.querySelectorAll('[data-shortcut-row=${row}] [data-shortcut-defaults] kbd')].map(e=>e.textContent)`,
+			);
+		assert.deepEqual(await defaults("fit"), ["Shift+1", "F"]);
+		assert.deepEqual(await defaults("branch"), ["Shift+2", "B"]);
+		assert.deepEqual(await defaults("edit"), ["F2"]);
+		assert.ok((await defaults("zoomIn")).includes("Shift+= (+)"));
+		assert.ok((await defaults("zoomOut")).includes("-"));
+		assert.ok((await defaults("reset")).includes("0"));
+		assert.ok(
+			await browser.evaluate(
+				`${dialog}.querySelector('[data-shortcut-defaults]').textContent.startsWith('Other defaults:')`,
+			),
+		);
+
+		await press(browser, "Tab");
+		await browser.wait(`document.activeElement?.hasAttribute('data-mindmap-shortcut-settings')`);
+		await press(browser, "Tab");
+		await browser.wait(`document.activeElement?.getAttribute('aria-label')==='Close keyboard shortcuts'`);
+		await press(browser, "Tab");
+		await browser.wait(`document.activeElement===${region}`);
+		await press(browser, "ArrowLeft");
+		await browser.evaluate(`${region}.scrollTo({top:160,behavior:"instant"})`);
+		const scrollTop = await browser.evaluate<number>(`${region}.scrollTop`);
+		assert.ok(scrollTop > 0);
+		await browser.colorScheme("dark");
+		await browser.wait(`${root("Plan")}.closest('[data-mindmap-scheme]').dataset.mindmapScheme==='dark'`);
+		assert.ok(await browser.evaluate(`document.activeElement===${region}`));
+		assert.equal(await browser.evaluate(`${region}.scrollTop`), scrollTop);
+		await browser.wait(bounds("Plan"));
+		for (const detail of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }]) {
+			await browser.evaluate(
+				`${region}.dispatchEvent(new KeyboardEvent('keydown',${JSON.stringify({ key: "Escape", bubbles: true, cancelable: true, ...detail })}))`,
+			);
+			assert.ok(await browser.evaluate(`!!${dialog}`));
+		}
+		await escapeKey(browser, "down");
+		await waitClosed();
+		await browser.wait(`document.activeElement===${root("Plan")}`);
+		await escapeKey(browser, "repeat");
+		await escapeKey(browser, "up");
+		assert.equal(await browser.evaluate(state), before);
+		// The viewport is a distinct, programmatically focusable target. Close must restore it exactly.
+		const viewport = `${root("Plan")}.closest('[data-mindmap-viewport]')`;
+		await browser.evaluate(`${viewport}.focus()`);
+		await question(browser, "IntlBackslash", 0);
+		await waitOpen();
+		await browser.click(`${popup} [aria-label="Close keyboard shortcuts"]`);
+		await waitClosed();
+		await browser.wait(`document.activeElement===${viewport}`);
+		assert.equal(await browser.evaluate(state), before);
+
+		const other = path.replace("shared.mindmap.yaml", "other.mindmap.yaml");
+		const otherBytes = starter.replace("Plan", "Other");
+		await writeFile(other, otherBytes);
+		await openFile(other, MindmapPane.part);
+		await browser.wait(`!!${root("Other")}`);
+		const both = `[${root("Plan")}, ${root("Other")}].every(e=>e?.getBoundingClientRect().width>0)`;
+		if (!(await browser.evaluate(both))) {
+			await focus("Other");
+			for (const [key, code, windowsVirtualKeyCode, modifiers] of [
+				[";", "Semicolon", 186, 2],
+				["\\", "Backslash", 220, 0],
+			] as const)
+				for (const type of ["keyDown", "keyUp"])
+					await browser.call("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode, modifiers });
+		}
+		await browser.wait(both);
+		await focus("Other");
+		await question();
+		await waitOpen();
+		await browser.wait(bounds("Other"));
+		if (process.env.MINDMAP_SHORTCUT_SHOTS)
+			await browser.screenshot(join(process.env.MINDMAP_SHORTCUT_SHOTS, "reference-split-dark.png"));
+		assert.ok(await browser.evaluate(`${root("Other")}.closest('[data-mindmap-pane]').clientWidth<650`));
+		// A pointer press in the other split may take focus. The popup must not return it to its invoker.
+		const otherInput = `${root("Plan")}.closest('[data-mindmap-pane]').querySelector('input')`;
+		await browser.evaluate(`${otherInput}.setAttribute('data-test-outside-field','')`);
+		await browser.click("[data-test-outside-field]");
+		await waitClosed();
+		await browser.wait(`document.activeElement===${otherInput}`);
+		await question();
+		assert.ok(await browser.evaluate(`!${dialog}&&${otherInput}.value.includes('?')`));
+		await focus("Plan");
+		await press(browser, "Enter");
+		await browser.wait(`document.activeElement?.matches('[data-node-editor]')`);
+		await question();
+		assert.ok(await browser.evaluate(`!${dialog} && document.activeElement.value==='?'`));
+		await press(browser, "Escape");
+		await browser.wait(`!document.querySelector('[data-node-editor]')`);
+
+		// These forms own their literal text even when the map has a node selected.
+		for (const [button, field] of [
+			['[aria-label="Find visible nodes"]', 'input[type="search"][aria-label="Find visible nodes"]'],
+			["[data-mindmap-links-trigger]", "[data-mindmap-link-label-input]"],
+			['[aria-label="Send to Agent"]', '[aria-label="Optional note"]'],
+		] as const) {
+			const open = `${root("Plan")}.closest('[data-mindmap-editor]').querySelector(${JSON.stringify(button)})`;
+			const input = `document.querySelector(${JSON.stringify(field)})`;
+			await browser.evaluate(`${open}.focus();${open}.click()`);
+			await browser.wait(input);
+			await browser.evaluate(`${input}.focus()`);
+			await question();
+			assert.ok(await browser.evaluate(`!${dialog}&&${input}.value==='?'`));
+			await press(browser, "Escape");
+			if (await browser.evaluate(`!!${input}`)) await press(browser, "Escape");
+			await browser.wait(`!${input}`);
+		}
+		// A pointer drag owns the map until release; '?' cannot interrupt or commit it.
+		await focus("Other");
+		await press(browser, "a", 2);
+		const point = await browser.evaluate<{ x: number; y: number }>(
+			`(()=>{const r=${root("Other")}.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+		);
+		const pointer = (type: string, dx: number) =>
+			browser.call("Input.dispatchMouseEvent", {
+				type,
+				x: point.x + dx,
+				y: point.y + dx,
+				button: "left",
+				buttons: type === "mouseReleased" ? 0 : 1,
+				clickCount: 1,
+			});
+		await pointer("mousePressed", 0);
+		await pointer("mouseMoved", 24);
+		await browser.wait(`document.querySelector('[data-moving-group]')`);
+		await question();
+		assert.ok(await browser.evaluate(`!${dialog} && !!document.querySelector('[data-moving-group]')`));
+		await press(browser, "Escape");
+		await pointer("mouseReleased", 24);
+		await browser.wait(`!document.querySelector('[data-moving-group]')`);
+
+		const beginDismissal = async () => {
+			await focus("Other");
+			await question();
+			await waitOpen();
+			await escapeKey(browser, "down");
+			await waitClosed();
+			await browser.wait(`document.activeElement===${root("Other")}`);
+		};
+		const planCamera = `${root("Plan")}.closest('[data-mindmap-editor]').querySelector('[data-mindmap-zoom-layer]').getAttribute('transform')`;
+		await browser.evaluate(`(()=>{
+			const observe = new AbortController(); document.body.dataset.popupEscape = '';
+			window.addEventListener('keydown', e => {
+				if(e.key==='Escape' && e.isTrusted && e.defaultPrevented) document.body.dataset.popupEscape += e.repeat ? 'R' : 'D';
+			}, {signal: observe.signal});
+			window.addEventListener('keyup', e => { if(e.key==='Escape') observe.abort(); }, {capture:true, signal:observe.signal});
+		})()`);
+		await beginDismissal();
+		await browser.click(card("Plan"));
+		await browser.wait(`document.activeElement===${root("Plan")}`);
+		const beforeRepeat = await browser.evaluate(planCamera);
+		await escapeKey(browser, "repeat"); // Window-wide ownership must precede B's remapped Zoom in.
+		await delay(400);
+		assert.equal(await browser.evaluate(planCamera), beforeRepeat);
+		await press(browser, "Enter"); // An unrelated fresh key still reaches the focused pane.
+		await browser.wait(`document.activeElement?.matches('[data-node-editor]')`);
+		const draft = `document.querySelector('[data-node-editor]')`;
+		await browser.call("Input.insertText", { text: "Private draft" });
+		await browser.evaluate(`${draft}.setSelectionRange(2,7)`);
+		await escapeKey(browser, "repeat");
+		assert.ok(
+			await browser.evaluate(
+				`document.activeElement===${draft}&&${draft}.value==='Private draft'&&${draft}.selectionStart===2&&${draft}.selectionEnd===7`,
+			),
+		);
+		await escapeKey(browser, "up");
+		assert.equal(
+			await browser.evaluate("document.body.dataset.popupEscape"),
+			"DRR",
+			"Pi receives the prevented dismissal and repeats",
+		);
+		await press(browser, "Escape");
+		await browser.wait(`!${draft} && document.activeElement===${root("Plan")}`);
+		await press(browser, "Escape");
+		await browser.wait(`${planCamera}!==${JSON.stringify(beforeRepeat)}`);
+
+		await beginDismissal();
+		const searchTrigger = `${root("Plan")}.closest('[data-mindmap-editor]').querySelector('[aria-label="Find visible nodes"]')`;
+		const search = `document.querySelector('input[type="search"][aria-label="Find visible nodes"]')`;
+		await browser.evaluate(`${searchTrigger}.focus();${searchTrigger}.click()`);
+		await browser.wait(search);
+		await browser.evaluate(`${search}.focus()`);
+		await browser.call("Input.insertText", { text: "Alpha" });
+		await browser.evaluate(`${search}.setSelectionRange(1,4)`);
+		await escapeKey(browser, "repeat");
+		assert.ok(
+			await browser.evaluate(
+				`document.activeElement===${search}&&${search}.value==='Alpha'&&${search}.selectionStart===1&&${search}.selectionEnd===4`,
+			),
+		);
+		await escapeKey(browser, "up");
+		await press(browser, "Escape");
+		await browser.wait(`${search}?.value===''`);
+		await press(browser, "Escape");
+		await browser.wait(`!${search}`);
+
+		await browser.size({ width: 390, height: 720, phone: true });
+		await browser.colorScheme("light");
+		await browser.wait(`document.querySelector('[data-coding-strip-body] [data-mindmap-editor]')`);
+		const shownTitle = await browser.evaluate<string>(
+			`document.querySelector('[data-coding-strip-body] [role=treeitem][aria-level="1"]').getAttribute('aria-label')`,
+		);
+		await browser.evaluate(`${trigger(shownTitle)}.focus();${trigger(shownTitle)}.click()`);
+		await waitOpen();
+		await browser.wait(bounds(shownTitle));
+		assert.ok(
+			await browser.evaluate(
+				`(()=>{const b=${dialog}.getBoundingClientRect();return ${dialog}.contains(document.elementFromPoint(b.left+b.width/2,b.bottom-6))})()`,
+			),
+		);
+		if (process.env.MINDMAP_SHORTCUT_SHOTS)
+			await browser.screenshot(join(process.env.MINDMAP_SHORTCUT_SHOTS, "reference-phone-light.png"));
+		await browser.click(`${popup} [aria-label="Close keyboard shortcuts"]`);
+		await waitClosed();
+		await browser.wait(`document.activeElement===${trigger(shownTitle)}`);
+		await browser.evaluate(`${trigger(shownTitle)}.click()`);
+		await waitOpen();
+		await press(browser, "Tab");
+		await browser.wait(`document.activeElement?.hasAttribute('data-mindmap-shortcut-settings')`);
+		await press(browser, "Enter");
+		await waitClosed();
+		await browser.wait(
+			`new URL(location.href).searchParams.get('modal')==='pi.chrome.me/keys' && !!document.querySelector('[data-keys-editor]')`,
+		);
+
+		await personRole("none");
+		await second.wait(`document.querySelector('[data-mindmap-readonly-reason="access"]')`);
+		await second.evaluate(`${root("Plan")}.focus()`);
+		await question(second);
+		await waitOpen(second);
+		assert.ok(
+			await second.evaluate(
+				`${dialog}.querySelector('[data-shortcut-row=copy]') && !${dialog}.querySelector('[data-shortcut-row=edit],[data-shortcut-row=link],[data-shortcut-row=tidy]')`,
+			),
+		);
+		await press(second, "Escape");
+		await waitClosed(second);
+		assert.equal((await read()).revision, saved.revision);
+		assert.equal(await readFile(path, "utf8"), starter);
+		assert.equal(await readFile(other, "utf8"), otherBytes);
+		const after = await stat(path, { bigint: true });
+		assert.equal(after.mtimeNs, info.mtimeNs);
+		assert.equal(after.ino, info.ino);
+	},
+);

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.1] - 2026-12-31
+
+- Open a centred **Keyboard shortcuts** reference from the toolbar or with `?` while the map or a node has focus. It lists the first active binding and labels other built-in keys separately. Read-only maps omit editing shortcuts. Holding Escape to close the reference cannot run a shortcut in another pane before release.
+
 ## [0.6.0] - 2026-12-30
 
 - Preview `.myaml` up to 1 MiB in Files without taking over other YAML. The editor and tools accept all three suffixes. Enabling Mindmap adds **Edit in Mindmap** to verified writable previews on Pi Roam 1.12, including UTF-8 files with a byte order mark.
