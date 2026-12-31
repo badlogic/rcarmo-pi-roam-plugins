@@ -1,5 +1,6 @@
 import { isAbsolute, join, normalize } from "node:path";
 import {
+	AllPeople,
 	BACKGROUND_CONTEXT,
 	type Context,
 	type FollowAttach,
@@ -7,6 +8,7 @@ import {
 	type NativeWatchable,
 	NO_THING,
 	type PersonId,
+	type PiRoamPrincipal,
 	type PluginName,
 	SessionElevations,
 	type SessionId,
@@ -192,14 +194,66 @@ export type PrivateReadScope = {
 	close(): void;
 };
 
+const untilClosed = (signal: AbortSignal) =>
+	new Promise<void>((resolve) => {
+		if (signal.aborted) resolve();
+		else signal.addEventListener("abort", () => resolve(), { once: true });
+	});
+
+// AllPeople is only served to Pi owners. Keep the authenticated grantor's
+// watch separate: the server's own root is needed for worker SessionAccess.
+function observeOnlyOwner(
+	runtime: ServerRuntime,
+	principal: Extract<PiRoamPrincipal, { kind: "person" }>,
+	signal: AbortSignal,
+	close: () => void,
+) {
+	const ready = Promise.withResolvers<() => boolean>();
+	void runtime.host
+		.root(
+			async (ctx) => {
+				const { list } = await ctx.get(AllPeople, {});
+				const watch = await list.watch(ctx);
+				void watch.closed.then(close);
+				watch.start(async () => close());
+				ready.resolve(() => {
+					const { rows, moreAfter } = list.value;
+					const only = rows[0];
+					return (
+						!signal.aborted &&
+						moreAfter === false &&
+						rows.length === 1 &&
+						only?.person === principal.person &&
+						only.owner === true &&
+						only.machineOwner === true
+					);
+				});
+				try {
+					await untilClosed(signal);
+				} finally {
+					await watch.stop();
+				}
+			},
+			withAbortSignal(signal, BACKGROUND_CONTEXT),
+			{ principal },
+		)
+		.catch(() => undefined)
+		.finally(() => {
+			close();
+			ready.resolve(() => false);
+		});
+	return ready.promise;
+}
+
 // Server-root holds live authorization facts for both principals. No session,
 // agent or owner supplied by a worker is used here.
 export function openPrivateReadScope(
 	runtime: ServerRuntime,
 	session: SessionId,
-	owner: PersonId,
+	principal: Extract<PiRoamPrincipal, { kind: "person" }>,
 	end: AbortSignal,
 ): Promise<PrivateReadScope | undefined> {
+	const owner = principal.person;
 	const ready = Promise.withResolvers<PrivateReadScope | undefined>();
 	const controller = new AbortController();
 	const signal = AbortSignal.any([end, controller.signal]);
@@ -211,7 +265,9 @@ export function openPrivateReadScope(
 			async (ctx) => {
 				const rules = await profile(runtime, ctx, close);
 				try {
-					const person = callerKey({ kind: "person", person: owner, name: "" });
+					const person = callerKey(principal);
+					const onlyOwner = await observeOnlyOwner(runtime, principal, signal, close);
+					if (!onlyOwner()) return fail();
 					const { owner: ownerAccess } = await ctx.get(OwnerAccess, { callerKey: person });
 					const { answer: ownerAnswer } = await ctx.get(SessionAccess, { session, callerKey: person });
 					const { answer: workerAnswer } = await ctx.get(SessionAccess, {
@@ -267,6 +323,7 @@ export function openPrivateReadScope(
 							return (
 								!signal.aborted &&
 								rules.current() &&
+								onlyOwner() &&
 								w.workspace === session &&
 								w.kind === "pi.sessions.session" &&
 								w.present &&
@@ -340,10 +397,7 @@ export function openPrivateReadScope(
 						}, 2000);
 						timer.unref();
 						try {
-							await new Promise<void>((resolve) => {
-								if (signal.aborted) resolve();
-								else signal.addEventListener("abort", () => resolve(), { once: true });
-							});
+							await untilClosed(signal);
 						} finally {
 							clearInterval(timer);
 						}

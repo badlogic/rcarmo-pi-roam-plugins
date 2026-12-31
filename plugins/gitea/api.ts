@@ -32,6 +32,15 @@ import type { PrivateInspection, PrivateListInput, PrivateMetadata, PrivatePage 
 export type PrivateRepository = Readonly<{ id: number; name: string }>;
 export type PrivateAccount = Readonly<{ id: number; login: string }>;
 export type PrivateItem = Readonly<{ id: number; number: number; pr: boolean }>;
+type PrivateUnits = Readonly<{ kind: PrivateListInput["kind"]; enabled: number }>;
+
+// Compare enabled units for the requested kind across the read. An unrelated
+// unit change does not change the scope of an issue-only or PR-only request.
+function privateUnits(row: Record<string, unknown>, kind: PrivateListInput["kind"]): PrivateUnits {
+	const issues = kind !== "pulls" && row.has_issues === true;
+	const pulls = kind !== "issues" && row.has_pull_requests === true;
+	return { kind, enabled: Number(issues) | (Number(pulls) << 1) };
+}
 
 export type Repository = { name: string; public: boolean; description: string; website: string };
 export type Collected = {
@@ -70,12 +79,14 @@ const messages: Record<ErrorKind, string> = {
 export class ApiError extends Error {
 	readonly kind: ErrorKind;
 	readonly retryAt?: number;
+	readonly status?: number;
 
-	constructor(kind: ErrorKind, retryAt?: number) {
+	constructor(kind: ErrorKind, retryAt?: number, status?: number) {
 		super(messages[kind]);
 		this.name = "ApiError";
 		this.kind = kind;
 		this.retryAt = retryAt;
+		this.status = status;
 	}
 }
 
@@ -365,8 +376,8 @@ function retryTime(headers: Headers, now: number): number {
 }
 
 function httpError(status: number): ApiError {
-	if (status === 401 || status === 403) return new ApiError("denied");
-	if (status === 404 || status === 410) return new ApiError("missing");
+	if (status === 401 || status === 403) return new ApiError("denied", undefined, status);
+	if (status === 404 || status === 410) return new ApiError("missing", undefined, status);
 	if (status === 409) return new ApiError("conflict");
 	if (status === 400 || status === 422) return new ApiError("invalid");
 	return new ApiError("failed");
@@ -617,7 +628,7 @@ export class GiteaApi {
 			if (limited || (response.ok && depleted)) {
 				this.#retry[bucket] = Math.max(this.#retry[bucket], retryTime(headers, Date.now()));
 			}
-			if (limited) throw new ApiError("rate", this.#retry[bucket]);
+			if (limited) throw new ApiError("rate", this.#retry[bucket], status);
 			if (status !== (write?.status ?? 200) && !(write?.status === 202 && status === 201)) throw httpError(status);
 			const body = await readText(response, diff ? DIFF_BYTES : MAX_BODY);
 			if ((privateAllowed || write?.singleDispatch) && requestSignal.aborted) throw new ApiError("failed");
@@ -1210,10 +1221,22 @@ export class GiteaApi {
 
 	async #privateRepository(name: string, allowed: () => boolean, signal: AbortSignal, id?: number) {
 		const { data } = await this.#privateGet(`/repos/${fullName(name)}`, allowed, signal);
-		const { row, name: canonical, private: priv, internal } = repoRecord(data, name);
-		const found = itemNumber(row.id);
-		if (id !== undefined && (found !== id || canonical !== name)) throw new ApiError("identity");
+		const record = object(data);
+		const found = itemNumber(record.id);
+		if (id !== undefined && (found !== id || fullName(record.full_name) !== name)) throw new ApiError("identity");
+		const { row, name: canonical, private: priv, internal } = repoRecord(record, name);
+		if (row.permissions !== undefined && object(row.permissions).pull === false) throw new ApiError("identity");
 		return { row, identity: this.#project({ id: found, name: canonical }), priv, internal };
+	}
+
+	async verifyPrivateRepository(
+		repo: PrivateRepository,
+		units: PrivateUnits | undefined,
+		allowed: () => boolean,
+		signal: AbortSignal,
+	) {
+		const { row } = await this.#privateRepository(repo.name, allowed, signal, repo.id);
+		if (units && privateUnits(row, units.kind).enabled !== units.enabled) throw new ApiError("identity");
 	}
 
 	async privateRepository(name: string, allowed: () => boolean, signal: AbortSignal): Promise<PrivateRepository> {
@@ -1239,12 +1262,9 @@ export class GiteaApi {
 	#privateItem(raw: unknown, repo: PrivateRepository) {
 		const row = object(raw);
 		const belongs = object(row.repository);
-		if (
-			belongs.full_name !== repo.name ||
-			itemNumber(belongs.id) !== repo.id ||
-			!Object.hasOwn(row, "pull_request") ||
-			(row.state !== "open" && row.state !== "closed")
-		)
+		if (itemNumber(belongs.id) !== repo.id || fullName(belongs.full_name) !== repo.name)
+			throw new ApiError("identity");
+		if (!Object.hasOwn(row, "pull_request") || (row.state !== "open" && row.state !== "closed"))
 			throw new ApiError("denied");
 		const id = itemNumber(row.id);
 		const number = itemNumber(row.number);
@@ -1265,7 +1285,7 @@ export class GiteaApi {
 		query: PrivateListInput,
 		allowed: () => boolean,
 		signal: AbortSignal,
-	): Promise<{ page: PrivatePage; selected: PrivateItem[] }> {
+	): Promise<{ page: PrivatePage; selected: PrivateItem[]; units: PrivateUnits }> {
 		if (
 			!Number.isSafeInteger(query.page) ||
 			query.page < 1 ||
@@ -1275,12 +1295,8 @@ export class GiteaApi {
 		)
 			throw new ApiError("invalid");
 		const { row } = await this.#privateRepository(repo.name, allowed, signal, repo.id);
-		if (
-			(query.kind === "issues" && row.has_issues !== true) ||
-			(query.kind === "pulls" && row.has_pull_requests !== true) ||
-			(row.has_issues !== true && row.has_pull_requests !== true)
-		)
-			throw new ApiError("denied");
+		const units = privateUnits(row, query.kind);
+		if (!units.enabled) throw new ApiError("identity");
 		const params = new URLSearchParams({
 			state: query.state,
 			page: String(query.page),
@@ -1290,12 +1306,11 @@ export class GiteaApi {
 		const path = `/repos/${repo.name}/issues?${params}`;
 		const { data, headers } = await this.#privateGet(path, allowed, signal);
 		if (!Array.isArray(data) || data.length > BROWSE_PAGE_SIZE) throw new ApiError("invalid");
-		const { total, hasNext } = browsePagination(
-			headers,
-			new URL(PREFIX + path, this.#origin),
-			query.page,
-			data.length,
-		);
+		// With no item identity to tie this response to the repository, do not
+		// expose aggregate counts or navigation derived from its headers.
+		const pagination = data.length
+			? browsePagination(headers, new URL(PREFIX + path, this.#origin), query.page, data.length)
+			: { hasNext: false };
 		const selected: PrivateItem[] = [];
 		const items: PrivatePage["items"] = [];
 		const seen = new Set<number>();
@@ -1313,7 +1328,7 @@ export class GiteaApi {
 			items.push(item);
 			selected.push(identity);
 		}
-		return { page: { page: query.page, hasNext, total, items }, selected };
+		return { page: { page: query.page, ...pagination, items }, selected, units };
 	}
 
 	async privateInspection(
@@ -1321,9 +1336,10 @@ export class GiteaApi {
 		selected: PrivateItem,
 		allowed: () => boolean,
 		signal: AbortSignal,
-	): Promise<PrivateInspection> {
+	): Promise<{ item: PrivateInspection; units: PrivateUnits }> {
 		const { row } = await this.#privateRepository(repo.name, allowed, signal, repo.id);
-		if ((selected.pr ? row.has_pull_requests : row.has_issues) !== true) throw new ApiError("denied");
+		const units = privateUnits(row, selected.pr ? "pulls" : "issues");
+		if (!units.enabled) throw new ApiError("identity");
 		const { data } = await this.#privateGet(
 			`/repos/${repo.name}/issues/${itemNumber(selected.number)}`,
 			allowed,
@@ -1336,7 +1352,10 @@ export class GiteaApi {
 			found.identity.number !== selected.number
 		)
 			throw new ApiError("denied");
-		return { ...found.item, description: clip(this.#project(text(found.row.body ?? "", MAX_BODY)), 4000) };
+		return {
+			item: { ...found.item, description: clip(this.#project(text(found.row.body ?? "", MAX_BODY)), 4000) },
+			units,
+		};
 	}
 
 	validateCommentText(body: string, requester: string) {

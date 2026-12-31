@@ -99,7 +99,12 @@ export type PrivateConnection = Readonly<{
 }>;
 export type PrivateReader = Pick<
 	GiteaApi,
-	"privateAccount" | "privateRepository" | "privateMetadata" | "privatePage" | "privateInspection"
+	| "privateAccount"
+	| "privateRepository"
+	| "privateMetadata"
+	| "privatePage"
+	| "privateInspection"
+	| "verifyPrivateRepository"
 >;
 
 const hour = 3_600_000;

@@ -3,8 +3,23 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { BACKGROUND_CONTEXT as context, type KindName, sessionOf, until, Workspace } from "@earendil-works/pi-roam/v1";
-import { makeWorkspace, OneThing, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
+import {
+	AllPeople,
+	BACKGROUND_CONTEXT as context,
+	type KindName,
+	sessionOf,
+	until,
+	Workspace,
+} from "@earendil-works/pi-roam/v1";
+import { Machines, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import {
+	callerKey,
+	makeWorkspace,
+	OneThing,
+	ServerRuntime,
+	SessionAccess,
+	Things,
+} from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { owner, person, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
@@ -22,7 +37,9 @@ const repo = {
 	default_branch: "main",
 	has_issues: true,
 	has_pull_requests: true,
+	permissions: { pull: true },
 };
+const account = { id: 19, login: "Fixture" };
 const issue = {
 	id: 710,
 	number: 7,
@@ -86,23 +103,35 @@ async function profile(test: TestContext, brokerDenied = true) {
 	const paths: string[] = [];
 	let metadata = { ...repo };
 	let selected = { ...issue };
+	let authAccount = { ...account };
 	let beforeIssue = async () => {};
+	let beforePageTwo = async () => {};
+	let pageTwoTotal = 1;
+	let inspectStatus = 200;
 	trustLoopback(test);
 	const origin = await loopbackHttps(test, (request, response) => {
 		const { pathname, searchParams } = new URL(request.url ?? "/", origin);
 		paths.push(pathname);
-		const send = (payload: unknown, status = 200) =>
+		const send = (payload: unknown, status = 200, total = 1) =>
 			response
-				.writeHead(status, { "content-type": "application/json", "x-total-count": "1" })
+				.writeHead(status, { "content-type": "application/json", "x-total-count": String(total) })
 				.end(JSON.stringify(payload));
 		if (request.method !== "GET" || request.headers.authorization !== `token ${token}`) return send({}, 403);
-		if (pathname === "/api/v1/user") return send({ id: 19, login: "Fixture" });
+		if (pathname === "/api/v1/user") return send(authAccount);
 		if (pathname === "/api/v1/user/repos") return send([metadata]);
 		if (pathname === "/api/v1/repos/fixture/project") return send(metadata);
-		if (pathname === "/api/v1/repos/fixture/project/issues")
-			return send(searchParams.get("page") === "1" ? [selected] : []);
+		if (pathname === "/api/v1/repos/fixture/project/issues") {
+			if (searchParams.get("page") === "2") {
+				void beforePageTwo().then(() => send([], 200, pageTwoTotal));
+				return;
+			}
+			return send([selected]);
+		}
 		if (pathname === "/api/v1/repos/fixture/project/issues/7") {
-			void beforeIssue().then(() => send(selected));
+			void beforeIssue().then(() => {
+				if (inspectStatus === 0) response.destroy();
+				else send(inspectStatus === 200 ? selected : {}, inspectStatus);
+			});
 			return;
 		}
 		return send({}, 404);
@@ -131,11 +160,23 @@ async function profile(test: TestContext, brokerDenied = true) {
 		updateRepo: (patch: Partial<typeof repo>) => {
 			metadata = { ...metadata, ...patch };
 		},
+		updateAccount: (patch: Partial<typeof account>) => {
+			authAccount = { ...authAccount, ...patch };
+		},
 		updateIssue: (patch: Partial<typeof issue>) => {
 			selected = { ...selected, ...patch };
 		},
 		waitOnIssue: (next: () => Promise<void>) => {
 			beforeIssue = next;
+		},
+		waitOnPageTwo: (next: () => Promise<void>) => {
+			beforePageTwo = next;
+		},
+		pageTwoTotal: (total: number) => {
+			pageTwoTotal = total;
+		},
+		inspectStatus: (status: number) => {
+			inspectStatus = status;
 		},
 		drift: async () => {
 			await writeFile(file, policy(false));
@@ -211,7 +252,7 @@ test("real frozen host permits an owner-narrowed grant, audits no private inputs
 
 test("real host refuses a live scope with an invite, extra agent-thing share, or device policy drift", async (test) => {
 	const f = await profile(test);
-	const viewer = await person(f.server, { name: "Unrelated person", in: [] }, context);
+	const otherSession = await f.make();
 	await f.client.root(async (ctx) => {
 		const space = await ctx.get(Workspace, { workspace: f.session });
 		const grants = await ctx.get(PrivateReadOwners, { session: f.session });
@@ -219,7 +260,6 @@ test("real host refuses a live scope with an invite, extra agent-thing share, or
 		assert.equal(await grants.prepare(wanted, ctx), null);
 		assert.deepEqual(f.paths, []);
 		await space.revokeInvite!({ invite: invite.invite, removePeople: true }, ctx);
-		const { callerKey, SessionAccess } = await import("@earendil-works/pi-roam/v1/server");
 		const agent = await f.server.host.root(
 			async (root) =>
 				(
@@ -231,7 +271,7 @@ test("real host refuses a live scope with an invite, extra agent-thing share, or
 			context,
 		);
 		assert.ok(agent);
-		const party = { kind: "person", person: viewer.person } as const;
+		const party = { kind: "agent", session: otherSession } as const;
 		await space.setRole!({ party, thing: agent, role: "viewer" }, ctx);
 		assert.equal(await grants.prepare(wanted, ctx), null);
 		assert.deepEqual(f.paths, []);
@@ -273,7 +313,7 @@ test("owner scope is consumed on immutable repository changes and connection cha
 			assert.ok(first.ok);
 			const next = await reads.list({ ...list, page: 2 }, c);
 			assert.ok(next.ok);
-			assert.deepEqual(next.value.items, []);
+			assert.deepEqual(next.value, { items: [], page: 2, hasNext: false });
 			f.updateIssue({ body: "x".repeat(5000) });
 			const detailed = await reads.inspect(inspect, c);
 			assert.ok(detailed.ok);
@@ -304,9 +344,9 @@ test("owner scope is consumed on immutable repository changes and connection cha
 
 test("frozen host withdraws private results on live ACL loss and refuses an expired grant", async (test) => {
 	const f = await profile(test);
-	const guest = await person(f.server, { name: "Fixture second reader", in: [] }, context);
+	const otherSession = await f.make();
 	const worker = await f.server.client({ kind: "worker", session: f.session }, context);
-	const party = { kind: "person", person: guest.person } as const;
+	const party = { kind: "agent", session: otherSession } as const;
 	await f.client.root(async (ctx) => {
 		const grants = await ctx.get(PrivateReadOwners, { session: f.session });
 		const space = await ctx.get(Workspace, { workspace: f.session });
@@ -343,6 +383,151 @@ test("frozen host withdraws private results on live ACL loss and refuses an expi
 			f.paths.length = 0;
 			assert.deepEqual(await reads.list(list, c), privateReadRefused);
 			assert.deepEqual(f.paths, []);
+		}, context);
+	}, context);
+});
+
+test("held reads cannot deliver replacement totals or old descriptions after binding or capability loss", async (test) => {
+	const f = await profile(test);
+	const worker = await f.server.client({ kind: "worker", session: f.session }, context);
+	await f.client.root(async (ctx) => {
+		const grants = await ctx.get(PrivateReadOwners, { session: f.session });
+		await worker.root(async (c) => {
+			const reads = await c.get(PrivateReads, {});
+			for (const [operation, change] of [
+				["page", () => f.updateRepo({ id: 222 })],
+				["inspect", () => f.updateRepo({ id: 222 })],
+				["inspect", () => f.updateRepo({ full_name: "fixture/renamed" })],
+				["inspect", () => f.updateRepo({ has_issues: false })],
+				["inspect", () => f.updateRepo({ permissions: { pull: false } })],
+				["account", () => f.updateAccount({ id: 222 })],
+			] as const) {
+				const review = await grants.prepare(wanted, ctx);
+				assert.ok(review);
+				assert.equal(await grants.activate({ review: review.review }, ctx), true);
+				await until(grants.grant, (value) => value !== null, ctx);
+				assert.equal((await reads.list(list, c)).ok, true);
+				const began = Promise.withResolvers<void>();
+				const finish = Promise.withResolvers<void>();
+				const hold = async () => {
+					began.resolve();
+					await finish.promise;
+				};
+				if (operation === "page") f.waitOnPageTwo(hold);
+				else f.waitOnIssue(hold);
+				const pending = operation === "page" ? reads.list({ ...list, page: 2 }, c) : reads.inspect(inspect, c);
+				try {
+					await began.promise;
+					change();
+					f.pageTwoTotal(17);
+					f.paths.length = 0;
+				} finally {
+					finish.resolve();
+				}
+				assert.deepEqual(await pending, privateReadRefused);
+				assert.deepEqual(
+					f.paths,
+					operation === "account" ? ["/api/v1/user"] : ["/api/v1/user", "/api/v1/repos/fixture/project"],
+				);
+				await until(grants.grant, (value) => value === null, ctx);
+				f.updateRepo(repo);
+				f.updateAccount(account);
+				f.pageTwoTotal(1);
+				f.paths.length = 0;
+				assert.deepEqual(await reads.list(list, c), privateReadRefused);
+				assert.deepEqual(f.paths, []);
+			}
+		}, context);
+	}, context);
+});
+
+test("confirmed HTTP access loss retires the grant; network and 5xx failures do not", async (test) => {
+	const f = await profile(test);
+	const worker = await f.server.client({ kind: "worker", session: f.session }, context);
+	await f.client.root(async (ctx) => {
+		const grants = await ctx.get(PrivateReadOwners, { session: f.session });
+		await worker.root(async (c) => {
+			const reads = await c.get(PrivateReads, {});
+			for (const code of [401, 403, 404]) {
+				const review = await grants.prepare(wanted, ctx);
+				assert.ok(review);
+				assert.equal(await grants.activate({ review: review.review }, ctx), true);
+				await until(grants.grant, (value) => value !== null, ctx);
+				assert.equal((await reads.list(list, c)).ok, true);
+				if (code === 401) {
+					for (const temporary of [0, 503]) {
+						f.inspectStatus(temporary);
+						assert.deepEqual(await reads.inspect(inspect, c), privateReadRefused);
+						f.inspectStatus(200);
+						assert.equal((await reads.inspect(inspect, c)).ok, true);
+					}
+				}
+				f.inspectStatus(code);
+				assert.deepEqual(await reads.inspect(inspect, c), privateReadRefused);
+				await until(grants.grant, (value) => value === null, ctx);
+				f.inspectStatus(200);
+				f.paths.length = 0;
+				assert.deepEqual(await reads.list(list, c), privateReadRefused);
+				assert.deepEqual(f.paths, []);
+			}
+		}, context);
+	}, context);
+});
+
+test("an unrelated Pi Editor who can use This device prevents grants and invalidates a read in flight", async (test) => {
+	const f = await profile(test);
+	const { pi, device } = await f.server.host.root(async (ctx) => {
+		const things = await ctx.get(Things, {});
+		const one = await ctx.get(OneThing, { kind: ThisDevice.name });
+		return { pi: await things.pi({}, ctx), device: await until(one.thing, Boolean, ctx) };
+	}, context);
+	const worker = await f.server.client({ kind: "worker", session: f.session }, context);
+	await f.client.root(async (ctx) => {
+		const grants = await ctx.get(PrivateReadOwners, { session: f.session });
+		const people = await ctx.get(AllPeople, {});
+		const review = await grants.prepare(wanted, ctx);
+		assert.ok(review);
+		assert.equal(await grants.activate({ review: review.review }, ctx), true);
+		await until(grants.grant, (value) => value !== null, ctx);
+		await worker.root(async (c) => {
+			const reads = await c.get(PrivateReads, {});
+			assert.equal((await reads.list(list, c)).ok, true);
+			const began = Promise.withResolvers<void>();
+			const finish = Promise.withResolvers<void>();
+			f.waitOnIssue(async () => {
+				began.resolve();
+				await finish.promise;
+			});
+			const pending = reads.inspect(inspect, c);
+			const guest = await (async () => {
+				try {
+					await began.promise;
+					return await person(f.server, { name: "Unrelated Pi Editor", in: [pi], role: "editor" }, context);
+				} finally {
+					finish.resolve();
+				}
+			})();
+			assert.deepEqual(await pending, privateReadRefused);
+			await until(grants.grant, (value) => value === null, ctx);
+			const guestClient = await f.server.client(guest, context);
+			await guestClient.root(async (g) => {
+				const { machines } = await g.get(Machines, { workspace: pi });
+				const available = await until(machines, ({ rows }) => rows.some((row) => row.machine === device), g);
+				assert.equal(available.rows.find((row) => row.machine === device)?.access, "use");
+			}, context);
+			const answer = await f.server.host.root(
+				async (root) =>
+					(await root.get(SessionAccess, { session: f.session, callerKey: callerKey(guest) })).answer.value,
+				context,
+			);
+			assert.equal(answer?.ticks.includes("read") ?? false, false);
+			f.paths.length = 0;
+			assert.equal(await grants.prepare(wanted, ctx), null);
+			assert.deepEqual(f.paths, []);
+			await people.removePerson({ person: guest.person }, ctx);
+			assert.deepEqual(await reads.list(list, c), privateReadRefused);
+			assert.deepEqual(f.paths, []);
+			assert.ok(await grants.prepare(wanted, ctx), "only a new owner grant can restore scope");
 		}, context);
 	}, context);
 });

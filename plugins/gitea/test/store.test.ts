@@ -70,6 +70,9 @@ function fixture() {
 		privateRepository: async () => {
 			throw new Error("Unconfigured private read fixture");
 		},
+		verifyPrivateRepository: async () => {
+			throw new Error("Unconfigured private read fixture");
+		},
 		privateMetadata: async () => {
 			throw new Error("Unconfigured private read fixture");
 		},

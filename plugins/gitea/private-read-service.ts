@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type Context, type PersonId, type SessionId, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import {
+	type Context,
+	type PersonId,
+	type PiRoamPrincipal,
+	type SessionId,
+	withAbortSignal,
+} from "@earendil-works/pi-roam/v1";
 import type { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { ApiError, type PrivateAccount, type PrivateItem, type PrivateRepository } from "./api.ts";
 import { openPrivateReadScope, type PrivateReadScope } from "./private-read-guard.ts";
@@ -120,7 +126,7 @@ export class PrivateReadService {
 	async prepare(
 		runtime: ServerRuntime,
 		session: SessionId,
-		owner: PersonId,
+		owner: Extract<PiRoamPrincipal, { kind: "person" }>,
 		names: string[],
 		operations: PrivateOperation[],
 		vault: Vault,
@@ -144,7 +150,7 @@ export class PrivateReadService {
 			const connection = this.store.privateReadConnection(names);
 			if (!connection) return null;
 			const earlier = this.#reviews.get(session);
-			if (earlier && earlier.host.owner !== owner) return null;
+			if (earlier && earlier.host.owner !== owner.person) return null;
 			if (earlier) this.#discard(earlier);
 			this.#preparing.add(session);
 			held = true;
@@ -326,21 +332,26 @@ export class PrivateReadService {
 							case "metadata":
 								return { operation, value: await api.privateMetadata(repo, current, signal) };
 							case "list": {
-								const { page, selected } = await api.privatePage(
+								const { page, selected, units } = await api.privatePage(
 									repo,
 									input as PrivateListInput,
 									current,
 									signal,
 								);
-								return { operation, value: page, selected };
+								return { operation, value: page, selected, units };
 							}
-							case "inspect":
-								return selected
-									? { operation, value: await api.privateInspection(repo, selected, current, signal) }
-									: undefined;
+							case "inspect": {
+								if (!selected) return undefined;
+								const { item, units } = await api.privateInspection(repo, selected, current, signal);
+								return { operation, value: item, units };
+							}
 						}
 					})();
-					return result && (await same()) ? result : undefined;
+					if (!result || !(await same())) return undefined;
+					// Check the target after both the payload and the account check.
+					// No result is delivered for a reused name or lost issue/PR unit.
+					await api.verifyPrivateRepository(repo, result.units, current, signal);
+					return result;
 				},
 			);
 			if (
@@ -369,7 +380,12 @@ export class PrivateReadService {
 					return { ok: true as const, operation: "inspect" as const, value: result.value };
 			}
 		} catch (error) {
-			if (grant && error instanceof ApiError && error.kind === "identity") this.#retire(grant);
+			if (
+				grant &&
+				error instanceof ApiError &&
+				(error.kind === "identity" || (error.status !== undefined && [401, 403, 404, 410].includes(error.status)))
+			)
+				this.#retire(grant);
 			return privateReadRefused;
 		} finally {
 			if (reading && grant) grant.reading = false;

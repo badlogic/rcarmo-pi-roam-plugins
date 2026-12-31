@@ -76,7 +76,7 @@ export function servePrivateReads(
 				principal.person === caller.person &&
 				owner.value &&
 				mayGrant(answer.value?.ticks)
-					? principal.person
+					? caller
 					: undefined;
 			const grant = () => (principal.kind === "person" ? reads.grant(session, principal.person) : null);
 			const cell = self.writable(grant());
@@ -103,15 +103,15 @@ export function servePrivateReads(
 				},
 				activate: async ({ review }, ctx) => {
 					const person = reviewer(ctx.principal);
-					return person ? reads.activate(session, person, review, vault, ctx) : false;
+					return person ? reads.activate(session, person.person, review, vault, ctx) : false;
 				},
 				cancel: async ({ review }, ctx) => {
 					const person = reviewer(ctx.principal);
-					return person ? reads.cancel(session, person, review) : false;
+					return person ? reads.cancel(session, person.person, review) : false;
 				},
 				revoke: async (_args, ctx) => {
 					const person = reviewer(ctx.principal);
-					return person ? reads.revoke(session, person) : false;
+					return person ? reads.revoke(session, person.person) : false;
 				},
 			};
 		},

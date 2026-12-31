@@ -10,6 +10,7 @@ import {
 	useAction,
 	useHeld,
 	useMessages,
+	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
 import { useId, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
@@ -27,6 +28,7 @@ import {
 import styles from "./tracker.module.css";
 
 const read = ["grant"] as const;
+const info = ["info"] as const;
 const operations = ["metadata", "list", "inspect"] as const;
 const labels = { metadata: "privateMetadata", list: "privateList", inspect: "privateInspect" } as const;
 const time = (expiry: number) =>
@@ -66,14 +68,16 @@ function HeldGrant({ session, repos }: { session: SessionId; repos: readonly str
 	const hold = useHeld(PrivateReadOwners, { session }, read);
 	if (hold.kind === "loading") return <LoadingStatus label={t("loading")} />;
 	if (hold.kind !== "ready") return <RowNote>{t("privateReadUnavailable")}</RowNote>;
-	return <GrantControls client={hold.held.plain} grant={hold.held.data.grant} repos={repos} />;
+	return <GrantControls session={session} client={hold.held.plain} grant={hold.held.data.grant} repos={repos} />;
 }
 
 function GrantControls({
+	session,
 	client,
 	grant,
 	repos,
 }: {
+	session: SessionId;
 	client: Held<typeof PrivateReadOwners, typeof read>["plain"];
 	grant: PrivateReadGrant | null;
 	repos: readonly string[];
@@ -92,7 +96,7 @@ function GrantControls({
 			{grant ? (
 				<>
 					<RowNote>{t("privateReadActive")}</RowNote>
-					<ScopeSummary scope={grant} expires />
+					<ScopeSummary session={session} scope={grant} expires />
 					<div className={styles.actions}>
 						<Button
 							hierarchy="secondary"
@@ -196,17 +200,21 @@ function GrantControls({
 							});
 					}}
 				>
-					<ScopeSummary scope={review} expires={false} />
+					<ScopeSummary session={session} scope={review} expires={false} />
 				</ConfirmSheet>
 			)}
 		</div>
 	);
 }
 
-function ScopeSummary({ scope, expires }: { scope: PrivateReadGrant; expires: boolean }) {
+function ScopeSummary({ session, scope, expires }: { session: SessionId; scope: PrivateReadGrant; expires: boolean }) {
 	const { t } = useMessages(messages);
+	const hold = useWorkspace(session, info);
+	const space = hold.kind === "ready" ? hold.held.data.info : undefined;
 	return (
 		<dl className={styles.summary}>
+			<dt>{t("privateSession")}</dt>
+			<dd>{space?.present ? t("privateSessionName", space.name, session) : session}</dd>
 			<dt>{t("origin")}</dt>
 			<dd>{scope.origin}</dd>
 			<dt>{t("account")}</dt>

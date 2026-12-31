@@ -16,13 +16,13 @@ The Pi owner with Read and Send access in that session must choose **Comment pro
 
 ## Read with an owner grant
 
-Private reads are off by default. A Pi owner with Read and Send must choose **Private agent reads → Review private read grant** in this session’s Gitea Tracker pane and confirm the exact Gitea account, repository IDs and operations. The grant lasts ten minutes or until the owner revokes it. The session must meet the README’s private-session and root-admin device-policy requirements. An agent cannot grant itself access, move a grant, or change the device policy with these tools.
+Private reads are off by default. A Pi owner with Read and Send must choose **Private agent reads → Review private read grant** in this session’s Gitea Tracker pane and confirm the exact session, Gitea account, repository IDs and operations. The grant covers that session’s agent and its verified subagents. It lasts ten minutes unless revoked or invalidated sooner. The Pi must have only the granting device owner in its live people list and meet the README’s private-session, machine isolation and root-admin device-policy requirements. An agent cannot grant itself access, move a grant, or change the device policy with these tools.
 
 - `rcarmo__gitea__private__metadata({ repo })` reads bounded metadata for a granted `owner/repo`.
 - `rcarmo__gitea__private__list({ repo, kind, state, page })` reads one page. `kind` is `all`, `issues` or `pulls`; `state` is `all`, `open` or `closed`; `page` is an integer from 1 to 100. Each page contains at most 25 rows.
 - `rcarmo__gitea__private__inspect({ repo, number, pr })` reads a bounded description and metadata for an item listed under the current grant. Use `pr: true` for a pull request. The tool does not read comment bodies, file contents or diffs.
 
-`{ ok: false }` confirms no repository, item or grant status. Respect a refusal. Do not retry with another person’s authority or move the request to another session. Results are private source material and enter this session’s transcript and model context. Do not forward them to another session or service. Revocation stops subsequent reads but does not erase results already delivered. Grant and request outcomes are audited without inputs or result content. The grant does not permit comments, repository edits, pushes or public sharing.
+`{ ok: false }` confirms no repository, item or grant status. Respect a refusal. If access was lost, restoring it does not restore the grant. Do not retry with another person’s authority or move the request to another session. Results are private source material and enter this session’s transcript and model context. Do not forward them to another session or service. Revocation stops subsequent reads but does not erase results already delivered. Grant and request outcomes are audited without inputs or result content. The grant does not permit comments, repository edits, pushes or public sharing.
 
 ## Ask an owner to act in the UI
 

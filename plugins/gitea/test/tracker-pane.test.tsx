@@ -1796,15 +1796,28 @@ it("uses keyboard review and revoke for private read grants and retains scope on
 		}
 	}
 	await user.keyboard("{Enter}");
-	const dialog = within(await screen.findByRole("dialog", { name: "Review private read grant" }));
+	const sheet = await screen.findByRole("dialog", { name: "Review private read grant" });
+	const dialog = within(sheet);
 	dialog.getByText("team/private (repository 10)");
 	dialog.getByText("rui (account 5)");
+	await dialog.findByText(`Tracker test (${session})`);
+	dialog.getByText(/this session’s agent and its verified subagents/);
 	dialog.getByText(/cannot recall earlier results/);
 	assert.deepEqual(privateActions, [
 		{ repos: ["team/private"], operations: ["metadata", "list", "inspect"] satisfies PrivateOperation[] },
 	]);
-	const approve = dialog.getByRole("button", { name: "Grant private reads" });
-	approve.focus();
+	for (const viewport of [DESKTOP, PHONE]) {
+		await behavior.setViewport(viewport, "light");
+		const open = screen.getByRole("dialog", { name: "Review private read grant" });
+		const approve = within(open).getByRole("button", { name: "Grant private reads" });
+		approve.focus();
+		for (const scheme of ["dark", "light"] as const) {
+			await behavior.setViewport(viewport, scheme);
+			assert.equal(document.activeElement === approve, true);
+			assert.ok(open.scrollWidth <= open.clientWidth + 1);
+			within(open).getByText(`Tracker test (${session})`);
+		}
+	}
 	await user.keyboard("{Enter}");
 	await panel.findByText("Private reads are active for this session.");
 	assert.deepEqual(privateActions[1], { review: "r".repeat(36) });
