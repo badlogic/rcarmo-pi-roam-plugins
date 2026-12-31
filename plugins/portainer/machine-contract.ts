@@ -151,8 +151,9 @@ export const MachineDiscovery = portainerPlugin.remote("machine-discovery", {
 				limited: bool(),
 			}),
 		),
+		bind: method(obj({ source, environment, choice: discoveryPin }), obj({ pin: discoveryPin })),
 		targets: method(
-			obj({ source, environment, mode: oneOf("sandbox", "enrol"), choice: discoveryPin }),
+			obj({ source, environment, mode: oneOf("sandbox", "enrol"), choice: discoveryPin, enginePin: discoveryPin }),
 			obj({
 				items: arr(obj({ id: str({ max: 71 }), name: str({ max: 140 }) })),
 				limited: bool(),

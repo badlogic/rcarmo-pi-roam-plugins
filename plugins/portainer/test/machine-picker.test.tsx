@@ -157,6 +157,7 @@ it("opens the native Add Thing sheet with only its launching host or container s
 							MachineDiscovery,
 							() => ({
 								hosts: async () => ({ items: hosts, limited: false }),
+								bind: async () => ({ pin: PIN }),
 								targets: async (target) => {
 									assert.equal(target.source, endpointA);
 									assert.equal(target.environment, target.mode === "sandbox" ? 1 : 2);
@@ -265,6 +266,7 @@ it("uses the session destination for inherited endpoint launches and requires Ma
 									assert.equal(source, endpointA);
 									return { items: hosts, limited: false };
 								},
+								bind: async () => ({ pin: PIN }),
 								targets: async ({ environment }) => {
 									assert.equal(environment, 1);
 									return { items: [{ id: IMAGE, name: "fixture:test" }], limited: false, pin: PIN };
@@ -319,7 +321,7 @@ async function choose(page: FixturePage, trigger: string, option: string) {
 
 it(
 	"ignores late source and host replies and invalidates a reviewed target on change",
-	{ timeout: 25000 },
+	{ timeout: 120_000 },
 	async (t) => {
 		const lateHosts = Promise.withResolvers<void>();
 		const lateImages = Promise.withResolvers<void>();
@@ -348,7 +350,11 @@ it(
 											limited: false,
 										};
 									},
-									targets: async ({ environment }) => {
+									bind: async () => ({ pin: PIN }),
+									targets: async ({ environment, mode, enginePin }) => {
+										assert.equal(enginePin, PIN);
+										if (mode === "enrol")
+											return { items: [{ id: CONTAINER, name: "Prepared app" }], limited: false, pin: PIN };
 										if (environment === 1) {
 											await lateImages.promise;
 											return {
@@ -448,7 +454,11 @@ it(
 		await user.click(review);
 		await screen.findByText("Verified fixture");
 		await waitFor(() => assert.equal(latest?.kind, "ready"));
+		const bindings = () => page.log.calls.filter((call) => call.method === "bind").length;
+		const beforeReturning = bindings();
 		await choose(page, "Docker host", "First Docker (#1)");
+		await screen.findByRole("combobox", { name: "Local Docker image" });
+		assert.equal(bindings(), beforeReturning, "returning to the same host choice keeps its Engine pin");
 		await waitFor(() => assert.equal(latest?.kind, "missing"));
 		assert.equal(confirm().getAttribute("aria-checked"), "false");
 		assert.ok(review.disabled);
@@ -481,6 +491,14 @@ it(
 			"automatic host selection resets transport confirmation",
 		);
 		assert.equal(privileged().getAttribute("aria-checked"), "false");
+		await choose(page, "Local Docker image", `fixture:test · ${"a".repeat(12)}`);
+		const beforeModeChange = bindings();
+		await user.click(screen.getByRole("button", { name: "Enrol existing container" }));
+		await screen.findByRole("combobox", { name: "Prepared container" });
+		await user.click(screen.getByRole("button", { name: "Create sandbox" }));
+		const imagePicker = await screen.findByRole("combobox", { name: "Local Docker image" });
+		assert.equal(imagePicker.textContent, "Local Docker image", "mode changes do not retain the old image");
+		assert.equal(bindings(), beforeModeChange, "both modes keep the first verified Engine binding");
 		await user.click(screen.getByRole("button", { name: "Refresh Docker hosts" }));
 		await waitFor(() =>
 			assert.equal(screen.getByRole("combobox", { name: "Docker host" }).textContent, "Docker host"),

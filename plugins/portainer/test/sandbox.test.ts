@@ -453,6 +453,7 @@ async function fakePortainer(t: TestContext, dir: string) {
 		imageRows: [] as unknown[],
 		imageReads: 0,
 		containerRows: [] as unknown[],
+		containerDiscoveryReads: 0,
 		startFails: false,
 		probeFails: false,
 		driftMemory: false,
@@ -515,8 +516,10 @@ async function fakePortainer(t: TestContext, dir: string) {
 			record.afterDiscoveryRead?.();
 			return void send(record.imageRows);
 		}
-		if (request.method === "GET" && path === `${ROUTE}/containers/json` && url.searchParams.get("all") === "0")
+		if (request.method === "GET" && path === `${ROUTE}/containers/json` && url.searchParams.get("all") === "0") {
+			record.containerDiscoveryReads++;
 			return void send(record.containerRows);
+		}
 
 		if (request.method === "POST" && path === `${ROUTE}/containers/create`) {
 			await record.beforeCreate?.();
@@ -676,6 +679,14 @@ it(
 					const hosts = (principal: PiRoamPrincipal, workspace = h.workspace) =>
 						run(principal, async (c) => (await c.get(MachineDiscovery, { workspace })).hosts({ source }, c));
 					let choice = "a".repeat(64);
+					let enginePin = "b".repeat(64);
+					const bind = () =>
+						run(by, async (c) =>
+							(await c.get(MachineDiscovery, { workspace: h.workspace })).bind(
+								{ source, environment: ENV, choice },
+								c,
+							),
+						);
 					const targets = (
 						mode: "sandbox" | "enrol",
 						environment = ENV,
@@ -683,7 +694,10 @@ it(
 						workspace = h.workspace,
 					) =>
 						run(principal, async (c) =>
-							(await c.get(MachineDiscovery, { workspace })).targets({ source, environment, mode, choice }, c),
+							(await c.get(MachineDiscovery, { workspace })).targets(
+								{ source, environment, mode, choice, enginePin },
+								c,
+							),
 						);
 					const worker = { kind: "worker", session: other.session } as const;
 					await assert.rejects(hosts(worker));
@@ -720,6 +734,7 @@ it(
 					);
 					choice = (await hosts(by)).items[0]!.choice!;
 					assert.notEqual(choice, selected.choice);
+					enginePin = (await bind()).pin;
 					fixture.record.imageRows = [
 						{ Id: IMAGE_ID, RepoTags: ["fixtures/base:stable", "<none>:<none>"], Config: { Env: [KEY] } },
 						{ Id: "sha256:truncated", RepoTags: ["not-selectable:latest"] },
@@ -764,7 +779,20 @@ it(
 					assert.ok((await review()).review);
 					fixture.record.engine = "other-engine";
 					await assert.rejects(review(), /changed/);
+					const beforeReplacementInventory = fixture.record.containerDiscoveryReads;
+					await assert.rejects(targets("enrol"), /Docker Engine changed.*Refresh Docker hosts/);
+					assert.equal(
+						fixture.record.containerDiscoveryReads,
+						beforeReplacementInventory,
+						"an Engine replacement at the same backend URL is refused before listing",
+					);
+					const refreshedChoice = (await hosts(by)).items[0]!.choice!;
+					assert.equal(refreshedChoice, choice, "only the underlying Engine changed");
+					enginePin = (await bind()).pin;
+					assert.notEqual(enginePin, images.pin);
+					assert.deepEqual((await targets("enrol")).items, [{ id: prepared.Id, name: "prepared" }]);
 					fixture.record.engine = "fixture-engine";
+					enginePin = (await bind()).pin;
 					fixture.record.afterDiscoveryRead = () => {
 						fixture.record.engine = "other-engine";
 					};

@@ -78,20 +78,33 @@ export function machineDiscoveryPin(host: SandboxHost, revision: string, environ
 		.digest("hex");
 }
 
+export async function bindMachineHost(
+	auth: PortainerAuthConfig,
+	revision: string,
+	environment: number,
+	choice: string,
+	signal: AbortSignal,
+) {
+	const host = await inspectMachineHost(auth, environment, signal, (target) => {
+		if (machineHostChoice(target, revision, environment) !== choice)
+			throw refused("the saved source or Docker host changed. Refresh Docker hosts and select the host again");
+	});
+	return { pin: machineDiscoveryPin(host, revision, environment) };
+}
+
 export async function listMachineTargets(
 	auth: PortainerAuthConfig,
 	revision: string,
 	environment: number,
 	mode: "sandbox" | "enrol",
 	choice: string,
+	enginePin: string,
 	signal: AbortSignal,
 ) {
-	const host = () =>
-		inspectMachineHost(auth, environment, signal, (target) => {
-			if (machineHostChoice(target, revision, environment) !== choice)
-				throw refused("the saved source or Docker host changed. Refresh Docker hosts and select the host again");
-		});
-	const pin = machineDiscoveryPin(await host(), revision, environment);
+	const host = () => bindMachineHost(auth, revision, environment, choice, signal);
+	const { pin } = await host();
+	if (pin !== enginePin)
+		throw refused("the selected Docker Engine changed. Refresh Docker hosts and select the host again");
 	const route = dockerRoute(environment);
 	const filters = encodeURIComponent(JSON.stringify({ status: ["running"], label: [WORKLOAD_LABEL] }));
 	const rows = await inventory(
@@ -99,8 +112,7 @@ export async function listMachineTargets(
 		signal,
 		mode === "sandbox" ? `${route}/images/json?all=0` : `${route}/containers/json?all=0&filters=${filters}`,
 	);
-	if (machineDiscoveryPin(await host(), revision, environment) !== pin)
-		throw refused("the selected Docker host changed while reading its inventory");
+	if ((await host()).pin !== pin) throw refused("the selected Docker host changed while reading its inventory");
 	const results = new Map<string, string>();
 	for (const raw of rows) {
 		const row = record(raw);

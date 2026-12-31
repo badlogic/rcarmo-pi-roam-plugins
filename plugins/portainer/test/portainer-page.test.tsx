@@ -29,7 +29,7 @@ import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { detachedSharing, resourceSharing } from "../../../shared/resource-dashboard/test/reference.ts";
-import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
+import { fixturePage, type StandIn, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	EMPTY_PORTAINER_HEALTH_STATUS,
 	EndpointKind,
@@ -48,7 +48,7 @@ import {
 } from "../contract.ts";
 import { portainerPaneRoute } from "../contract.web.ts";
 import { ContainerMachineMake } from "../machine.web.tsx";
-import { MachineDraft, type MachineMakeInput, SandboxDraft } from "../machine-contract.ts";
+import { MachineDiscovery, MachineDraft, type MachineMakeInput, SandboxDraft } from "../machine-contract.ts";
 import portainerWeb, { PortainerEndpointMake, PortainerIcon, PortainerSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -1123,6 +1123,21 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	assert.deepEqual(page.errors, []);
 });
 
+const unexpectedMachineCall = async () => assert.fail("this contract is not part of the manual form exercise");
+const manualDiscovery: StandIn = {
+	serve(host) {
+		host.serve(
+			MachineDiscovery,
+			() => ({
+				hosts: async () => ({ items: [], limited: false }),
+				bind: unexpectedMachineCall,
+				targets: unexpectedMachineCall,
+			}),
+			{ admit: () => constant(allow({})) },
+		);
+	},
+};
+
 it("reconciles an unavailable sandbox source using the selected replacement and environment", async (t) => {
 	const pending = Promise.withResolvers<void>();
 	let calls = 0;
@@ -1135,8 +1150,12 @@ it("reconciles an unavailable sandbox source using the selected replacement and 
 				things: [{ thing: endpointA, kind: EndpointKind.name, name: "Replacement Portainer", ticks: ["edit"] }],
 			},
 			serve: [
+				manualDiscovery,
 				{
 					serve(host) {
+						host.serve(MachineDraft, () => ({ review: unexpectedMachineCall }), {
+							admit: () => constant(allow({})),
+						});
 						host.serve(
 							SandboxDraft,
 							() => ({
@@ -1219,8 +1238,18 @@ it("reviews a container only after explicit transport confirmation, with live so
 				],
 			},
 			serve: [
+				manualDiscovery,
 				{
 					serve(host) {
+						host.serve(
+							SandboxDraft,
+							() => ({
+								review: unexpectedMachineCall,
+								cleanup: unexpectedMachineCall,
+								reconcile: unexpectedMachineCall,
+							}),
+							{ admit: () => constant(allow({})) },
+						);
 						host.serve(
 							MachineDraft,
 							() => ({
@@ -1316,12 +1345,18 @@ it("reviews a container only after explicit transport confirmation, with live so
 	fireEvent.change(input, { target: { value: container } });
 	await user.click(confirmed());
 	page.behavior.setTicks(endpointB, ["use", "edit"]);
-	await user.click(picker);
-	await user.click(await screen.findByRole("option", { name: "Use only Portainer" }));
+	const selectSource = async (label: string) => {
+		picker.focus();
+		await user.keyboard("{Enter}");
+		const option = await screen.findByRole("option", { name: label });
+		const index = screen.getAllByRole("option").indexOf(option);
+		await user.keyboard(`{Home}${"{ArrowDown}".repeat(index)}{Enter}`);
+		await waitFor(() => assert.equal(picker.textContent, label));
+	};
+	await selectSource("Use only Portainer");
 	assert.equal(confirmed().getAttribute("aria-checked"), "false");
 	assert.equal(review.disabled, true);
-	await user.click(picker);
-	await user.click(await screen.findByRole("option", { name: "Editable Portainer" }));
+	await selectSource("Editable Portainer");
 	assert.equal(environment.value, "", "changing sources clears the environment ID");
 	fireEvent.change(environment, { target: { value: "3" } });
 	fireEvent.change(input, { target: { value: container } });

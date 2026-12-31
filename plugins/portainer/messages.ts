@@ -34,6 +34,8 @@ export const messages = portainerPlugin.messages({
 		machineUntaggedImage: "Untagged image",
 		machineUnnamedContainer: "Container",
 		machineHostsLoading: "Loading Docker hosts",
+		machineCheckingHost: "Verifying Docker host",
+		machineRetryHostCheck: "Retry verifying host",
 		machineImagesLoading: "Loading local Docker images",
 		machineContainersLoading: "Loading prepared containers",
 		machineRetryHosts: "Retry loading hosts",

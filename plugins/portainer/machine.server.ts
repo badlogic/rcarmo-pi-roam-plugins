@@ -63,7 +63,12 @@ import {
 	type SandboxHost,
 	SandboxRecord,
 } from "./machine-contract.ts";
-import { listMachineHosts, listMachineTargets, machineDiscoveryPin } from "./machine-discovery.server.ts";
+import {
+	bindMachineHost,
+	listMachineHosts,
+	listMachineTargets,
+	machineDiscoveryPin,
+} from "./machine-discovery.server.ts";
 import { fullId, PI_ENV, refused, sameTarget, TargetPin } from "./machine-policy.ts";
 import { watchStanding } from "./machine-standing.server.ts";
 import { MachineTargets } from "./machine-targets.ts";
@@ -830,9 +835,13 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				discover(principal, workspace, source, ctx, (auth, revision, signal) =>
 					listMachineHosts(auth, revision, signal),
 				),
-			targets: ({ source, environment, mode, choice }, ctx) =>
+			bind: ({ source, environment, choice }, ctx) =>
 				discover(principal, workspace, source, ctx, (auth, revision, signal) =>
-					listMachineTargets(auth, revision, environment, mode, choice, signal),
+					bindMachineHost(auth, revision, environment, choice, signal),
+				),
+			targets: ({ source, environment, mode, choice, enginePin }, ctx) =>
+				discover(principal, workspace, source, ctx, (auth, revision, signal) =>
+					listMachineTargets(auth, revision, environment, mode, choice, enginePin, signal),
 				),
 		}),
 		{ admit: (_params, principal) => constant(principal.kind === "person" ? ON : OFF) },

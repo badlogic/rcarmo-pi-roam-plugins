@@ -111,6 +111,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const [source, setSource] = useState<EndpointId | null>(start?.source ?? null);
 	const [environment, setEnvironment] = useState(start ? String(start.environment) : "");
 	const [selectedHostChoice, setHostChoice] = useState<string>();
+	const [engines, setEngines] = useState<ReadonlyMap<string, string>>(() => new Map());
 	const [autoHost, setAutoHost] = useState(!start);
 	const [container, setContainer] = useState(start?.container ?? "");
 	const [image, setImage] = useState("");
@@ -145,12 +146,31 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 			: undefined;
 	const canonicalEnvironment = /^[1-9][0-9]{0,9}$/.test(environment) && Number.isInteger(host) && host <= 2147483647;
 	const hostValid = manual ? canonicalEnvironment : hostChoice !== undefined;
+	const enginePin = hostChoice === undefined ? undefined : engines.get(hostChoice);
+	// Keep the first Engine for each host choice in this listing, even across modes or a
+	// move to another host and back. Refreshing hosts deliberately starts a new listing.
+	const engineRead = useMemo(
+		() =>
+			discovery && from !== undefined && !manual && hostChoice !== undefined && enginePin === undefined
+				? (ctx: Context) => discovery.bind({ source: from, environment: host, choice: hostChoice }, ctx)
+				: null,
+		[discovery, from, hostChoice, host, manual, enginePin],
+	);
+	const engine = useInventory(engineRead);
+	useLayoutEffect(() => {
+		const result = engine.value;
+		if (hostChoice !== undefined && result && enginePin === undefined)
+			setEngines((previous) =>
+				previous.has(hostChoice) ? previous : new Map(previous).set(hostChoice, result.pin),
+			);
+	}, [hostChoice, engine.value, enginePin]);
 	const targetRead = useMemo(
 		() =>
-			discovery && from !== undefined && !manual && hostChoice !== undefined
-				? (ctx: Context) => discovery.targets({ source: from, environment: host, mode, choice: hostChoice }, ctx)
+			discovery && from !== undefined && !manual && hostChoice !== undefined && enginePin !== undefined
+				? (ctx: Context) =>
+						discovery.targets({ source: from, environment: host, mode, choice: hostChoice, enginePin }, ctx)
 				: null,
-		[discovery, from, hostChoice, host, manual, mode],
+		[discovery, from, hostChoice, host, manual, mode, enginePin],
 	);
 	const targets = useInventory(targetRead);
 	const chosen = targets.value?.items.find((entry) => entry.id === (mode === "sandbox" ? image : container));
@@ -211,14 +231,16 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		changed(setSource, true)(next);
 		setAutoHost(true);
 		setHostChoice(undefined);
+		setEngines(new Map());
 		setEnvironment("");
 		clearTarget();
 	};
 	const changeManual = (next: boolean) => {
 		changed(setManual, true)(next);
-		setHostChoice(undefined);
 		if (!next && environment && !canonicalEnvironment) {
 			setEnvironment("");
+			setHostChoice(undefined);
+			setEngines(new Map());
 			setAutoHost(false);
 			clearTarget();
 		}
@@ -231,6 +253,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		invalidateReview(true);
 		setEnvironment("");
 		setHostChoice(undefined);
+		setEngines(new Map());
 		setAutoHost(false);
 		clearTarget();
 		hosts.retry();
@@ -365,7 +388,10 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 			<SegmentedControl.Root<Mode>
 				value={[mode]}
 				onValueChange={([next]) => {
-					if (next && next !== mode) changed(setMode, true)(next);
+					if (next && next !== mode) {
+						changed(setMode, true)(next);
+						if (!manual) clearTarget();
+					}
 				}}
 				aria-label={t("machineTitle")}
 			>
@@ -454,6 +480,15 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 									)}
 								</details>
 							)}
+						</>
+					)}
+					{engine.loading && <LoadingStatus label={t("machineCheckingHost")} />}
+					{engine.error && (
+						<>
+							<ErrorLine text={engine.error} />
+							<Button type="button" hierarchy="tertiary" disabled={busy} onClick={engine.retry}>
+								{t("machineRetryHostCheck")}
+							</Button>
 						</>
 					)}
 					{targets.loading && (
