@@ -65,6 +65,9 @@ const BUILT_INS = [
 ] as const;
 
 const NO_MACHINE_LINK = {
+	reviewGuestReadiness: async () => {
+		throw invalid("args", "No guest readiness fixture");
+	},
 	machineLinkRevision: async () => null,
 	reviewMachineLink: async () => {
 		throw invalid("args", "No association fixture");
@@ -1119,6 +1122,94 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 	assert.deepEqual(page.errors, []);
 });
 
+it("reviews guest readiness on demand without offering a Machine, account or console", async (t) => {
+	const refused = () =>
+		invalid("args", "Guest readiness refused", { message: messages.message("guestReadinessMissing") });
+	const opened: unknown[] = [];
+	let attempts = 0;
+	const page = await fixturePage(
+		{
+			as: { person: ids.person("guest-readiness-owner"), name: "Fixture owner", owner: true },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Fixture",
+				things: [{ thing: cluster, kind: ClusterKind.name, name: "Lab", ticks: ["use", "edit"] }],
+			},
+			serve: [
+				standIn(ClusterKind, () => ({
+					...NO_MACHINE_LINK,
+					summary: () => constant(SAMPLE_SUMMARY),
+					config: () => constant(SAMPLE_CONFIG),
+					overview: async () => SAMPLE_OVERVIEW,
+					workflow: async () => ({ workflow: "metrics.vm", summary: "", result: [] }),
+					request: NO_MACHINE_LINK.openMachineLink,
+					setConnection: NO_MACHINE_LINK.openMachineLink,
+					setToken: NO_MACHINE_LINK.openMachineLink,
+					clearToken: NO_MACHINE_LINK.openMachineLink,
+					setSafety: NO_MACHINE_LINK.openMachineLink,
+					testConnection: NO_MACHINE_LINK.openMachineLink,
+					reviewGuestReadiness: async (guest) => {
+						assert.deepEqual(guest, { type: "qemu", vmid: 117, name: "k3s-worker", node: "pve1" });
+						if (++attempts > 1) throw refused();
+						return {
+							cluster,
+							clusterName: "Lab",
+							guest,
+							uid: "abcdefghijklmnopqrst",
+							registration: 1_800_000_000_123,
+							route: "unavailable" as const,
+						};
+					},
+				})),
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.proxmox", facet: proxmoxWeb }],
+			address: `/w/${pi}/t/${cluster}?view=${ClusterView}`,
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	page.render(
+		<ViewHostProvider value={{ open: (target, to) => opened.push({ target, to }) }}>
+			<Page />
+		</ViewHostProvider>,
+	);
+	const { screen, user } = page;
+	await user.click(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
+	const button = await screen.findByRole("button", { name: "Review guest readiness" });
+	const panel = within(document.querySelector<HTMLElement>("[data-proxmox-guest-readiness]")!);
+	assert.equal(attempts, 0);
+	assert.ok(panel.getByText(/Native Work, Files and console are unavailable/));
+	button.focus();
+	await user.keyboard("{Enter}");
+	await panel.findByText("Guest registration verified");
+	await waitFor(() => assert.equal(document.activeElement === button, true));
+	for (const viewport of [DESKTOP, PHONE]) {
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(viewport, scheme);
+			assert.equal(document.activeElement === button, true);
+			assert.ok(panel.getByText("abcdefghijklmnopqrst"));
+			assert.ok(panel.getByText("1800000000123"));
+			assert.ok(!panel.queryByRole("textbox"));
+			assert.equal(panel.getAllByRole("button").length, 1);
+			const details = panel.getByText("abcdefghijklmnopqrst");
+			assert.ok(details.getBoundingClientRect().right <= window.innerWidth);
+		}
+	}
+	await user.keyboard("{Enter}");
+	await panel.findByText(/could not verify a unique guest registration/);
+	assert.ok(!panel.queryByText("abcdefghijklmnopqrst"));
+	assert.deepEqual(opened, []);
+	assert.equal(page.log.calls.filter(({ method }) => method === "reviewGuestReadiness").length, 2);
+	assert.equal(
+		page.log.calls.some(({ method }) => /^(?:open|save)MachineLink$/.test(method)),
+		false,
+	);
+	page.behavior.setTicks(cluster, ["use"]);
+	await waitFor(() => assert.ok(!screen.queryByRole("button", { name: "Review guest readiness" })));
+});
+
 it("uses the native SSH Thing picker, discards late or revoked reviews and opens only the native route", async (t) => {
 	const ssh = ids.thing("approved-ssh", SshHost);
 	const readOnlySsh = ids.thing("readable-ssh", SshHost);
@@ -1160,6 +1251,7 @@ it("uses the native SSH Thing picker, discards late or revoked reviews and opens
 					clearToken: async () => config.value,
 					setSafety: async () => config.value,
 					testConnection: NO_MACHINE_LINK.openMachineLink,
+					reviewGuestReadiness: NO_MACHINE_LINK.reviewGuestReadiness,
 					machineLinkRevision: async () => saved,
 					reviewMachineLink: async (args) => {
 						assert.deepEqual(args, {
@@ -1212,6 +1304,7 @@ it("uses the native SSH Thing picker, discards late or revoked reviews and opens
 	const panel = () => within(document.querySelector<HTMLElement>("[data-proxmox-machine-link]")!);
 	await user.click(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
 	const disclosure = await screen.findByRole("button", { name: "SSH Machine association" });
+	assert.ok(!screen.queryByRole("button", { name: "Review guest readiness" }), "non-owner editor");
 	assert.equal(runCount("machineLinkRevision"), 0);
 	await user.click(disclosure);
 	const pick = await screen.findByRole("combobox", { name: "Choose an SSH Machine" });

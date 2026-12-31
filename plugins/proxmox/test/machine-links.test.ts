@@ -199,7 +199,8 @@ it("links one reviewed guest registration in one source and workspace with nativ
 		assert.equal(await link.machineLinkRevision!(slot, ctx), null);
 		await assert.rejects(link.reviewMachineLink!({ ...request, machine: wrongMachine }, ctx), unavailable);
 		await assert.rejects(link.reviewMachineLink!({ ...request, machine: device as MachineId }, ctx), unavailable);
-		assert.deepEqual(calls, [], "scope and native type must be checked before calling Proxmox");
+		await assert.rejects(link.reviewGuestReadiness!(guest, ctx), /requires a Pi owner with cluster Edit/);
+		assert.deepEqual(calls, [], "scope, ownership and native type must be checked before calling Proxmox");
 		// Older inventory rows cannot be associated, even if they carry other plausible identifiers.
 		for (const type of ["qemu", "lxc"] as const) {
 			const selection = { ...guest, type };
@@ -298,6 +299,49 @@ it("links one reviewed guest registration in one source and workspace with nativ
 		return revision;
 	}, context);
 
+	await test.test("reviews fresh guest registration without altering the existing SSH association", async () => {
+		const requestCount = calls.length;
+		await server.host.root(async (ctx) => {
+			const link = await ctx.get(ClusterKind.contract, parts);
+			await assert.rejects(link.reviewGuestReadiness!(guest, ctx), /requires a Pi owner with cluster Edit/);
+		}, context);
+		assert.equal(calls.length, requestCount, "a server principal cannot start a readiness review");
+		const ownerClient = await server.client(admin, context);
+		await ownerClient.root(async (ctx) => {
+			const link = await ctx.get(ClusterKind.contract, parts);
+			for (const type of ["qemu", "lxc"] as const) {
+				const selection = { ...guest, type };
+				rows = [{ ...registered, type, ticket: "fixture-ticket", config: "fixture-private-config" }];
+				assert.deepEqual(await link.reviewGuestReadiness!(selection, ctx), {
+					cluster,
+					clusterName: "Cluster fixture",
+					guest: selection,
+					uid: registered.uid,
+					registration: registered.rtime,
+					route: "unavailable",
+				});
+			}
+			for (const conflict of [[{ ...registered, node: "moved" }], [registered, { ...registered, type: "lxc" }]]) {
+				rows = conflict;
+				await assert.rejects(link.reviewGuestReadiness!(guest, ctx), /guestReadinessChanged/);
+			}
+			for (const uncertain of [
+				[{ ...registered, uid: undefined }],
+				[{ ...registered, rtime: 0 }],
+				[{ ...registered, lock: "rollback" }],
+				[{ ...registered, template: 1 }],
+				[registered, { ...registered, vmid: 118 }],
+			]) {
+				rows = uncertain;
+				await assert.rejects(link.reviewGuestReadiness!(guest, ctx), /guestReadinessMissing/);
+			}
+			rows = [registered];
+			assert.equal(await link.machineLinkRevision!(slot, ctx), revision);
+		}, context);
+		assert.ok(calls.slice(requestCount).every((call) => call === "GET /api2/json/cluster/resources?type=vm"));
+		assert.equal(sshCalls, 0);
+	});
+
 	server = await server.restart(context);
 	client = await server.client(editor, context);
 	const viewClient = await server.client(viewer, context);
@@ -317,6 +361,7 @@ it("links one reviewed guest registration in one source and workspace with nativ
 				"saveMachineLink",
 				"openMachineLink",
 				"forgetMachineLink",
+				"reviewGuestReadiness",
 			] as const)
 				assert.equal(viewed[key], undefined);
 		}, context);

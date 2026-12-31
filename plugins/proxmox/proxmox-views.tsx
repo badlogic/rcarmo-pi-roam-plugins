@@ -67,6 +67,7 @@ import {
 	tryNormalizeProxmoxBaseUrl,
 	validateProxmoxTokenId,
 } from "./contract.ts";
+import { GuestReadinessReview } from "./guest-readiness.web.tsx";
 import { ProxmoxIcon } from "./icon.tsx";
 import { GuestMachineLink } from "./machine-link.web.tsx";
 import styles from "./proxmox.module.css";
@@ -739,6 +740,7 @@ export function ProxmoxClusterDashboard({
 	const canEdit = held.can.edit !== undefined;
 	const me = useMe();
 	const machineLinkEdit = me?.kind === "person" ? held.can.edit : undefined;
+	const readinessEdit = me?.kind === "person" && me.owner ? held.can.edit : undefined;
 
 	const layout = useDashboardLayout(
 		ProxmoxDashboardPreference,
@@ -949,6 +951,25 @@ export function ProxmoxClusterDashboard({
 							busy={busy}
 							access={useAccess}
 							refresh={historyRefresh}
+							guestReadiness={
+								readinessEdit &&
+								((guest) => (
+									<GuestReadinessReview
+										access={readinessEdit}
+										guest={{ type: guest.type, vmid: guest.vmid, name: guest.name, node: guest.node }}
+										key={JSON.stringify([
+											"readiness",
+											me?.kind === "person" ? me.person : "",
+											workspace,
+											thing,
+											guest.type,
+											guest.vmid,
+											guest.node,
+											guest.name,
+										])}
+									/>
+								))
+							}
 							machineLink={
 								machineLinkEdit &&
 								((guest) => (
