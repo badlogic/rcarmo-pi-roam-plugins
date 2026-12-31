@@ -35,6 +35,7 @@ export async function dockerRequest(
 	method: "GET" | "POST" | "DELETE" = "GET",
 	body?: object,
 	timeoutMs: number = CHECK_MS,
+	beforeStart?: () => Promise<void>,
 ): Promise<{ status: number; value: unknown }> {
 	const base = verifiedBase(auth);
 	const send = () =>
@@ -59,7 +60,11 @@ export async function dockerRequest(
 				timedOut: () => refused("inspection timed out"),
 			},
 		);
-	const response = await (auth.dispatch ? auth.dispatch(send) : send());
+	const direct = async () => {
+		await beforeStart?.();
+		return send();
+	};
+	const response = await (auth.dispatch ? auth.dispatch(send, beforeStart) : direct());
 	let value: unknown = null;
 	if (response.bytes.length) {
 		try {
@@ -108,10 +113,12 @@ export async function inspectTarget(
 	selection: Selection,
 	signal: AbortSignal,
 	profile?: ContainerProfile,
+	checkHost?: (host: Awaited<ReturnType<typeof inspectMachineHost>>) => void,
 ): Promise<TargetPin> {
 	const id = fullId(selection.container);
 	const route = dockerRoute(selection.environment);
 	const host = await inspectMachineHost(auth, selection.environment, signal);
+	checkHost?.(host);
 	const container = inspectContainer(await readJson(auth, signal, `${route}/containers/${id}/json`), id, profile);
 	return { selection, revision, instance: host.instance, backend: host.backend, engine: host.engine, ...container };
 }

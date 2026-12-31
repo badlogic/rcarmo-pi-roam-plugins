@@ -89,35 +89,40 @@ export const messages = portainerPlugin.messages({
 		sandboxTemplateAdd: "Add image template",
 		sandboxTemplatePicker: "Saved image template",
 		sandboxTemplateOption: (name: string, image: string) => `${name} — ${image}`,
-		sandboxTemplateStaged:
-			"Reference only. Stock templates need preparation before they can run as sandboxes. Selecting a template does not contact the registry or change the Docker host.",
-		sandboxTemplatePrepareFailed:
-			"Preparation did not return a verified image. Pulled layers, images or build cache may remain on the host. Inspect it before trying again.",
-		sandboxTemplateRegistryCheck: "Check Docker Hub digest",
-		sandboxTemplatePrepare: "Pull and prepare image",
-		sandboxTemplateUnsupported:
-			"Automatic preparation is only available for the five stock Docker Hub repositories. Use a prepared local image for other references.",
-		sandboxTemplateCheckLead:
-			"Checking the digest contacts Docker Hub from Pi Roam. It does not pull, build or change anything on the Docker host. Confirm verified HTTP/1.1 below to enable the check.",
-		sandboxTemplatePrepareRegistry: (registry: string) => `Resolve registry: ${registry} (public Docker Hub)`,
-		sandboxTemplatePrepareTarget: (host: string, engine: string, arch: string) =>
-			`Target: ${host} · Engine ${engine} · linux/${arch}`,
-		sandboxTemplatePrepareRecipe: (recipe: string) =>
-			`Fixed recipe ${recipe}: add pi-env and its notices, set account 1000:1000, and reset startup and health checks. No build commands run.`,
-		sandboxTemplatePrepareDigest: "Resolved platform digest",
-		sandboxPreparedImageName: "Prepared stock image",
-		sandboxTemplatePrepareDaemon: "Packaged pi-env SHA-256",
-		sandboxTemplatePrepareImpact: (mib: number) =>
-			`The host can contact Docker Hub or its configured mirror to pull about ${mib} MiB in compressed layers. The build uses no network for build steps and does not force a second pull. Unpacked images and build cache use host disk and may remain after sandbox expiry or an interrupted preparation.`,
-		sandboxTemplatePrepareCompat:
-			"This checks image metadata, not runtime compatibility. Nix means nixos/nix, not NixOS. The normal sandbox Review and Make are still required.",
-		sandboxTemplatePrepareExpired: "The image check expired. Check the digest again before preparing.",
-		sandboxTemplatePrepared:
-			"Prepared image selected. Review the sandbox before making the Machine. Prepared images and build cache persist beyond sandbox expiry.",
-		sandboxTemplatePrepareUnavailable:
-			"Stock image preparation is not available here. You can still select a prepared local image.",
+		sandboxStockConsent: (version: string) =>
+			`Make resolves the selected template on Docker Hub, pulls its immutable digest on the selected Engine, and creates the sandbox. Pi Roam downloads the approved public pi-env ${version} npm release and installs it through the sandbox console. The sandbox does not download the package.`,
+		sandboxStockCaution:
+			"The Engine may use its configured registry mirror. Pulled layers use host disk and may outlive the sandbox or a failed setup. The console install is lost on restart. Stock runtime compatibility, including Nix (not NixOS), still needs real-host testing.",
+		sandboxStockNoDocker:
+			"Stock setup does not support privileged Docker. Turn it off or select a prepared Docker-in-Docker image.",
+		sandboxStockUnsupported:
+			"This reference is not eligible for automatic stock setup. Select a prepared local image or enter its full reference manually.",
+		sandboxStockNeedsHost: "Select an eligible Docker host, confirm HTTP/1.1 and check the sandbox options.",
+		sandboxStockProgress: (
+			phase:
+				| "waiting"
+				| "resolving"
+				| "pulling"
+				| "creating"
+				| "downloading"
+				| "installing"
+				| "verifying"
+				| "enrolling"
+				| "cleanup",
+		) =>
+			({
+				waiting: "Starting sandbox setup",
+				resolving: "Resolving the Docker Hub digest",
+				pulling: "Pulling the pinned image",
+				creating: "Creating the isolated sandbox",
+				downloading: "Downloading the verified pi-env release",
+				installing: "Installing pi-env through the fixed console",
+				verifying: "Verifying the sandbox",
+				enrolling: "Enrolling the Machine",
+				cleanup: "Cleaning up after failed setup",
+			})[phase],
 		sandboxLead:
-			"Create a disposable sandbox container from an image already on the Docker host, enrol it as this Machine, and delete it when the Machine is removed or it expires. The image must contain pi-env at /usr/local/libexec/pi-env and a sleep command; sandbox Review and Make never pull images.",
+			"Create a disposable container that is deleted when this Machine is removed or expires. Use a stock template for on-demand setup, or choose a local image that already provides pi-env at /usr/local/libexec/pi-env and a sleep command.",
 		sandboxImage: "Image on the Docker host (name:tag or name@sha256:…)",
 		sandboxPreset: "Size",
 		sandboxPresetSmall: "Small · 1 CPU · 2 GiB",

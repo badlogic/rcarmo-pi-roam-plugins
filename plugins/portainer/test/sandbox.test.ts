@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
@@ -27,13 +28,15 @@ import {
 	ContainerMachine,
 	type ContainerMachineId,
 	MachineDiscovery,
+	SandboxBootstrap,
 	SandboxDraft,
-	SandboxPreparation,
 } from "../machine-contract.ts";
 import { endpointProblems, inspectContainer, WORKLOAD_LABEL } from "../machine-policy.ts";
-import { inspectBuildHost, prepareStockImage } from "../sandbox-build.server.ts";
+import { MachineTargets } from "../machine-targets.ts";
 import { teardownSandbox } from "../sandbox-client.server.ts";
+import { PI_ENV_LICENSE, PI_ENV_NOTICES } from "../sandbox-daemon-notices.ts";
 import {
+	BOOTSTRAP_TMPFS,
 	checkSandboxQuota,
 	DOCKER_CONFIRM,
 	imageProblems,
@@ -50,7 +53,9 @@ import {
 	sandboxOwnerHash,
 	validateSandboxRequest,
 } from "../sandbox-policy.ts";
-import { baseImage, builtImage, CHILD, RECIPE_FIXTURE, RESOLVED, STOCK } from "./fixtures/stock-image.ts";
+import { inspectStockHost, pullStockImage } from "../sandbox-pull.server.ts";
+import { archivePin, packageWith } from "./fixtures/stock-archive.ts";
+import { BASE, baseImage, daemonFixture, RESOLVED, STOCK } from "./fixtures/stock-image.ts";
 
 const KEY = "ptr_only_for_this_loopback_fixture_98441273";
 const ENV = 12;
@@ -78,6 +83,10 @@ const plan = (patch: Partial<SandboxRequest> = {}) =>
 	});
 
 type CreateBody = {
+	Image: string;
+	Entrypoint?: string[];
+	WorkingDir?: string;
+	Healthcheck?: { Test: string[] };
 	User: string;
 	Env: string[];
 	Cmd: string[];
@@ -92,21 +101,29 @@ function dockerInspect(body: CreateBody, id: string, running: boolean) {
 	const privileged = host.Privileged === true;
 	return {
 		Id: id,
-		Image: IMAGE_ID,
+		Image: body.Image,
 		Platform: "linux",
 		Created: WHEN,
 		Mounts: [] as Array<Record<string, unknown>>,
 		AppArmorProfile: privileged ? "unconfined" : "docker-default",
 		ProcessLabel: privileged ? "system_u:system_r:spc_t:s0" : "",
 		State: {
-			Status: running ? "running" : "exited",
+			Status: running ? "running" : "created",
 			Running: running,
 			Paused: false,
 			Restarting: false,
 			Dead: false,
 			StartedAt: WHEN,
 		},
-		Config: { User: body.User, Labels: { ...body.Labels }, Env: body.Env, Cmd: body.Cmd },
+		Config: {
+			User: body.User,
+			Labels: { ...body.Labels },
+			Env: body.Env,
+			Cmd: body.Cmd,
+			Entrypoint: body.Entrypoint?.[0] === "" ? null : body.Entrypoint,
+			Healthcheck: body.Healthcheck,
+			WorkingDir: body.WorkingDir,
+		},
 		HostConfig: {
 			Binds: null,
 			VolumesFrom: null,
@@ -432,7 +449,23 @@ async function fakePortainer(t: TestContext, dir: string) {
 	const ca = getCACertificates("default");
 	setDefaultCACertificates([...ca, cert]);
 	const containers = new Map<string, { name: string; body: CreateBody; running: boolean }>();
-	const execs = new Map<string, { container: string; exit: number }>();
+	const execs = new Map<
+		string,
+		{
+			container: string;
+			exit: number | null;
+			body: {
+				Cmd: string[];
+				User: string;
+				WorkingDir?: string;
+				AttachStdin: boolean;
+				AttachStdout: boolean;
+				AttachStderr: boolean;
+				Tty: boolean;
+				Privileged: boolean;
+			};
+		}
+	>();
 	const record = {
 		containers,
 		creates: 0,
@@ -461,13 +494,20 @@ async function fakePortainer(t: TestContext, dir: string) {
 		architecture: "x86_64",
 		stock: {
 			pulls: [] as URL[],
-			builds: [] as Array<{ url: URL; bytes: Buffer; type: string | undefined; length: string | undefined }>,
+			registryReads: 0,
+			npmReads: 0,
+			archive: undefined as Buffer | undefined,
+			consoledBeforeDownload: false,
+			wrongDownload: false,
+			failDownload: false,
+			onDownload: undefined as (() => Promise<void>) | undefined,
+			console: [] as { user: string; cwd?: string; stdin: boolean; payload?: Buffer }[],
 			base: baseImage() as object,
-			built: builtImage() as object,
 			pullResponse: '{"status":"Status: Downloaded newer image for alpine@fixture"}\n',
-			buildResponse: `${JSON.stringify({ aux: { ID: CHILD } })}\n`,
-			interrupt: false,
 			afterPull: undefined as (() => void) | undefined,
+			setupFails: null as null | "interrupt" | "tools" | "readback",
+			restarted: false,
+			inheritedEntrypoint: false,
 		},
 		afterDiscoveryRead: undefined as (() => void) | undefined,
 		imageRows: [] as unknown[],
@@ -475,11 +515,30 @@ async function fakePortainer(t: TestContext, dir: string) {
 		containerRows: [] as unknown[],
 		containerDiscoveryReads: 0,
 		startFails: false,
+		startCalls: 0,
 		probeFails: false,
 		driftMemory: false,
 	};
 	const server = createServer({ cert, key: await readFile(keyPath) }, async (request, res) => {
 		record.requests++;
+		if (record.stock.archive && request.method === "GET" && request.url === "/prefix/api/fixture-npm") {
+			assert.equal(request.headers["x-api-key"], undefined);
+			record.stock.npmReads++;
+			assert.ok(
+				[...containers.values()].some((entry) => entry.running),
+				"download is during container setup",
+			);
+			await record.stock.onDownload?.();
+			if (record.stock.failDownload) return void res.writeHead(503).end();
+			return void res
+				.writeHead(200)
+				.end(record.stock.wrongDownload ? Buffer.from("modified archive") : record.stock.archive);
+		}
+		if (record.stock.archive && request.method === "GET" && request.url === "/prefix/api/fixture-registry") {
+			assert.equal(request.headers["x-api-key"], undefined);
+			record.stock.registryReads++;
+			return void res.writeHead(200).end(JSON.stringify(RESOLVED));
+		}
 		if (request.headers["x-api-key"] !== KEY) return void res.writeHead(401).end();
 		const send = (body: unknown, status = 200) =>
 			res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
@@ -488,29 +547,17 @@ async function fakePortainer(t: TestContext, dir: string) {
 		const chunks: Buffer[] = [];
 		for await (const chunk of request) chunks.push(chunk as Buffer);
 		const bytes = Buffer.concat(chunks);
-		if (request.method === "POST" && path === `${ROUTE}/build`) {
-			record.stock.builds.push({
-				url,
-				bytes,
-				type: request.headers["content-type"],
-				length: request.headers["content-length"],
-			});
-			res.writeHead(200, { "Content-Type": "application/json" });
-			if (record.stock.interrupt) {
-				res.write(record.stock.buildResponse);
-				return setImmediate(() => res.destroy());
-			}
-			return void res.end(record.stock.buildResponse);
-		}
 		if (request.method === "POST" && path === `${ROUTE}/images/create`) {
 			if (request.headers["x-registry-auth"] || bytes.length) return void send({}, 400);
 			record.stock.pulls.push(url);
 			record.stock.afterPull?.();
 			return void res.writeHead(200, { "Content-Type": "application/json" }).end(record.stock.pullResponse);
 		}
-		if (request.method === "GET" && path === `${ROUTE}/images/${RESOLVED.pinned}/json`)
+		if (
+			request.method === "GET" &&
+			(path === `${ROUTE}/images/${RESOLVED.pinned}/json` || path === `${ROUTE}/images/${BASE}/json`)
+		)
 			return void send(record.stock.base);
-		if (request.method === "GET" && path === `${ROUTE}/images/${CHILD}/json`) return void send(record.stock.built);
 		const body = bytes.length ? JSON.parse(bytes.toString()) : undefined;
 		if (request.method === "GET" && path === "/prefix/api/users/me") {
 			await record.beforeAdmin?.();
@@ -590,10 +637,13 @@ async function fakePortainer(t: TestContext, dir: string) {
 				return void send({ message: `No such container: ${id}` }, 404);
 			if (request.method === "GET" && action === "json") {
 				const inspected = dockerInspect(entry.body, id, entry.running);
+				if (record.stock.inheritedEntrypoint) inspected.Config.Entrypoint = ["/bin/false"];
+				if (record.stock.restarted) inspected.State.StartedAt = "2026-12-01T04:30:09.001Z";
 				if (record.driftMemory) inspected.HostConfig.Memory = (inspected.HostConfig.Memory as number) / 2;
 				return void send(inspected);
 			}
 			if (request.method === "POST" && action === "start") {
+				record.startCalls++;
 				if (record.startFails) return void send({ message: "cannot start" }, 500);
 				containers.get(id)!.running = true;
 				return void res.writeHead(204).end();
@@ -606,7 +656,11 @@ async function fakePortainer(t: TestContext, dir: string) {
 			if (request.method === "POST" && action === "exec") {
 				const exec = createHash("sha256").update(randomUUID()).digest("hex");
 				const probe = (body.Cmd as string[])[1] === "paths";
-				execs.set(exec, { container: id, exit: probe && record.probeFails ? 1 : 0 });
+				execs.set(exec, {
+					container: id,
+					exit: body.Cmd[0] === "/bin/sh" ? null : probe && record.probeFails ? 1 : 0,
+					body,
+				});
 				return void send({ Id: exec }, 201);
 			}
 		}
@@ -617,7 +671,22 @@ async function fakePortainer(t: TestContext, dir: string) {
 			if (!exec) return void send({ message: "no such exec" }, 404);
 			if (request.method === "POST" && action === "start") return void res.writeHead(200).end("{}");
 			if (request.method === "GET" && action === "json")
-				return void send({ ID: id, ContainerID: exec.container, Running: false, ExitCode: exec.exit });
+				return void send({
+					ID: id,
+					ContainerID: exec.container,
+					Running: false,
+					ExitCode: exec.exit,
+					OpenStdin: exec.body.AttachStdin,
+					OpenStdout: exec.body.AttachStdout,
+					OpenStderr: exec.body.AttachStderr,
+					ProcessConfig: {
+						entrypoint: exec.body.Cmd[0],
+						arguments: exec.body.Cmd.slice(1),
+						user: exec.body.User,
+						tty: exec.body.Tty,
+						privileged: exec.body.Privileged,
+					},
+				});
 		}
 		if (request.method === "DELETE") {
 			record.deleteCalls++;
@@ -646,6 +715,57 @@ async function fakePortainer(t: TestContext, dir: string) {
 		}
 		return void res.writeHead(404).end();
 	});
+	server.on("upgrade", (request, socket) => {
+		const match = request.url?.match(/\/exec\/([a-f0-9]{64})\/start$/);
+		const exec = match?.[1] ? execs.get(match[1]) : undefined;
+		if (!exec || request.headers["x-api-key"] !== KEY || exec.body.Cmd[0] !== "/bin/sh") {
+			socket.destroy();
+			return;
+		}
+		const log = {
+			user: exec.body.User,
+			cwd: exec.body.WorkingDir,
+			stdin: exec.body.AttachStdin,
+		} as (typeof record.stock.console)[number];
+		record.stock.console.push(log);
+		if (record.stock.npmReads === 0) record.stock.consoledBeforeDownload = true;
+		socket.write(
+			"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n",
+		);
+		const reply = (bytes: Buffer) => {
+			const header = Buffer.alloc(8);
+			header[0] = 1;
+			header.writeUInt32BE(bytes.length, 4);
+			socket.end(bytes.length ? Buffer.concat([header, bytes]) : undefined);
+		};
+		if (exec.body.AttachStdin) {
+			const chunks: Buffer[] = [];
+			let size = 0;
+			const needed = Number(exec.body.Cmd.at(-1));
+			socket.on("data", (part: Buffer) => {
+				chunks.push(part);
+				size += part.length;
+				if (record.stock.setupFails === "interrupt") return socket.destroy();
+				if (size >= needed) {
+					log.payload = Buffer.concat(chunks);
+					exec.exit = record.stock.setupFails === "tools" ? 127 : 0;
+					reply(Buffer.alloc(0));
+				}
+			});
+		} else {
+			exec.exit = 0;
+			reply(
+				exec.body.User === "0:0"
+					? Buffer.concat([
+							Buffer.from("0:0:755\n0:0:555\n0:0:444\n0:0:444\n"),
+							record.stock.setupFails === "readback" ? Buffer.from("modified") : daemonFixture(),
+							Buffer.from(PI_ENV_LICENSE + PI_ENV_NOTICES),
+						])
+					: Buffer.alloc(0),
+			);
+		}
+	});
+
 	const opened = new Set<Duplex>();
 	server.on("connection", (socket) => {
 		opened.add(socket);
@@ -685,151 +805,75 @@ it("requires administrator authority to confirm a recorded sandbox was removed o
 	assert.equal(fixture.record.deleteCalls, 0);
 });
 
-it("pulls only the reviewed pin and sends an exact bounded tar through verified Portainer HTTPS", async (t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pm-stock-build-"));
+it("pulls only the reviewed digest and refuses a late dispatch without making a container", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pm-stock-pull-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));
 	const fixture = await fakePortainer(t, dir);
 	const record = fixture.record;
 	const auth = { baseUrl: fixture.url, apiKey: KEY, allowInsecureTls: false, readOnly: false, allowDestructive: true };
-	const signal = AbortSignal.timeout(10_000);
-	const host = await inspectBuildHost(auth, ENV, signal);
-	const prepare = (beforeSend = async () => {}) =>
-		prepareStockImage(auth, ENV, host, STOCK, RESOLVED, RECIPE_FIXTURE, signal, beforeSend);
-	assert.equal(record.stock.pulls.length, 0);
-	assert.equal(record.stock.builds.length, 0);
-	await assert.rejects(
-		prepare(async () => {
-			throw new Error("revoked");
-		}),
-		/pull was refused/,
-	);
-	assert.equal(record.stock.pulls.length, 0);
-	assert.equal(await prepare(), CHILD);
-	assert.equal(record.stock.pulls.length, 1);
+	const boundary = AbortSignal.timeout(10_000);
+	const host = await inspectStockHost(auth, ENV, boundary);
+	const pull = () => pullStockImage(auth, ENV, host, STOCK, RESOLVED, boundary, async () => {});
+	assert.deepEqual(await pull(), { imageId: BASE, unsetEnvironment: [] });
 	assert.deepEqual(Object.fromEntries(record.stock.pulls[0]!.searchParams), {
 		fromImage: RESOLVED.pinned,
 		platform: "linux/amd64",
 	});
-	assert.equal(record.stock.builds.length, 1);
-	const [build] = record.stock.builds;
-	assert.equal(build!.type, "application/x-tar");
-	assert.equal(build!.length, String(RECIPE_FIXTURE.tar.length));
-	assert.deepEqual(build!.bytes, RECIPE_FIXTURE.tar);
-	assert.deepEqual(Object.fromEntries(build!.url.searchParams), {
-		version: "1",
-		dockerfile: "Dockerfile",
-		platform: "linux/amd64",
-		networkmode: "none",
-		pull: "0",
-		rm: "1",
-		forcerm: "1",
-		nocache: "1",
-	});
-	assert.equal(record.creates, 0);
-	assert.equal(record.deleteCalls, 0);
-
-	let writes = 0;
-	await assert.rejects(
-		prepare(async () => {
-			if (++writes === 2) throw new Error("source Edit revoked");
-		}),
-		/build was refused/,
-	);
-	assert.equal(record.stock.builds.length, 1);
 	for (const Config of [{ OnBuild: ["RUN invalid"] }, { Volumes: { "/unsafe": {} } }]) {
 		record.stock.base = { ...baseImage(), Config };
-		await assert.rejects(prepare(), /ONBUILD instructions or volumes/);
-		assert.equal(record.stock.builds.length, 1);
+		await assert.rejects(pull(), /ONBUILD instructions or volumes/);
 	}
 	record.stock.base = baseImage();
 	record.stock.afterPull = () => {
 		record.architecture = "aarch64";
 	};
-	await assert.rejects(prepare(), /architecture changed/);
-	assert.equal(record.stock.builds.length, 1);
-	record.architecture = "x86_64";
+	await assert.rejects(pull(), /changed during the pull/);
 	record.stock.afterPull = undefined;
-	record.stock.buildResponse += '{"errorDetail":{"message":"never surface upstream diagnostics"}}\n';
-	await assert.rejects(prepare(), /build was refused/);
-	assert.equal(record.stock.builds.length, 2);
-	record.stock.buildResponse = `${JSON.stringify({ aux: { ID: CHILD } })}\n`;
-	record.stock.interrupt = true;
-	await assert.rejects(prepare(), /build was refused or interrupted/);
-	assert.equal(record.stock.builds.length, 3, "interrupted POST is not retried");
-	record.stock.interrupt = false;
-	record.stock.built = { ...builtImage(), Id: RESOLVED.baseId };
-	await assert.rejects(prepare(), /expected fixed-recipe image/);
-	assert.equal(record.stock.builds.length, 4);
+	record.architecture = "x86_64";
+	record.stock.pullResponse += '{"errorDetail":{"message":"never surface upstream diagnostics"}}\n';
+	await assert.rejects(pull(), /could not pull the pinned image/);
+	const pushes = record.stock.pulls.length;
+	const gate = createSavedConnectionGate<string, string>(
+		(a, b) => a === b,
+		() => new Error("changed source"),
+	);
+	const entered = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	let live = true;
+	const attempted = gate.run(
+		"source",
+		boundary,
+		async () => "saved",
+		async () => "saved",
+		(_saved, guard) =>
+			pullStockImage(
+				{
+					...auth,
+					dispatch: (start, approve) => {
+						void gate.edit("source", guard.signal, () => resume.promise);
+						const waiting = guard.dispatch(start, approve);
+						entered.resolve();
+						return waiting;
+					},
+				},
+				ENV,
+				host,
+				STOCK,
+				RESOLVED,
+				guard.signal,
+				async () => {
+					if (!live) throw new Error("Edit revoked");
+				},
+			),
+	);
+	const rejected = assert.rejects(attempted, /Edit revoked/);
+	await entered.promise;
+	live = false;
+	resume.resolve();
+	await rejected;
+	assert.equal(record.stock.pulls.length, pushes);
 	assert.equal(record.creates, 0);
-});
-
-it("refuses pull or build when permissions or confirmation expire while the saved-source dispatch waits", async (t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pm-stock-dispatch-"));
-	t.after(() => rm(dir, { recursive: true, force: true }));
-	const fixture = await fakePortainer(t, dir);
-	const auth = { baseUrl: fixture.url, apiKey: KEY, allowInsecureTls: false, readOnly: false, allowDestructive: true };
-	const host = await inspectBuildHost(auth, ENV, AbortSignal.timeout(10_000));
-	for (const test of [
-		{ label: "Edit revoked before pull", dispatch: 4, invalidate: "edit", pulls: 0 },
-		{ label: "first write expired before pull", dispatch: 4, invalidate: "time", pulls: 0 },
-		{ label: "Make revoked before build", dispatch: 12, invalidate: "make", pulls: 1 },
-		{ label: "source parent changed before build", dispatch: 12, invalidate: "parent", pulls: 1 },
-	]) {
-		const gate = createSavedConnectionGate<string, string>(
-			(a, b) => a === b,
-			() => new Error("changed source"),
-		);
-		const entered = Promise.withResolvers<void>();
-		const resume = Promise.withResolvers<void>();
-		let delayed: Promise<void> | undefined;
-		let dispatches = 0;
-		let writes = 0;
-		let live = true;
-		let expired = false;
-		const pulls = fixture.record.stock.pulls.length;
-		const builds = fixture.record.stock.builds.length;
-		const prepared = gate.run(
-			"source",
-			AbortSignal.timeout(10_000),
-			async () => "saved",
-			async () => "saved",
-			(_saved, guard) =>
-				prepareStockImage(
-					{
-						...auth,
-						dispatch: (start, beforeStart) => {
-							if (++dispatches !== test.dispatch) return guard.dispatch(start, beforeStart);
-							delayed = gate.edit("source", guard.signal, () => resume.promise);
-							const waiting = guard.dispatch(start, beforeStart);
-							entered.resolve();
-							return waiting;
-						},
-					},
-					ENV,
-					host,
-					STOCK,
-					RESOLVED,
-					RECIPE_FIXTURE,
-					guard.signal,
-					async () => {
-						if (!live || (writes === 0 && expired)) throw new Error(test.label);
-						writes++;
-					},
-				),
-		);
-		const rejection = assert.rejects(prepared, /Docker (pull|build) was refused/);
-		await Promise.race([entered.promise, prepared]);
-		assert.equal(fixture.record.stock.pulls.length - pulls, test.pulls);
-		assert.equal(fixture.record.stock.builds.length - builds, 0);
-		if (test.invalidate === "time") expired = true;
-		else live = false;
-		resume.resolve();
-		await delayed;
-		await rejection;
-		assert.equal(fixture.record.stock.pulls.length - pulls, test.pulls, test.label);
-		assert.equal(fixture.record.stock.builds.length - builds, 0, test.label);
-		assert.equal(writes, test.pulls, test.label);
-	}
+	assert.equal(record.deleteCalls, 0);
 });
 
 it(
@@ -896,14 +940,13 @@ it(
 					await assert.rejects(hosts(by, other.workspace));
 					await assert.rejects(targets("enrol", ENV, viewer));
 					await assert.rejects(targets("enrol", ENV, by, other.workspace));
-					const checkStock = (principal: PiRoamPrincipal, workspace = h.workspace, reference = STOCK.reference) =>
+					const checkStock = (principal: PiRoamPrincipal, workspace = h.workspace, image = STOCK.reference) =>
 						run(principal, async (c) =>
-							(await c.get(SandboxPreparation, { workspace })).check(
+							(await c.get(SandboxBootstrap, { workspace })).plan(
 								{
+									...request({ image }),
 									source,
-									environment: ENV,
-									reference,
-									hostPin: enginePin,
+									discovery: enginePin,
 									verifiedHttp1: true,
 								},
 								c,
@@ -1010,6 +1053,247 @@ it(
 				} finally {
 					await other.close(ctx);
 				}
+			} finally {
+				await h.close(ctx);
+			}
+		} finally {
+			await server.close(ctx);
+		}
+	},
+);
+
+it(
+	"journals and bootstraps the final restricted sandbox only after native Make, and recovers failed installs",
+	{ timeout: 90000 },
+	async (t) => {
+		const dir = await mkdtemp(join(tmpdir(), "pm-stock-make-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const fixture = await fakePortainer(t, dir);
+		const record = fixture.record;
+		record.stock.archive = packageWith(daemonFixture());
+		const approved = archivePin(record.stock.archive, daemonFixture());
+		const root = join(dir, "stage");
+		const plugin = await stagePlugin(root, "portainer");
+		// Substitute only public upstream fixtures in the staged plugin, never the live archive or registry.
+		const replace = async (name: string, match: string | RegExp, replacement: string) => {
+			const path = join(plugin, name);
+			const before = await readFile(path, "utf8");
+			const after = before.replace(match, replacement);
+			assert.notEqual(before === after, true, name);
+			await writeFile(path, after);
+		};
+		await replace(
+			"sandbox-release.ts",
+			/export const PI_ENV_ARCHIVE = [^;]+;/,
+			`export const PI_ENV_ARCHIVE = ${JSON.stringify(`${fixture.url}/fixture-npm`)};`,
+		);
+		await replace("sandbox-release.ts", /sha512-[A-Za-z0-9+/=]+/, approved.integrity);
+		await replace("sandbox-release.server.ts", /amd64: "sha256:[a-f0-9]+"/, `amd64: "${approved.hashes.amd64}"`);
+		await replace(
+			"sandbox-registry.server.ts",
+			/export async function resolveStockImage[\s\S]+$/,
+			`export async function resolveStockImage(_stock, arch, signal) {
+		if (arch !== "amd64") throw new Error("fixture architecture drift");
+		return json(await get({ method: "GET", url: ${JSON.stringify(`${fixture.url}/fixture-registry`)}, headers: {}, allowInsecureTls: false, timeoutMs: 2000, signal }, 4096));
+	}`,
+		);
+		const server = await testServer({ plugins: [root, TEST_MODEL_PROVIDER] }, ctx);
+		try {
+			const h = await testHarness(server, { plugins: [plugin, builtInPlugin("environments")] }, ctx);
+			try {
+				const by = await owner(server, ctx);
+				const viewer = await person(server, { name: "Stock viewer", in: [h.workspace], role: "viewer" }, ctx);
+				const run = <T>(principal: PiRoamPrincipal, call: Parameters<typeof server.host.root<T>>[0]) =>
+					server.host.root(call, ctx, { principal });
+				const source = await run(by, async (c) => {
+					const draft = await c.get(PortainerDraft, {});
+					const { keyHandle } = await draft.stageKey({ secret: KEY }, c);
+					const space = await c.get(Workspace, { workspace: h.workspace });
+					return (
+						await space.makeThing!(
+							{
+								kind: EndpointKind.name,
+								name: "Stock fixture source",
+								input: { baseUrl: fixture.url, keyHandle, readOnly: false, allowDestructive: true },
+							},
+							c,
+						)
+					).thing as EndpointId;
+				});
+				let hostPin: string | undefined;
+				const planStock = () =>
+					run(by, async (c) => {
+						if (!hostPin) {
+							const picker = await c.get(MachineDiscovery, { workspace: h.workspace });
+							const item = (await picker.hosts({ source }, c)).items[0]!;
+							hostPin = (await picker.bind({ source, environment: ENV, choice: item.choice! }, c)).pin;
+						}
+						return (await c.get(SandboxBootstrap, { workspace: h.workspace })).plan(
+							{
+								...request({ image: STOCK.reference }),
+								source,
+								discovery: hostPin,
+								verifiedHttp1: true,
+							},
+							c,
+						);
+					});
+				const make = (input: { review: string }, principal = by) =>
+					run(principal, async (c) =>
+						(await c.get(Workspace, { workspace: h.workspace })).makeThing!(
+							{ kind: ContainerMachine.name, name: "Stock Machine", input },
+							c,
+						),
+					);
+				const cleanup = () =>
+					run(by, async (c) => (await c.get(SandboxDraft, { workspace: h.workspace })).cleanup({}, c));
+				const progress = (input: { review: string }, principal = by) =>
+					run(principal, async (c) =>
+						(await c.get(SandboxBootstrap, { workspace: h.workspace })).progress(input, c),
+					);
+				const reviewed = await planStock();
+				assert.equal(
+					record.stock.pulls.length + record.creates + record.stock.npmReads + record.stock.registryReads,
+					0,
+				);
+				await assert.rejects(make(reviewed, viewer));
+				assert.equal(record.stock.pulls.length + record.creates + record.stock.npmReads, 0);
+				const downloading = Promise.withResolvers<void>();
+				const resume = Promise.withResolvers<void>();
+				record.stock.onDownload = () => {
+					downloading.resolve();
+					return resume.promise;
+				};
+				const made = make(reviewed);
+				try {
+					await Promise.race([downloading.promise, made]);
+					assert.deepEqual(await progress(reviewed), { phase: "downloading" });
+					assert.deepEqual(await progress(reviewed, viewer), { phase: "waiting" });
+					assert.equal(record.stock.console.length, 0);
+					assert.equal(record.stock.registryReads, 1);
+					assert.equal(record.stock.pulls[0]?.searchParams.get("fromImage"), RESOLVED.pinned);
+					assert.equal(record.creates, 1);
+					const [, entry] = [...record.containers][0]!;
+					assert.equal(entry.body.Image, BASE);
+					assert.deepEqual(entry.body.Entrypoint, [""]);
+					assert.deepEqual(entry.body.Healthcheck, { Test: ["NONE"] });
+					assert.equal(entry.body.HostConfig.ReadonlyRootfs, true);
+					assert.equal(entry.body.HostConfig.NetworkMode, "none");
+					assert.equal(
+						(entry.body.HostConfig.Tmpfs as Record<string, string>)["/usr/local/libexec"],
+						BOOTSTRAP_TMPFS,
+					);
+					assert.deepEqual(entry.body.HostConfig.CapDrop, ["ALL"]);
+					assert.deepEqual(entry.body.HostConfig.SecurityOpt, ["no-new-privileges"]);
+				} finally {
+					resume.resolve();
+				}
+				const machine = await made;
+				record.stock.onDownload = undefined;
+				assert.deepEqual(
+					record.stock.console.map(({ user, cwd, stdin }) => [user, cwd, stdin]),
+					[
+						["0:0", "/", true],
+						["0:0", "/", false],
+						["1000:1000", "/", false],
+					],
+				);
+				assert.deepEqual(record.stock.console[0]!.payload, daemonFixture());
+				assert.equal(record.stock.consoledBeforeDownload, false);
+				await assert.rejects(make(reviewed));
+				assert.equal(record.stock.npmReads, 1, "a Make token is single-use");
+				const worker = { kind: "worker", session: h.session } as const;
+				record.stock.restarted = true;
+				const beforeRestart = record.containerInspects;
+				await run(worker, async (c) => {
+					const target = await c.get(MachineTargets, {
+						workspace: h.workspace,
+						machine: machine.thing as ContainerMachineId,
+						binding: randomUUID(),
+					});
+					const proof = "0".repeat(32);
+					const broker = connect(await target.open(proof, c));
+					const closed = once(broker, "close", { signal: AbortSignal.timeout(6000) });
+					broker.write(proof);
+					await closed;
+				});
+				assert.ok(
+					record.containerInspects > beforeRestart,
+					"a worker reconnect checked the live bootstrap profile and start time",
+				);
+				assert.equal(record.stock.npmReads, 1, "restart never reinstalls pi-env");
+				assert.equal(record.stock.console.length, 3);
+				record.stock.restarted = false;
+				const store = await thingsStore(server.host, ctx);
+				await store.remove({ thing: machine.thing, workspace: h.workspace }, ctx);
+				for (let i = 0; i < 30 && record.containers.size; i++) await delay(50);
+				assert.equal(record.containers.size, 0);
+
+				const drifted = await planStock();
+				record.architecture = "aarch64";
+				await assert.rejects(make(drifted), /changed/);
+				record.architecture = "x86_64";
+				assert.equal(record.stock.registryReads, 1);
+				record.stock.inheritedEntrypoint = true;
+				const starts = record.startCalls;
+				await assert.rejects(make(await planStock()), /outside the isolated execution profile/);
+				assert.equal(record.startCalls, starts, "never start the container with an inherited entrypoint");
+				assert.equal(record.containers.size, 0);
+				record.stock.inheritedEntrypoint = false;
+
+				for (const failure of [
+					"tools",
+					"readback",
+					"interrupt",
+					"wrong archive",
+					"download failed",
+					"restarted",
+				] as const) {
+					record.stock.setupFails =
+						failure === "tools" || failure === "readback" || failure === "interrupt" ? failure : null;
+					record.stock.wrongDownload = failure === "wrong archive";
+					record.stock.failDownload = failure === "download failed";
+					record.stock.onDownload = async () => {
+						if (failure === "restarted") record.stock.restarted = true;
+					};
+					const exits: number = record.stock.console.length;
+					await assert.rejects(make(await planStock()));
+					if (["wrong archive", "download failed", "restarted"].includes(failure))
+						assert.equal(record.stock.console.length, exits);
+					assert.equal(record.containers.size, 0, failure);
+					record.stock.restarted = false;
+				}
+				const readOnly = (value: boolean) =>
+					run(by, async (c) => {
+						const endpoint = await c.get(EndpointKind.contract, { workspace: h.workspace, thing: source });
+						await endpoint.setSafety!({ readOnly: value }, c);
+					});
+				record.stock.onDownload = () => readOnly(true);
+				const consolesBeforeRevocation: number = record.stock.console.length;
+				await assert.rejects(make(await planStock()), /cleanup is pending/);
+				assert.equal(
+					record.stock.console.length,
+					consolesBeforeRevocation,
+					"a saved-source revocation during download prevents installation",
+				);
+				assert.equal(record.containers.size, 1);
+				await readOnly(false);
+				hostPin = undefined;
+				assert.equal((await cleanup()).removed, 1);
+				record.stock.onDownload = undefined;
+
+				record.stock.setupFails = "tools";
+				record.stopFails = true;
+				await assert.rejects(make(await planStock()), /cleanup is pending/);
+				const [failedId] = [...record.containers.keys()];
+				assert.ok(failedId);
+				record.stopFails = false;
+				record.deleteFails = true;
+				assert.equal((await cleanup()).blocked, 1);
+				assert.ok(record.containers.has(failedId));
+				record.deleteFails = false;
+				assert.equal((await cleanup()).removed, 1);
+				assert.equal(record.containers.size, 0);
 			} finally {
 				await h.close(ctx);
 			}

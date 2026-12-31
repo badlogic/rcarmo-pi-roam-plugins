@@ -1,12 +1,12 @@
 # Portainer sandbox Machines
 
-Create a disposable sandbox container through Portainer and use it as a Pi Roam Machine for Files and agent Work, without preparing a container by hand. Pick a source, a Docker environment and an image that is already on the host; Pi Roam creates the container to a reviewed plan, enrols it, and deletes it when the Machine is removed or its lifetime expires.
+Create a disposable sandbox container through Portainer and use it as a Pi Roam Machine for Files and agent Work, without preparing a container by hand. Pick a source, a Docker environment and either a stock template or a prepared local image. Pi Roam creates the sandbox, enrols it, and deletes it when the Machine is removed or its lifetime expires.
 
 This automates the preparation that [container Machines](container-machines.md) require for an enrolled container: the workload label, numeric non-root account, network, capabilities, security options and resource limits are set at creation and verified against the created container before enrolment. The deployment requirements are unchanged: a dedicated direct Docker environment (Portainer type 1, `tcp://`) with verified mutual TLS, Portainer reaching Docker over HTTP/1.1 only (`GODEBUG=http2client=0` on the dedicated Portainer deployment), and a source with **Edit**, **Read-only mode** off and **Allow destructive workflows** on. Review reports deployment problems in plain English with the fix. The Portainer Agent, Edge Agent, Kubernetes environments and Unix-socket Docker endpoints remain unsupported: none has been proven to carry the fixed exec upgrade with the same identity checks, so preflight refuses them and explains how to add the host directly instead.
 
 ## The sandbox image
 
-Sandbox Review and Make never pull or build images. Use a local owner-reviewed image or prepare a stock template separately. The image must contain:
+The local-image path does not pull, build or install anything. Use an owner-reviewed image already on the selected Docker host. It must contain:
 
 - the upstream Linux `pi-env` executable at `/usr/local/libexec/pi-env`, root-owned and executable by the sandbox account;
 - a `sleep` command (the container's keep-alive is `sleep infinity`);
@@ -31,22 +31,24 @@ For Docker support, use a compatible image with an inner Docker daemon, an entry
 
 Open **Your preferences → Portainer → Sandbox image templates** to add, edit or remove personal image references. The initial list names Alpine, Debian, Fedora, Ubuntu and Nix stock images. An empty saved list stays empty.
 
-Choosing a **Saved image template** only stages the full reference. It does not contact the registry, pull or build an image, or enable Review. For arbitrary references, prepare the image yourself and select it from **Local Docker image** or enter its full reference manually.
+Choosing a **Saved image template** only stages the reference. It does not contact a registry to resolve it, pull an image, download pi-env or create a container. The guided form can check the selected Portainer connection and Docker host before submission. For arbitrary references, use an image already prepared on the host and select it from **Local Docker image** or enter its full reference manually.
 
-## Prepare a stock image
+## Create from a stock template
 
-1. Select the source, Docker host and stock template. Confirm the verified HTTP/1.1 deployment. You need source **Edit**, workspace **Make** and the same verified connection as for sandbox creation.
-2. Select **Check Docker Hub digest**. Pi Roam contacts Docker Hub from the server to resolve an immutable manifest, selecting the target Linux architecture for multi-platform images. This does not write to the Docker host. It recognises only fully qualified `docker.io/library/alpine`, `docker.io/library/debian`, `docker.io/library/fedora`, `docker.io/library/ubuntu` and `docker.io/nixos/nix` references with a tag or digest. Nix is not NixOS.
-3. Check the registry, digest, target Engine and architecture, fixed recipe and disk impact. **Pull and prepare image** is a separate, single-use confirmation that expires in two minutes. It pulls by digest on the selected Engine and verifies the returned digest, config ID and platform. It refuses to build bases with `ONBUILD` or declared volumes.
-4. After the build, Pi Roam inspects the new image ID and selects it. Select **Review sandbox** and then **Make** separately. Preparation does not start a sandbox or change its size, account, network, storage or Docker settings.
+1. Select the source, Docker host and **Saved image template**. Choose the sandbox limits and confirm the HTTP/1.1 deployment. You need source **Edit**, workspace **Make** and the same verified connection as for other sandboxes.
+2. Read the host and download notice, then select **Make** once. The form shows progress. There is no separate prepare or review submission for stock templates.
 
-The build sends a fixed tar with the installed upstream Linux `pi-env`, its [MIT licence](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE) and [notices](https://github.com/earendil-works/pi/blob/v1.12.0/packages/env/THIRD_PARTY_NOTICES.md), and a Dockerfile that copies files and sets metadata. It executes no base-image commands, sets build network to `none`, and does not force a further base pull. The pull itself contacts Docker Hub or the Engine's configured mirror. The build does not publish an image or change any tag. Preparation currently requires the approved pi-env 1.12.0 release hash for the selected architecture and matching notices. An unapproved build or override is not uploaded; local-image and manual workflows remain available.
+After Make, Pi Roam resolves the selected Docker Hub reference to an immutable manifest for the selected Linux Docker Engine, then pulls by digest. It refuses to create a sandbox from bases declaring `ONBUILD` or volumes. It recognises tagged or digest-pinned references in `docker.io/library/alpine`, `docker.io/library/debian`, `docker.io/library/fedora`, `docker.io/library/ubuntu` and `docker.io/nixos/nix`. Nix is not NixOS.
 
-The download estimate is compressed layer size, not a disk quota. Pulled layers, prepared images and build cache can stay on the host after expiry, cancellation or failure. Pi Roam does not delete them. If a call is interrupted, inspect the host before retrying; ending the request does not prove Docker stopped or rolled back. Do not retarget the Portainer environment during preparation: Portainer routes each call separately and does not lock the target across checks and writes.
+Pi Roam reserves quota and records the full container ID before start. It resets the inherited entrypoint and health check and verifies the stopped container before starting it. After checking the running sandbox restrictions, Pi Roam downloads the pinned `@earendil-works/pi-env` 1.12.0 archive from `registry.npmjs.org` on the Pi Roam server. It verifies the archive SHA-512 and the selected Linux executable SHA-256. No installed Pi Roam daemon, package dependency, upstream installer or registry credentials are required.
 
-The five candidates and the preparation route have only synthetic test coverage. The recipe sets up `/home/sandbox` for `1000:1000`, resets the entrypoint and health check, and uses `sleep infinity`. Image inspection does not prove the base filesystem or commands work at runtime. The restricted sandbox Make path still starts the container and probes `pi-env`. Test `sleep`, home writes (especially with writable-layer storage), and `pi-env` on the intended real Docker host before relying on a stock candidate.
+A fixed, bounded console command installs pi-env and its [MIT licence](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE) and [notices](https://github.com/earendil-works/pi/blob/v1.12.0/packages/env/THIRD_PARTY_NOTICES.md) in a 20 MiB root-owned tmpfs in the sandbox. The binary is executable but not writable by the sandbox account. The console verifies the bytes and modes, then checks the account can write its home and run pi-env. There is no arbitrary script, image build, image commit or publication. The selected storage and network policy still apply: by default the root filesystem stays read-only and the sandbox has no network. Use a prepared local image for privileged Docker-in-Docker.
 
-## Create a sandbox
+The setup deadline is separate from the sandbox lifetime, which starts at container creation. The pi-env tmpfs is lost on restart; Pi Roam refuses to reopen a restarted Machine and does not reinstall. Docker Hub or the Engine's configured mirror still serves the pull. Pulled layers use host disk and may remain after expiry or failure. Pi Roam does not remove them. If setup is interrupted, the same recorded-container cleanup applies. Do not retarget the Portainer environment during setup: its API does not lock a route across requests.
+
+Stock candidates require `sleep infinity`, `/bin/sh` and core utilities (`head`, `stat`, `chmod`, `cat`, `mv`, `rm`). The workflow has synthetic coverage only. None of the five stock candidates is verified on a real Docker host. If a candidate cannot start or pass the console checks, use a prepared local image.
+
+## Create from a prepared local image
 
 Choose **Create sandbox** on a Docker host card, or make **Portainer container Machine** from **Settings → Things** and choose **Create sandbox**. Pick a source, Docker host and local image. The card only opens the form with its host selected. The image list shows local images, not proof that they contain the required tools. Review verifies the chosen image. If a target is missing or the list is unavailable, choose **Enter target details manually**. Then choose:
 

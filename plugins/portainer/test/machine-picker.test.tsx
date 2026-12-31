@@ -8,12 +8,14 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type SessionId,
 	type Static,
+	Workspace,
 } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { AddThing, type MakeState, PageView, useHostedRoute, usePageView } from "@earendil-works/pi-roam/v1/web";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
 import { type FixturePage, fixturePage, standIn } from "../../../shared/test/component.ts";
+import { changeScheme } from "../../../shared/test/scheme.node.ts";
 import {
 	EMPTY_PORTAINER_HEALTH_STATUS,
 	EndpointKind,
@@ -27,8 +29,8 @@ import {
 	ContainerMachine,
 	MachineDiscovery,
 	type MachineMakeInput,
+	SandboxBootstrap,
 	SandboxDraft,
-	SandboxPreparation,
 } from "../machine-contract.ts";
 import portainerWeb, { PortainerSidePane } from "../web.tsx";
 
@@ -216,17 +218,19 @@ it("opens the native Add Thing sheet with only its launching host or container s
 	const beforeTemplate = reads();
 	await choose(page, "Saved image template", "Nix — docker.io/nixos/nix:latest");
 	assert.ok(sheet.getByText("docker.io/nixos/nix:latest", { selector: "code" }));
-	assert.ok(sheet.getByText(/Stock templates need preparation/));
+	assert.ok(sheet.getByText(/Make resolves the selected template/));
 	assert.equal(image.textContent, "Local Docker image");
-	assert.equal(review.disabled, true, "a staged base cannot proceed to Review or Make");
+	assert.equal(sheet.queryByRole("button", { name: "Review sandbox" }), null);
 	assert.equal(reads(), beforeTemplate, "selecting a template does not reread Docker");
 	assert.equal(
 		sheet.getByRole("checkbox", { name: /Docker support \(privileged/ }).getAttribute("aria-checked"),
 		"false",
 	);
 	await choose(page, "Local Docker image", `fixture:test · ${"a".repeat(12)}`);
-	assert.equal(sheet.queryByText(/Stock templates need preparation/), null);
-	await waitFor(() => assert.equal(review.disabled, false));
+	assert.equal(sheet.queryByText(/Make resolves the selected template/), null);
+	await waitFor(() =>
+		assert.equal(sheet.getByRole<HTMLButtonElement>("button", { name: "Review sandbox" }).disabled, false),
+	);
 	await close();
 	await page.behavior.setViewport(DESKTOP, "light");
 	const enrol = await screen.findByRole("button", { name: "Enrol Prepared app as Machine" });
@@ -537,176 +541,118 @@ it(
 	},
 );
 
-it("requires separate registry and build consent and ignores a prepared image from a stale form", async (t) => {
-	const late = Promise.withResolvers<void>();
-	let checks = 0;
-	let prepares = 0;
-	let latest: MakeState<Static<typeof MachineMakeInput>> | undefined;
-	const digest = `sha256:${"f".repeat(64)}`;
-	const page = await fixturePage(
-		{
-			...options,
-			as: { person: ids.person("owner"), name: "Owner", owner: true },
-			serve: [
-				{
-					serve(host) {
-						const open = { admit: () => constant(allow({})) };
-						host.serve(
-							MachineDiscovery,
-							() => ({
-								hosts: async () => ({ items: [hosts[0]!], limited: false }),
-								bind: async () => ({ pin: PIN }),
-								targets: async () => ({
-									items: [{ id: IMAGE, name: "fixture:test" }],
-									limited: false,
-									pin: PIN,
+it(
+	"offers one native Make for stock setup, with no registry or preparation action before consent",
+	{ timeout: 35000 },
+	async (t) => {
+		const plans: string[] = [];
+		const late = Promise.withResolvers<void>();
+		const page = await fixturePage(
+			{
+				...options,
+				as: { person: ids.person("owner"), name: "Owner", owner: true },
+				address: `/w/${pi}/t/${endpointA}?view=${EndpointView}`,
+				serve: [
+					dashboardEndpoint,
+					{
+						serve(host) {
+							const open = { admit: () => constant(allow({})) };
+							host.serve(
+								MachineDiscovery,
+								() => ({
+									hosts: async () => ({ items: [hosts[0]!], limited: false }),
+									bind: async () => ({ pin: PIN }),
+									targets: async () => ({ items: [], limited: false, pin: PIN }),
 								}),
-							}),
-							open,
-						);
-						host.serve(
-							SandboxPreparation,
-							() => ({
-								check: async (target) => {
-									checks++;
-									assert.deepEqual(target, {
-										source: endpointA,
-										environment: 1,
-										reference: "docker.io/nixos/nix:latest",
-										hostPin: PIN,
-										verifiedHttp1: true,
-									});
-									return {
-										confirmation: checks.toString().repeat(32),
-										reference: target.reference,
-										registry: "registry-1.docker.io",
-										manifestDigest: digest,
-										engine: "fixture-engine",
-										architecture: "arm64",
-										environment: 1,
-										recipe: "stock-v1",
-										daemonDigest: IMAGE,
-										downloadBytes: 12000000,
-										expiresAt: Date.now() + 120000,
-									};
-								},
-								prepare: async ({ confirmation }) => {
-									assert.equal(confirmation, String(++prepares).repeat(32));
-									if (prepares === 2) throw new Error("Fixture build interrupted");
-									if (prepares === 3) await late.promise;
-									return { imageId: EXTRA_IMAGE };
-								},
-							}),
-							open,
-						);
-						host.serve(
-							SandboxDraft,
-							() => ({
-								review: async (request) => {
-									assert.equal(request.image, EXTRA_IMAGE);
-									assert.equal(request.discovery, PIN);
-									assert.equal(request.network, "none");
-									assert.equal(request.storage, "tmpfs");
-									assert.equal(request.docker, false);
-									return {
-										review: "d".repeat(32),
-										instance: "fixture",
-										engine: "fixture-engine",
-										image: EXTRA_IMAGE,
-										imageId: EXTRA_IMAGE,
-										preset: "medium",
-										summary: "Verified fixture",
-										expiresAt: Date.now() + 100000,
-										problems: [],
-										warnings: [],
-										compose: "",
-									};
-								},
-								cleanup: noWrite,
-								reconcile: noWrite,
-							}),
-							open,
-						);
+								open,
+							);
+							host.serve(
+								SandboxBootstrap,
+								() => ({
+									plan: async (target) => {
+										assert.equal(target.source, endpointA);
+										assert.equal(target.environment, 1);
+										assert.equal(target.discovery, PIN);
+										assert.equal(target.verifiedHttp1, true);
+										assert.equal(target.network, "none");
+										assert.equal(target.docker, false);
+										plans.push(target.image);
+										if (target.image.includes("alpine")) await late.promise;
+										return { review: (target.image.includes("alpine") ? "a" : "e").repeat(32) };
+									},
+									progress: async () => ({ phase: "pulling" as const }),
+								}),
+								open,
+							);
+						},
 					},
-				},
-			],
-		},
-		context,
-	);
-	t.after(async () => {
+				],
+			},
+			context,
+		);
+		t.after(async () => {
+			late.resolve();
+			await page.close(context);
+		});
+		page.render(<DashboardFixture />);
+		const { screen, user } = page;
+		const open = async () => {
+			await user.click(await screen.findByRole("button", { name: "Create sandbox on First Docker" }));
+			await screen.findByRole("dialog");
+		};
+		await page.behavior.setViewport(DESKTOP, "light");
+		await open();
+		const form = () => within(screen.getByRole("dialog"));
+		const make = () => form().getByRole<HTMLButtonElement>("button", { name: "Make" });
+		const calls = () => page.log.calls.filter((call) => call.method === "makeThing");
+		await choose(page, "Saved image template", "Alpine — docker.io/library/alpine:latest");
+		assert.equal(plans.length, 0);
+		assert.equal(make().disabled, true);
+		assert.equal(calls().length, 0);
+		const http = form().getByRole("checkbox", { name: /verified that.*HTTP\/1\.1 only/ });
+		http.focus();
+		await user.keyboard(" ");
+		await waitFor(() => assert.equal(plans.length, 1));
+		assert.equal(make().disabled, true);
+		await user.click(form().getByRole("combobox", { name: "Saved image template" }));
+		await user.click(await screen.findByRole("option", { name: "Nix — docker.io/nixos/nix:latest" }));
+		await waitFor(() => assert.equal(make().disabled, false));
 		late.resolve();
-		await page.close(context);
-	});
-	page.render(
-		<ContainerMachineMake
-			workspace={pi}
-			blocked={false}
-			onState={(state) => {
-				latest = state;
-			}}
-		/>,
-	);
-	const { screen, user } = page;
-	const review = () => screen.getByRole<HTMLButtonElement>("button", { name: "Review sandbox" });
-	const check = () => screen.getByRole<HTMLButtonElement>("button", { name: "Check Docker Hub digest" });
-	const confirm = () => screen.getByRole<HTMLButtonElement>("button", { name: "Pull and prepare image" });
-	const confirmHttp = () => screen.getByRole("checkbox", { name: /verified that.*HTTP\/1\.1 only/ });
-	const chooseNix = () => choose(page, "Saved image template", "Nix — docker.io/nixos/nix:latest");
-	await choose(page, "Source Portainer endpoint", "Source A");
-	await screen.findByRole("combobox", { name: "Local Docker image" });
-	assert.match(screen.getByRole("combobox", { name: "Docker host" }).textContent ?? "", /First Docker/);
-	assert.equal(checks, 0);
-	await chooseNix();
-	assert.equal(checks, 0);
-	assert.equal(prepares, 0);
-	assert.equal(check().disabled, true, "transport consent gates the registry check");
-	await user.click(confirmHttp());
-	await waitFor(() => assert.equal(check().disabled, false));
-	await user.click(check());
-	await screen.findByText(digest, { selector: "code" });
-	assert.equal(checks, 1);
-	assert.equal(prepares, 0);
-	assert.equal(review().disabled, true);
-	assert.notEqual(latest?.kind, "ready");
-	assert.ok(screen.getByText(/registry-1\.docker\.io/));
-	assert.ok(screen.getByText(/fixture-engine · linux\/arm64/));
-	assert.ok(screen.getByText(/host disk.*sandbox expiry/));
-	confirm().focus();
-	for (const [view, theme] of [
-		[PHONE, "dark"],
-		[PHONE, "light"],
-		[DESKTOP, "light"],
-		[DESKTOP, "dark"],
-	] as const) {
-		await page.behavior.setViewport(view, theme);
-		assert.equal(document.activeElement === confirm(), true);
-		assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
-	}
-	await user.keyboard("{Enter}");
-	await screen.findByText(/Prepared image selected/);
-	assert.equal(prepares, 1);
-	assert.notEqual(latest?.kind, "ready", "preparation never makes the Machine ready for Make");
-	await waitFor(() => assert.equal(review().disabled, false));
-	await user.click(review());
-	await waitFor(() => assert.equal(latest?.kind, "ready"));
-	await chooseNix();
-	await user.click(check());
-	await waitFor(() => assert.equal(confirm().disabled, false));
-	await user.click(confirm());
-	await screen.findByText(/Pulled layers, images or build cache may remain on the host/);
-	assert.equal(prepares, 2);
-	assert.equal(review().disabled, true);
-	assert.equal(screen.queryByText(/Nothing has been pulled or prepared/), null);
-	await user.click(check());
-	await waitFor(() => assert.equal(confirm().disabled, false));
-	await user.click(confirm());
-	await waitFor(() => assert.equal(prepares, 3));
-	await user.click(screen.getByRole("button", { name: "Enrol existing container" }));
-	late.resolve();
-	await user.click(screen.getByRole("button", { name: "Create sandbox" }));
-	assert.equal(screen.queryByText(/Prepared image selected/), null);
-	assert.equal(review().disabled, true);
-	assert.notEqual(latest?.kind, "ready");
-	assert.equal(page.log.calls.filter((call) => call.method === "makeThing").length, 0);
-	assert.deepEqual(page.errors, []);
-});
+		assert.ok(form().getByText(/Make resolves the selected template on Docker Hub/));
+		assert.ok(form().getByText(/https:\/\/registry.npmjs.org.*pi-env-1.12.0.tgz/));
+		assert.ok(form().getByText(/may outlive the sandbox/));
+		assert.equal(form().queryByRole("button", { name: "Check Docker Hub digest" }), null);
+		assert.equal(form().queryByRole("button", { name: "Pull and prepare image" }), null);
+		assert.equal(form().queryByRole("button", { name: "Review sandbox" }), null);
+		assert.equal(calls().length, 0);
+		const checkTheme = async () => {
+			const field = form().getByRole("textbox", { name: "Execution account (UID:GID)" });
+			field.focus();
+			await changeScheme("dark");
+			await waitFor(() => assert.equal(matchMedia("(prefers-color-scheme: dark)").matches, true));
+			assert.equal(document.activeElement === field, true);
+			assert.match(form().getByRole("combobox", { name: "Saved image template" }).textContent ?? "", /Nix/);
+			assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
+		};
+		await checkTheme();
+		await waitFor(() => assert.equal(make().disabled, false));
+		const mutation = page.calls.hold(Workspace, "makeThing");
+		try {
+			await user.click(make());
+			assert.match(JSON.stringify((await mutation.made).args[0]), /eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee/);
+			await form().findByText("Pulling the pinned image");
+			assert.equal(make().disabled, true, "Make is disabled while setup runs");
+			assert.equal(calls().length, 1);
+		} finally {
+			mutation.refuse(new Error("Fixture setup refused; check the Docker host"));
+		}
+		await form().findByText(/Fixture setup refused/);
+		await user.keyboard("{Escape}");
+		await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+		await page.behavior.setViewport(PHONE, "light");
+		await open();
+		await choose(page, "Saved image template", "Nix — docker.io/nixos/nix:latest");
+		await checkTheme();
+		assert.equal(calls().length, 1);
+	},
+);

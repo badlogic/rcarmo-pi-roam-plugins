@@ -41,8 +41,9 @@ export async function preflightSandbox(
 	auth: PortainerAuthConfig,
 	plan: SandboxPlan,
 	signal: AbortSignal,
+	image = plan.request.image,
 ): Promise<SandboxPreflight> {
-	const { environment, image, storage } = plan.request;
+	const { environment, storage } = plan.request;
 	const route = dockerRoute(environment);
 	const problems: string[] = [];
 	const warnings: string[] = [];
@@ -92,7 +93,7 @@ export async function preflightSandbox(
 	const inspected = await dockerRequest(auth, signal, `${route}/images/${image}/json`);
 	if (inspected.status === 404)
 		problems.push(
-			`Image ${image} is not on this Docker host. Sandbox Review never pulls images. Use a prepared local image or check and separately prepare a supported stock template first. The image must contain pi-env at /usr/local/libexec/pi-env and a sleep command.`,
+			`Image ${image} is not on this Docker host. Sandbox Review never pulls images. Use a prepared local image or choose stock bootstrap in the Make form. The image must contain pi-env at /usr/local/libexec/pi-env and a sleep command.`,
 		);
 	else if (inspected.status !== 200)
 		problems.push("Portainer could not inspect the image. Check the reference and the API key's access.");
@@ -127,12 +128,13 @@ export async function verifySandboxHost(
 		throw refused("the sandbox's Docker Engine changed or could not be verified");
 }
 
-async function probePiEnv(
+export async function probePiEnv(
 	auth: PortainerAuthConfig,
 	environment: number,
 	container: string,
 	user: string,
 	signal: AbortSignal,
+	beforeStart?: () => Promise<void>,
 ): Promise<void> {
 	const route = dockerRoute(environment);
 	const created = await dockerRequest(
@@ -142,6 +144,7 @@ async function probePiEnv(
 		"POST",
 		piEnvProbeArgs(user),
 		OP_MS,
+		beforeStart,
 	);
 	if (created.status !== 201) throw refused("the sandbox image could not run pi-env");
 	const exec = fullId(field(created.value).Id);
@@ -152,6 +155,7 @@ async function probePiEnv(
 		"POST",
 		{ Detach: true, Tty: false },
 		OP_MS,
+		beforeStart,
 	);
 	if (started.status !== 200 && started.status !== 204) throw refused("the sandbox image could not run pi-env");
 	for (let attempt = 0; attempt < 20; attempt++) {
@@ -180,6 +184,8 @@ export async function createSandbox(
 	plan: SandboxPlan,
 	imageId: string,
 	signal: AbortSignal,
+	stockEnv?: readonly string[],
+	beforeStart?: () => Promise<void>,
 ): Promise<string> {
 	const route = dockerRoute(plan.request.environment);
 	const created = await dockerRequest(
@@ -187,8 +193,9 @@ export async function createSandbox(
 		signal,
 		`${route}/containers/create?name=${encodeURIComponent(plan.name)}`,
 		"POST",
-		sandboxCreateBody(plan, imageId),
+		sandboxCreateBody(plan, imageId, stockEnv),
 		OP_MS,
+		beforeStart,
 	);
 	if (created.status === 409)
 		throw new SandboxCreateRejected(
@@ -208,6 +215,23 @@ export async function createSandbox(
 	return fullId(field(created.value).Id);
 }
 
+/** Verify the originally created stock container before it can run any inherited startup code. */
+export async function inspectUnstartedStock(
+	auth: PortainerAuthConfig,
+	plan: SandboxPlan,
+	imageId: string,
+	container: string,
+	signal: AbortSignal,
+) {
+	const route = dockerRoute(plan.request.environment);
+	const response = await dockerRequest(auth, signal, `${route}/containers/${fullId(container)}/json`);
+	if (response.status !== 200 || !plan.profile.bootstrap)
+		throw refused("the stopped stock sandbox could not be verified before start");
+	const checked = inspectContainer(response.value, container, plan.profile, "created");
+	if (checked.workload !== plan.workload || checked.image !== imageId || checked.user !== plan.request.user)
+		throw refused("the stopped stock sandbox does not match the reviewed create request");
+}
+
 /** Starts and verifies the recorded container. The registry owns rollback on failure. */
 export async function startSandbox(
 	auth: PortainerAuthConfig,
@@ -216,8 +240,9 @@ export async function startSandbox(
 	imageId: string,
 	container: string,
 	signal: AbortSignal,
-): Promise<void> {
-	const { environment, user } = plan.request;
+	beforeStart?: () => Promise<void>,
+): Promise<ReturnType<typeof inspectContainer>> {
+	const { environment } = plan.request;
 	const route = dockerRoute(environment);
 	await verifySandboxHost(auth, environment, host, signal);
 	const started = await dockerRequest(
@@ -227,6 +252,7 @@ export async function startSandbox(
 		"POST",
 		undefined,
 		OP_MS,
+		beforeStart,
 	);
 	if (started.status !== 204 && started.status !== 304)
 		throw refused(
@@ -235,9 +261,9 @@ export async function startSandbox(
 	const inspected = await dockerRequest(auth, signal, `${route}/containers/${container}/json`);
 	if (inspected.status !== 200) throw refused("the sandbox container could not be inspected after starting");
 	const verified = inspectContainer(inspected.value, container, plan.profile);
-	if (verified.workload !== plan.workload || verified.image !== imageId || verified.user !== user)
+	if (verified.workload !== plan.workload || verified.image !== imageId || verified.user !== plan.request.user)
 		throw refused("the created sandbox does not match the reviewed plan");
-	await probePiEnv(auth, environment, container, user, signal);
+	return verified;
 }
 
 /**

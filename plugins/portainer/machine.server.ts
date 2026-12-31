@@ -59,9 +59,13 @@ import {
 	type ContainerMachineId,
 	MachineDiscovery,
 	MachineDraft,
+	SandboxBootstrap,
 	SandboxDraft,
 	type SandboxHost,
 	SandboxRecord,
+	type SandboxRequest as SandboxRequestSchema,
+	STOCK_BOOTSTRAP,
+	type StockSetupPhase,
 } from "./machine-contract.ts";
 import {
 	bindMachineHost,
@@ -77,13 +81,16 @@ import { portainerPlugin } from "./plugin.ts";
 import {
 	createSandbox,
 	inspectSandboxAbsence,
+	inspectUnstartedStock,
 	preflightSandbox,
+	probePiEnv,
 	SandboxCreateRejected,
 	sameSandboxHost,
 	startSandbox,
 	teardownSandbox,
 	verifySandboxHost,
 } from "./sandbox-client.server.ts";
+import { installStockDaemon } from "./sandbox-console.server.ts";
 import {
 	checkSandboxQuota,
 	formatBytes,
@@ -95,7 +102,17 @@ import {
 	sandboxCompose,
 	sandboxOwnerHash,
 } from "./sandbox-policy.ts";
-import { serveSandboxPreparation } from "./sandbox-preparation.server.ts";
+import {
+	dockerArchitecture,
+	inspectStockHost,
+	pullStockImage,
+	STOCK_SETUP_MS,
+	type StockHost,
+	sameStockHost,
+} from "./sandbox-pull.server.ts";
+import { resolveStockImage, type StockTemplate } from "./sandbox-registry.server.ts";
+import { downloadStockDaemon } from "./sandbox-release.server.ts";
+import { stockTemplate } from "./sandbox-templates.ts";
 
 const START_MS = 12000;
 const REVIEW_MS = 2 * 60_000;
@@ -164,7 +181,12 @@ function planFromRecord(record: SandboxRecordValue): SandboxPlan {
 			...(record.docker ? { dockerConfirm: "enable-privileged-docker" } : {}),
 			user: record.user,
 		},
-		{ workload: record.workload, ownerHash: record.ownerHash, createdAt: record.createdAt },
+		{
+			workload: record.workload,
+			ownerHash: record.ownerHash,
+			createdAt: record.createdAt,
+			bootstrap: record.bootstrap,
+		},
 	);
 }
 
@@ -216,7 +238,23 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				imageId: string;
 				host: SandboxHost;
 				expires: number;
+		  }
+		| {
+				kind: "stock";
+				person: PersonId;
+				workspace: WorkspaceId;
+				sourceParent: WorkspaceId;
+				source: EndpointId;
+				revision: string;
+				request: Static<typeof SandboxRequestSchema>;
+				stock: StockTemplate;
+				host: StockHost;
+				expires: number;
 		  };
+	const stockActive = new Map<
+		string,
+		{ person: PersonId; workspace: WorkspaceId; engine: string; phase: Static<typeof StockSetupPhase> }
+	>();
 	const reviews = new Map<string, Review>();
 	type RegistryHandle = {
 		value: { records: SandboxRecordValue[]; audit: Static<typeof AuditEvent>[] };
@@ -373,16 +411,6 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		context.abortSignal?.throwIfAborted();
 		return parent;
 	}
-
-	const stopPreparation = serveSandboxPreparation(
-		host,
-		withSource,
-		async (person, workspace, source, ctx, context) => {
-			await reviewAuthority(person, workspace, source, ctx, context);
-			return sourceAvailable(workspace, source, ctx, context);
-		},
-		spend,
-	);
 
 	async function verify(
 		pin: TargetPin,
@@ -668,7 +696,6 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 			},
 			() => {
 				stopped = true;
-				stopPreparation();
 				if (timer) clearInterval(timer);
 				reviews.clear();
 				retire(() => true);
@@ -907,6 +934,81 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		{ admit: (_params, principal) => constant(principal.kind === "person" ? ON : OFF) },
 	);
 
+	// Stock plans hold only the selected source and options. Registry resolution, pulls, the
+	// npm fetch and console writes exist only in the native Thing making hook below.
+	host.serve(
+		SandboxBootstrap,
+		({ workspace }, principal) => ({
+			plan: async (request, ctx) => {
+				const stock = stockTemplate(request.image);
+				if (
+					principal.kind !== "person" ||
+					!stock ||
+					!request.discovery ||
+					request.verifiedHttp1 !== true ||
+					request.docker
+				)
+					throw refused(
+						"stock setup requires a recognised Docker Hub template, a verified guided host and no privileged Docker",
+					);
+				const bounded = withAbortSignal(AbortSignal.timeout(START_MS), ctx);
+				planSandbox(request, {
+					bootstrap: STOCK_BOOTSTRAP,
+					workload: randomUUID(),
+					ownerHash: sandboxOwnerHash(request.source, workspace),
+					createdAt: Date.now(),
+				});
+				const person = principal.person;
+				const source = request.source;
+				await reviewAuthority(person, workspace, source, ctx, bounded);
+				const sourceParent = await sourceAvailable(workspace, source, ctx, bounded);
+				const selected = await discover(principal, workspace, source, ctx, async (auth, revision, signal) => {
+					const host = await inspectStockHost(auth, request.environment, signal);
+					if (request.discovery !== machineDiscoveryPin(host, revision, request.environment)) throw DRIFT();
+					return { host, revision };
+				});
+				if ((await sourceAvailable(workspace, source, ctx, bounded)) !== sourceParent) throw DRIFT();
+				cleanupReviews();
+				if (stopped || reviews.size >= 32) throw RESTRICT();
+				// A form needs at most one stock plan for this target and person. Replacing it
+				// cannot retarget or re-arm an already consumed plan.
+				for (const [handle, entry] of reviews) {
+					if (
+						entry.kind === "stock" &&
+						entry.person === person &&
+						entry.workspace === workspace &&
+						entry.source === source &&
+						entry.request.environment === request.environment
+					)
+						reviews.delete(handle);
+				}
+				const review = randomBytes(16).toString("hex");
+				reviews.set(review, {
+					kind: "stock",
+					person,
+					workspace,
+					source,
+					sourceParent,
+					request,
+					stock,
+					...selected,
+					expires: performance.now() + REVIEW_MS,
+				});
+				return { review };
+			},
+			progress: async ({ review }) => {
+				const active = stockActive.get(review);
+				return {
+					phase:
+						principal.kind === "person" && active?.person === principal.person && active.workspace === workspace
+							? active.phase
+							: "waiting",
+				};
+			},
+		}),
+		{ admit: (_params, principal) => constant(principal.kind === "person" ? ON : OFF) },
+	);
+
 	// Sandbox creation is people-only: no agent tool exists, and the draft admits no worker.
 	host.serve(
 		SandboxDraft,
@@ -1114,12 +1216,44 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				);
 				return;
 			}
-			// Reserve quota before creation. Journal Docker’s full ID before any start or exec,
-			// so rollback, deletion and recovery all use the same record.
-			const { plan, source } = pending;
-			const bounded = withAbortSignal(AbortSignal.timeout(90_000), ctx);
-			await reviewAuthority(by.person, workspace, source, ctx, bounded);
-			if ((await sourceAvailable(workspace, source, ctx, bounded)) !== pending.sourceParent) throw DRIFT();
+			// Reserve quota before creation (and before stock downloads). Journal Docker’s full ID
+			// before any start or exec, for the same guarded rollback and recovery as local images.
+			const { source } = pending;
+			const stock = pending.kind === "stock" ? pending : undefined;
+			const bounded = withAbortSignal(AbortSignal.timeout(stock ? STOCK_SETUP_MS : 90_000), ctx);
+			const checkAuthority = async () => {
+				const live = withAbortSignal(AbortSignal.timeout(CHECK_MS), bounded);
+				await reviewAuthority(by.person, workspace, source, ctx, live);
+				if ((await sourceAvailable(workspace, source, ctx, live)) !== pending.sourceParent) throw DRIFT();
+				live.abortSignal?.throwIfAborted();
+			};
+			await checkAuthority();
+			if (
+				stock &&
+				(stockActive.size >= 2 || [...stockActive.values()].some((item) => item.engine === stock.host.engine))
+			)
+				throw refused("stock setup is busy on this Docker Engine; wait before trying again");
+			let plan =
+				pending.kind === "sandbox"
+					? pending.plan
+					: planSandbox(pending.request, {
+							bootstrap: STOCK_BOOTSTRAP,
+							workload: randomUUID(),
+							ownerHash: sandboxOwnerHash(source, workspace),
+							createdAt: Date.now(),
+						});
+			const activeSetup = stock
+				? {
+						person: by.person,
+						workspace,
+						engine: stock.host.engine,
+						phase: "waiting" as Static<typeof StockSetupPhase>,
+					}
+				: undefined;
+			const phase = (next: Static<typeof StockSetupPhase>) => {
+				if (activeSetup) activeSetup.phase = next;
+			};
+			let imageId = pending.kind === "sandbox" ? pending.imageId : "";
 			const sandboxRegistry = registry;
 			if (!sandboxRegistry) throw RESTRICT();
 			const record: SandboxRecordValue = {
@@ -1128,11 +1262,12 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				source,
 				environment: plan.request.environment,
 				container: "",
-				host: pending.host,
+				host: { instance: pending.host.instance, engine: pending.host.engine, backend: pending.host.backend },
+				...(stock ? { bootstrap: STOCK_BOOTSTRAP } : {}),
 				workload: plan.workload,
 				ownerHash: plan.ownerHash,
 				image: plan.request.image,
-				imageId: pending.imageId,
+				imageId,
 				preset: plan.request.preset,
 				network: plan.request.network,
 				storage: plan.request.storage,
@@ -1147,6 +1282,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 			let createAttempted = false;
 			let createdId = "";
 			provisioning.add(thing);
+			if (activeSetup) stockActive.set(input.review, activeSetup);
 			try {
 				await withSource(
 					source,
@@ -1154,42 +1290,175 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 					bounded,
 					async (auth, revision, signal) => {
 						if (revision !== pending.revision) throw DRIFT();
-						const preflight = await preflightSandbox(auth, plan, signal);
-						if (preflight.problems.length || preflight.imageId !== pending.imageId)
+						const environment = plan.request.environment;
+						const checkHost = async (target: PortainerAuthConfig) => {
+							if (stock) {
+								if (!sameStockHost(stock.host, await inspectStockHost(target, environment, signal)))
+									throw DRIFT();
+							} else await verifySandboxHost(target, environment, pending.host, signal);
+						};
+						// These reads run inside the saved-source dispatch turn without taking the same queue
+						// again. Portainer may still reroute between requests; never claim an atomic host lock.
+						const direct = { ...auth, dispatch: undefined };
+						let bootPin: TargetPin | undefined;
+						const checkStockTarget = (host: SandboxHost & { architecture: unknown }) => {
+							if (
+								stock &&
+								!sameStockHost(stock.host, { ...host, architecture: dockerArchitecture(host.architecture) })
+							)
+								throw DRIFT();
+						};
+						const beforeWrite = async () => {
+							if (bootPin) {
+								if (
+									!sameTarget(
+										bootPin,
+										await inspectTarget(
+											direct,
+											revision,
+											bootPin.selection,
+											signal,
+											plan.profile,
+											checkStockTarget,
+										),
+									)
+								)
+									throw DRIFT();
+							} else await checkHost(direct);
+							await checkAuthority();
+							signal.throwIfAborted();
+						};
+						const reserveSandbox = async () => {
+							await sandboxRegistry.change((draft) => {
+								checkSandboxQuota(draft.records, { ...record, engine: pending.host.engine });
+								draft.records = draft.records.filter((entry) => entry.machine !== thing);
+								draft.records.push(record);
+							}, bounded);
+							reserved = true;
+						};
+						let stockEnv: readonly string[] | undefined;
+						if (stock) {
+							await checkHost(auth);
+							await reserveSandbox();
+							await checkAuthority();
+							phase("resolving");
+							const resolved = await resolveStockImage(stock.stock, stock.host.architecture, signal);
+							phase("pulling");
+							const base = await pullStockImage(
+								auth,
+								environment,
+								stock.host,
+								stock.stock,
+								resolved,
+								signal,
+								async () => {
+									await beforeWrite();
+									if (stock.expires <= performance.now())
+										throw refused("the stock setup plan expired before pulling; select Make again");
+								},
+							);
+							imageId = base.imageId;
+							stockEnv = base.unsetEnvironment;
+							// The person's sandbox lifetime begins at creation, not while fetching the base.
+							plan = planSandbox(stock.request, {
+								bootstrap: STOCK_BOOTSTRAP,
+								workload: plan.workload,
+								ownerHash: plan.ownerHash,
+								createdAt: Date.now(),
+							});
+							Object.assign(record, { imageId, createdAt: plan.createdAt, expiresAt: plan.expiresAt });
+							await updateRecord(
+								thing,
+								{ imageId, createdAt: plan.createdAt, expiresAt: plan.expiresAt },
+								bounded,
+							);
+						}
+						const preflight = await preflightSandbox(auth, plan, signal, stock ? imageId : undefined);
+						if (preflight.problems.length || preflight.imageId !== imageId)
 							throw refused(preflight.problems[0] ?? "the reviewed image changed before the sandbox was made");
 						if (!sameSandboxHost(preflight, pending.host)) throw DRIFT();
-						await sandboxRegistry.change((draft) => {
-							checkSandboxQuota(draft.records, { ...record, engine: preflight.engine });
-							draft.records = draft.records.filter((entry) => entry.machine !== thing);
-							draft.records.push(record);
-						}, bounded);
-						reserved = true;
-						await verifySandboxHost(auth, plan.request.environment, pending.host, signal);
-						createAttempted = true;
-						createdId = await createSandbox(auth, plan, pending.imageId, signal);
+						if (!reserved) await reserveSandbox();
+						await checkHost(auth);
+						phase("creating");
+						if (!stock) createAttempted = true;
+						createdId = await createSandbox(
+							auth,
+							plan,
+							imageId,
+							signal,
+							stockEnv,
+							stock
+								? async () => {
+										await beforeWrite();
+										createAttempted = true;
+									}
+								: undefined,
+						);
 						// Use the runtime context so loss of the Make request does not lose Docker's ID.
 						await updateRecord(thing, { container: createdId });
-						await startSandbox(auth, plan, pending.host, pending.imageId, createdId, signal);
-						const selection = {
-							source,
-							environment: plan.request.environment,
-							container: createdId,
-							verifiedHttp1: true as const,
-						};
-						const pin = await inspectTarget(auth, revision, selection, signal, plan.profile);
+						const started = await startSandbox(
+							auth,
+							plan,
+							pending.host,
+							imageId,
+							createdId,
+							signal,
+							stock
+								? async () => {
+										await checkHost(direct);
+										await inspectUnstartedStock(direct, plan, imageId, createdId, signal);
+										await checkAuthority();
+									}
+								: undefined,
+						);
+						const selection = { source, environment, container: createdId, verifiedHttp1: true as const };
+						if (stock) {
+							bootPin = { selection, revision, ...record.host!, ...started };
+							await checkAuthority();
+							await checkHost(auth);
+							phase("downloading");
+							const binary = await downloadStockDaemon(stock.host.architecture, signal);
+							phase("installing");
+							await installStockDaemon(
+								auth,
+								environment,
+								createdId,
+								plan.request.user,
+								binary,
+								signal,
+								beforeWrite,
+							);
+						}
+						phase("verifying");
+						await probePiEnv(
+							auth,
+							environment,
+							createdId,
+							plan.request.user,
+							signal,
+							stock ? beforeWrite : undefined,
+						);
+						const pin = await inspectTarget(
+							auth,
+							revision,
+							selection,
+							signal,
+							plan.profile,
+							stock ? checkStockTarget : undefined,
+						);
+						if (bootPin && !sameTarget(bootPin, pin)) throw DRIFT();
 						if (
 							!sameSandboxHost(pin, pending.host) ||
 							pin.workload !== plan.workload ||
-							pin.image !== pending.imageId ||
+							pin.image !== imageId ||
 							pin.user !== plan.request.user
 						)
 							throw DRIFT();
 						return pin;
 					},
 					async (pin) => {
-						await reviewAuthority(by.person, workspace, source, ctx, bounded);
-						if ((await sourceAvailable(workspace, source, ctx, bounded)) !== pending.sourceParent) throw DRIFT();
-						bounded.abortSignal?.throwIfAborted();
+						await checkAuthority();
+						phase("enrolling");
 						await Enrolment.start(thing, { workspace, sourceParent: pending.sourceParent, pin }, ctx);
 						await SandboxValue.start(
 							thing,
@@ -1202,6 +1471,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				);
 			} catch (error) {
 				if (!reserved) throw error;
+				phase("cleanup");
 				if (!createAttempted || error instanceof SandboxCreateRejected) {
 					await updateRecord(thing, { state: "gone" });
 					throw error;
@@ -1223,6 +1493,7 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 				);
 			} finally {
 				provisioning.delete(thing);
+				stockActive.delete(input.review);
 			}
 		},
 		implement: ({ thing, self }) => ({ status: machineStatus(self, thing) }),

@@ -1,4 +1,3 @@
-import { stockRecipe } from "../../sandbox-recipe.server.ts";
 import type { DockerArch } from "../../sandbox-registry.server.ts";
 import { stockTemplate } from "../../sandbox-templates.ts";
 
@@ -6,8 +5,6 @@ export const STOCK = stockTemplate("docker.io/library/alpine:latest")!;
 export const BASE = `sha256:${"1".repeat(64)}`;
 export const MANIFEST = `sha256:${"2".repeat(64)}`;
 export const LAYER = `sha256:${"3".repeat(64)}`;
-export const CHILD = `sha256:${"4".repeat(64)}`;
-export const CHILD_LAYER = `sha256:${"5".repeat(64)}`;
 export const RESOLVED = {
 	manifestDigest: MANIFEST,
 	baseId: BASE,
@@ -43,20 +40,4 @@ export const baseImage = () => ({
 	RepoDigests: [`alpine@${MANIFEST}`],
 	Config: { OnBuild: null, Volumes: null },
 	RootFS: { Type: "layers", Layers: [LAYER] },
-});
-export const RECIPE_FIXTURE = stockRecipe(RESOLVED.pinned, "amd64", daemonFixture());
-export const builtImage = () => ({
-	Id: CHILD,
-	Os: "linux",
-	Architecture: "amd64",
-	RootFS: { Type: "layers", Layers: [LAYER, CHILD_LAYER] },
-	Config: {
-		User: "1000:1000",
-		WorkingDir: "/home/sandbox",
-		Env: ["HOME=/home/sandbox"],
-		Entrypoint: [],
-		Cmd: ["sleep", "infinity"],
-		Healthcheck: { Test: ["NONE"] },
-		Labels: RECIPE_FIXTURE.labels,
-	},
 });

@@ -130,36 +130,27 @@ export const SandboxDraft = portainerPlugin.remote("sandbox-draft", {
 	},
 });
 
-const StockImageCheckRequest = obj({
-	source,
-	environment,
-	reference: str({ min: 1, max: 255 }),
-	hostPin: discoveryPin,
-	verifiedHttp1: lit(true),
-});
-export const StockImageCheck = obj({
-	confirmation: str({ min: 32, max: 32 }),
-	reference: str({ max: 255 }),
-	registry: str({ max: 64 }),
-	manifestDigest: str({ min: 71, max: 71 }),
-	engine: str({ max: 128 }),
-	architecture: oneOf("amd64", "arm64"),
-	environment,
-	recipe: str({ max: 64 }),
-	daemonDigest: str({ min: 71, max: 71 }),
-	downloadBytes: int({ min: 1, max: 2147483648 }),
-	expiresAt: int({ min: 0 }),
-});
-// A separate people-only image preparation surface. Its output never makes a Machine.
-export const SandboxPreparation = portainerPlugin.remote("sandbox-preparation", {
+export const StockSetupPhase = oneOf(
+	"waiting",
+	"resolving",
+	"pulling",
+	"creating",
+	"downloading",
+	"installing",
+	"verifying",
+	"enrolling",
+	"cleanup",
+);
+export const SandboxBootstrap = portainerPlugin.remote("sandbox-bootstrap", {
 	version: 1,
 	params: { workspace: str<WorkspaceId>({ min: 1, max: 200 }) },
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: {},
 	methods: {
-		check: method(StockImageCheckRequest, StockImageCheck),
-		prepare: method(obj({ confirmation: str({ min: 32, max: 32 }) }), obj({ imageId: str({ min: 71, max: 71 }) })),
+		// Read-only draft: never downloads or mutates. The native Make consumes the opaque plan.
+		plan: method(SandboxRequest, MachineMakeInput),
+		progress: method(MachineMakeInput, obj({ phase: StockSetupPhase })),
 	},
 });
 
@@ -202,6 +193,7 @@ export const SandboxHost = obj({
 	backend: str({ min: 1, max: 300 }),
 });
 export type SandboxHost = Static<typeof SandboxHost>;
+export const STOCK_BOOTSTRAP = "stock-npm-v1";
 
 /** What a sandbox Machine was provisioned as; stored beside the enrolment, never agent-visible. */
 export const SandboxRecord = obj({
@@ -212,6 +204,7 @@ export const SandboxRecord = obj({
 	container: str({ max: 64 }),
 	// Older records have no reviewed host. Cleanup cannot use them to authorise a deletion.
 	host: opt(SandboxHost),
+	bootstrap: opt(lit(STOCK_BOOTSTRAP)),
 	workload: str({ min: 36, max: 36 }),
 	ownerHash: str({ min: 16, max: 16 }),
 	image: str({ min: 1, max: 255 }),
