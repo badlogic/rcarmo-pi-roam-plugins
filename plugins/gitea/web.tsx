@@ -50,7 +50,7 @@ import {
 	recent,
 	type Settings,
 	type Snapshot,
-	Tracker,
+	TrackerV2,
 } from "./contract.ts";
 import { GiteaPane } from "./contract.web.ts";
 import { type ActivityDisplay, DisplayPreferences, useActivityDisplay } from "./display.tsx";
@@ -111,7 +111,7 @@ const read = ["snapshot"] as const;
 type Props = { client: Client; state: Snapshot };
 export function TrackerPane({ preferences = false, target }: { preferences?: boolean; target?: SendTarget }) {
 	const { t } = useMessages(messages);
-	const hold = useHeld(Tracker, {}, read);
+	const hold = useHeld(TrackerV2, {}, read);
 	if (hold.kind === "loading") return <LoadingStatus label={t("loading")} />;
 	if (hold.kind !== "ready") return <RowNote>{t("owner")}</RowNote>;
 	const props = { client: hold.held.plain, state: hold.held.data.snapshot };

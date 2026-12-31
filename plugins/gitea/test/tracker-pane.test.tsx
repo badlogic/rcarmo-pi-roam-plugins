@@ -25,7 +25,7 @@ import {
 	type Repo,
 	type Selection,
 	type Snapshot,
-	Tracker,
+	TrackerV2,
 } from "../contract.ts";
 import { GiteaPane } from "../contract.web.ts";
 import { messages } from "../messages.ts";
@@ -278,7 +278,7 @@ async function mount(
 				{
 					serve: (host) =>
 						host.serve(
-							Tracker,
+							TrackerV2,
 							(_params, _principal, _admitted, self) => {
 								const cell = self.writable(start);
 								change = (value) => cell.set(value);

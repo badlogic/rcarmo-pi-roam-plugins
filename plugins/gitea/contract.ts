@@ -1,6 +1,7 @@
 import {
 	arr,
 	bool,
+	evolve,
 	int,
 	lit,
 	method,
@@ -184,10 +185,9 @@ const repo = obj({
 	website: str(),
 });
 export type Repo = Static<typeof repo>;
-const snapshot = obj({
+const snapshotFields = {
 	settings,
 	settingsRevision: int({ min: 0 }),
-	selectionRevision: int({ min: 0 }),
 	zone: str(),
 	last: int(),
 	busy: bool(),
@@ -198,8 +198,9 @@ const snapshot = obj({
 	binding: str(),
 	rateUntil: int(),
 	customCa: bool(),
-});
-export type Snapshot = Static<typeof snapshot>;
+};
+const snapshot = obj(snapshotFields);
+// Keep the released v1 contract for panes that are still open during an upgrade.
 export const Tracker = giteaPlugin.remote("tracker", {
 	version: 1,
 	params: {},
@@ -227,7 +228,6 @@ export const Tracker = giteaPlugin.remote("tracker", {
 			str(),
 		),
 		checkPublic: method(selection, bool()),
-		browse: method(browseQuery, browsePage),
 		details: method(selection, details),
 		diff: method(diffTarget, str({ max: DIFF_BYTES })),
 		discover: method(obj({ force: bool() }), arr(str())),
@@ -235,6 +235,12 @@ export const Tracker = giteaPlugin.remote("tracker", {
 		refresh: method(obj({}), bool()),
 	},
 });
+
+const snapshotV2 = obj({ ...snapshotFields, selectionRevision: int({ min: 0 }) });
+export type Snapshot = Static<typeof snapshotV2>;
+export const TrackerV2 = evolve(Tracker, (tracker) =>
+	tracker.state("snapshot", snapshotV2).addMethod("browse", browseQuery, browsePage),
+);
 
 // A live request, not layout state. An old request must not close a tab reopened later.
 export const GiteaPaneCloseEvent = obj({});

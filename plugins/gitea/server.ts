@@ -10,7 +10,7 @@ import {
 	GiteaPullsPreference,
 	GiteaStarsPreference,
 	type Snapshot,
-	Tracker,
+	TrackerV2,
 } from "./contract.ts";
 import { giteaPlugin } from "./plugin.ts";
 import { Store, type Vault } from "./store.ts";
@@ -65,7 +65,7 @@ export default defineFacet((host, self) => {
 		});
 	});
 	host.serve(
-		Tracker,
+		TrackerV2,
 		(_params, _principal, _admitted, self) => {
 			const runtime = self.registry(ServerRuntime);
 			const service = ensure(runtime.value.dataDir);
@@ -97,6 +97,11 @@ export default defineFacet((host, self) => {
 					service.checkPublic(binding, repo, number, pr, ctx.abortSignal),
 			};
 		},
-		{ admit: admitOwner },
+		{
+			admit: admitOwner,
+			accepts: {
+				1: { state: { snapshot: ({ selectionRevision: _revision, ...legacy }) => legacy } },
+			},
+		},
 	);
 });
