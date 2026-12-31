@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Pick a Docker host, local image or prepared container by name when making a Portainer Machine. Host and container cards open the native form with their target selected. Manual entry remains available.
+- Save personal sandbox image templates under Your preferences → Portainer. The sandbox form shows the selected full reference without pulling or preparing it.
 
 ## [1.1.0] - 2026-12-30
 

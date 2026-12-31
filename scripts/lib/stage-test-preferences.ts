@@ -65,6 +65,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 		"PortainerAutoRefreshPreference",
 		"PortainerRefreshMinutesPreference",
 		"PortainerRefreshScalePreference",
+		"PortainerSandboxTemplatesPreference",
 	],
 	powertoys: [
 		"TimingPanePreference",

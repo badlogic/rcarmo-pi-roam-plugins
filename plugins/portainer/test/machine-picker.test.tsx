@@ -202,6 +202,25 @@ it("opens the native Add Thing sheet with only its launching host or container s
 	assert.equal(document.activeElement === image, true);
 	assert.match(sheet.getByRole("combobox", { name: "Docker host" }).textContent ?? "", /First Docker/);
 	assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
+	await choose(page, "Local Docker image", `fixture:test · ${"a".repeat(12)}`);
+	await user.click(sheet.getByRole("checkbox", { name: /verified that.*HTTP\/1\.1 only/ }));
+	const review = sheet.getByRole<HTMLButtonElement>("button", { name: "Review sandbox" });
+	await waitFor(() => assert.equal(review.disabled, false));
+	const reads = () => page.log.calls.filter((call) => call.contract === MachineDiscovery.name).length;
+	const beforeTemplate = reads();
+	await choose(page, "Saved image template", "Nix — docker.io/nixos/nix:latest");
+	assert.ok(sheet.getByText("docker.io/nixos/nix:latest", { selector: "code" }));
+	assert.ok(sheet.getByText(/Stock templates need preparation/));
+	assert.equal(image.textContent, "Local Docker image");
+	assert.equal(review.disabled, true, "a staged base cannot proceed to Review or Make");
+	assert.equal(reads(), beforeTemplate, "selecting a template does not reread Docker");
+	assert.equal(
+		sheet.getByRole("checkbox", { name: /Docker support \(privileged/ }).getAttribute("aria-checked"),
+		"false",
+	);
+	await choose(page, "Local Docker image", `fixture:test · ${"a".repeat(12)}`);
+	assert.equal(sheet.queryByText(/Stock templates need preparation/), null);
+	await waitFor(() => assert.equal(review.disabled, false));
 	await close();
 	await page.behavior.setViewport(DESKTOP, "light");
 	const enrol = await screen.findByRole("button", { name: "Enrol Prepared app as Machine" });

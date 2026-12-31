@@ -65,6 +65,30 @@ export const messages = portainerPlugin.messages({
 			"Making this Thing grants native access according to its Read, Use and Work roles. Review expires after two minutes.",
 		sandboxModeEnrol: "Enrol existing container",
 		sandboxModeCreate: "Create sandbox",
+		sandboxTemplatesHeading: "Sandbox image templates",
+		sandboxTemplatesLead:
+			"Your saved Docker image references. The stock templates need preparation on the Docker host. Saving a reference does not pull or prepare it.",
+		sandboxTemplatesLoading: "Loading image templates",
+		sandboxTemplatesUnavailable: "Saved image templates are unavailable.",
+		sandboxTemplatesEmpty: "No saved image templates.",
+		sandboxTemplatesEdit: "Edit image templates",
+		sandboxTemplatesSave: "Save image templates",
+		sandboxTemplatesCancel: "Cancel template edits",
+		sandboxTemplatesConflict:
+			"Your saved templates changed in another window. This draft is still here. Cancel and reopen to edit the latest list.",
+		sandboxTemplatesInvalid:
+			"Give each template a name and a Docker image reference with a tag or sha256 digest, such as docker.io/library/debian:latest. Do not enter a URL or credentials.",
+		sandboxTemplatesLimit: (limit: number) => `You can save up to ${limit} templates.`,
+		sandboxTemplateRow: (n: number) => `Template ${n}`,
+		sandboxTemplateName: (n: number) => `Name for template ${n}`,
+		sandboxTemplateImage: (n: number) => `Image reference for template ${n}`,
+		sandboxTemplateRemove: "Remove",
+		sandboxTemplateRemoveRow: (n: number) => `Remove template ${n}`,
+		sandboxTemplateAdd: "Add image template",
+		sandboxTemplatePicker: "Saved image template",
+		sandboxTemplateOption: (name: string, image: string) => `${name} — ${image}`,
+		sandboxTemplateStaged:
+			"Reference only. Stock templates need preparation before they can run as sandboxes. Select a prepared local image or enter its full reference manually to continue. Nothing has been pulled or prepared.",
 		sandboxLead:
 			"Create a disposable sandbox container from an image already on the Docker host, enrol it as this Machine, and delete it when the Machine is removed or it expires. The image must contain pi-env at /usr/local/libexec/pi-env and a sleep command; Pi Roam never pulls images.",
 		sandboxImage: "Image on the Docker host (name:tag or name@sha256:…)",

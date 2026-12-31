@@ -1,5 +1,6 @@
 import { Button, Field, Input, SegmentedControl, Stack, Text } from "@earendil-works/elanor-react";
 import { type Context, type Static, type WorkspaceId, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import {
 	AddThing,
 	CheckRow,
@@ -27,9 +28,12 @@ import {
 	type SandboxReview,
 } from "./machine-contract.ts";
 import { messages } from "./messages.ts";
+import { PortainerSandboxTemplatesPreference } from "./sandbox-templates.ts";
 
 type InputValue = Static<typeof MachineMakeInput>;
 const EMPTY_READ = [] as const;
+const CURRENT = ["current"] as const;
+const TEMPLATE_PARAMS = { key: PortainerSandboxTemplatesPreference.name };
 type Mode = "enrol" | "sandbox";
 type Preset = "small" | "medium" | "large";
 type Network = "none" | "egress";
@@ -108,6 +112,17 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 			: [];
 	const [mode, setMode] = useState<Mode>(start?.container ? "enrol" : "sandbox");
 	const [manual, setManual] = useState(false);
+	const templateHold = useHeld(MyPreferences, mode === "sandbox" && !manual ? TEMPLATE_PARAMS : undefined, CURRENT);
+	const currentTemplates = templateHold.kind === "ready" ? templateHold.held.data.current : undefined;
+	const templates =
+		currentTemplates?.version === PortainerSandboxTemplatesPreference.version
+			? readPreferenceValue(PortainerSandboxTemplatesPreference, currentTemplates)
+			: [];
+	const templateOptions = new Map(
+		templates.map((template) => [JSON.stringify([template.name, template.image]), template]),
+	);
+	const [templateChoice, setTemplateChoice] = useState<string>();
+	const stagedTemplate = templateChoice === undefined ? undefined : templateOptions.get(templateChoice);
 	const [source, setSource] = useState<EndpointId | null>(start?.source ?? null);
 	const [environment, setEnvironment] = useState(start ? String(start.environment) : "");
 	const [selectedHostChoice, setHostChoice] = useState<string>();
@@ -183,6 +198,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		from !== undefined &&
 		hostValid &&
 		targetValid &&
+		templateChoice === undefined &&
 		/^[A-Za-z0-9][A-Za-z0-9._\-/:@]{0,254}$/.test(image.trim()) &&
 		Number.isFinite(ttlHours) &&
 		ttlHours >= 0.25 &&
@@ -218,6 +234,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const clearTarget = () => {
 		setContainer("");
 		setImage("");
+		setTemplateChoice(undefined);
 	};
 	const changeHost = (next: string) => {
 		const choice = manual ? undefined : eligibleHosts.find((entry) => String(entry.id) === next)?.choice;
@@ -237,6 +254,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	};
 	const changeManual = (next: boolean) => {
 		changed(setManual, true)(next);
+		setTemplateChoice(undefined);
 		if (!next && environment && !canonicalEnvironment) {
 			setEnvironment("");
 			setHostChoice(undefined);
@@ -247,7 +265,15 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	};
 	const changeImage = (value: string) => {
 		if (value !== image) setDockerConfirm(false);
+		setTemplateChoice(undefined);
 		changed(setImage)(value);
+	};
+	const chooseTemplate = (key: string) => {
+		if (!templateOptions.has(key)) return;
+		// A template is a reference for later preparation, never a prepared image selection.
+		changeImage("");
+		setDockerConfirm(false);
+		setTemplateChoice(key);
 	};
 	const refreshHosts = () => {
 		invalidateReview(true);
@@ -530,6 +556,29 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 					)}
 				</Stack>
 			) : null}
+			{mode === "sandbox" && !manual && templateOptions.size > 0 && (
+				<Stack gap="small">
+					<TargetPicker
+						items={Array.from(templateOptions, ([value, { name, image }]) => ({
+							value,
+							label: t("sandboxTemplateOption", name, image),
+						}))}
+						label={t("sandboxTemplatePicker")}
+						placeholder={t("sandboxTemplatePicker")}
+						value={stagedTemplate ? (templateChoice ?? null) : null}
+						onChange={chooseTemplate}
+						disabled={busy}
+					/>
+					{stagedTemplate && (
+						<>
+							<Text style={{ overflowWrap: "anywhere" }}>
+								<code>{stagedTemplate.image}</code>
+							</Text>
+							<RowNote>{t("sandboxTemplateStaged")}</RowNote>
+						</>
+					)}
+				</Stack>
+			)}
 			{mode === "sandbox" && (
 				<>
 					<Field.Root disabled={busy}>

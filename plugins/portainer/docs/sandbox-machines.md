@@ -27,6 +27,12 @@ Creation runs a fixed `pi-env paths` probe as the sandbox account. If the binary
 
 For Docker support, use a compatible image with an inner Docker daemon, an entrypoint that starts it before `sleep infinity`, and a sandbox account that can use the inner socket. Review rejects any declared image `VOLUME` that is outside the planned tmpfs mounts. For example, `docker:dind` declares `VOLUME /var/lib/docker`: the Docker-support tmpfs plan covers that path, but a writable-layer plan does not. For writable-layer storage, build an image with no declared volumes. Install `pi-env` in the image and verify that the entrypoint works for the sandbox account.
 
+## Save image templates
+
+Open **Your preferences → Portainer → Sandbox image templates** to add, edit or remove personal image references. The initial list names Alpine, Debian, Fedora, Ubuntu and Nix stock images. An empty saved list stays empty.
+
+Choosing a **Saved image template** in the sandbox form stages the full reference for later preparation. It does not pull or build the image, and a template choice cannot proceed to Review or Make. Prepare the image separately with `pi-env` and a sleep command, then select the prepared image from **Local Docker image** or enter its full reference manually.
+
 ## Create a sandbox
 
 Choose **Create sandbox** on a Docker host card, or make **Portainer container Machine** from **Settings → Things** and choose **Create sandbox**. Pick a source, Docker host and local image. The card only opens the form with its host selected. The image list shows local images, not proof that they contain the required tools. Review verifies the chosen image. If a target is missing or the list is unavailable, choose **Enter target details manually**. Then choose:
