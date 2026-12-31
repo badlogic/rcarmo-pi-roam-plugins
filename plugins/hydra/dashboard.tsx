@@ -1,10 +1,11 @@
-import { SegmentedControl } from "@earendil-works/elanor-react";
-import type { SessionId } from "@earendil-works/pi-roam/v1";
+import { Button, SegmentedControl } from "@earendil-works/elanor-react";
+import { type SessionId, type WorkspaceId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import {
 	ErrorLine,
 	NotAvailable,
 	RefreshIcon,
 	SettingsIcon,
+	type ThingViewProps,
 	useAction,
 	useHeld,
 	useLinks,
@@ -12,7 +13,7 @@ import {
 	useThings,
 } from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
-import { useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { DashboardAction } from "../../shared/resource-dashboard/dashboard-action.tsx";
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
@@ -22,7 +23,7 @@ import { ResourceCard, ResourceSection } from "../../shared/resource-dashboard/r
 import { SparklineInspector } from "../../shared/sparkline/inspector.tsx";
 import { sparklinePath } from "../../shared/sparkline/path.ts";
 import { type MeterTone, Sparkline } from "../../shared/sparkline/sparkline.tsx";
-import { Hydra, type HydraId } from "./contract.ts";
+import { Hydra, type HydraDashboard as HydraDashboardKind, type HydraId } from "./contract.ts";
 import styles from "./dashboard.module.css";
 import { messages } from "./messages.ts";
 import { buckets, type Counter, counters, LinkMetrics, type Report, windows } from "./metrics.ts";
@@ -152,21 +153,21 @@ function History({ report, name, scale }: { report: Report; name: string; scale:
 }
 
 function MachineCard({
-	session,
+	workspace,
 	machine,
 	name,
 	scale,
 	canEdit,
 }: {
 	scale: RefreshScale;
-	session: SessionId;
+	workspace: WorkspaceId;
 	machine: HydraId;
 	name: string;
 	canEdit: boolean;
 }) {
 	const { t } = useMessages(messages);
 	const links = useLinks();
-	const hold = useHeld(LinkMetrics, { workspace: session, machine, scale }, READ);
+	const hold = useHeld(LinkMetrics, { workspace, machine, scale }, READ);
 	const held = hold.kind === "ready" ? hold.held : undefined;
 	const refresh = useAction(held);
 	const report = held?.data.report;
@@ -187,9 +188,7 @@ function MachineCard({
 					{canEdit ? (
 						<DashboardAction
 							label={t("machineSettings", name)}
-							onClick={() =>
-								links.open({ kind: "thing", workspace: session, thing: machine }, { kind: "settings" })
-							}
+							onClick={() => links.open({ kind: "thing", workspace, thing: machine }, { kind: "settings" })}
 						>
 							<SettingsIcon />
 						</DashboardAction>
@@ -210,16 +209,25 @@ function MachineCard({
 	);
 }
 
-export function HydraDashboard({ session }: { session: SessionId }) {
+type CardItem = { workspace: WorkspaceId; machine: HydraId; name: string; canEdit: boolean };
+
+function MachineGrid({
+	items,
+	empty,
+	controls,
+	onQueryChange,
+	searching,
+}: {
+	items: readonly CardItem[];
+	empty: string;
+	controls?: ReactNode;
+	onQueryChange?: (query: string) => void;
+	searching?: boolean;
+}) {
 	const { t } = useMessages(messages);
-	const hold = useThings(session, { kind: Hydra });
 	const [initial] = usePreference(HydraTimeframePreference);
 	const [choice, choose] = useState<RefreshScale>();
 	const scale = choice ?? initial;
-	if (hold.kind === "loading") return <LoadingStatus label={t("readingLinks")} />;
-	if (hold.kind === "failed") return <ErrorLine text={hold.error} />;
-	if (hold.kind !== "ready") return <NotAvailable />;
-	const items = hold.rows.filter((r) => !r.hidden && r.ticks.includes("read"));
 	return (
 		<div className={`${styles.view} ${dashboard.compact}`} data-hydra-dashboard="">
 			<div className={styles.head}>
@@ -252,18 +260,106 @@ export function HydraDashboard({ session }: { session: SessionId }) {
 				searchText={(item) => item.name}
 				placeholder={t("findMachine")}
 				clearLabel={t("clearMachineSearch")}
-				empty={items.length ? t("noMatches") : t("noMachines")}
+				controls={controls ? () => controls : undefined}
+				onQueryChange={onQueryChange}
+				empty={searching ? t("searchingMachines") : items.length ? t("noMatches") : empty}
 				render={(item) => (
 					<MachineCard
 						scale={scale}
-						key={item.thing}
-						session={session}
-						machine={item.thing as HydraId}
+						key={item.machine}
+						workspace={item.workspace}
+						machine={item.machine}
 						name={item.name}
-						canEdit={item.ticks.includes("pair")}
+						canEdit={item.canEdit}
 					/>
 				)}
 			/>
 		</div>
+	);
+}
+
+/** Session pane: machines readable in this session (local + inherited). */
+export function HydraDashboard({ session }: { session: SessionId }) {
+	const { t } = useMessages(messages);
+	const hold = useThings(session, { kind: Hydra });
+	if (hold.kind === "loading") return <LoadingStatus label={t("readingLinks")} />;
+	if (hold.kind === "failed") return <ErrorLine text={hold.error} />;
+	if (hold.kind !== "ready") return <NotAvailable />;
+	const items = hold.rows
+		.filter((r) => !r.hidden && r.ticks.includes("read"))
+		.map((r) => ({
+			workspace: session as WorkspaceId,
+			machine: r.thing as HydraId,
+			name: r.name,
+			canEdit: r.ticks.includes("pair"),
+		}));
+	return <MachineGrid items={items} empty={t("noMachines")} />;
+}
+
+/** Dashboard Thing view: only the rows its own, live Read facet grants. */
+export function HydraDashboardView({
+	held,
+	workspace,
+	thing,
+}: ThingViewProps<typeof HydraDashboardKind, ["machines"]>) {
+	const { t } = useMessages(messages);
+	const { run, pending, error } = useAction(held);
+	const { rows, moreAfter } = held.data.machines;
+	const moreMachines = held.can.read?.moreMachines;
+	const [query, setQuery] = useState("");
+	const inFlight = useRef<AbortController | null>(null);
+	const loadMore = useCallback(() => {
+		if (!moreMachines || !moreAfter || inFlight.current) return;
+		void run(async (ctx) => {
+			const request = new AbortController();
+			inFlight.current = request;
+			try {
+				await moreMachines(withAbortSignal(request.signal, ctx));
+			} catch (error) {
+				if (!request.signal.aborted) throw error;
+			} finally {
+				if (inFlight.current === request) inFlight.current = null;
+			}
+		});
+	}, [moreMachines, moreAfter, run]);
+	// Searching walks the native window a page at a time; it does not fetch another page on an empty search.
+	const searching = query.trim() !== "" && moreAfter && !error;
+	useEffect(() => {
+		if (searching && !pending) loadMore();
+	}, [loadMore, pending, searching]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the request belongs to this view's identity.
+	useEffect(
+		() => () => {
+			inFlight.current?.abort();
+			inFlight.current = null;
+		},
+		[thing, workspace],
+	);
+	const items = rows.map((r) => ({ workspace: r.workspace, machine: r.machine, name: r.name, canEdit: r.canPair }));
+	return (
+		<>
+			<ErrorLine text={error} />
+			<MachineGrid
+				items={items}
+				empty={t("noMachinesHere")}
+				searching={searching}
+				onQueryChange={(next) => {
+					if (next.trim() === "") inFlight.current?.abort();
+					setQuery(next);
+				}}
+				controls={
+					<Button
+						density="compact"
+						hierarchy="secondary"
+						disabled={!moreAfter}
+						focusableWhenDisabled
+						pending={pending}
+						onClick={loadMore}
+					>
+						{t("loadMoreMachines")}
+					</Button>
+				}
+			/>
+		</>
 	);
 }

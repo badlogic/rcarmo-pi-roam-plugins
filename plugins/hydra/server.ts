@@ -37,6 +37,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { broker, brokerBudgets } from "./broker.ts";
+import { serveHydraDashboard } from "./catalog.server.ts";
 import { connector } from "./connector.ts";
 import { Hydra, type HydraId, LinkPath } from "./contract.ts";
 import {
@@ -287,6 +288,7 @@ export default defineFacet((host, self) => {
 			connector(() => parent.path.value),
 		);
 	});
+	serveHydraDashboard(host);
 	host.serve(
 		LinkMetrics,
 		({ machine, scale }, _principal, _admitted, self) => {
