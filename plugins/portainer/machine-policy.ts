@@ -178,6 +178,17 @@ export const ENROLLED_PROFILE: ContainerProfile = {
 	tmpfs: {},
 };
 
+/** Inventory can rule out obvious mismatches; full inspection still verifies the selected container. */
+export function dedicatedWorkload(labels: unknown): string | undefined {
+	if (labels === null || typeof labels !== "object" || Array.isArray(labels)) return undefined;
+	const workload = (labels as Record<string, unknown>)[WORKLOAD_LABEL];
+	return typeof workload === "string" &&
+		WORKLOAD.test(workload) &&
+		!Object.keys(labels).some((label) => label.startsWith("com.docker.swarm.") || label.startsWith("io.kubernetes."))
+		? workload
+		: undefined;
+}
+
 export function inspectContainer(value: unknown, expected: string, profile: ContainerProfile = ENROLLED_PROFILE) {
 	const container = field(value);
 	const {
@@ -206,15 +217,8 @@ export function inspectContainer(value: unknown, expected: string, profile: Cont
 		state.Dead !== false
 	)
 		throw refused("the selected Linux container must be running");
-	const workload = field(c.Labels)[WORKLOAD_LABEL];
-	if (
-		typeof workload !== "string" ||
-		!WORKLOAD.test(workload) ||
-		Object.keys(field(c.Labels)).some(
-			(label) => label.startsWith("com.docker.swarm.") || label.startsWith("io.kubernetes."),
-		)
-	)
-		throw refused("a dedicated workload label is required");
+	const workload = dedicatedWorkload(c.Labels);
+	if (!workload) throw refused("a dedicated workload label is required");
 	if (typeof Image !== "string" || !/^sha256:[a-f0-9]{64}$/.test(Image)) throw refused("the image ID is missing");
 	const user = nonRoot(c.User);
 	const network = field(NetworkSettings);

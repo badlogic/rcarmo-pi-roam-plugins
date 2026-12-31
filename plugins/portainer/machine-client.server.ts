@@ -87,6 +87,14 @@ async function readJson(
 	}
 }
 
+export async function inspectMachineHost(auth: PortainerAuthConfig, environment: number, signal: AbortSignal) {
+	const route = dockerRoute(environment);
+	const instance = portainerInstance(await readJson(auth, signal, "/status"));
+	const backend = inspectEndpoint(await readJson(auth, signal, `/endpoints/${environment}`), environment);
+	const engine = inspectEngine(await readJson(auth, signal, `${route}/info`));
+	return { instance, backend, engine };
+}
+
 export async function inspectTarget(
 	auth: PortainerAuthConfig,
 	revision: string,
@@ -96,14 +104,9 @@ export async function inspectTarget(
 ): Promise<TargetPin> {
 	const id = fullId(selection.container);
 	const route = dockerRoute(selection.environment);
-	const instance = portainerInstance(await readJson(auth, signal, "/status"));
-	const backend = inspectEndpoint(
-		await readJson(auth, signal, `/endpoints/${selection.environment}`),
-		selection.environment,
-	);
-	const engine = inspectEngine(await readJson(auth, signal, `${route}/info`));
+	const host = await inspectMachineHost(auth, selection.environment, signal);
 	const container = inspectContainer(await readJson(auth, signal, `${route}/containers/${id}/json`), id, profile);
-	return { selection, revision, instance, backend, engine, ...container };
+	return { selection, revision, ...host, ...container };
 }
 
 export async function createExec(auth: PortainerAuthConfig, pin: TargetPin, token: string, signal: AbortSignal) {

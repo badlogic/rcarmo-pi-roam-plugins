@@ -1,0 +1,358 @@
+// roam-test: server shared/test/scheme.node.ts
+// catalogue-test: server
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { allow, constant, BACKGROUND_CONTEXT as context, type Static } from "@earendil-works/pi-roam/v1";
+import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { AddThing, type MakeState, PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
+import { waitFor, within } from "@testing-library/dom";
+import { useState } from "react";
+import { type FixturePage, fixturePage, standIn } from "../../../shared/test/component.ts";
+import {
+	EMPTY_PORTAINER_HEALTH_STATUS,
+	EndpointKind,
+	EndpointView,
+	type PortainerEndpointSummary,
+	type PortainerEnvironmentSummary,
+} from "../contract.ts";
+import { ContainerMachineMake } from "../machine.web.tsx";
+import { ContainerMachine, MachineDiscovery, type MachineMakeInput, SandboxDraft } from "../machine-contract.ts";
+import portainerWeb from "../web.tsx";
+
+const pi = ids.workspace("pi");
+const endpointA = ids.thing("source-a", EndpointKind);
+const endpointB = ids.thing("source-b", EndpointKind);
+const IMAGE = `sha256:${"a".repeat(64)}`;
+const CONTAINER = "b".repeat(64);
+const PIN = "c".repeat(64);
+const hosts = [
+	{ id: 1, name: "First Docker" },
+	{ id: 2, name: "Second Docker" },
+];
+const summary: PortainerEndpointSummary = {
+	baseUrlHost: "fixture.invalid",
+	keyConfigured: true,
+	keyHint: "",
+	allowInsecureTls: false,
+	readOnly: false,
+	allowDestructive: true,
+	status: { ...EMPTY_PORTAINER_HEALTH_STATUS, state: "connected" },
+};
+const options = {
+	builtIns: [
+		"things",
+		"chrome",
+		"commands",
+		"preferences",
+		"providers",
+		"sessions",
+		"transcript",
+		"mentions",
+		"layout",
+		"coding",
+		"environments",
+	] as const,
+	facets: [{ name: "rcarmo.portainer", facet: portainerWeb }],
+	tree: {
+		workspace: pi,
+		kind: ids.kind("pi.things.pi"),
+		name: "Home",
+		things: [
+			{ thing: endpointA, kind: EndpointKind.name, name: "Source A", ticks: ["use", "edit"] },
+			{ thing: endpointB, kind: EndpointKind.name, name: "Source B", ticks: ["use", "edit"] },
+		],
+	},
+};
+const noWrite = async () => assert.fail("Opening a Machine form must not write");
+const treeHost = ({ id, name }: (typeof hosts)[number]): PortainerEnvironmentSummary => ({
+	id,
+	name,
+	status: "online",
+	url: "tcp://fixture.invalid:2376",
+	dockerVersion: "29.0.0",
+	totalCpu: null,
+	totalMemBytes: null,
+	runningContainerCount: 1,
+	stoppedContainerCount: 0,
+	healthyContainerCount: 0,
+	unhealthyContainerCount: 0,
+	stackCount: 0,
+	imageCount: 1,
+	volumeCount: 0,
+});
+
+function DashboardFixture() {
+	const page = usePageView();
+	const [direct, setDirect] = useState(false);
+	return (
+		<main style={{ display: "flex", flexDirection: "column", height: "100dvh", minHeight: 0 }}>
+			<button type="button" onClick={() => setDirect(true)}>
+				Open standalone Machine form
+			</button>
+			{direct && (
+				<AddThing
+					workspace={pi}
+					kind={ContainerMachine}
+					start={{ kind: ContainerMachine.name }}
+					onAdded={() => setDirect(false)}
+					onClose={() => setDirect(false)}
+				/>
+			)}
+			<PageView current page={page} />
+		</main>
+	);
+}
+
+it("opens the native Add Thing sheet with only its launching host or container selected", async (t) => {
+	const page = await fixturePage(
+		{
+			...options,
+			as: { person: ids.person("owner"), name: "Owner", owner: true },
+			address: `/w/${pi}/t/${endpointA}?view=${EndpointView}`,
+			serve: [
+				standIn(EndpointKind, () => ({
+					summary: () => constant(summary),
+					config: () =>
+						constant({ ...summary, baseUrl: "https://fixture.invalid/api", origin: "https://fixture.invalid" }),
+					overview: async (target) => ({
+						summary,
+						environments: hosts.map(treeHost),
+						selectedEnvironmentId: target.environmentId ?? 2,
+						stacks: [],
+						diskUsage: null,
+						warnings: [],
+						containers: [
+							{
+								id: CONTAINER,
+								shortId: CONTAINER.slice(0, 12),
+								name: "Prepared app",
+								image: "fixture:test",
+								state: "running",
+								status: "Up",
+								ports: "",
+								stack: null,
+							},
+						],
+					}),
+					workflow: noWrite,
+					request: noWrite,
+					setConnection: noWrite,
+					setApiKey: noWrite,
+					clearApiKey: noWrite,
+					setSafety: noWrite,
+					testConnection: noWrite,
+				})),
+				{
+					serve(host) {
+						host.serve(
+							MachineDiscovery,
+							() => ({
+								hosts: async () => ({ items: hosts, limited: false }),
+								targets: async (target) => {
+									assert.equal(target.source, endpointA);
+									assert.equal(target.environment, target.mode === "sandbox" ? 1 : 2);
+									return {
+										items:
+											target.mode === "sandbox"
+												? [{ id: IMAGE, name: "fixture:test" }]
+												: [{ id: CONTAINER, name: "Prepared app" }],
+										limited: false,
+										pin: PIN,
+									};
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+					},
+				},
+			],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	page.render(<DashboardFixture />);
+	const { screen, user } = page;
+	const close = async () => {
+		await user.keyboard("{Escape}");
+		await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+	};
+	const sandbox = await screen.findByRole("button", { name: "Create sandbox on First Docker" });
+	await page.behavior.setViewport(PHONE, "dark");
+	sandbox.focus();
+	await user.keyboard("{Enter}");
+	const sheet = within(await screen.findByRole("dialog"));
+	const image = await sheet.findByRole("combobox", { name: "Local Docker image" });
+	assert.match(sheet.getByRole("combobox", { name: "Source Portainer endpoint" }).textContent ?? "", /Source A/);
+	assert.match(sheet.getByRole("combobox", { name: "Docker host" }).textContent ?? "", /First Docker/);
+	assert.equal(image.textContent, "Local Docker image", "even one image must be picked explicitly");
+	assert.ok(sheet.getByRole<HTMLButtonElement>("button", { name: "Review sandbox" }).disabled);
+	image.focus();
+	await page.behavior.setViewport(PHONE, "light");
+	assert.equal(document.activeElement === image, true);
+	assert.match(sheet.getByRole("combobox", { name: "Docker host" }).textContent ?? "", /First Docker/);
+	assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
+	await close();
+	await page.behavior.setViewport(DESKTOP, "light");
+	const enrol = await screen.findByRole("button", { name: "Enrol Prepared app as Machine" });
+	enrol.focus();
+	await user.keyboard("{Enter}");
+	const second = within(await screen.findByRole("dialog"));
+	const prepared = await second.findByRole("combobox", { name: "Prepared container" });
+	assert.match(prepared.textContent ?? "", /Prepared app/);
+	assert.match(second.getByRole("combobox", { name: "Docker host" }).textContent ?? "", /Second Docker/);
+	assert.ok(second.getByRole<HTMLButtonElement>("button", { name: "Review container" }).disabled);
+	prepared.focus();
+	await page.behavior.setViewport(DESKTOP, "dark");
+	assert.equal(document.activeElement === prepared, true);
+	assert.match(prepared.textContent ?? "", /Prepared app/);
+	await close();
+	await user.click(screen.getByRole("button", { name: "Open standalone Machine form" }));
+	const third = within(await screen.findByRole("dialog"));
+	await waitFor(() =>
+		assert.equal(
+			third.getByRole("combobox", { name: "Source Portainer endpoint" }).textContent,
+			"Source Portainer endpoint",
+		),
+	);
+	assert.equal(third.queryByRole("combobox", { name: "Prepared container" }), null);
+	await close();
+	page.behavior.setTicks(endpointA, ["use"]);
+	await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Create sandbox on First Docker" }), null));
+	assert.equal(screen.queryByRole("button", { name: "Enrol Prepared app as Machine" }), null);
+	assert.deepEqual(
+		page.log.calls.filter((call) => /^(makeThing|review)$/.test(call.method)),
+		[],
+	);
+	assert.deepEqual(page.errors, []);
+});
+
+async function choose(page: FixturePage, trigger: string, option: string) {
+	const picker = await page.screen.findByRole("combobox", { name: trigger });
+	picker.focus();
+	await page.user.keyboard("{Enter}");
+	const item = await page.screen.findByRole("option", { name: option });
+	const index = page.screen.getAllByRole("option").indexOf(item);
+	assert.ok(index >= 0);
+	await page.user.keyboard(`{Home}${"{ArrowDown}".repeat(index)}{Enter}`);
+	await waitFor(() => assert.equal(picker.textContent, option));
+}
+
+it(
+	"ignores late source and host replies and invalidates a reviewed target on change",
+	{ timeout: 25000 },
+	async (t) => {
+		const lateHosts = Promise.withResolvers<void>();
+		const lateImages = Promise.withResolvers<void>();
+		let latest: MakeState<Static<typeof MachineMakeInput>> | undefined;
+		const page = await fixturePage(
+			{
+				...options,
+				serve: [
+					{
+						serve(host) {
+							host.serve(
+								MachineDiscovery,
+								() => ({
+									hosts: async ({ source }) => {
+										if (source === endpointA) {
+											await lateHosts.promise;
+											return { items: [{ id: 11, name: "Stale source" }], limited: false };
+										}
+										return {
+											items: [...hosts, { id: 3, name: "Offline Docker", issue: "Bring it online." }],
+											limited: false,
+										};
+									},
+									targets: async ({ environment }) => {
+										if (environment === 1) {
+											await lateImages.promise;
+											return {
+												items: [{ id: `sha256:${CONTAINER}`, name: "stale:image" }],
+												limited: false,
+												pin: PIN,
+											};
+										}
+										return { items: [{ id: IMAGE, name: "fixture:test" }], limited: false, pin: PIN };
+									},
+								}),
+								{ admit: () => constant(allow({})) },
+							);
+							host.serve(
+								SandboxDraft,
+								() => ({
+									review: async (target) => {
+										assert.equal(target.image, IMAGE);
+										assert.equal(target.discovery, PIN);
+										assert.equal(target.source, endpointB);
+										assert.equal(target.environment, 2);
+										return {
+											review: "d".repeat(32),
+											instance: "fixture",
+											engine: "fixture-engine",
+											image: IMAGE,
+											imageId: IMAGE,
+											preset: "medium",
+											summary: "Verified fixture",
+											expiresAt: Date.now() + 100_000,
+											problems: [],
+											warnings: [],
+											compose: "",
+										};
+									},
+									cleanup: noWrite,
+									reconcile: noWrite,
+								}),
+								{ admit: () => constant(allow({})) },
+							);
+						},
+					},
+				],
+			},
+			context,
+		);
+		t.after(async () => {
+			lateHosts.resolve();
+			lateImages.resolve();
+			await page.close(context);
+		});
+		page.render(
+			<ContainerMachineMake
+				workspace={pi}
+				blocked={false}
+				onState={(state) => {
+					latest = state;
+				}}
+			/>,
+		);
+		const { screen, user } = page;
+		await screen.findByRole("combobox", { name: "Source Portainer endpoint" });
+		assert.equal(
+			page.log.calls.some((call) => call.method === "hosts"),
+			false,
+			"two sources require a choice",
+		);
+		await choose(page, "Source Portainer endpoint", "Source A");
+		await waitFor(() => assert.ok(page.log.calls.some((call) => call.method === "hosts")));
+		await choose(page, "Source Portainer endpoint", "Source B");
+		await screen.findByRole("combobox", { name: "Docker host" });
+		lateHosts.resolve();
+		await choose(page, "Docker host", "First Docker (#1)");
+		await screen.findByText("Loading local Docker images");
+		await choose(page, "Docker host", "Second Docker (#2)");
+		await screen.findByRole("combobox", { name: "Local Docker image" });
+		lateImages.resolve();
+		await choose(page, "Local Docker image", `fixture:test · ${"a".repeat(12)}`);
+		const confirm = () => screen.getByRole("checkbox", { name: /verified that.*HTTP\/1\.1 only/ });
+		await user.click(confirm());
+		const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review sandbox" });
+		await user.click(review);
+		await screen.findByText("Verified fixture");
+		await waitFor(() => assert.equal(latest?.kind, "ready"));
+		await choose(page, "Docker host", "First Docker (#1)");
+		await waitFor(() => assert.equal(latest?.kind, "missing"));
+		assert.equal(confirm().getAttribute("aria-checked"), "false");
+		assert.ok(review.disabled);
+		assert.equal(screen.queryByText("Verified fixture"), null);
+		assert.deepEqual(page.errors, []);
+	},
+);

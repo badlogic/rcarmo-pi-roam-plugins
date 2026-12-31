@@ -1,6 +1,7 @@
 import { Button, Field, Input, SegmentedControl, Stack, Text } from "@earendil-works/elanor-react";
-import type { Static } from "@earendil-works/pi-roam/v1";
+import { type Context, type Static, type WorkspaceId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import {
+	AddThing,
 	CheckRow,
 	ErrorLine,
 	type MakeProps,
@@ -12,10 +13,13 @@ import {
 	useMessages,
 	useThings,
 } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import { type EndpointId, EndpointKind } from "./contract.ts";
 import {
+	ContainerMachine,
+	MachineDiscovery,
 	MachineDraft,
 	type MachineMakeInput,
 	type MachineReview,
@@ -31,26 +35,82 @@ type Preset = "small" | "medium" | "large";
 type Network = "none" | "egress";
 type Storage = "tmpfs" | "layer";
 
-export function ContainerMachineMake(props: MakeProps<InputValue>) {
-	return <ReviewForm key={props.workspace} {...props} />;
+export type MachineStart = { workspace: WorkspaceId; source: EndpointId; environment: number; container?: string };
+const MachineStartContext = createContext<MachineStart | undefined>(undefined);
+const ADD_MACHINE = { kind: ContainerMachine.name } as const;
+
+// AddThing starts on the kind, not on caller-supplied Make input. This suggestion only
+// exists inside this sheet, even when its native frame uses a portal. Review is still required.
+export function PortainerMachineAdd({ start, onClose }: { start: MachineStart; onClose: () => void }) {
+	return (
+		<MachineStartContext.Provider value={start}>
+			<AddThing
+				kind={ContainerMachine}
+				start={ADD_MACHINE}
+				workspace={start.workspace}
+				onClose={onClose}
+				onAdded={onClose}
+			/>
+		</MachineStartContext.Provider>
+	);
 }
 
-function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
+function useInventory<T>(read: ((ctx: Context) => Promise<T>) | null) {
+	const { overlap } = useAction();
+	const [attempt, setAttempt] = useState(0);
+	const [reply, setReply] = useState<{ read: typeof read; attempt: number; value?: T; error?: string }>();
+	useEffect(() => {
+		if (!read) return;
+		const request = new AbortController();
+		void overlap((ctx) => read(withAbortSignal(request.signal, ctx))).then((result) => {
+			if (!request.signal.aborted)
+				setReply({
+					read,
+					attempt,
+					...(result.kind === "done" ? { value: result.value } : { error: result.error }),
+				});
+		});
+		return () => request.abort();
+	}, [read, attempt, overlap]);
+	const current = reply?.read === read && reply.attempt === attempt ? reply : undefined;
+	return {
+		value: current?.value,
+		error: current?.error,
+		loading: read !== null && !current,
+		retry: () => setAttempt((n) => n + 1),
+	};
+}
+
+export function ContainerMachineMake(props: MakeProps<InputValue>) {
+	const suggestion = useContext(MachineStartContext);
+	return (
+		<ReviewForm
+			key={props.workspace}
+			{...props}
+			start={suggestion?.workspace === props.workspace ? suggestion : undefined}
+		/>
+	);
+}
+
+function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue> & { start?: MachineStart }) {
 	const { t } = useMessages(messages);
 	const hold = useHeld(MachineDraft, { workspace }, EMPTY_READ);
 	const sandboxHold = useHeld(SandboxDraft, { workspace }, EMPTY_READ);
+	const discoveryHold = useHeld(MachineDiscovery, { workspace }, EMPTY_READ);
+	const discovery = discoveryHold.kind === "ready" ? discoveryHold.held.plain : undefined;
 	const action = useAction();
 	const candidates = useThings(workspace, { kind: EndpointKind });
 	const choices =
 		candidates.kind === "ready"
 			? candidates.rows
-					.filter((row) => !row.hidden && row.ticks.includes("edit"))
+					.filter((row) => row.available && !row.hidden && row.ticks.includes("edit"))
 					.map((row) => ({ value: row.thing as EndpointId, label: row.name }))
 			: [];
-	const [mode, setMode] = useState<Mode>("sandbox");
-	const [source, setSource] = useState<EndpointId | null>(null);
-	const [environment, setEnvironment] = useState("");
-	const [container, setContainer] = useState("");
+	const [mode, setMode] = useState<Mode>(start?.container ? "enrol" : "sandbox");
+	const [manual, setManual] = useState(false);
+	const [source, setSource] = useState<EndpointId | null>(start?.source ?? null);
+	const [environment, setEnvironment] = useState(start ? String(start.environment) : "");
+	const [container, setContainer] = useState(start?.container ?? "");
 	const [image, setImage] = useState("");
 	const [preset, setPreset] = useState<Preset>("medium");
 	const [ttl, setTtl] = useState("24");
@@ -67,13 +127,37 @@ function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
 	const id = container.trim();
 	const from = choices.find((row) => row.value === source)?.value;
 	const host = Number(environment);
-	const hostValid = /^[1-9][0-9]{0,9}$/.test(environment) && Number.isInteger(host) && host <= 2147483647;
+	const soleSource = choices.length === 1 ? choices[0]?.value : undefined;
+	const hostRead = useMemo(
+		() =>
+			discovery && from !== undefined && !manual ? (ctx: Context) => discovery.hosts({ source: from }, ctx) : null,
+		[discovery, from, manual],
+	);
+	const hosts = useInventory(hostRead);
+	const eligibleHosts = hosts.value?.items.filter((entry) => !entry.issue) ?? [];
+	const soleHost = eligibleHosts.length === 1 && !hosts.value?.limited ? eligibleHosts[0]?.id : undefined;
+	const guidedHost = eligibleHosts.some((entry) => entry.id === host);
+	const hostValid = manual
+		? /^[1-9][0-9]{0,9}$/.test(environment) && Number.isInteger(host) && host <= 2147483647
+		: guidedHost;
+	const targetRead = useMemo(
+		() =>
+			discovery && from !== undefined && !manual && guidedHost
+				? (ctx: Context) => discovery.targets({ source: from, environment: host, mode }, ctx)
+				: null,
+		[discovery, from, guidedHost, host, manual, mode],
+	);
+	const targets = useInventory(targetRead);
+	const chosen = targets.value?.items.find((entry) => entry.id === (mode === "sandbox" ? image : container));
+	const discoveryPin = manual ? undefined : targets.value?.pin;
+	const targetValid = manual || (chosen !== undefined && discoveryPin !== undefined);
 	const ttlHours = Number(ttl);
-	const enrolValid = verifiedHttp1 && from !== undefined && hostValid && /^[a-f0-9]{64}$/.test(id);
+	const enrolValid = verifiedHttp1 && from !== undefined && hostValid && targetValid && /^[a-f0-9]{64}$/.test(id);
 	const sandboxValid =
 		verifiedHttp1 &&
 		from !== undefined &&
 		hostValid &&
+		targetValid &&
 		/^[A-Za-z0-9][A-Za-z0-9._\-/:@]{0,254}$/.test(image.trim()) &&
 		Number.isFinite(ttlHours) &&
 		ttlHours >= 0.25 &&
@@ -89,7 +173,7 @@ function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
 				? t("machineName", id.slice(0, 12))
 				: ""
 			: sandboxValid
-				? t("sandboxName", preset, image.trim())
+				? t("sandboxName", preset, chosen?.name || (manual ? image.trim() : image.slice(0, 19)))
 				: "";
 	const changed =
 		<T,>(next: (value: T) => void, backendChanged = false) =>
@@ -100,6 +184,32 @@ function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
 			if (backendChanged) confirmHttp1(false);
 			next(value);
 		};
+	const changeHost = (next: string) => {
+		if (next === environment) return;
+		changed(setEnvironment, true)(next);
+		setContainer("");
+		setImage("");
+	};
+	const changeSource = (next: EndpointId) => {
+		if (next === source) return;
+		changed(setSource, true)(next);
+		setEnvironment("");
+		setContainer("");
+		setImage("");
+	};
+	useLayoutEffect(() => {
+		if (source === null && soleSource !== undefined) setSource(soleSource);
+	}, [source, soleSource]);
+	useLayoutEffect(() => {
+		if (!manual && !environment && soleHost !== undefined) setEnvironment(String(soleHost));
+	}, [manual, environment, soleHost]);
+	useLayoutEffect(() => {
+		// A refused or replaced inventory cannot leave a reviewed guided selection ready.
+		if (manual || (guidedHost && chosen)) return;
+		latest.current++;
+		setReview(undefined);
+		setSandboxReview(undefined);
+	}, [manual, guidedHost, chosen]);
 	// Returning to Edit after a refused or retiring hold is a fresh review, including for a reply in flight.
 	useLayoutEffect(() => {
 		if (source === null || (from !== undefined && activeHold.kind === "ready")) return;
@@ -152,7 +262,13 @@ function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
 		void action.run(async (ctx) => {
 			if (mode === "enrol" && hold.kind === "ready") {
 				const checked = await hold.held.plain.review(
-					{ source: from, environment: host, container: id, verifiedHttp1: true },
+					{
+						source: from,
+						environment: host,
+						container: id,
+						verifiedHttp1: true,
+						...(discoveryPin ? { discovery: discoveryPin } : {}),
+					},
 					ctx,
 				);
 				if (request === latest.current) setReview(checked);
@@ -170,6 +286,7 @@ function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
 						...(docker ? { dockerConfirm: "enable-privileged-docker" } : {}),
 						user: user.trim(),
 						verifiedHttp1: true,
+						...(discoveryPin ? { discovery: discoveryPin } : {}),
 					},
 					ctx,
 				);
@@ -220,26 +337,118 @@ function ReviewForm({ workspace, onState, blocked }: MakeProps<InputValue>) {
 						items={choices}
 						label={t("machineSource")}
 						placeholder={t("machineSource")}
-						onChange={changed(setSource, true)}
+						onChange={changeSource}
 						value={from ?? null}
 					/>
 				</fieldset>
 			)}
-			<Field.Root disabled={busy}>
-				<Field.Label>{t("machineEnvironment")}</Field.Label>
-				<Input inputMode="numeric" value={environment} onValueChange={changed(setEnvironment, true)} />
-			</Field.Root>
-			{mode === "enrol" ? (
-				<Field.Root disabled={busy}>
-					<Field.Label>{t("machineContainer")}</Field.Label>
-					<Input autoComplete="off" value={container} onValueChange={changed(setContainer)} />
-				</Field.Root>
-			) : (
+			<CheckRow checked={manual} disabled={busy} label={t("machineManual")} onChange={changed(setManual, true)} />
+			{manual ? (
 				<>
 					<Field.Root disabled={busy}>
-						<Field.Label>{t("sandboxImage")}</Field.Label>
-						<Input autoComplete="off" value={image} onValueChange={changed(setImage)} />
+						<Field.Label>{t("machineEnvironment")}</Field.Label>
+						<Input inputMode="numeric" value={environment} onValueChange={changeHost} />
 					</Field.Root>
+					{mode === "enrol" ? (
+						<Field.Root disabled={busy}>
+							<Field.Label>{t("machineContainer")}</Field.Label>
+							<Input autoComplete="off" value={container} onValueChange={changed(setContainer)} />
+						</Field.Root>
+					) : (
+						<Field.Root disabled={busy}>
+							<Field.Label>{t("sandboxImage")}</Field.Label>
+							<Input autoComplete="off" value={image} onValueChange={changed(setImage)} />
+						</Field.Root>
+					)}
+				</>
+			) : from !== undefined ? (
+				<Stack gap="small">
+					{discoveryHold.kind === "loading" || hosts.loading ? (
+						<LoadingStatus label={t("machineHostsLoading")} />
+					) : null}
+					{!discovery && discoveryHold.kind !== "loading" ? (
+						<RowNote>{t("machineDiscoveryUnavailable")}</RowNote>
+					) : null}
+					{hosts.error && (
+						<>
+							<ErrorLine text={hosts.error} />
+							<Button type="button" hierarchy="tertiary" disabled={busy} onClick={hosts.retry}>
+								{t("machineRetryHosts")}
+							</Button>
+						</>
+					)}
+					{hosts.value && (
+						<>
+							<TargetPicker
+								items={eligibleHosts.map((entry) => ({
+									value: String(entry.id),
+									label: t("machineHostName", entry.name, entry.id),
+								}))}
+								label={t("machineHostPicker")}
+								placeholder={t("machineHostPicker")}
+								value={guidedHost ? environment : null}
+								onChange={changeHost}
+								disabled={busy || !eligibleHosts.length}
+							/>
+							{!eligibleHosts.length && <RowNote>{t("machineHostsEmpty")}</RowNote>}
+							{environment && !guidedHost && <RowNote>{t("machineHostMissing", environment)}</RowNote>}
+							{hosts.value.limited && <RowNote>{t("machineInventoryLimited")}</RowNote>}
+							{hosts.value.items.some((entry) => entry.issue) && (
+								<details>
+									<summary>{t("machineHostsUnavailable")}</summary>
+									{hosts.value.items.map(
+										(entry) =>
+											entry.issue && (
+												<RowNote key={entry.id}>
+													{t("machineHostIssue", entry.name, entry.id, entry.issue)}
+												</RowNote>
+											),
+									)}
+								</details>
+							)}
+						</>
+					)}
+					{targets.loading && (
+						<LoadingStatus label={t(mode === "sandbox" ? "machineImagesLoading" : "machineContainersLoading")} />
+					)}
+					{targets.error && (
+						<>
+							<ErrorLine text={targets.error} />
+							<Button type="button" hierarchy="tertiary" disabled={busy} onClick={targets.retry}>
+								{t("machineRetryTargets")}
+							</Button>
+						</>
+					)}
+					{targets.value && (
+						<>
+							<TargetPicker
+								items={targets.value.items.map((entry) => ({
+									value: entry.id,
+									label: t(
+										"machineTargetName",
+										entry.name || t(mode === "sandbox" ? "machineUntaggedImage" : "machineUnnamedContainer"),
+										entry.id.replace(/^sha256:/, "").slice(0, 12),
+									),
+								}))}
+								label={t(mode === "sandbox" ? "machineImagePicker" : "machineContainerPicker")}
+								placeholder={t(mode === "sandbox" ? "machineImagePicker" : "machineContainerPicker")}
+								value={chosen?.id ?? null}
+								onChange={(next) => changed(mode === "sandbox" ? setImage : setContainer)(next)}
+								disabled={busy || !targets.value.items.length}
+							/>
+							{!targets.value.items.length && (
+								<RowNote>{t(mode === "sandbox" ? "machineImagesEmpty" : "machineContainersEmpty")}</RowNote>
+							)}
+							{(mode === "sandbox" ? image : container) && !chosen && (
+								<RowNote>{t("machineTargetMissing")}</RowNote>
+							)}
+							{targets.value.limited && <RowNote>{t("machineInventoryLimited")}</RowNote>}
+						</>
+					)}
+				</Stack>
+			) : null}
+			{mode === "sandbox" && (
+				<>
 					<Field.Root disabled={busy}>
 						<Field.Label>{t("sandboxPreset")}</Field.Label>
 						<SegmentedControl.Root<Preset>

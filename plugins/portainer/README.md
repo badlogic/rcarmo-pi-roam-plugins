@@ -70,6 +70,8 @@ For other operations, see `request_help`. Use `request` for raw `/api` or Docker
 
 Or [create a sandbox Machine](https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/portainer/docs/sandbox-machines.md): pick a source, Docker environment and an image already on the host, and Pi Roam provisions a disposable container with CPU, RAM, PID and storage caps, no network by default, and a lifetime after which it is deleted. Egress and privileged Docker-in-Docker are explicit per-sandbox opt-ins a person confirms; the sandbox Machine workflow is people-only. Separate endpoint **Use** with destructive workflows enabled can let an agent manage the underlying container. If the original source is removed, an authorised person can reconcile expired or failed sandboxes using a replacement connected to the same host.
 
+When you have **Edit** on the endpoint and **Make** in the workspace, use **Create sandbox** on a Docker host card or **Enrol as Machine** on a running container card. Both open the native Add Thing form with the card's target selected. You still need to review and make it. You can also start in Settings → Things, pick targets by name or enter the full IDs manually.
+
 ## Where the API key goes
 
 The browser sends the key to Pi Roam when you enter it. The server stores it in the active vault, checks the workflow rules and authenticates requests to Portainer. It clears the temporary key buffer after each operation. Dashboard reads and session tools never receive the stored key.

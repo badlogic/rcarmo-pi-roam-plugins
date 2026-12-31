@@ -57,11 +57,13 @@ import { CHECK_MS, createExec, inspectExec, inspectTarget, startExec } from "./m
 import {
 	ContainerMachine,
 	type ContainerMachineId,
+	MachineDiscovery,
 	MachineDraft,
 	SandboxDraft,
 	type SandboxHost,
 	SandboxRecord,
 } from "./machine-contract.ts";
+import { listMachineHosts, listMachineTargets, machineDiscoveryPin } from "./machine-discovery.server.ts";
 import { fullId, PI_ENV, refused, sameTarget, TargetPin } from "./machine-policy.ts";
 import { watchStanding } from "./machine-standing.server.ts";
 import { MachineTargets } from "./machine-targets.ts";
@@ -797,10 +799,47 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 		},
 	);
 
+	async function discover<T>(
+		principal: PiRoamPrincipal,
+		workspace: WorkspaceId,
+		source: EndpointId,
+		ctx: Ctx<PiRoamPrincipal>,
+		run: (auth: PortainerAuthConfig, revision: string, signal: AbortSignal) => Promise<T>,
+	) {
+		if (principal.kind !== "person" || reviewing >= 4) throw RESTRICT();
+		const bounded = withAbortSignal(AbortSignal.timeout(START_MS), ctx);
+		await reviewAuthority(principal.person, workspace, source, ctx, bounded);
+		if (reviewing >= 4) throw RESTRICT();
+		spend();
+		reviewing++;
+		try {
+			const parent = await sourceAvailable(workspace, source, ctx, bounded);
+			return await withSource(source, ctx, bounded, run, async () => {
+				await reviewAuthority(principal.person, workspace, source, ctx, bounded);
+				if ((await sourceAvailable(workspace, source, ctx, bounded)) !== parent) throw DRIFT();
+			});
+		} finally {
+			reviewing--;
+		}
+	}
+
+	host.serve(
+		MachineDiscovery,
+		({ workspace }, principal) => ({
+			hosts: ({ source }, ctx) =>
+				discover(principal, workspace, source, ctx, (auth, _, signal) => listMachineHosts(auth, signal)),
+			targets: ({ source, environment, mode }, ctx) =>
+				discover(principal, workspace, source, ctx, (auth, revision, signal) =>
+					listMachineTargets(auth, revision, environment, mode, signal),
+				),
+		}),
+		{ admit: (_params, principal) => constant(principal.kind === "person" ? ON : OFF) },
+	);
+
 	host.serve(
 		MachineDraft,
 		({ workspace }, principal) => ({
-			review: async (selection, ctx) => {
+			review: async ({ discovery, ...selection }, ctx) => {
 				if (principal.kind !== "person" || selection.verifiedHttp1 !== true || reviewing >= 4) throw RESTRICT();
 				fullId(selection.container);
 				spend();
@@ -813,6 +852,11 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 						inspectTarget(auth, revision, selection, signal),
 					);
 					await reviewAuthority(principal.person, workspace, selection.source, ctx, bounded);
+					if (
+						discovery !== undefined &&
+						discovery !== machineDiscoveryPin(pin, pin.revision, selection.environment)
+					)
+						throw DRIFT();
 					cleanupReviews();
 					if (stopped || reviews.size >= 32) throw RESTRICT();
 					const review = randomBytes(16).toString("hex");
@@ -871,7 +915,15 @@ export function serveContainerMachines(host: FacetHost<PiRoamPrincipal>, withSou
 						return preflightSandbox(auth, plan, signal);
 					});
 					await reviewAuthority(principal.person, workspace, request.source, ctx, bounded);
-					if (!preflight.problems.length) checkSandboxQuota(records(), { ...scope, engine: preflight.engine });
+					if (!preflight.problems.length) {
+						if (
+							request.discovery !== undefined &&
+							(request.discovery !== machineDiscoveryPin(preflight, revision, request.environment) ||
+								request.image !== preflight.imageId)
+						)
+							throw DRIFT();
+						checkSandboxQuota(records(), { ...scope, engine: preflight.engine });
+					}
 					const limits = SANDBOX_PRESETS[request.preset];
 					const summary =
 						`${request.preset}: ${limits.cpus} CPU · ${formatBytes(limits.memory)} RAM (swap capped at RAM) · ` +

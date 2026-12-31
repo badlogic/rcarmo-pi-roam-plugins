@@ -22,7 +22,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { type EndpointId, EndpointKind, PortainerDraft } from "../contract.ts";
-import { ContainerMachine, type ContainerMachineId, SandboxDraft } from "../machine-contract.ts";
+import { ContainerMachine, type ContainerMachineId, MachineDiscovery, SandboxDraft } from "../machine-contract.ts";
 import { endpointProblems, inspectContainer, WORKLOAD_LABEL } from "../machine-policy.ts";
 import { teardownSandbox } from "../sandbox-client.server.ts";
 import {
@@ -449,6 +449,9 @@ async function fakePortainer(t: TestContext, dir: string) {
 		deleteFails: false,
 		deleteProxy404: false,
 		imageMissing: false,
+		afterDiscoveryRead: undefined as (() => void) | undefined,
+		imageRows: [] as unknown[],
+		containerRows: [] as unknown[],
 		startFails: false,
 		probeFails: false,
 		driftMemory: false,
@@ -468,15 +471,24 @@ async function fakePortainer(t: TestContext, dir: string) {
 			return void send({ Id: 1, Role: record.role });
 		}
 		if (request.method === "GET" && path === "/prefix/api/status") return void send({ InstanceID: record.instance });
-		if (request.method === "GET" && path === `/prefix/api/endpoints/${ENV}`)
-			return void send({
-				Id: ENV,
-				Type: record.endpointType,
-				Status: 1,
-				ContainerEngine: "docker",
-				URL: record.backend,
-				TLSConfig: { TLS: true, TLSSkipVerify: false, TLSCACert: "ca", TLSCert: "cert", TLSKey: "key" },
-			});
+		const endpoint = {
+			Id: ENV,
+			Name: "Fixture Docker",
+			Type: record.endpointType,
+			Status: 1,
+			ContainerEngine: "docker",
+			URL: record.backend,
+			TLSConfig: { TLS: true, TLSSkipVerify: false, TLSCACert: "ca", TLSCert: "cert", TLSKey: "key" },
+		};
+		if (request.method === "GET" && path === `/prefix/api/endpoints/${ENV}`) return void send(endpoint);
+		if (request.method === "GET" && path === "/prefix/api/endpoints") {
+			if (url.searchParams.get("excludeSnapshots") !== "true" || url.searchParams.get("limit") !== "61")
+				return void send({}, 400);
+			return void send([
+				endpoint,
+				{ ...endpoint, Id: 13, Name: "Remote agent", Type: 2, URL: "tcp://secret.invalid:9001" },
+			]);
+		}
 		if (request.method === "GET" && path === `${ROUTE}/info`)
 			return void send({
 				OSType: "linux",
@@ -485,7 +497,10 @@ async function fakePortainer(t: TestContext, dir: string) {
 				Driver: "overlay2",
 				NCPU: 8,
 			});
-		if (request.method === "GET" && path === `${ROUTE}/images/${IMAGE}/json`) {
+		if (
+			request.method === "GET" &&
+			(path === `${ROUTE}/images/${IMAGE}/json` || path === `${ROUTE}/images/${IMAGE_ID}/json`)
+		) {
 			if (record.imageMissing) return void send({ message: "no such image" }, 404);
 			return void send({
 				Id: IMAGE_ID,
@@ -494,6 +509,13 @@ async function fakePortainer(t: TestContext, dir: string) {
 				Config: { User: "1000:1000", Volumes: record.volumes },
 			});
 		}
+		if (request.method === "GET" && path === `${ROUTE}/images/json`) {
+			record.afterDiscoveryRead?.();
+			return void send(record.imageRows);
+		}
+		if (request.method === "GET" && path === `${ROUTE}/containers/json` && url.searchParams.get("all") === "0")
+			return void send(record.containerRows);
+
 		if (request.method === "POST" && path === `${ROUTE}/containers/create`) {
 			await record.beforeCreate?.();
 			const name = url.searchParams.get("name") ?? "";
@@ -613,6 +635,123 @@ it("requires administrator authority to confirm a recorded sandbox was removed o
 	assert.equal(fixture.record.stopCalls, 0);
 	assert.equal(fixture.record.deleteCalls, 0);
 });
+
+it(
+	"bounds guided discovery to a person's editable source and Make workspace and pins the listed host",
+	{ timeout: 60_000 },
+	async (t) => {
+		const dir = await mkdtemp(join(tmpdir(), "pm-sandbox-discover-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const fixture = await fakePortainer(t, dir);
+		const root = join(dir, "stage");
+		const plugin = await stagePlugin(root, "portainer");
+		const server = await testServer({ plugins: [root, TEST_MODEL_PROVIDER] }, ctx);
+		try {
+			const options = { plugins: [plugin, builtInPlugin("environments")] };
+			const h = await testHarness(server, options, ctx);
+			try {
+				const other = await testHarness(server, options, ctx);
+				try {
+					const by = await owner(server, ctx);
+					const viewer = await person(server, { name: "Fixture viewer", in: [h.workspace], role: "viewer" }, ctx);
+					const run = <T>(principal: PiRoamPrincipal, call: Parameters<typeof server.host.root<T>>[0]) =>
+						server.host.root(call, ctx, { principal });
+					const source = await run(by, async (c) => {
+						const draft = await c.get(PortainerDraft, {});
+						const space = await c.get(Workspace, { workspace: h.workspace });
+						const { keyHandle } = await draft.stageKey({ secret: KEY }, c);
+						return (
+							await space.makeThing!(
+								{
+									kind: EndpointKind.name,
+									name: "Fixture source",
+									input: { baseUrl: fixture.url, keyHandle, readOnly: false, allowDestructive: true },
+								},
+								c,
+							)
+						).thing as EndpointId;
+					});
+					const hosts = (principal: PiRoamPrincipal, workspace = h.workspace) =>
+						run(principal, async (c) => (await c.get(MachineDiscovery, { workspace })).hosts({ source }, c));
+					const targets = (mode: "sandbox" | "enrol", environment = ENV, principal: PiRoamPrincipal = by) =>
+						run(principal, async (c) =>
+							(await c.get(MachineDiscovery, { workspace: h.workspace })).targets(
+								{ source, environment, mode },
+								c,
+							),
+						);
+					const worker = { kind: "worker", session: other.session } as const;
+					await assert.rejects(hosts(worker));
+					await assert.rejects(hosts(viewer));
+					await assert.rejects(hosts(by, other.workspace));
+					await assert.rejects(targets("enrol", ENV, viewer));
+					assert.equal(fixture.record.requests, 0);
+					const listed = await hosts(by);
+					assert.deepEqual(listed.items[0], { id: ENV, name: "Fixture Docker" });
+					assert.match(listed.items[1]?.issue ?? "", /Portainer Agent/);
+					assert.ok(!/secret\.invalid|engine\.invalid|TLSConfig/.test(JSON.stringify(listed)));
+					await assert.rejects(targets("sandbox", ENV + 99));
+					fixture.record.imageRows = [
+						{ Id: IMAGE_ID, RepoTags: ["fixtures/base:stable", "<none>:<none>"], Config: { Env: [KEY] } },
+						{ Id: "sha256:truncated", RepoTags: ["not-selectable:latest"] },
+					];
+					const images = await targets("sandbox");
+					assert.deepEqual(images.items, [{ id: IMAGE_ID, name: "fixtures/base:stable" }]);
+					assert.match(images.pin, /^[a-f0-9]{64}$/);
+					fixture.record.imageRows = Array.from({ length: 61 }, (_, n) => ({
+						Id: `sha256:${n.toString(16).padStart(64, "0")}`,
+						RepoTags: [`fixture:${n}`],
+					}));
+					const capped = await targets("sandbox");
+					assert.equal(capped.items.length, 60);
+					assert.equal(capped.limited, true);
+					const prepared = {
+						Id: "a".repeat(64),
+						State: "running",
+						Names: ["/prepared"],
+						Labels: { [WORKLOAD_LABEL]: plan().workload, secret: KEY },
+						NetworkSettings: { Networks: { none: {} } },
+						Mounts: [],
+					};
+					fixture.record.containerRows = [
+						prepared,
+						{ ...prepared, Id: "b".repeat(64), State: "exited" },
+						{ ...prepared, Id: "c".repeat(64), Labels: {} },
+						{
+							...prepared,
+							Id: "d".repeat(64),
+							Labels: { ...prepared.Labels, "com.docker.swarm.service.name": "worker" },
+						},
+						{ ...prepared, Id: "e".repeat(64), Mounts: [{ Type: "bind" }] },
+					];
+					assert.deepEqual((await targets("enrol")).items, [{ id: prepared.Id, name: "prepared" }]);
+					const review = () =>
+						run(by, async (c) =>
+							(await c.get(SandboxDraft, { workspace: h.workspace })).review(
+								{ ...request({ image: IMAGE_ID }), source, verifiedHttp1: true, discovery: images.pin },
+								c,
+							),
+						);
+					assert.ok((await review()).review);
+					fixture.record.engine = "other-engine";
+					await assert.rejects(review(), /changed/);
+					fixture.record.engine = "fixture-engine";
+					fixture.record.afterDiscoveryRead = () => {
+						fixture.record.engine = "other-engine";
+					};
+					await assert.rejects(targets("sandbox"), /host changed/);
+					assert.equal(fixture.record.creates + fixture.record.stopCalls + fixture.record.deleteCalls, 0);
+				} finally {
+					await other.close(ctx);
+				}
+			} finally {
+				await h.close(ctx);
+			}
+		} finally {
+			await server.close(ctx);
+		}
+	},
+);
 
 it("provisions, quotas, tears down and expires sandboxes through a fake Portainer", { timeout: 90000 }, async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pm-sandbox-"));

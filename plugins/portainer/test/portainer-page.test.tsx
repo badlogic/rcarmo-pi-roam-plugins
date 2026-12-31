@@ -1167,11 +1167,8 @@ it("reconciles an unavailable sandbox source using the selected replacement and 
 	const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Reconcile with selected source" });
 	assert.ok(button.disabled);
 	const picker = await screen.findByRole("combobox", { name: "Source Portainer endpoint" });
-	picker.focus();
-	await user.keyboard("{Enter}");
-	await screen.findByRole("option", { name: "Replacement Portainer" });
-	await user.keyboard("{ArrowDown}{Enter}");
 	await waitFor(() => assert.match(picker.textContent ?? "", /Replacement Portainer/));
+	await user.click(screen.getByRole("checkbox", { name: "Enter target details manually" }));
 	assert.ok(button.disabled);
 	const environment = screen.getByRole<HTMLInputElement>("textbox", { name: "Docker environment ID" });
 	fireEvent.change(environment, { target: { value: "3" } });
@@ -1271,9 +1268,8 @@ it("reviews a container only after explicit transport confirmation, with live so
 	// The Make form opens on Create sandbox; this test covers enrolment of an existing container.
 	await user.click(await screen.findByRole("button", { name: "Enrol existing container" }));
 	const picker = await screen.findByRole("combobox", { name: "Source Portainer endpoint" });
-	await user.click(picker);
-	assert.equal(screen.queryByRole("option", { name: "Use only Portainer" }), null);
-	await user.click(await screen.findByRole("option", { name: "Editable Portainer" }));
+	await waitFor(() => assert.equal(picker.textContent, "Editable Portainer"));
+	await user.click(screen.getByRole("checkbox", { name: "Enter target details manually" }));
 	const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Full Docker container ID" });
 	fireEvent.change(screen.getByRole("textbox", { name: "Docker environment ID" }), { target: { value: "3" } });
 	fireEvent.change(input, { target: { value: container } });
@@ -1314,8 +1310,10 @@ it("reviews a container only after explicit transport confirmation, with live so
 	const environment = screen.getByRole<HTMLInputElement>("textbox", { name: "Docker environment ID" });
 	fireEvent.change(environment, { target: { value: "4" } });
 	assert.equal(confirmed().getAttribute("aria-checked"), "false");
+	assert.equal(input.value, "", "changing the host clears the previous container ID");
 	assert.equal(review.disabled, true);
 	fireEvent.change(environment, { target: { value: "3" } });
+	fireEvent.change(input, { target: { value: container } });
 	await user.click(confirmed());
 	page.behavior.setTicks(endpointB, ["use", "edit"]);
 	await user.click(picker);
@@ -1324,6 +1322,9 @@ it("reviews a container only after explicit transport confirmation, with live so
 	assert.equal(review.disabled, true);
 	await user.click(picker);
 	await user.click(await screen.findByRole("option", { name: "Editable Portainer" }));
+	assert.equal(environment.value, "", "changing sources clears the environment ID");
+	fireEvent.change(environment, { target: { value: "3" } });
+	fireEvent.change(input, { target: { value: container } });
 	await user.click(confirmed());
 	reviewed = Promise.withResolvers<void>();
 	await user.click(review);
