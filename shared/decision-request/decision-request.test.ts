@@ -26,18 +26,20 @@ const input = checkNativeInput({
 		},
 		{ question: "Which room?" },
 	],
-	origin: { session: "session", conversation: "2", invocation: "3", toolCall: "call" },
+	correlation: "00000000-0000-4000-8000-000000000002",
 });
 const request = "00000000-0000-7000-8000-000000000001" as RequestId;
 const expires = Date.now() + 60_000;
-const binding = bindingFor(request, input, expires);
+const origin = { session: "session" as SessionId, conversation: "2", toolCall: "call" };
+const binding = bindingFor(request, input, origin, expires);
 const ada = { person: "Ada" as PersonId, name: "Ada" };
 const lee = { person: "Lee" as PersonId, name: "Lee" };
 const yes = () => {};
 const guard = { revision: 0, draftRevision: 0 };
 
 it("validates bounded requests and projects only the open rows and displayed note", () => {
-	const { origin, ...matter } = input;
+	const { correlation: _correlation, ...matter } = input;
+	assert.throws(() => checkNativeInput({ ...matter, correlation: "00000000-0000-7000-8000-000000000002" }));
 	assert.equal(checkValue(MatterSchema, matter), undefined);
 	assert.equal(checkValue(MatterSchema, { ...matter, session: "different" }) !== undefined, true);
 	for (const malformed of [
@@ -54,7 +56,7 @@ it("validates bounded requests and projects only the open rows and displayed not
 		assert.throws(() => checkMatter({ ...matter, questions: malformed } as Matter));
 	for (const bad of ["0", " 2", "02", "9007199254740992", "1e1", "30\n"]) assert.equal(safeId(bad), undefined);
 	assert.equal(safeId("9007199254740991"), Number.MAX_SAFE_INTEGER);
-	assert.throws(() => checkNativeInput({ ...input, origin: { ...origin, conversation: "9007199254740992" } }));
+	assert.throws(() => checkNativeInput({ ...input, origin }));
 	const selected = project(
 		matter,
 		{
@@ -65,7 +67,11 @@ it("validates bounded requests and projects only the open rows and displayed not
 		false,
 	);
 	assert.equal(selected.remaining, 2);
-	assert.match(selected.text, /Monday, Friday.*Known[^\n]*\n.*still open.*Which room/);
+	assert.deepEqual(JSON.parse(selected.text), {
+		about: "Opening hours",
+		answers: [{ row: 1, question: "Which day?", selected: ["Monday", "Friday"], words: "Known." }],
+		stillOpen: [{ row: 2, question: "Which room?" }],
+	});
 	assert.doesNotMatch(selected.text, /invisible/);
 	assert.equal(project(matter, { each: {}, all: "For both" }, 3, true).remaining, 0);
 	assert.throws(() => project(matter, { each: { q1: { picks: ["Friday"], words: "" } }, all: "Hidden" }, 2, true));

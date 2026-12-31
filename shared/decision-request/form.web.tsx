@@ -7,6 +7,7 @@ import {
 	useAction,
 	useHeld,
 	useMessages,
+	useRequest,
 } from "@earendil-works/pi-roam/v1/web";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DecisionForm, type DecisionLabels } from "../decision-form/decision-form.tsx";
@@ -42,12 +43,15 @@ const readKey = (versions: Versions | null) =>
 export function decisionRequestForm(protocol: Protocol, messages: Messages) {
 	return function Form(props: Props) {
 		const { request, workspace, session, input, status, refreshing } = props;
-		const matches = session && workspace === session && input.origin.session === session;
-		const hold = useHeld(
-			protocol.desk,
-			status === "open" && matches ? { request, session, conversation: input.origin.conversation } : undefined,
-			READ,
-		);
+		const locate = status === "open" && session !== undefined && workspace === session;
+		// Form props give the authorized session, but not the conversation key. Use the native read's
+		// authorized projection and let the desk recheck it at every operation.
+		const { shown, failed, unavailable } = useRequest(locate ? request : undefined);
+		const origin = shown?.conversation;
+		const scope =
+			locate && origin && origin.session === session ? { request, session, conversation: origin.key } : undefined;
+		const hold = useHeld(protocol.desk, scope, READ);
+		const loading = locate && ((!shown && !failed && !unavailable) || hold.kind === "loading" || refreshing);
 		const { t } = useMessages(messages);
 		if (status !== "open") return null;
 		const desk = hold.kind === "ready" ? hold.held.can.answer : undefined;
@@ -55,7 +59,7 @@ export function decisionRequestForm(protocol: Protocol, messages: Messages) {
 			<div className={styles.request} data-decision-native={props.compact ? "compact" : "full"}>
 				{desk && hold.kind === "ready" ? (
 					<Editor {...props} desk={desk} versions={hold.held.data.versions} messages={messages} />
-				) : matches && (hold.kind === "loading" || refreshing) ? (
+				) : loading ? (
 					<LoadingStatus label={t("loading")} />
 				) : (
 					<>

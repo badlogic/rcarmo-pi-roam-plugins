@@ -20,19 +20,19 @@ import {
 	str,
 	union,
 } from "@earendil-works/pi-roam/v1";
-import { Answer, checkMatter, Draft, matterFields } from "./matter.ts";
+import { Answer, checkMatter, Draft, MAX_REPLY_BYTES, matterFields } from "./matter.ts";
 
 const LIFE = 7 * 86_400_000;
 export const DecisionId = str<RequestId>({ pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" });
 const OriginNumber = str({ pattern: "^[1-9][0-9]{0,15}$" });
-const Origin = obj({
-	session: SessionId,
-	conversation: OriginNumber,
-	invocation: OriginNumber,
-	toolCall: str({ min: 1, max: 400 }),
+const Correlation = str({
+	min: 36,
+	max: 36,
+	pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
 });
-export type Origin = Static<typeof Origin>;
-export const NativeInput = obj({ ...matterFields, origin: Origin });
+// Native input is visible to recipients without transcript Read. This random value identifies the input
+// to the native answer validator; it is not an address or an answer token.
+export const NativeInput = obj({ ...matterFields, correlation: Correlation });
 export type NativeInput = Static<typeof NativeInput>;
 const TerminalAnswer = obj({ receipt: str({ min: 36, max: 36 }) });
 export type TerminalAnswer = Static<typeof TerminalAnswer>;
@@ -45,8 +45,6 @@ export function safeId(key: string) {
 export function checkNativeInput(value: unknown): NativeInput {
 	if (checkValue(NativeInput, value) !== undefined) throw invalid("args", "Invalid decision request.");
 	const input = value as NativeInput;
-	if (!safeId(input.origin.conversation) || !safeId(input.origin.invocation))
-		throw invalid("args", "Invalid decision origin.");
 	checkMatter(input);
 	return input;
 }
@@ -79,7 +77,8 @@ const Delivery = obj({
 	sequence: int({ min: 1, max: 6 }),
 	person: PersonId,
 	name: str({ min: 1, max: 200 }),
-	text: str({ min: 1, max: 64_000 }),
+	// The bounded reply plus JSON-escaped question labels, heading and envelope.
+	text: str({ min: 1, max: MAX_REPLY_BYTES + 16_000 }),
 });
 export type Delivery = Static<typeof Delivery>;
 
@@ -118,20 +117,13 @@ export function decisionProtocol(owner: ReturnType<typeof plugin>) {
 		},
 		ticks: { answer: { gives: ["versions", "read", "save", "send"] } },
 	});
-	const bind = owner.remote("decision-bind", {
-		version: 1,
-		params: { session: SessionId },
-		hostAddress: () => Server(),
-		admission: obj({}),
-		methods: { register: method(obj({ request: DecisionId, input: NativeInput }), nul()) },
-	});
 	const delivery = owner.remote("decision-delivery", {
 		version: 1,
 		params: { session: SessionId },
 		hostAddress: ({ session }) => Session({ session }),
 		admission: obj({}),
-		methods: { deliver: method(Delivery, oneOf("admitted", "placed", "gone")) },
+		methods: { deliver: method(Delivery, oneOf("admitted", "placed", "paused", "gone")) },
 	});
-	return { type, desk, bind, delivery };
+	return { type, desk, delivery };
 }
 export type Protocol = ReturnType<typeof decisionProtocol>;

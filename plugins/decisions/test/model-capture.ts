@@ -48,7 +48,9 @@ export default defineFacet((_host, self) => self.contribute(HarnessPlugins, [def
 	);
 	return {
 		pluginDir,
-		captured: async (): Promise<{ conversation?: string; messages?: unknown[]; hold?: boolean }[]> => {
+		captured: async (): Promise<
+			{ conversation?: string; messages?: { type: string; text?: string }[][]; hold?: boolean }[]
+		> => {
 			const log = await readFile(path, "utf8").catch(() => "");
 			return log
 				.trim()

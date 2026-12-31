@@ -1,12 +1,6 @@
-import {
-	contribute,
-	type FacetHost,
-	forbidden,
-	type PiRoamPrincipal,
-	SessionRequestReceipt,
-	withAbortSignal,
-} from "@earendil-works/pi-roam/v1";
-import { chord, defineExtension, raiseAsAgents, withRequestInvocation } from "@earendil-works/pi-roam/v1/worker";
+import { randomUUID } from "node:crypto";
+import { contribute, type FacetHost, type PiRoamPrincipal, SessionRequestReceipt } from "@earendil-works/pi-roam/v1";
+import { defineExtension, raiseAsAgents, withRequestInvocation } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, HarnessPlugins } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Matter } from "./matter.ts";
 import { checkNativeInput, type Protocol } from "./protocol.ts";
@@ -31,39 +25,14 @@ export function contributeAskPerson(
 						structuredOutputSchema: SessionRequestReceipt,
 						replay: "safe",
 						execute: async (matter, api, context) => {
-							const session = await chord(async ({ principal }) => {
-								if (principal?.kind !== "worker")
-									throw forbidden("Only an agent in a session can ask for a decision.");
-								return principal.session;
-							}, context);
-							const input = checkNativeInput({
-								...matter,
-								origin: {
-									session,
-									conversation: String(api.conversationId),
-									invocation: String(api.taskId),
-									toolCall: api.callId,
-								},
-							});
+							const input = checkNativeInput({ ...matter, correlation: randomUUID() });
+							// Things records the trusted origin with the raise and keeps the original input on an exact retry.
+							// Do not make a second worker write from the proposed input, which may not be the stored input.
 							const raised = await raiseAsAgents(
 								protocol.type,
 								{ input, why: "" },
 								withRequestInvocation(api, context),
 							);
-							if (raised.status === "open") {
-								try {
-									await chord(async (ctx) => {
-										const bound = await ctx.get(protocol.bind, { session }, { readyTimeout: 1_000 });
-										await bound.register(
-											{ request: raised.request, input },
-											withAbortSignal(AbortSignal.timeout(1_000), ctx),
-										);
-									}, context);
-								} catch {
-									// The native receipt is already committed. A fresh person view can recover registration.
-									context.abortSignal?.throwIfAborted();
-								}
-							}
 							return answered(raised);
 						},
 					}),

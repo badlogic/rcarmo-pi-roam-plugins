@@ -12,7 +12,6 @@ import {
 	type PiRoamPrincipal,
 	Request,
 	RequestInbox,
-	SessionRequests,
 	until,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
@@ -28,7 +27,7 @@ import {
 import { ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import { runDeliveries } from "./delivery.server.ts";
 import { checkNativeInput, DecisionId, type Protocol, type SendResult, safeId, type Versions } from "./protocol.ts";
-import { attested, bindingFor, DecisionStore, denied, inputFingerprint, inputScope } from "./store.server.ts";
+import { attested, bindingFor, DecisionStore, denied, inputFingerprint } from "./store.server.ts";
 
 const APP_DENIED = deny("This decision is not available to answer here.");
 const APP_ALLOWED = allow({ granted: ["answer"] as const });
@@ -41,7 +40,7 @@ export function serveDecisions(
 	lifetimeName: string,
 ) {
 	let service: { store: DecisionStore; jobs: ReturnType<typeof runDeliveries> } | undefined;
-	const active = new Map<string, { scope: string; fingerprint: string; validate(): void }>();
+	const active = new Map<string, { correlation: string; fingerprint: string; validate(): void }>();
 	contribute(host, lifetimeName, (part) => {
 		const runtime = part.registry(ServerRuntime);
 		part.open(
@@ -69,44 +68,14 @@ export function serveDecisions(
 				const { receipt } = protocol.type.answerAt(rawAnswer) as { receipt: string };
 				const attempt = active.get(receipt);
 				if (!attempt || !service) throw invalid("args", "Use the decision form to answer this request.");
-				// This hook receives neither request id nor caller. The opaque receipt never goes to the browser
-				// before commit. Bind the only active call to this exact invocation, input, intent and responder.
-				if (inputScope(input) !== attempt.scope || inputFingerprint(input) !== attempt.fingerprint) throw denied();
+				// This hook receives neither request id nor caller. The receipt is private until settlement.
+				// Tie the in-flight answer to the stored input and recheck the intent and responder.
+				if (input.correlation !== attempt.correlation || inputFingerprint(input) !== attempt.fingerprint)
+					throw denied();
 				attempt.validate();
 			},
 		},
 	]);
-	host.serve(
-		protocol.bind,
-		({ session }, principal) => ({
-			register: async ({ request, input: rawInput }, ctx) => {
-				const current = service;
-				if (
-					!current ||
-					principal.kind !== "worker" ||
-					principal.session !== session ||
-					ctx.principal?.kind !== "worker" ||
-					ctx.principal.session !== session
-				)
-					throw denied();
-				const input = checkNativeInput(rawInput);
-				if (input.origin.session !== session) throw denied();
-				const history = await ctx.get(SessionRequests, { session });
-				const receipt = await history.read({ request }, ctx);
-				if (receipt.request !== request || receipt.type !== protocol.type.name) throw denied();
-				if (receipt.status === "open") {
-					current.store.bind(bindingFor(request, input, receipt.expiresAt), input, () => {
-						ctx.abortSignal?.throwIfAborted();
-						if (current !== service || receipt.expiresAt <= Date.now()) throw denied();
-					});
-					current.jobs.wake();
-				}
-				return null;
-			},
-		}),
-		{ admit: ({ session }, p) => constant(p.kind === "worker" && p.session === session ? allow({}) : APP_DENIED) },
-	);
-
 	host.serve(
 		protocol.desk,
 		({ session, conversation, request }, principal, _admitted, ref) => {
@@ -212,19 +181,24 @@ export function serveDecisions(
 						view.youAnswered ||
 						view.conversation?.session !== session ||
 						view.conversation.key !== conversation ||
+						!view.conversation.toolCall ||
 						view.rule.kind !== "first"
 					)
 						throw denied();
 					deadline = view.expiresAt;
 					const input = checkNativeInput(view.input);
-					if (
-						input.origin.session !== session ||
-						input.origin.conversation !== conversation ||
-						input.origin.toolCall !== view.conversation.toolCall
-					)
-						throw denied();
-					const binding = bindingFor(request, input, deadline);
-					// Recover a raise/register gap from a fresh native, person's view of the exact worker origin.
+					// Bind only from the recipient's fresh authorized native origin. A worker need not register
+					// after raising; Things already keeps the input and origin together across retries.
+					const binding = bindingFor(
+						view.request,
+						input,
+						{
+							session: view.conversation.session,
+							conversation: view.conversation.key,
+							toolCall: view.conversation.toolCall,
+						},
+						deadline,
+					);
 					service.store.bind(binding, input, fence);
 					service.jobs.wake();
 					verified = true;
@@ -252,7 +226,7 @@ export function serveDecisions(
 						if (result.kind !== "reserve") return result;
 						const { intent } = result;
 						active.set(intent.receipt, {
-							scope: binding.scope,
+							correlation: binding.correlation,
 							fingerprint: binding.fingerprint,
 							validate() {
 								fence();

@@ -8,19 +8,21 @@ import {
 	type PersonId,
 	type RequestId,
 	type RequestOutcome,
+	type SessionId,
 } from "@earendil-works/pi-roam/v1";
 import { EMPTY_REPLY, type Reply } from "../decision-form/decisions.ts";
 import { initialMask, MAX_REPLY_BYTES, project, skipText, visibleDraft } from "./matter.ts";
-import type { Delivery, NativeInput, Origin, Send, SendResult, Snapshot } from "./protocol.ts";
+import type { Delivery, NativeInput, Send, SendResult, Snapshot } from "./protocol.ts";
 
 export const denied = () => forbidden("This decision is not available to answer here.");
 export const RESERVATION_MS = 30_000;
 export const CHECK_MS = 15_000;
 const OUTBOX_MS = 86_400_000;
 
-export type Binding = Omit<Origin, "invocation"> & {
+type NativeOrigin = { session: SessionId; conversation: string; toolCall: string };
+export type Binding = NativeOrigin & {
 	request: RequestId;
-	scope: string;
+	correlation: string;
 	fingerprint: string;
 	expires: number;
 };
@@ -40,18 +42,8 @@ function canonical(value: JsonValue): string {
 }
 const digest = (value: JsonValue) => createHash("sha256").update(canonical(value)).digest("hex");
 export const inputFingerprint = (input: NativeInput) => digest(input);
-export const inputScope = (input: NativeInput) => digest(input.origin);
-export function bindingFor(request: RequestId, input: NativeInput, expires: number): Binding {
-	const { session, conversation, toolCall } = input.origin;
-	return {
-		request,
-		session,
-		conversation,
-		toolCall,
-		scope: inputScope(input),
-		fingerprint: inputFingerprint(input),
-		expires,
-	};
+export function bindingFor(request: RequestId, input: NativeInput, origin: NativeOrigin, expires: number): Binding {
+	return { ...origin, request, correlation: input.correlation, fingerprint: inputFingerprint(input), expires };
 }
 export function sameBinding(left: Binding, right: Binding) {
 	return (
@@ -59,7 +51,7 @@ export function sameBinding(left: Binding, right: Binding) {
 		left.session === right.session &&
 		left.conversation === right.conversation &&
 		left.fingerprint === right.fingerprint &&
-		left.scope === right.scope &&
+		left.correlation === right.correlation &&
 		left.toolCall === right.toolCall &&
 		left.expires === right.expires
 	);
@@ -102,7 +94,7 @@ export class DecisionStore {
 				PRAGMA temp_store=MEMORY;
 				CREATE TABLE IF NOT EXISTS asks (
 					request TEXT PRIMARY KEY, session TEXT NOT NULL, conversation TEXT NOT NULL,
-					toolCall TEXT NOT NULL, scope TEXT NOT NULL UNIQUE, fingerprint TEXT NOT NULL,
+					toolCall TEXT NOT NULL, correlation TEXT NOT NULL UNIQUE, fingerprint TEXT NOT NULL,
 					expires INTEGER NOT NULL, revision INTEGER NOT NULL, left INTEGER NOT NULL, due INTEGER NOT NULL
 				);
 				CREATE INDEX IF NOT EXISTS asks_due ON asks(due,request);
@@ -161,7 +153,7 @@ export class DecisionStore {
 	get(request: RequestId): Bound | undefined {
 		return this.#db
 			.prepare(
-				"SELECT request,session,conversation,toolCall,scope,fingerprint,expires,revision,left FROM asks WHERE request=?",
+				"SELECT request,session,conversation,toolCall,correlation,fingerprint,expires,revision,left FROM asks WHERE request=?",
 			)
 			.get(request) as Bound | undefined;
 	}
@@ -170,8 +162,8 @@ export class DecisionStore {
 			const current = this.get(binding.request);
 			if (current && !sameBinding(current, binding)) throw denied();
 			if (current) return current;
-			const sameScope = this.#db.prepare("SELECT request FROM asks WHERE scope=?").get(binding.scope);
-			if (sameScope) throw denied();
+			const sameInput = this.#db.prepare("SELECT request FROM asks WHERE correlation=?").get(binding.correlation);
+			if (sameInput) throw denied();
 			const left = initialMask(input);
 			this.#db
 				.prepare("INSERT INTO asks VALUES (?,?,?,?,?,?,?,?,?,?)")
@@ -180,7 +172,7 @@ export class DecisionStore {
 					binding.session,
 					binding.conversation,
 					binding.toolCall,
-					binding.scope,
+					binding.correlation,
 					binding.fingerprint,
 					binding.expires,
 					0,
@@ -338,7 +330,8 @@ export class DecisionStore {
 	eraseDrafts(request: RequestId) {
 		if (this.#db.prepare("DELETE FROM drafts WHERE request=?").run(request).changes) this.#publish(request);
 	}
-	stop(request: RequestId) {
+	/** Keep a tombstone until native close so a lost origin cannot recreate an open form on the next read. */
+	loseOrigin(request: RequestId) {
 		this.#tx(() => {
 			this.#db.prepare("DELETE FROM outbox WHERE request=?").run(request);
 			this.#db.prepare("DELETE FROM drafts WHERE request=?").run(request);

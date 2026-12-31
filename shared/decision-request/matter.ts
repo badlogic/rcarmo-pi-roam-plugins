@@ -10,8 +10,8 @@ import {
 	MOST,
 	prepareSubmission,
 	type Reply,
-	replyText,
 	type SubmittedReply,
+	saidAt,
 } from "../decision-form/decisions.ts";
 
 const Choice = str({ min: 1, max: MAX.choice });
@@ -100,7 +100,18 @@ export function project(matter: Matter, input: SubmittedReply, mask: number, ful
 	const result = prepareSubmission(decision, { each: input.each, all: all ?? "" }, left, all !== undefined);
 	if (!result.ok) throw invalid("args", "No open question was answered.");
 	const remaining = mask & ~maskOf(result.answered);
-	return { remaining, text: replyText(decision, result.reply, openRows(remaining)) };
+	const answers = [];
+	const stillOpen = [];
+	for (const [at, { id, question }] of decision.questions.entries()) {
+		const label = { row: at + 1, question };
+		const said = saidAt(result.reply.each, id);
+		if (said) answers.push({ ...label, selected: said.picks, words: said.words.trim() });
+		if (remaining & (1 << at)) stillOpen.push(label);
+	}
+	const noteForAll = result.reply.all?.trim();
+	// Use a JSON list so two choices ["A", "B"] cannot read like one choice ["A, B"].
+	const text = JSON.stringify({ about: decision.about, answers, ...(noteForAll ? { noteForAll } : {}), stillOpen });
+	return { remaining, text };
 }
 
 /** Skip wording adapted from Kurowire v0.17.1 questions/kept.ts (skipText); this sends no draft. */

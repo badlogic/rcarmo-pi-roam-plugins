@@ -60,28 +60,7 @@ export function runDeliveries(
 				store.unreserve(request, intent.receipt);
 			if (Date.now() >= ask.expires) store.eraseDrafts(request); // the native deadline job determines the outcome
 		}
-		const next = store.next(ask);
-		if (!next && outcome.kind !== "open") {
-			store.remove(request);
-			return;
-		}
-		if (!next && !ask.left) return;
-		const [place] = await things.archivedOf({ workspaces: [ask.session] }, ctx);
-		ctx.abortSignal?.throwIfAborted();
-		if (place?.archived === true) {
-			store.stop(request);
-			return;
-		}
-		if (place?.workspace !== ask.session) return;
-		const route = await ctx.get(ConversationChoice, {
-			session: ask.session,
-			conversation: ask.conversation as ConversationKey,
-		});
-		if (await until(route.archived, () => true, ctx)) {
-			store.stop(request);
-			return;
-		}
-		if (outcome.kind === "open") {
+		if (outcome.kind === "open" && ask.left) {
 			const ids = store.draftPeople(request, draftCursor.get(request));
 			if (ids.length > 0) {
 				// PersonsRemoved runs live. Sweep bounded pages too, for removals made while the plugin was off.
@@ -95,7 +74,26 @@ export function runDeliveries(
 			if (ids.length === 16) draftCursor.set(request, ids[15]!);
 			else draftCursor.delete(request);
 		}
-		if (!next) return;
+		const next = store.next(ask);
+		if (!next) {
+			if (outcome.kind !== "open") store.remove(request);
+			return;
+		}
+		const [place] = await things.archivedOf({ workspaces: [ask.session] }, ctx);
+		ctx.abortSignal?.throwIfAborted();
+		if (things.restoring.value) return;
+		if (!place) {
+			// archivedOf omits workspaces that no longer stand, but returns archived workspaces.
+			store.remove(request);
+			return;
+		}
+		if (place.archived) return;
+		const route = await ctx.get(ConversationChoice, {
+			session: ask.session,
+			conversation: ask.conversation as ConversationKey,
+		});
+		// Archive is reversible. Keep progress, private drafts and unadmitted replies for the next sweep.
+		if (await until(route.archived, () => true, ctx)) return;
 		const person = await (await ctx.get(People, {})).named({ person: next.person }, ctx);
 		const worker = person && (await ctx.get(protocol.delivery, { session: ask.session }, { readyTimeout: 4_000 }));
 		const current = await read();
@@ -106,27 +104,27 @@ export function runDeliveries(
 			return;
 		}
 		if (current.kind !== "open") store.settle(request, current);
-		if (route.state.value.kind !== "live") return;
-		if (route.archived.value) {
-			store.stop(request);
-			return;
-		}
+		if (route.state.value.kind !== "live" || route.archived.value) return;
 		// The row could have been retired by a close or person cleanup while we waited for the worker.
 		if (store.next(ask)?.sequence !== next.sequence) return;
 		if (worker) {
-			const archived = new AbortController();
+			const halted = new AbortController();
 			const deliveryContext = withAbortSignal(
-				AbortSignal.any([archived.signal, ...(ctx.abortSignal ? [ctx.abortSignal] : [])]),
+				AbortSignal.any([halted.signal, ...(ctx.abortSignal ? [ctx.abortSignal] : [])]),
 				ctx,
 			);
-			void until(route.archived, Boolean, deliveryContext).then(
-				() => archived.abort(),
-				() => archived.abort(),
+			const halt = () => halted.abort();
+			void until(route.archived, Boolean, deliveryContext).then(halt, halt);
+			void until(native.outcome, (state) => state.kind === "gone" || state.kind === "closed", deliveryContext).then(
+				halt,
+				halt,
 			);
-			const delivered = await worker.deliver(next, deliveryContext).finally(() => archived.abort());
+			const delivered = await worker.deliver(next, deliveryContext).finally(halt);
 			ctx.abortSignal?.throwIfAborted();
+			if (delivered === "paused") return;
 			if (delivered === "gone") {
-				store.stop(request);
+				if (route.state.value.kind === "live" && !route.archived.value && !things.restoring.value)
+					store.loseOrigin(request);
 				return;
 			}
 			// Both admissions and already placed entries are durable deduplication points. They are not the same status.
