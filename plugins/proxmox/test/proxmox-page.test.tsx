@@ -1129,6 +1129,17 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 	const opened: unknown[] = [];
 	let attempts = 0;
 	const source = standInValue<string>("source-a");
+	const first = { ...SAMPLE_OVERVIEW, summary: { ...SAMPLE_SUMMARY, baseUrlHost: "fixture-a.invalid:8006" } };
+	const second = { ...SAMPLE_OVERVIEW, summary: { ...SAMPLE_SUMMARY, baseUrlHost: "fixture-b.invalid:8006" } };
+	const summary = standInValue(first.summary);
+	const oldInventory = Promise.withResolvers<void>();
+	const oldReview = Promise.withResolvers<void>();
+	const newInventory = Promise.withResolvers<void>();
+	let delayOld = false;
+	let oldStarted = false;
+	let oldFinished = false;
+	let oldReviewFinished = false;
+	let newStarted = false;
 	const page = await fixturePage(
 		{
 			as: { person: ids.person("guest-readiness-owner"), name: "Fixture owner", owner: true },
@@ -1141,9 +1152,21 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 			serve: [
 				standIn(ClusterKind, ({ self }) => ({
 					...NO_MACHINE_LINK,
-					summary: () => constant(SAMPLE_SUMMARY),
+					summary: () => summary.watch(self),
 					config: () => constant(SAMPLE_CONFIG),
-					overview: async () => SAMPLE_OVERVIEW,
+					overview: async () => {
+						if (source.value === "source-a") {
+							if (delayOld) {
+								oldStarted = true;
+								await oldInventory.promise;
+								oldFinished = true;
+							}
+							return first;
+						}
+						newStarted = true;
+						await newInventory.promise;
+						return second;
+					},
 					workflow: async () => ({ workflow: "metrics.vm", summary: "", result: [] }),
 					request: NO_MACHINE_LINK.openMachineLink,
 					setConnection: NO_MACHINE_LINK.openMachineLink,
@@ -1155,12 +1178,16 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 					reviewGuestReadiness: async ({ guest, sourceRevision }) => {
 						assert.deepEqual(guest, { type: "qemu", vmid: 117, name: "k3s-worker", node: "pve1" });
 						assert.equal(sourceRevision, source.value);
-						if (++attempts > 2) throw refused();
+						if (++attempts > 3) throw refused();
+						if (attempts === 2) {
+							await oldReview.promise;
+							oldReviewFinished = true;
+						}
 						return {
 							cluster,
 							clusterName: "Lab",
 							guest,
-							uid: "abcdefghijklmnopqrst",
+							uid: sourceRevision === "source-a" ? "abcdefghijklmnopqrst" : "bcdefghijklmnopqrstu",
 							registration: 1_800_000_000_123,
 							route: "unavailable" as const,
 						};
@@ -1180,14 +1207,19 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 		</ViewHostProvider>,
 	);
 	const { screen, user } = page;
-	await user.click(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
-	const readinessButton = () => screen.findByRole<HTMLButtonElement>("button", { name: "Review guest readiness" });
+	const press = async (control: HTMLElement) => {
+		control.focus();
+		await user.keyboard("{Enter}");
+	};
+	await page.loaded();
+	await press(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
+	const readinessButton = () =>
+		screen.findByRole<HTMLButtonElement>("button", { name: "Review guest readiness" }, { timeout: 5000 });
 	const button = await readinessButton();
 	const panel = () => within(document.querySelector<HTMLElement>("[data-proxmox-guest-readiness]")!);
 	assert.equal(attempts, 0);
 	assert.ok(panel().getByText(/Native Work, Files and console are unavailable/));
-	button.focus();
-	await user.keyboard("{Enter}");
+	await press(button);
 	await panel().findByText("Guest registration verified");
 	await waitFor(() => assert.equal(document.activeElement === button, true));
 	for (const viewport of [DESKTOP, PHONE]) {
@@ -1202,19 +1234,51 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 			assert.ok(details.getBoundingClientRect().right <= window.innerWidth);
 		}
 	}
-	source.set("source-b");
-	await waitFor(() => assert.ok(!panel().queryByText("abcdefghijklmnopqrst")));
-	await user.click(await readinessButton());
-	await panel().findByText("Guest registration verified");
-	await user.click(screen.getByRole("button", { name: "Refresh" }));
-	await waitFor(() => assert.ok(!panel().queryByText("abcdefghijklmnopqrst")));
+	const refresh = screen.getByRole("button", { name: "Refresh" });
+	const header = () => document.querySelector("[data-proxmox-dashboard-summary]")?.textContent ?? "";
+	assert.ok(header().includes(first.summary.baseUrlHost));
+	delayOld = true;
+	try {
+		await press(button);
+		await waitFor(() => assert.equal(attempts, 2));
+		await press(refresh);
+		await waitFor(() => assert.equal(oldStarted, true));
+		source.set("source-b");
+		summary.set(second.summary);
+		await waitFor(() => assert.equal(newStarted, true, "reload the new source without waiting for the old one"), {
+			timeout: 5000,
+		});
+		assert.ok(!screen.queryByRole("button", { name: "Review guest readiness" }));
+		assert.ok(!screen.queryByRole("button", { name: /details for k3s-worker #117/ }));
+		assert.ok(!header().includes(first.summary.baseUrlHost));
+		assert.equal(attempts, 2);
+		newInventory.resolve();
+		const secondReview = await readinessButton();
+		await waitFor(() => assert.equal(secondReview.disabled, false));
+		assert.ok(header().includes(second.summary.baseUrlHost));
+		await press(secondReview);
+		await panel().findByText("bcdefghijklmnopqrstu");
+		oldInventory.resolve();
+		oldReview.resolve();
+		await waitFor(() => assert.equal(oldFinished && oldReviewFinished, true));
+		assert.equal(await readinessButton(), secondReview);
+		assert.ok(panel().getByText("bcdefghijklmnopqrstu"));
+		assert.ok(!panel().queryByText("abcdefghijklmnopqrst"));
+		assert.ok(header().includes(second.summary.baseUrlHost));
+	} finally {
+		oldInventory.resolve();
+		oldReview.resolve();
+		newInventory.resolve();
+	}
+	await press(refresh);
+	await waitFor(() => assert.ok(!panel().queryByText("bcdefghijklmnopqrstu")));
 	const retry = await readinessButton();
 	await waitFor(() => assert.equal(retry.disabled, false));
-	await user.click(retry);
+	await press(retry);
 	await panel().findByText(/could not verify a unique guest registration/);
-	assert.ok(!panel().queryByText("abcdefghijklmnopqrst"));
+	assert.ok(!panel().queryByText("bcdefghijklmnopqrstu"));
 	assert.deepEqual(opened, []);
-	assert.equal(page.log.calls.filter(({ method }) => method === "reviewGuestReadiness").length, 3);
+	assert.equal(page.log.calls.filter(({ method }) => method === "reviewGuestReadiness").length, 4);
 	assert.equal(
 		page.log.calls.some(({ method }) => /^(?:open|save)MachineLink$/.test(method)),
 		false,
@@ -1471,6 +1535,7 @@ it("offers native SSH setup independently after Proxmox refuses an unpinned gues
 			<Page />
 		</ViewHostProvider>,
 	);
+	await page.loaded();
 	const { screen, user } = page;
 	await user.click(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
 	const disclosure = await screen.findByRole("button", { name: "SSH Machine association" });

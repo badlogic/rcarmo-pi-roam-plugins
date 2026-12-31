@@ -755,7 +755,16 @@ export function ProxmoxClusterDashboard({
 	const interval = refreshInterval(timeframe, refreshMinutes);
 	const panel = useRef<HTMLElement>(null);
 	const request = useRef<AbortController | null>(null);
-	const [overview, setOverview] = useState<ProxmoxClusterOverview | null>(null);
+	const [inventory, setInventory] = useState<{
+		access: NonNullable<typeof useAccess>;
+		overview: ProxmoxClusterOverview;
+		sourceRevision: typeof readinessSource;
+	} | null>(null);
+	// Never render inventory from a superseded source, even before effect cleanup runs.
+	const overview =
+		inventory && inventory.access === useAccess && inventory.sourceRevision === readinessSource
+			? inventory.overview
+			: null;
 	const [historyRefresh, setHistoryRefresh] = useState(0);
 	const [readinessRefresh, setReadinessRefresh] = useState(0);
 	const [busy, setBusy] = useState(false);
@@ -772,13 +781,13 @@ export function ProxmoxClusterDashboard({
 			try {
 				const next = await overviewReads.consume(
 					useAccess,
-					JSON.stringify([thing, refresh]),
+					JSON.stringify([thing, refresh, readinessSource !== undefined, readinessSource]),
 					(signal) => useAccess.overview({ refresh }, withAbortSignal(signal, BACKGROUND_CONTEXT)),
 					pendingOnly,
 					running.signal,
 				);
-				if (running.signal.aborted) return;
-				setOverview(next);
+				if (running.signal.aborted || request.current !== running) return;
+				setInventory({ access: useAccess, overview: next, sourceRevision: readinessSource });
 				if (refresh) setHistoryRefresh((r) => r + 1);
 			} catch (err) {
 				if (!running.signal.aborted) setError(err instanceof Error ? err.message : String(err));
@@ -789,11 +798,11 @@ export function ProxmoxClusterDashboard({
 				}
 			}
 		},
-		[useAccess, summary.tokenConfigured, thing],
+		[useAccess, summary.tokenConfigured, thing, readinessSource],
 	);
 
 	useEffect(() => {
-		setOverview(null);
+		setInventory(null);
 		setBusy(false);
 		setError(undefined);
 		void loadOverview(false);
@@ -955,7 +964,7 @@ export function ProxmoxClusterDashboard({
 							access={useAccess}
 							refresh={historyRefresh}
 							guestReadiness={
-								readinessEdit && readinessSource !== undefined
+								readinessEdit && readinessSource !== undefined && overview
 									? (guest) => (
 											<GuestReadinessReview
 												access={readinessEdit}
