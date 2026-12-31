@@ -5,43 +5,48 @@
 }
 .gn-stage {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
 	gap: var(--semantic-dimension-space-gap-medium, 12px);
 }
 .gn-map {
-	position: relative;
+	display: block;
+	inline-size: 100%;
 	aspect-ratio: 2 / 1;
-	overflow: hidden;
 	border: 1px solid var(--semantic-color-border-primary);
 	border-radius: var(--semantic-dimension-radius-medium);
 	background: var(--semantic-color-background-surface);
 }
+.gn-map text {
+	fill: var(--semantic-color-text-primary);
+	font-size: 17px;
+	text-anchor: middle;
+	dominant-baseline: central;
+}
+.gn-node,
+.gn-view {
+	fill: none;
+	vector-effect: non-scaling-stroke;
+}
 .gn-node {
-	position: absolute;
-	padding: 2px 8px;
-	border: 1px solid var(--semantic-color-border-primary);
-	border-radius: var(--semantic-dimension-radius-small);
-	font: var(--semantic-typography-ui-tertiary);
+	stroke: var(--semantic-color-border-primary);
 }
 .gn-view {
-	position: absolute;
-	left: var(--x, 0%);
-	top: var(--y, 0%);
-	width: var(--w, 50%);
-	height: var(--h, 50%);
-	box-sizing: border-box;
-	border: 2px solid var(--semantic-color-text-information, currentColor);
-	border-radius: var(--semantic-dimension-radius-small);
+	x: var(--x, 24px);
+	y: var(--y, 8px);
+	width: var(--w, 150px);
+	height: var(--h, 75px);
+	stroke: var(--semantic-color-text-information);
+	stroke-width: 2;
 	transition:
-		left 240ms,
-		top 240ms,
+		x 240ms,
+		y 240ms,
 		width 240ms,
 		height 240ms;
 }
 .gn-board {
 	display: grid;
 	gap: var(--semantic-dimension-space-gap-x-small, 6px);
-	max-block-size: 9rem;
+	max-block-size: 12rem;
 	overflow: auto;
 	margin: 0;
 	padding: var(--semantic-dimension-space-padding-small, 6px);

@@ -274,7 +274,6 @@ a {
   text-decoration-color: var(--link-rule);
   text-decoration-thickness: 1px;
   text-underline-offset: 0.18em;
-  transition: color 0.14s ease, text-decoration-color 0.14s ease;
 }
 a:hover {
   color: var(--link-hover);
