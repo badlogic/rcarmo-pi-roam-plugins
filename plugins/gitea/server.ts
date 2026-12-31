@@ -14,6 +14,7 @@ import {
 	TrackerV2,
 } from "./contract.ts";
 import { giteaPlugin } from "./plugin.ts";
+import { servePrivateReads } from "./private-reads-server.ts";
 import { Store, type Vault } from "./store.ts";
 
 function stopped(signal?: AbortSignal) {
@@ -36,6 +37,7 @@ export default defineFacet((host, self) => {
 	});
 	let store: Store | undefined;
 	const commentsLifetime = new AbortController();
+	const privateLifetime = new AbortController();
 	let commentVault: Vault | undefined;
 	const ensure = (dir: string) => {
 		store ??= new Store(join(dir, "gitea"));
@@ -66,6 +68,7 @@ export default defineFacet((host, self) => {
 				clearInterval(timer);
 				commentVault = undefined;
 				commentsLifetime.abort();
+				privateLifetime.abort();
 				store?.close();
 			}
 		});
@@ -77,6 +80,7 @@ export default defineFacet((host, self) => {
 		() => commentVault,
 		commentsLifetime.signal,
 	);
+	servePrivateReads(host, ensure, (self) => vaultFor(self.get(Secrets, {})), privateLifetime.signal);
 	host.serve(
 		TrackerV2,
 		(_params, _principal, _admitted, self) => {

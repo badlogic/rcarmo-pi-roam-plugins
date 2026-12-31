@@ -58,7 +58,10 @@ it("runs both pane tools in Code Mode without granting viewers or workers tracke
 								fauxToolCall(CODEMODE_TOOL_NAME, {
 									code: `return {
 										open: await tools.rcarmo__gitea__pane__open({}),
-										close: await tools.rcarmo__gitea__pane__close({})
+										close: await tools.rcarmo__gitea__pane__close({}),
+										metadata: await tools.rcarmo__gitea__private__metadata({repo:"fixture/secret"}),
+										list: await tools.rcarmo__gitea__private__list({repo:"fixture/secret",kind:"all",state:"all",page:1}),
+										inspect: await tools.rcarmo__gitea__private__inspect({repo:"fixture/secret",number:7,pr:false})
 									};`,
 								}),
 								{ stopReason: "toolUse" },
@@ -70,6 +73,11 @@ it("runs both pane tools in Code Mode without granting viewers or workers tracke
 					assert.ok(result && !result.isError, result?.text);
 					assert.match(result.text, /"opened":\s*true/);
 					assert.match(result.text, /"requested":\s*true/);
+					for (const key of ["metadata", "list", "inspect"]) {
+						const answer = JSON.parse(result.text.split("\nOutput:\n")[1]);
+						assert.deepEqual(answer[key], { ok: false });
+					}
+
 					let deadline: ReturnType<typeof setTimeout> | undefined;
 					try {
 						const events = await Promise.race([
