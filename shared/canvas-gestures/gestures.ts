@@ -52,24 +52,33 @@ function scrollOwner(path: EventTarget[], stage: HTMLElement, horizontal: boolea
 	}
 	return undefined;
 }
-// A physical key belongs to a window, not the pane with focus. Keep the claim if the
-// cancelling grid unmounts while a sibling is still listening, but never retain a detached grid.
+// A physical key belongs to a window, not the pane with focus. Keep a dismissed
+// popup's claim even if its pane is removed before keyup.
 const gridEscapes = new WeakMap<Window, ReturnType<typeof installGridEscape>>();
 function installGridEscape(win: Window) {
 	const stages = new Set<() => boolean>();
-	let held = false;
+	let owner: "gesture" | "dismissal" | undefined;
+	const disposeIfIdle = () => {
+		if (stages.size || owner === "dismissal") return;
+		win.removeEventListener("keydown", down, true);
+		win.removeEventListener("keyup", up, true);
+		win.removeEventListener("blur", release);
+		gridEscapes.delete(win);
+	};
 	const release = () => {
-		held = false;
+		owner = undefined;
+		disposeIfIdle();
 	};
 	const down = (event: KeyboardEvent) => {
 		if (event.key !== "Escape") return;
 		// A fresh press also recovers from a lost keyup. Never let a repeat run a second action.
-		if (!event.repeat) release();
-		if (!held) {
-			for (const disarm of stages) if (disarm()) held = true;
+		if (!event.repeat) owner = undefined;
+		if (owner === undefined) {
+			for (const disarm of stages) if (disarm()) owner = "gesture";
 		}
 		// Let composition handle its own key and let Pi see prevented events to clear pending chords.
-		if (held && !event.isComposing && event.keyCode !== 229) event.preventDefault();
+		if (owner && !event.isComposing && event.keyCode !== 229) event.preventDefault();
+		disposeIfIdle();
 	};
 	const up = (event: KeyboardEvent) => {
 		if (event.key === "Escape" || event.code === "Escape") release();
@@ -79,22 +88,32 @@ function installGridEscape(win: Window) {
 	win.addEventListener("blur", release);
 	return {
 		stages,
-		dispose() {
-			win.removeEventListener("keydown", down, true);
-			win.removeEventListener("keyup", up, true);
-			win.removeEventListener("blur", release);
-			gridEscapes.delete(win);
+		disposeIfIdle,
+		dismissed(event: KeyboardEvent) {
+			owner = "dismissal";
+			event.preventDefault();
 		},
 	};
 }
-function listenGridEscape(win: Window, cancel: () => boolean) {
+function escapeKeys(win: Window) {
 	const keys = gridEscapes.get(win) ?? installGridEscape(win);
 	gridEscapes.set(win, keys);
+	return keys;
+}
+function listenGridEscape(win: Window, cancel: () => boolean) {
+	const keys = escapeKeys(win);
 	keys.stages.add(cancel);
 	return () => {
 		keys.stages.delete(cancel);
-		if (!keys.stages.size) keys.dispose();
+		keys.disposeIfIdle();
 	};
+}
+
+/** A popup has accepted this Escape. Keep its repeats out of every pane until release. */
+export function holdDismissedEscape(win: Window, event: KeyboardEvent): void {
+	if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229)
+		return;
+	escapeKeys(win).dismissed(event);
 }
 
 /** Attach only to the stage; dispose on unmount. The caller owns all document edits. */

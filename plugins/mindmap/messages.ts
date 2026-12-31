@@ -69,6 +69,7 @@ export const messages = mindmapPlugin.messages({
 		shortcutAction: "Action",
 		shortcutKey: "Shortcut",
 		shortcutUnassigned: "Unassigned",
+		shortcutDefaults: "Other defaults:",
 		shortcutView: "View and navigate",
 		shortcutSelection: "Selection and branches",
 		shortcutEdit: "Edit the primary node or map",
@@ -100,7 +101,7 @@ export const messages = mindmapPlugin.messages({
 		shortcutLinkGesture: "Ctrl/⌘ + drag between nodes",
 		shortcutPreferences: "Open keyboard shortcut settings",
 		shortcutSettings:
-			"Command rows show the first active binding. Search for Mindmap in Preferences → Keyboard shortcuts to see or change all bindings.",
+			"Command rows show the first active binding. Other defaults are built in and may have been remapped. Search for Mindmap in Preferences → Keyboard shortcuts to see or change all bindings.",
 		shortcutFallbacks:
 			"Pi shortcuts and chords take precedence over local keys such as ? and the arrows. Focus the map or a node before using a shortcut.",
 		shortcutPrimary: "Dragging can move several selected nodes. Other node edits affect the primary node.",

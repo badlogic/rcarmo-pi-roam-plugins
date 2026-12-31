@@ -1788,6 +1788,7 @@ it(
 		const { browser, second, path, read, openFile, personRole } = await sharedMindmap(t, starter, {
 			[mindmapPlugin.id("fit")]: { remove: ["shift+1", "f"], add: ["g h"] },
 			[mindmapPlugin.id("fit-selection")]: { remove: ["shift+2", "b"] },
+			[mindmapPlugin.id("zoom-in")]: { add: ["escape"] },
 			[mindmapPlugin.id("hand")]: { add: ["shift+[KeyQ]", "g [IntlBackslash]"] },
 		});
 		const popup = "[data-mindmap-shortcuts][data-open]";
@@ -1871,9 +1872,27 @@ it(
 			"G H",
 		);
 		assert.equal(
-			await browser.evaluate(`${dialog}.querySelector('[data-shortcut-row=branch] td')?.textContent`),
+			await browser.evaluate(
+				`${dialog}.querySelector('[data-shortcut-row=branch] [data-shortcut-current]')?.textContent`,
+			),
 			"Unassigned",
 		);
+		const defaults = (row: string) =>
+			browser.evaluate<string[]>(
+				`[...${dialog}.querySelectorAll('[data-shortcut-row=${row}] [data-shortcut-defaults] kbd')].map(e=>e.textContent)`,
+			);
+		assert.deepEqual(await defaults("fit"), ["Shift+1", "F"]);
+		assert.deepEqual(await defaults("branch"), ["Shift+2", "B"]);
+		assert.deepEqual(await defaults("edit"), ["F2"]);
+		assert.ok((await defaults("zoomIn")).includes("Shift+= (+)"));
+		assert.ok((await defaults("zoomOut")).includes("-"));
+		assert.ok((await defaults("reset")).includes("0"));
+		assert.ok(
+			await browser.evaluate(
+				`${dialog}.querySelector('[data-shortcut-defaults]').textContent.startsWith('Other defaults:')`,
+			),
+		);
+
 		await press(browser, "Tab");
 		await browser.wait(`document.activeElement?.hasAttribute('data-mindmap-shortcut-settings')`);
 		await press(browser, "Tab");
@@ -1990,6 +2009,71 @@ it(
 		await press(browser, "Escape");
 		await pointer("mouseReleased", 24);
 		await browser.wait(`!document.querySelector('[data-moving-group]')`);
+
+		const beginDismissal = async () => {
+			await focus("Other");
+			await question();
+			await waitOpen();
+			await escapeKey(browser, "down");
+			await waitClosed();
+			await browser.wait(`document.activeElement===${root("Other")}`);
+		};
+		const planCamera = `${root("Plan")}.closest('[data-mindmap-editor]').querySelector('[data-mindmap-zoom-layer]').getAttribute('transform')`;
+		await browser.evaluate(`(()=>{
+			const observe = new AbortController(); document.body.dataset.popupEscape = '';
+			window.addEventListener('keydown', e => {
+				if(e.key==='Escape' && e.isTrusted && e.defaultPrevented) document.body.dataset.popupEscape += e.repeat ? 'R' : 'D';
+			}, {signal: observe.signal});
+			window.addEventListener('keyup', e => { if(e.key==='Escape') observe.abort(); }, {capture:true, signal:observe.signal});
+		})()`);
+		await beginDismissal();
+		await browser.click(card("Plan"));
+		await browser.wait(`document.activeElement===${root("Plan")}`);
+		const beforeRepeat = await browser.evaluate(planCamera);
+		await escapeKey(browser, "repeat"); // Window-wide ownership must precede B's remapped Zoom in.
+		await delay(400);
+		assert.equal(await browser.evaluate(planCamera), beforeRepeat);
+		await press(browser, "Enter"); // An unrelated fresh key still reaches the focused pane.
+		await browser.wait(`document.activeElement?.matches('[data-node-editor]')`);
+		const draft = `document.querySelector('[data-node-editor]')`;
+		await browser.call("Input.insertText", { text: "Private draft" });
+		await browser.evaluate(`${draft}.setSelectionRange(2,7)`);
+		await escapeKey(browser, "repeat");
+		assert.ok(
+			await browser.evaluate(
+				`document.activeElement===${draft}&&${draft}.value==='Private draft'&&${draft}.selectionStart===2&&${draft}.selectionEnd===7`,
+			),
+		);
+		await escapeKey(browser, "up");
+		assert.equal(
+			await browser.evaluate("document.body.dataset.popupEscape"),
+			"DRR",
+			"Pi receives the prevented dismissal and repeats",
+		);
+		await press(browser, "Escape");
+		await browser.wait(`!${draft} && document.activeElement===${root("Plan")}`);
+		await press(browser, "Escape");
+		await browser.wait(`${planCamera}!==${JSON.stringify(beforeRepeat)}`);
+
+		await beginDismissal();
+		const searchTrigger = `${root("Plan")}.closest('[data-mindmap-editor]').querySelector('[aria-label="Find visible nodes"]')`;
+		const search = `document.querySelector('input[type="search"][aria-label="Find visible nodes"]')`;
+		await browser.evaluate(`${searchTrigger}.focus();${searchTrigger}.click()`);
+		await browser.wait(search);
+		await browser.evaluate(`${search}.focus()`);
+		await browser.call("Input.insertText", { text: "Alpha" });
+		await browser.evaluate(`${search}.setSelectionRange(1,4)`);
+		await escapeKey(browser, "repeat");
+		assert.ok(
+			await browser.evaluate(
+				`document.activeElement===${search}&&${search}.value==='Alpha'&&${search}.selectionStart===1&&${search}.selectionEnd===4`,
+			),
+		);
+		await escapeKey(browser, "up");
+		await press(browser, "Escape");
+		await browser.wait(`${search}?.value===''`);
+		await press(browser, "Escape");
+		await browser.wait(`!${search}`);
 
 		await browser.size({ width: 390, height: 720, phone: true });
 		await browser.colorScheme("light");

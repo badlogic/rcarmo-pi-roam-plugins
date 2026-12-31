@@ -1,4 +1,7 @@
+import { parseKey } from "@earendil-works/pi-roam/v1";
 import { type Command, useCommand, useCommandKeys, useMessages, useMessageText } from "@earendil-works/pi-roam/v1/web";
+import { appleDevice, keyLabel } from "@earendil-works/pi-roam/v1/web/kit";
+import { useMemo } from "react";
 import { messages } from "./messages.ts";
 import { mindmapPlugin } from "./plugin.ts";
 import type { ShortcutGroup, ShortcutRow } from "./shortcut-reference.tsx";
@@ -76,11 +79,40 @@ export function useNavigationKeys(actions: Actions | undefined) {
 export function useNavigationReference(keys: ReturnType<typeof useNavigationKeys>, writable: boolean) {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
-	const command = (id: keyof typeof navigationCommands, action?: string): ShortcutRow => ({
-		id,
-		action: action ?? text(navigationCommands[id].title),
-		shortcut: keys[id] || null,
-	});
+	const apple = appleDevice();
+	const defaults = useMemo(
+		() =>
+			new Map(
+				Object.values(navigationCommands).map((command) => [
+					command.id,
+					(command.keys ?? []).flatMap((binding) => {
+						if (
+							typeof binding !== "string" &&
+							binding.platform !== undefined &&
+							(binding.platform === "mac") !== apple
+						)
+							return [];
+						const parsed = parseKey(typeof binding === "string" ? binding : binding.key);
+						return parsed.kind === "key" ? [{ key: parsed.text, label: keyLabel(parsed.steps, apple) }] : [];
+					}),
+				]),
+			),
+		[apple],
+	);
+	const command = (id: keyof typeof navigationCommands, action?: string): ShortcutRow => {
+		const declared = navigationCommands[id];
+		const current = keys[id] || null;
+		return {
+			id,
+			action: action ?? text(declared.title),
+			shortcut: current,
+			defaults:
+				defaults
+					.get(declared.id)
+					?.filter(({ label }) => label !== current)
+					.map(({ key, label }) => (key === "shift+=" ? `${label} (+)` : label)) ?? [],
+		};
+	};
 	const gesture = (id: string, action: string, shortcut: string): ShortcutRow => ({
 		id,
 		action,

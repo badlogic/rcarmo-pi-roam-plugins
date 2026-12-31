@@ -9,6 +9,7 @@ export type ShortcutRow = {
 	/** The host's formatted first key, a local gesture, or null when the command has no binding. */
 	readonly shortcut: string | null;
 	readonly gesture?: true;
+	readonly defaults?: readonly string[];
 };
 
 export type ShortcutGroup = {
@@ -34,6 +35,7 @@ export function ShortcutReference({
 		readonly action: string;
 		readonly shortcut: string;
 		readonly unassigned: string;
+		readonly defaults: string;
 	};
 	readonly groups: readonly ShortcutGroup[];
 	readonly notes: readonly string[];
@@ -89,12 +91,25 @@ export function ShortcutReference({
 											<th scope="row">{row.action}</th>
 											<td>
 												{row.shortcut === null ? (
-													<span className={styles.unassigned}>{labels.unassigned}</span>
+													<span className={styles.unassigned} data-shortcut-current="">
+														{labels.unassigned}
+													</span>
 												) : row.gesture ? (
 													row.shortcut
 												) : (
-													<kbd>{row.shortcut}</kbd>
+													<kbd data-shortcut-current="">{row.shortcut}</kbd>
 												)}
+												{row.defaults?.length ? (
+													<div className={styles.defaults} data-shortcut-defaults="">
+														{labels.defaults}{" "}
+														{row.defaults.map((key, index) => (
+															<span key={key}>
+																{index > 0 ? ", " : null}
+																<kbd>{key}</kbd>
+															</span>
+														))}
+													</div>
+												) : null}
 											</td>
 										</tr>
 									))}

@@ -75,10 +75,12 @@
 .table kbd {
 	font: var(--semantic-typography-code-secondary, 0.875em monospace);
 }
-.unassigned {
+.unassigned,
+.defaults {
 	font: var(--semantic-typography-ui-secondary, inherit);
 }
 .unassigned,
+.defaults,
 .notes {
 	color: var(--semantic-color-text-secondary, CanvasText);
 }

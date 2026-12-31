@@ -63,7 +63,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { attachGestures } from "../../shared/canvas-gestures/gestures.ts";
+import { attachGestures, holdDismissedEscape } from "../../shared/canvas-gestures/gestures.ts";
 import { CompactMarkdown } from "../../shared/compact-markdown/compact-markdown.tsx";
 import { draftPopup, keepDraft } from "../../shared/draft-keys/draft-keys.ts";
 import { DraftSearch } from "../../shared/draft-keys/draft-search.tsx";
@@ -1380,7 +1380,6 @@ function MindmapValidCanvas({
 	const shortcutInvoker = useRef<HTMLElement | null>(null);
 	const restoreShortcutFocus = useRef(false);
 	const restoringShortcutFocus = useRef(false);
-	const shortcutEscapeHeld = useRef(false);
 	const [linkTargetChoice, setLinkTargetChoice] = useState("");
 	const [pendingNewLinkDrafts, setPendingNewLinkDrafts] = useState<
 		Readonly<Record<string, { readonly from: string; readonly to: string; readonly label: string }>>
@@ -3060,14 +3059,12 @@ function MindmapValidCanvas({
 			});
 		const clear = () => {
 			touchContacts.current.clear();
-			shortcutEscapeHeld.current = false;
 			tapSpace.current = null;
 			setSpace(false);
 			cancelActiveDrag();
 			stopMotion();
 		};
 		const up = (e: KeyboardEvent) => {
-			if (e.key === "Escape" || e.code === "Escape") shortcutEscapeHeld.current = false;
 			if (e.code === "Space" || e.key === " ") {
 				setSpace(false);
 
@@ -3399,7 +3396,13 @@ function MindmapValidCanvas({
 			const reason = details && "reason" in details ? details.reason : undefined;
 			restoreShortcutFocus.current =
 				reason === "escape-key" || reason === "close-press" || reason === "trigger-press";
-			if (reason === "escape-key") shortcutEscapeHeld.current = true;
+			const win = editorRootRef.current?.ownerDocument.defaultView;
+			if (reason === "escape-key" && details?.event instanceof KeyboardEvent && win) {
+				holdDismissedEscape(win, details.event);
+				// Let the prevented dismissal clear Pi's pending chord as a cancelled gesture does.
+				if ("allowPropagation" in details && typeof details.allowPropagation === "function")
+					details.allowPropagation();
+			}
 		}
 		shortcutPopup.onOpenChange(open, details);
 	};
@@ -3457,11 +3460,6 @@ function MindmapValidCanvas({
 					handleToggleCollapsed(selectedNodeId);
 			}}
 			onKeyDownCapture={(e) => {
-				if (e.key === "Escape") {
-					if (!e.repeat) shortcutEscapeHeld.current = false;
-					else if (shortcutEscapeHeld.current && !e.nativeEvent.isComposing && e.keyCode !== 229)
-						e.preventDefault();
-				}
 				if (shortcutPopup.open || e.defaultPrevented) return;
 				if (
 					!actionsBlocked &&
@@ -3891,6 +3889,7 @@ function MindmapValidCanvas({
 								action: t("shortcutAction"),
 								shortcut: t("shortcutKey"),
 								unassigned: t("shortcutUnassigned"),
+								defaults: t("shortcutDefaults"),
 							}}
 							groups={shortcutGroups}
 							footerAction={

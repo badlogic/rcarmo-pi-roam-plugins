@@ -25,6 +25,7 @@ it("lays out translated shortcut rows, long bindings and missing values in the o
 							action: "Action",
 							shortcut: "Touche",
 							unassigned: "Non attribué",
+							defaults: "Autres valeurs par défaut :",
 						}}
 						groups={[
 							{
@@ -35,6 +36,7 @@ it("lays out translated shortcut rows, long bindings and missing values in the o
 										id: "fit",
 										action: "Ajuster très précisément la sélection",
 										shortcut: remapped ? "G B" : "Ctrl+Shift+Backspace Ctrl+Shift+ArrowUp",
+										defaults: ["F2", "B"],
 									},
 									{ id: "pan", action: "Pointer", shortcut: "Ctrl + glisser", gesture: true },
 								],
@@ -65,7 +67,8 @@ it("lays out translated shortcut rows, long bindings and missing values in the o
 		[...table.querySelectorAll('th[scope="rowgroup"]')].map((e) => e.textContent),
 		["Navigation", "Modification"],
 	);
-	assert.equal(table.querySelectorAll("kbd").length, 1);
+	assert.equal(table.querySelectorAll("[data-shortcut-current] kbd, kbd[data-shortcut-current]").length, 1);
+	assert.equal(table.querySelector("[data-shortcut-defaults]")?.textContent, "Autres valeurs par défaut : F2, B");
 	assert.equal(table.querySelector('[data-shortcut-row="rename"] td')?.textContent, "Non attribué");
 	await waitFor(() => {
 		const pane = document.querySelector("[data-test-pane]")!.getBoundingClientRect();
