@@ -10,6 +10,8 @@
 		"guided-navigation/**/*.ts",
 		"guided-navigation/**/*.tsx",
 		"decision-form/**/*.ts",
-		"decision-form/**/*.tsx"
+		"decision-form/**/*.tsx",
+		"decision-request/**/*.ts",
+		"decision-request/**/*.tsx"
 	]
 }

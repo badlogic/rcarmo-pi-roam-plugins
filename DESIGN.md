@@ -186,6 +186,7 @@ When implementing `plugins/<slug>/`:
 | #2 | `dream` | `rcarmo.dream` | `CORE` | `assets/icons/{light,dark}/dream.svg` | `"neurology"` |
 | #3 | `goals` | `rcarmo.goals` | `CORE` | `assets/icons/{light,dark}/goals.svg` | `"task_alt"` |
 | #24 | `plan` | `rcarmo.plan` | `CORE` | `assets/icons/{light,dark}/plan.svg` | `"view_agenda"` |
+| Shipped | `decisions` | `rcarmo.decisions` | `CORE` | `assets/icons/{light,dark}/decisions.svg` | `"how_to_vote"` |
 | #4 | `notify` | `rcarmo.notify` | `CORE` | `assets/icons/{light,dark}/notify.svg` | `"bolt"` |
 | #5 | `usage` | `rcarmo.usage` | `OBS` | `assets/icons/{light,dark}/usage.svg` | `"monitoring"` |
 | Shipped | `daisy` | `rcarmo.daisy` | `OBS` | `assets/icons/{light,dark}/daisy.svg` | `"folder_open"` |

@@ -2,6 +2,10 @@
 
 The catalogue has 25 session side panes and two closeable workspace Things. Each has an agent open path and a close request. CRM adds archive, contact and organisation Things with native open and Settings, but no plugin close request. Restic adds a repository Thing and Webhooks a webhook Thing, each with native open and no plugin close request. Themes has settings and an editable theme Thing with native open but no session pane or plugin close request. An agent can inspect Themes and the Telemetry exporter without opening personal preferences. Turnstile has no session pane or agent tools.
 
+## Native request surfaces
+
+- [Decision requests](plugins/decisions/) uses the native transcript, request sheet and Inbox. It has no pane or workspace Thing of its own.
+
 ## Open and close a view
 
 Use the Code Mode names below with the plugin enabled. A side part opens in the session, not on a particular person’s device. Each receiving area decides which matching tabs it can close. A worker cannot confirm that any browser applied the request. New close tools return `requested: true`; older pane tools return `closed: true` for the same acknowledgement. Neither promises that a tab was present or a draft discarded.

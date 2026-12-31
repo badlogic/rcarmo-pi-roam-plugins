@@ -159,14 +159,16 @@ describe("sync-catalog", () => {
 	});
 });
 
-test("the pane matrix covers every implemented plugin exactly once, including settings-only plugins", async () => {
+test("the pane matrix records every implemented plugin exactly once, including native request exceptions", async () => {
 	const matrix = await Bun.file(join(import.meta.dir, "PANE-CAPABILITIES.md")).text();
 	const rows = Array.from(matrix.matchAll(/^\| \[[^\]]+\]\(plugins\/(\w+)\/\) \|/gm), ([, slug]) => slug);
+	const native = matrix.split("## Native request surfaces\n")[1]?.split("\n## ")[0] ?? "";
+	const exceptions = Array.from(native.matchAll(/^- \[[^\]]+\]\(plugins\/(\w+)\/\) uses the native .*\. It has no pane or workspace Thing of its own\.$/gm), ([, slug]) => slug);
 	const shipped = Array.from(
 		new Bun.Glob("plugins/*/plugin.json").scanSync({ cwd: import.meta.dir }),
 		(file) => file.split("/")[1],
 	);
-	expect(rows.sort()).toEqual(shipped.sort());
+	expect([...rows, ...exceptions].sort()).toEqual(shipped.sort());
 });
 
 test("the root README links every shipped plugin once with its manifest title and ID", async () => {

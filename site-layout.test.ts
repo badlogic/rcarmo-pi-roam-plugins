@@ -100,15 +100,18 @@ describe("static catalog site layout & copy hygiene", () => {
 		}
 	});
 
-	test("links the map building blocks and lists only Plan as a decision form consumer", () => {
+	test("links the map building blocks and both decision component integrations", () => {
 		const { window } = new JSDOM(readFileSync(join(DOCS, "components/index.html"), "utf8"));
 		try {
 			const doc = window.document;
 			const links = [...doc.querySelectorAll(".gallery-start a")].map((link) => link.getAttribute("href"));
 			expect(links).toEqual(["#viewport", "#canvas-gestures", "#navigation-controls", "#guided-navigation", "#decision-form"]);
 			for (const link of links) expect(doc.querySelector(link!)?.hasAttribute("data-component")).toBe(true);
-			const consumers = [...doc.querySelectorAll<HTMLAnchorElement>("#decision-form .consumers a")];
-			expect(consumers.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([["Plan", "../plugins/plan/"]]);
+			const consumers = (id: string) => [...doc.querySelectorAll<HTMLAnchorElement>(`#${id} .consumers a`)]
+				.map((link) => [link.textContent, link.getAttribute("href")]);
+			expect(consumers("decision-form")).toEqual([["Decision requests", "../plugins/decisions/"], ["Plan", "../plugins/plan/"]]);
+			expect(consumers("decision-request")).toEqual([["Decision requests", "../plugins/decisions/"]]);
+			expect(doc.querySelector("#decision-request [data-example='decision-request']")?.textContent).toContain("Still open in Inbox");
 			const diagrams = [...doc.querySelectorAll("#viewport .viewport-panel svg")];
 			expect(diagrams.map((diagram) => diagram.getAttribute("viewBox"))).toEqual(["0 0 220 170", "0 0 220 170"]);
 			const bounds = diagrams.map((diagram) => diagram.querySelector("[data-camera-window]")!);
