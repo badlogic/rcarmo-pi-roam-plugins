@@ -178,6 +178,20 @@ export const IoMetricsSnapshotSchema = obj({
 
 export type IoMetricsSnapshot = Static<typeof IoMetricsSnapshotSchema>;
 
+/** Primary network interface only (Linux `/proc/net/route` + `/proc/net/dev`); absent off Linux. */
+export const NetworkMetricsSnapshotSchema = obj({
+	interface: union([str(), nul()]),
+	/** Counters for the primary interface are readable (rates may still be sampling). */
+	available: bool(),
+	rxBytesPerSec: union([num(), nul()]),
+	txBytesPerSec: union([num(), nul()]),
+	totalBytesPerSec: union([num(), nul()]),
+	rxBytesPerSecSeries: arr(union([num(), nul()])),
+	txBytesPerSecSeries: arr(union([num(), nul()])),
+});
+
+export type NetworkMetricsSnapshot = Static<typeof NetworkMetricsSnapshotSchema>;
+
 export const RuntimeMetricsSnapshotSchema = obj({
 	engine: union([lit("node"), lit("bun")]),
 	runtimeVersion: str(),
@@ -294,6 +308,7 @@ export const SystemMetricsSnapshotSchema = obj({
 	memoryPsi: opt(union([LinuxPsiWindowSchema, nul()])),
 	ioPsi: opt(union([LinuxPsiWindowSchema, nul()])),
 	io: opt(IoMetricsSnapshotSchema),
+	network: opt(NetworkMetricsSnapshotSchema),
 	processMemory: ProcessMemorySnapshotSchema,
 	processRssSeriesBytes: arr(num()),
 	runtime: opt(RuntimeMetricsSnapshotSchema),
@@ -443,12 +458,15 @@ export const HorizontalTerminalTabsPreference = powertoysPlugin.preference<boole
 	default: false,
 });
 
-/** Shows the Hydra glyph in the native location button while composing on a Hydra machine. */
-export const HydraLocationIconPreference = powertoysPlugin.preference<boolean>("hydra-location-icon", {
+/** Keep the original key and version so the personal setting survives upgrades. */
+export const MachineLocationIconPreference = powertoysPlugin.preference<boolean>("hydra-location-icon", {
 	version: 1,
 	schema: bool(),
 	default: false,
 });
+
+/** @deprecated Use MachineLocationIconPreference. */
+export const HydraLocationIconPreference = MachineLocationIconPreference;
 
 export const ModelAllowlistItemSchema = obj({
 	provider: ProviderId,

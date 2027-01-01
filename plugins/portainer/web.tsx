@@ -64,9 +64,11 @@ import { PortainerPane, portainerPaneRoute } from "./contract.web.ts";
 import { PortainerIcon } from "./icon.tsx";
 import { ContainerMachineMake } from "./machine.web.tsx";
 import { ContainerMachine, PORTAINER_MACHINE_RELEASED } from "./machine-contract.ts";
+import { MachineRemovalOutcomes, MachineRemovalSettings } from "./machine-removal.web.tsx";
 import { messages } from "./messages.ts";
 import { portainerPlugin } from "./plugin.ts";
 import {
+	DASHBOARD_READ,
 	PortainerEndpointMake,
 	PortainerEndpointSettings,
 	PortainerEndpointStatus,
@@ -74,6 +76,8 @@ import {
 	PortainerSidePane,
 	SUMMARY_READ,
 } from "./portainer-views.tsx";
+
+import { SandboxTemplateEditor } from "./sandbox-template-editor.web.tsx";
 
 export { PortainerIcon } from "./icon.tsx";
 export {
@@ -151,7 +155,7 @@ export default defineFacet((host, self) => {
 				title: messages.message("viewTitle"),
 				area: "main",
 				component: PortainerEndpointView,
-				read: SUMMARY_READ,
+				read: DASHBOARD_READ,
 			},
 		],
 		make: { component: PortainerEndpointMake },
@@ -165,6 +169,7 @@ export default defineFacet((host, self) => {
 			icon: PortainerIcon,
 			views: [],
 			make: { component: ContainerMachineMake },
+			settings: { component: MachineRemovalSettings },
 		});
 
 	let setMenuVisible: ((inMenu: boolean) => void) | undefined;
@@ -348,6 +353,8 @@ export function PortainerPreferenceSection() {
 					paneAction.error ?? refreshAction.error ?? minutesAction.error ?? scaleAction.error ?? filterAction.error
 				}
 			/>
+			<SandboxTemplateEditor />
+			{PORTAINER_MACHINE_RELEASED && <MachineRemovalOutcomes />}
 			{piInfo?.present === true ? <GlobalEndpointsList piWorkspace={piInfo.workspace} /> : null}
 		</Stack>
 	);

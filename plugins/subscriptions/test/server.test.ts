@@ -20,6 +20,7 @@ import {
 	fetchCodexSubscriptionUsage,
 	fetchDeepSeekUsage,
 	fetchGitHubCopilotSubscriptionUsage,
+	fetchMiniMaxSubscriptionUsage,
 	fetchMistralSubscriptionUsage,
 	fetchMoonshotUsage,
 	fetchOpenCodeGoSubscriptionUsage,
@@ -29,7 +30,7 @@ import {
 } from "../adapters.ts";
 import { estimatedTimeToHitLimitSeconds, RailPanelPreference, usageWindowTiming } from "../contract.ts";
 import { createSubscriptionService } from "../service.ts";
-import { SubscriptionAccessError, selectSummaryWindow } from "../window-math.ts";
+import { isExhaustedWindow, SubscriptionAccessError, selectSummaryWindow } from "../window-math.ts";
 
 const preferencesStub = defineFacet((host) => {
 	host.serve(Preferences, {
@@ -395,6 +396,32 @@ it("uses inline Codex details without supplementary reads and skips unsafe accou
 	assert.equal(calls, 2);
 });
 
+it("requires a fresh Steward grant for each supplementary billing request", async () => {
+	let queries = 0;
+	let granted = true;
+	const service = createSubscriptionService({
+		billingDetails: true,
+		listAccounts: async () => [
+			{
+				providerId: "fixture" as ProviderId,
+				provider: "openai-codex",
+				accountName: "Fixture",
+				accountId: "account-123",
+				token: "fixture",
+				verifyDelegation: async () => granted,
+			},
+		],
+		fetcher: async () => {
+			queries++;
+			granted = false;
+			return jsonResponse(CODEX_BILLING);
+		},
+	});
+	const result = await service();
+	assert.equal(queries, 1);
+	assert.equal(result.length, 0);
+});
+
 it("discards all optional Codex readings if the credential changes before publication", async () => {
 	let account = "account-123";
 	const started = Promise.withResolvers<void>();
@@ -493,6 +520,116 @@ it("reads Mistral API and Vibe allowances independently on the same key-authenti
 		fetchMistralSubscriptionUsage("fixture-key", async () => jsonResponse({}, 403)),
 		SubscriptionAccessError,
 	);
+});
+
+it("reads the MiniMax M Plan windows by region, and refusals MiniMax sends with HTTP 200", async () => {
+	// The example response of MiniMax's M Plan usage documentation.
+	const general = {
+		model_name: "general",
+		current_interval_used_percent: "8%",
+		current_interval_total_percent: "100%",
+		current_interval_status: 1,
+		end_time: 1796731215319,
+		remains_time: 1553506,
+		current_weekly_used_percent: "19%",
+		current_weekly_total_percent: "100%",
+		current_weekly_status: 1,
+		weekly_end_time: 1797274352477,
+		weekly_remains_time: 544690664,
+	};
+	const read = (plan: object, region?: "global" | "cn") =>
+		fetchMiniMaxSubscriptionUsage(
+			"fixture-key",
+			async (url, init) => {
+				const host = region === "cn" ? "api.minimax.cn" : "api.minimax.io";
+				assert.equal(url, `https://${host}/backend/account/token_plan/remains_percent`);
+				assert.equal(new Headers(init.headers).get("Authorization"), "Bearer fixture-key");
+				return jsonResponse({ model_remains: [{ ...general, ...plan }], base_resp: { status_code: 0 } });
+			},
+			region,
+		);
+	const rounded = await read({ current_interval_used_percent: "100%", current_weekly_used_percent: "100%" });
+	assert.equal(rounded.limitReached, false);
+	assert.deepEqual(
+		rounded.windows.map((window) => [window.usedPercent, window.limitReached]),
+		[
+			[100, false],
+			[100, false],
+		],
+	);
+	assert.ok(rounded.windows.every((window) => !isExhaustedWindow(window, new Date(general.end_time - 1000))));
+
+	for (const region of [undefined, "cn"] as const) {
+		const usage = await read({}, region);
+		assert.equal(usage.limitReached, false);
+		assert.deepEqual(usage.windows, [
+			{
+				limitName: "M Plan",
+				meteredFeature: null,
+				usedPercent: 8,
+				limitReached: false,
+				durationSeconds: 18_000,
+				resetsAt: new Date(general.end_time).toISOString(),
+				kind: "secondary",
+			},
+			{
+				limitName: "M Plan",
+				meteredFeature: null,
+				usedPercent: 19,
+				limitReached: false,
+				durationSeconds: 604_800,
+				resetsAt: new Date(general.weekly_end_time).toISOString(),
+				kind: "primary",
+			},
+		]);
+	}
+
+	const scale = await read({
+		current_interval_status: 3,
+		current_weekly_used_percent: "100%",
+		current_weekly_status: 2,
+	});
+	assert.deepEqual(
+		scale.windows.map((w) => [w.durationSeconds, w.kind, w.limitReached]),
+		[[604_800, "primary", true]],
+		"Scale has a weekly limit only",
+	);
+	assert.equal(scale.limitReached, true);
+
+	const fiveHoursGone = await read({ current_interval_used_percent: "100%", current_interval_status: 2 });
+	assert.equal(fiveHoursGone.windows[0]?.limitReached, true);
+	assert.equal(fiveHoursGone.limitReached, false, "models on the weekly limit still run");
+
+	// M4 counts towards the weekly limit only: the summary must not show the untouched 5-hour window.
+	const end = Date.parse("2027-01-08T00:00:00Z");
+	const m4 = await read({
+		current_interval_used_percent: "0%",
+		current_weekly_used_percent: "20%",
+		weekly_end_time: end,
+	});
+	assert.equal(selectSummaryWindow(m4.windows, new Date(end - 2 * 86_400_000))?.usedPercent, 20);
+
+	const unused = await read({ current_interval_used_percent: "0%", end_time: 0 });
+	assert.equal(unused.windows[0]?.resetsAt, null);
+	for (const invalid of [
+		{ current_weekly_used_percent: null },
+		{ end_time: -1 },
+		{ weekly_end_time: -1 },
+		{ current_interval_total_percent: "0%" },
+		{ current_interval_total_percent: `${"9".repeat(310)}%` },
+		{ current_interval_used_percent: `${"9".repeat(308)}%`, current_interval_total_percent: "1%" },
+	]) {
+		await assert.rejects(read(invalid), /unrecognized/);
+	}
+
+	const answer = (body: object) => fetchMiniMaxSubscriptionUsage("fixture-key", async () => jsonResponse(body));
+	for (const status_code of [1016, 1003]) {
+		await assert.rejects(answer({ base_resp: { status_code } }), SubscriptionAccessError);
+	}
+	for (const status_code of [1000, -1]) {
+		await assert.rejects(answer({ base_resp: { status_code } }), new RegExp(`code ${status_code}`));
+	}
+	await assert.rejects(answer({ base_resp: { status_code: 0 }, model_remains: [] }), /unrecognized/);
 });
 
 it("selects a confirmed exhausted or sooner forecast window without guessing a reset", () => {

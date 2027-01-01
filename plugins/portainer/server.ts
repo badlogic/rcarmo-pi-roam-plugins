@@ -5,7 +5,7 @@
 //   `withSecret` / `Secrets.keepOnly`) so keys appear in Vault settings, migrate automatically across vaults,
 //   are purged on endpoint deletion, and never enter worker memory or browser responses.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
 	allow,
@@ -40,6 +40,7 @@ import {
 	DraftProbePolicyError,
 	executePortainerRequestCall,
 	fetchPortainerOverview,
+	overviewFailureMessage,
 	type PortainerAuthConfig,
 	probePortainerConnection,
 	runPortainerWorkflow,
@@ -63,11 +64,13 @@ import {
 	PortainerHealthStatusSchema,
 	type PortainerOverview,
 	PortainerPanePreference,
+	PortainerSandboxTemplatesPreference,
 	type SetPortainerConnection,
 } from "./contract.ts";
 import { serveContainerMachines } from "./machine.server.ts";
 import { PORTAINER_MACHINE_RELEASED } from "./machine-contract.ts";
 import { refused } from "./machine-policy.ts";
+import { machineSourceProblems } from "./machine-source.ts";
 import { portainerPlugin } from "./plugin.ts";
 import { PortainerSecretStaging } from "./staging.ts";
 
@@ -133,6 +136,31 @@ function sameConnection(left: StoredEndpointRecord, right: StoredEndpointRecord)
 function hasStoredCredential(stored: StoredEndpointRecord): boolean {
 	return stored.secretToken !== null;
 }
+
+// Legacy records already bind a vault item but have no saved revision. Keep the
+// fallback stable over restart and private; a real edit still gets a fresh UUID.
+function effectiveConnectionRevision(stored: StoredEndpointRecord): string {
+	return (
+		stored.connectionRevision ??
+		`legacy:${createHash("sha256")
+			.update(
+				JSON.stringify([
+					stored.baseUrl,
+					stored.secretToken,
+					stored.allowInsecureTls,
+					stored.readOnly,
+					stored.allowDestructive,
+				]),
+			)
+			.digest("hex")}`
+	);
+}
+
+const EDIT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const KEY_UNAVAILABLE =
+	"Pi could not unlock the saved Portainer API key. Check the vault or replace the key in endpoint Settings.";
+const vaultUnavailable = (error: unknown) =>
+	valueUnavailable(error) || (error instanceof PluginError && error.code === "pi.secrets.vault-failed");
 
 function changedConnection() {
 	return invalid("args", "Portainer endpoint credentials or safety settings changed; retry the operation.");
@@ -213,6 +241,7 @@ export default defineFacet((host, self) => {
 		PortainerPanePreference,
 		PortainerDefaultFilterPreference,
 		PortainerDashboardPreference,
+		PortainerSandboxTemplatesPreference,
 	]);
 
 	const staging = new PortainerSecretStaging();
@@ -229,51 +258,85 @@ export default defineFacet((host, self) => {
 		putSecretWithRetry,
 	);
 
+	const readMachineSource = async (source: EndpointId, ctx: Ctx<PiRoamPrincipal>, context: Context) => {
+		const store = await awaitWithContext(ctx.get(EndpointRecord["~owner"].Store, {}), context);
+		return (await store.values.get(source, context))?.value as StoredEndpointRecord | undefined;
+	};
+	const savedSourceProblems = (saved: StoredEndpointRecord | undefined) =>
+		machineSourceProblems(saved?.baseUrl ? { ...saved, keyConfigured: hasStoredCredential(saved) } : undefined);
+	const probeMachineSource = async (source: EndpointId, ctx: Ctx<PiRoamPrincipal>, context: Context) => {
+		const read = () => readMachineSource(source, ctx, context);
+		if (!(await read())) return savedSourceProblems(undefined);
+		return gate.run(
+			source,
+			context.abortSignal,
+			async () => {
+				const saved = await read();
+				if (!saved) throw changedConnection();
+				return saved;
+			},
+			read,
+			async (saved, guard) => {
+				const problems = savedSourceProblems(saved);
+				if (!saved?.baseUrl || !saved.secretToken) return problems;
+				const bounded = withAbortSignal(guard.signal, context);
+				try {
+					const secrets = await awaitWithContext(ctx.get(Secrets, {}), bounded);
+					await withSecret(secrets, { thing: source, token: saved.secretToken }, () => undefined, bounded);
+				} catch (error) {
+					if (!vaultUnavailable(error)) throw error;
+					problems.unshift("machineSourceVault");
+				}
+				return problems;
+			},
+		);
+	};
 	const machines =
 		PORTAINER_MACHINE_RELEASED && process.platform === "linux"
-			? serveContainerMachines(host, async (source, ctx, context, run, publish) => {
-					const store = await awaitWithContext(ctx.get(EndpointRecord["~owner"].Store, {}), context);
-					const read = async () =>
-						(await store.values.get(source, context))?.value as StoredEndpointRecord | undefined;
-					const secrets = await awaitWithContext(ctx.get(Secrets, {}), context);
-					return gate.run(
-						source,
-						context.abortSignal,
-						async () => {
-							const saved = await read();
-							if (
-								!saved?.connectionRevision ||
-								saved.secretToken === null ||
-								saved.readOnly ||
-								!saved.allowDestructive ||
-								saved.allowInsecureTls
-							)
-								throw refused("the saved source is ineligible");
-							return saved;
-						},
-						read,
-						(saved, guard) =>
-							withSecret(
-								secrets,
-								{ thing: source, token: saved.secretToken! },
-								(bytes) =>
-									run(
-										{
-											baseUrl: saved.baseUrl,
-											apiKey: new TextDecoder().decode(bytes),
-											allowInsecureTls: saved.allowInsecureTls,
-											readOnly: saved.readOnly,
-											allowDestructive: saved.allowDestructive,
-											dispatch: guard.dispatch,
-										},
-										saved.connectionRevision!,
-										guard.signal,
+			? serveContainerMachines(
+					host,
+					async (source, ctx, context, run, publish) => {
+						const read = () => readMachineSource(source, ctx, context);
+						const secrets = await awaitWithContext(ctx.get(Secrets, {}), context);
+						try {
+							return await gate.run(
+								source,
+								context.abortSignal,
+								async () => {
+									const saved = await read();
+									if (!saved || savedSourceProblems(saved).length)
+										throw refused("the saved source is ineligible");
+									return saved;
+								},
+								read,
+								(saved, guard) =>
+									withSecret(
+										secrets,
+										{ thing: source, token: saved.secretToken! },
+										(bytes) =>
+											run(
+												{
+													baseUrl: saved.baseUrl,
+													apiKey: new TextDecoder().decode(bytes),
+													allowInsecureTls: saved.allowInsecureTls,
+													readOnly: saved.readOnly,
+													allowDestructive: saved.allowDestructive,
+													dispatch: guard.dispatch,
+												},
+												effectiveConnectionRevision(saved),
+												guard.signal,
+											),
+										withAbortSignal(guard.signal, context),
 									),
-								withAbortSignal(guard.signal, context),
-							),
-						publish,
-					);
-				})
+								publish,
+							);
+						} catch (error) {
+							if (vaultUnavailable(error)) throw refused(KEY_UNAVAILABLE);
+							throw error;
+						}
+					},
+					probeMachineSource,
+				)
 			: undefined;
 
 	const clearOverviewCacheForThing = (thing: EndpointId) => {
@@ -352,6 +415,7 @@ export default defineFacet((host, self) => {
 
 	// 2. Workspace-inheritable `rcarmo.portainer.endpoint` Thing server.
 	thingServer(host, EndpointKind, {
+		accepts: { 1: {} },
 		policy: { restrict: {} },
 		values: [EndpointRecord],
 		making: async ({ thing, input, by }, ctx) => {
@@ -486,6 +550,7 @@ export default defineFacet((host, self) => {
 					stored: StoredEndpointRecord,
 					guard: SavedConnectionGuard<StoredEndpointRecord>,
 				) => void | Promise<void>,
+				onVaultUnavailable?: () => T,
 			): Promise<T> => {
 				try {
 					return await gate.run(
@@ -518,16 +583,15 @@ export default defineFacet((host, self) => {
 										guard.signal,
 									),
 								withAbortSignal(guard.signal, ctx),
-							);
+							).catch((error) => {
+								if (onVaultUnavailable && vaultUnavailable(error)) return onVaultUnavailable();
+								throw error;
+							});
 						},
 						publish,
 					);
 				} catch (err) {
-					if (valueUnavailable(err))
-						throw invalid(
-							"args",
-							"The saved Portainer API key can no longer be unlocked by Pi's vault. Replace the API key in endpoint Settings.",
-						);
+					if (vaultUnavailable(err)) throw invalid("args", KEY_UNAVAILABLE);
 					throw err;
 				}
 			};
@@ -611,59 +675,78 @@ export default defineFacet((host, self) => {
 
 			return {
 				summary: () => objSelf.derive([record.value], ([stored]) => toEndpointSummary(stored)),
+				// Only a random saved edit ID, never the legacy digest or vault item reference.
+				connectionStamp: () =>
+					objSelf.derive([record.value], ([stored]) =>
+						stored.connectionRevision && EDIT_UUID.test(stored.connectionRevision)
+							? stored.connectionRevision
+							: null,
+					),
 				config: () => objSelf.derive([record.value], ([stored]) => toEndpointConfig(stored)),
 
 				overview: async ({ refresh, environmentId }, ctx) => {
 					const cacheKey = `${thing}:${environmentId ?? "default"}`;
-					if (!refresh && overviewCache.has(cacheKey)) {
-						const hit = await gate.edit(thing, ctx.abortSignal, async () => {
-							const cached = overviewCache.get(cacheKey);
-							if (!cached || cached.expiresAt <= Date.now()) return undefined;
-							const stored = await readCurrent(ctx);
-							ctx.abortSignal?.throwIfAborted();
-							if (
-								stored?.secretToken &&
-								sameConnection(cached.stored, stored) &&
-								overviewCache.get(cacheKey) === cached
-							) {
-								return cached.overview;
-							}
-							return undefined;
-						});
-						if (hit) return hit;
-					}
-
-					const { overview } = await withEndpointAuth(
+					const result = await withEndpointAuth<
+						| { kind: "cached"; overview: PortainerOverview }
+						| { kind: "fresh"; overview: PortainerOverview; health: PortainerHealthStatus }
+						| { kind: "failed"; message: string }
+					>(
 						ctx,
 						async (auth, stored, signal) => {
-							const summaryBase = toEndpointSummary(stored);
-							return fetchPortainerOverview(
-								auth,
-								{
-									baseUrlHost: summaryBase.baseUrlHost,
-									keyConfigured: summaryBase.keyConfigured,
-									keyHint: summaryBase.keyHint,
-									allowInsecureTls: summaryBase.allowInsecureTls,
-									readOnly: summaryBase.readOnly,
-									allowDestructive: summaryBase.allowDestructive,
-								},
-								{
-									...(environmentId !== undefined ? { environmentId } : {}),
-									signal,
-								},
-							);
+							// Even a cache hit requires the currently bound key to open locally.
+							const cached = overviewCache.get(cacheKey);
+							if (!refresh && cached && cached.expiresAt > Date.now() && sameConnection(cached.stored, stored)) {
+								return { kind: "cached", overview: cached.overview };
+							}
+							const { status: _status, ...summary } = toEndpointSummary(stored);
+							try {
+								return {
+									kind: "fresh",
+									...(await fetchPortainerOverview(auth, summary, { environmentId, signal })),
+								};
+							} catch (error) {
+								signal.throwIfAborted();
+								const message = overviewFailureMessage(auth, error);
+								if (message === undefined) throw error;
+								return { kind: "failed", message };
+							}
 						},
-						async ({ overview, health }, stored, guard) => {
-							await publishHealth(health, guard, ctx);
+						async (result, stored, guard) => {
+							if (result.kind === "cached") {
+								// Another read may have published a failure while this one opened the key.
+								if (overviewCache.get(cacheKey)?.overview !== result.overview) throw changedConnection();
+								return;
+							}
+							if (result.kind === "failed") {
+								clearOverviewCacheForThing(thing);
+								await publishHealth(
+									{
+										...EMPTY_PORTAINER_HEALTH_STATUS,
+										state: "error",
+										checkedAt: Date.now(),
+										lastError: result.message,
+									},
+									guard,
+									ctx,
+								);
+								return;
+							}
+							await publishHealth(result.health, guard, ctx);
 							overviewCache.delete(cacheKey);
-							overviewCache.set(cacheKey, { expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS, stored, overview });
+							overviewCache.set(cacheKey, {
+								expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
+								stored,
+								overview: result.overview,
+							});
 							if (overviewCache.size > OVERVIEW_CACHE_LIMIT) {
 								const oldest = overviewCache.keys().next().value;
 								if (oldest !== undefined) overviewCache.delete(oldest);
 							}
 						},
+						() => ({ kind: "failed", message: KEY_UNAVAILABLE }),
 					);
-					return overview;
+					if (result.kind === "failed") throw invalid("args", result.message);
+					return result.overview;
 				},
 
 				workflow: async (call, ctx) =>

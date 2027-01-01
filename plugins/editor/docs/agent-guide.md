@@ -6,10 +6,14 @@ When discussing a change or an error, open the relevant source line beside the c
 
 Inspect `api("rcarmo__editor")` in Code Mode. For example, `rcarmo__editor__open({ path: "src/app.ts", line: 42 })` shows the file to session viewers. The optional line starts at 1. Relative paths use the conversation’s working folder. For another machine, pass its `machine` ID and an absolute path. Check the returned machine and path.
 
-Each viewer needs Read access to the machine and access to that path. Editing requires Use, write permission on the file and UTF-8 text up to 2 MiB; each read rechecks that permission. To discuss unsaved text, ask the person to select a short excerpt in **Source** and review **Send to Agent** for sensitive details.
+Each viewer needs Read access to the machine and access to that path. Editing requires Use, write permission on the file and UTF-8 text up to 2 MiB; each read rechecks that permission. To discuss unsaved text, ask the person to select a short excerpt in **Source** or **Live preview** and review **Send to Agent** for sensitive details.
 
 ## Protect local drafts
 
 A conflicting save keeps the draft. Ask before suggesting **Reload disk**, which discards edits, or **Overwrite remote**, which replaces the conflicting version after another check. **Revert** restores the last opened or saved text without rereading disk.
 
 Use `rcarmo__editor__close({ path })` for the exact file. This requests closure only. Open property edits, unsaved drafts and saves in progress can keep tabs open.
+
+## Leave Copilot setup to the person
+
+Only the person can enable inline suggestions in **Your preferences → Editor**, sign in with GitHub or accept a suggestion. The language server runs on the file’s machine. Never ask for a device code or token. Editor tools cannot request suggestions or read authentication state.

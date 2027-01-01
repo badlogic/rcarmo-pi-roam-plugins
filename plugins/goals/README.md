@@ -12,6 +12,8 @@ You need session `send` access to change a goal. With `read` access you can foll
 2. Set **Max turns** (12 by default), **Max tokens** and **Max minutes**. A blank field leaves that limit unset.
 3. Choose **Activate goal**. If the conversation is idle, the first turn starts immediately; if a turn is already running, Goals takes over when it ends.
 
+For example, enter “Fix the failing upload tests” as the objective and “All tests pass” as the rubric, and keep **Max turns** at 12. The status shows `active` while the agent works, then `complete`, or `budget_limited` with the reason when a limit stops it. A Plan checklist tracks the steps; a goal keeps the agent working through them.
+
 The session saves one goal and up to 30 checkpoints. **Edit** followed by **Activate goal** resets the counters and start time. Clear a limit by leaving its field blank. A pane request that omits a budget field keeps the existing limit. If the goal changes while your form is open, the worker refuses the stale edit and keeps your draft visible. An agent’s close request also leaves the editor open.
 
 Use **Send to Agent** to review and send the saved objective, status and turn count to the conversation beside the pane. You need send access to that conversation. The preview excludes the draft, acceptance rubric and checkpoints.
@@ -59,6 +61,8 @@ Use the `rcarmo__goals` tools to inspect or change the session’s saved goal (`
 - `goal__set` can tighten a budget or add a limit where none exists. Omit a budget or pass `null` to keep its current limit. Use the pane to raise or clear limits, reset usage, or reactivate a blocked, budget-limited, complete or stopped goal. For `modelOverride`, omission keeps the current choice and `null` clears it.
 - `goal__checkpoint` records a note. `progressMade` is for display. Set `status` to `complete` or `blocked` to end automatic follow-ups.
 - `goal__pause` and `goal__stop` halt follow-ups. `goal__resume` resumes a paused goal without clearing strikes. `pane__open` and `pane__close` control the pane (`~side/rcarmo.goals.pane`).
+
+The portable `bounded-session-work` skill explains when to use a checklist, a bounded goal or a timed prompt. See the [agent guide](docs/agent-guide.md) for manual skill installation.
 
 ## Installation
 

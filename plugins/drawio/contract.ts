@@ -41,7 +41,9 @@ const Cell = obj({
 	target: opt(str()),
 	geometry: opt(obj({ x: coord, y: coord, width: coord, height: coord })),
 });
+export const DiagramRevision = str({ min: 64, max: 64, pattern: "^[0-9a-f]{64}$" });
 export const DiagramInspection = obj({
+	revision: opt(DiagramRevision),
 	format: oneOf("svg", "mxfile", "mxGraphModel"),
 	pages: arr(
 		obj({

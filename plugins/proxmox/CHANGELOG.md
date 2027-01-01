@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.2.1] - 2027-01-01
+
+- Document how agents request owner-reviewed guest enrolment and verify the resulting Machine grant.
+
+## [1.2.0] - 2026-12-31
+
+- Enrol an owner-reviewed Linux QEMU guest as a Machine for bounded Work and Files using its guest agent and an existing non-root account. Verify source and guest authority at use. Disconnect or revoke in the Machine’s Settings without deleting the VM. Guest lifecycle changes invalidate the native Machine and close consoles.
+- Add a person-only **Console only** route for configured QEMU serial sockets and LXC consoles. Pi verifies the running guest and cluster authority, forwards human input, and keeps tickets and console data out of agent tools and previews.
+
+## [1.1.0] - 2026-12-31
+
+- Pi owners with cluster **Edit** can review a guest’s current registration in **Details** over verified HTTPS. This read-only check does not enrol a Machine, verify a guest account or offer a console. SSH Machine association is unchanged.
+
 ## [1.0.0] - 2026-12-29
 
 - Mark the cluster dashboard and permission-checked management tools as the 1.0 release.

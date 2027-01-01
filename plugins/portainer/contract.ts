@@ -41,6 +41,7 @@ import { portainerPlugin } from "./plugin.ts";
 import { PORTAINER_WORKFLOW_FAMILIES, PORTAINER_WORKFLOW_IDS } from "./workflows.ts";
 
 export { messages } from "./messages.ts";
+export { PortainerSandboxTemplatesPreference } from "./sandbox-templates.ts";
 export {
 	buildPortainerCapabilitiesPayload,
 	buildPortainerFamilySummaries,
@@ -459,7 +460,7 @@ export const EndpointView = portainerPlugin.view("endpoint");
  * - `Use` (Viewer+, people and agents): redacted summary, live container/stack overview, curated workflows, and raw API requests.
  * - `Edit` (Editor+, people only): connection URL, TLS policy, `pi.secrets` API key replacement/clearing, guardrails, and Test connection.
  */
-export const EndpointKind = portainerPlugin.thing("endpoint", {
+export const EndpointKindV1 = portainerPlugin.thing("endpoint", {
 	version: 1,
 	make: { atLeast: editor, for: "people" },
 	state: {
@@ -508,6 +509,13 @@ export const EndpointKind = portainerPlugin.thing("endpoint", {
 	},
 	input: PortainerEndpointInputSchema,
 });
+
+// Keep the v1 summary and overview wire shapes intact. A dashboard can opt in to the v2 stamp.
+export const EndpointKind = EndpointKindV1.evolve((e) =>
+	e
+		.addState("connectionStamp", union([str({ min: 36, max: 36 }), nul()]))
+		.changeTick("use", { gives: ["summary", "overview", "workflow", "request", "connectionStamp"] }),
+);
 
 export type EndpointId = IdOf<typeof EndpointKind>;
 export const EndpointId = str<EndpointId>();

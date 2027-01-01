@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.2] - 2027-01-01
+
+- Create a starter board in Code Mode using the same File editor grant as structured edits.
+- Ship a portable skill for revision-checked collaboration.
+
 ## [0.5.1] - 2026-12-29
 
 - Return to the previous board position after opening an agent’s callout. Following another viewer leaves an open form in place.

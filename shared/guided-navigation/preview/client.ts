@@ -14,17 +14,17 @@ const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export default function mount(root: HTMLElement) {
 	const q = <T extends Element>(selector: string) => root.querySelector<T>(selector)!;
-	const view = q<HTMLElement>("[data-gn-view]");
+	const view = q<SVGRectElement>("[data-gn-view]");
 	const board = q<HTMLElement>(".gn-board");
 	const status = q<HTMLOutputElement>("[data-gn-status]");
-	let cam: Cam = { x: 0, y: 0, zoom: 2 };
+	let cam: Cam = { x: 24, y: 8, zoom: 1.6 };
 	const draw = () => {
 		const w = VIEW.width / cam.zoom;
 		const h = VIEW.height / cam.zoom;
-		view.style.setProperty("--x", `${(cam.x / WORLD.w) * 100}%`);
-		view.style.setProperty("--y", `${(cam.y / WORLD.h) * 100}%`);
-		view.style.setProperty("--w", `${(w / WORLD.w) * 100}%`);
-		view.style.setProperty("--h", `${(h / WORLD.h) * 100}%`);
+		view.style.setProperty("--x", `${Math.max(2, Math.min(WORLD.w - w - 2, cam.x))}px`);
+		view.style.setProperty("--y", `${Math.max(2, Math.min(WORLD.h - h - 2, cam.y))}px`);
+		view.style.setProperty("--w", `${w}px`);
+		view.style.setProperty("--h", `${h}px`);
 	};
 	const lit = (card?: string) => {
 		for (const li of board.querySelectorAll<HTMLElement>("li")) {
@@ -32,14 +32,13 @@ export default function mount(root: HTMLElement) {
 			else delete li.dataset.lit;
 		}
 	};
-	const scroll = 0;
 	const host: GuideHost<Place, Where, { cam: Cam; scroll: number }> = {
 		scope: () => "preview",
 		resolve: (place) => {
 			if ("card" in place)
 				return board.querySelector(`[data-card="${place.card}"]`) ? { card: place.card } : undefined;
 			const { rect } = place;
-			const zoom = Math.min(VIEW.width / rect.w, VIEW.height / rect.h, 4);
+			const zoom = Math.min(VIEW.width / (rect.w + 24), VIEW.height / (rect.h + 24), 4);
 			return {
 				cam: {
 					zoom,
@@ -48,7 +47,7 @@ export default function mount(root: HTMLElement) {
 				},
 			};
 		},
-		capture: () => ({ cam, scroll }),
+		capture: () => ({ cam, scroll: board.scrollTop }),
 		reveal: (to) => {
 			if ("cam" in to) {
 				cam = to.cam;
@@ -56,7 +55,10 @@ export default function mount(root: HTMLElement) {
 			} else {
 				const li = board.querySelector<HTMLElement>(`[data-card="${to.card}"]`)!;
 				// Scroll the board's own box: never the page, never focus.
-				board.scrollTo({ top: li.offsetTop - board.offsetTop - 6, behavior: reduce() ? "instant" : "smooth" });
+				board.scrollTo({
+					top: board.scrollTop + li.getBoundingClientRect().top - board.getBoundingClientRect().top - 6,
+					behavior: reduce() ? "instant" : "smooth",
+				});
 				lit(to.card);
 			}
 		},

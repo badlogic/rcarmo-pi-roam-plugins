@@ -29,6 +29,7 @@ import {
 	EMPTY_PROXMOX_HEALTH_STATUS,
 	extractProxmoxOrigin,
 	messages,
+	ProxmoxAutoRefreshPreference,
 	type ProxmoxClusterConfig,
 	type ProxmoxClusterInput,
 	type ProxmoxClusterOverview,
@@ -37,11 +38,14 @@ import {
 	ProxmoxDefaultTimeframePreference,
 	ProxmoxDraft,
 	ProxmoxPanePreference,
+	ProxmoxRefreshMinutesPreference,
 	type ProxmoxWorkflowCall,
 	type ProxmoxWorkflowResult,
 	tryNormalizeProxmoxBaseUrl,
 } from "../contract.ts";
 import { proxmoxPaneRoute } from "../contract.web.ts";
+import { ProxmoxGuestMachineMake } from "../guest-machine.web.tsx";
+import { GuestMachine, GuestMachineDraft, type GuestMachineId } from "../guest-machine-contract.ts";
 import proxmoxWeb, { ProxmoxClusterMake, ProxmoxIcon, ProxmoxSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -64,7 +68,22 @@ const BUILT_INS = [
 	"coding",
 ] as const;
 
+const NO_GUEST_CONSOLE = {
+	openGuestConsole: async () => {
+		throw invalid("args", "No guest console fixture");
+	},
+	readGuestConsole: async () => ({ closed: true, output: "" }),
+	inputGuestConsole: async () => null,
+	resizeGuestConsole: async () => null,
+	closeGuestConsole: async () => null,
+};
+
 const NO_MACHINE_LINK = {
+	...NO_GUEST_CONSOLE,
+	guestReadinessSource: () => constant(null),
+	reviewGuestReadiness: async () => {
+		throw invalid("args", "No guest readiness fixture");
+	},
 	machineLinkRevision: async () => null,
 	reviewMachineLink: async () => {
 		throw invalid("args", "No association fixture");
@@ -548,7 +567,6 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	// Each query is independent; guest selection and the timeframe survive a refresh.
 	await user.type(search, "117");
 	const nodeSearch = screen.getByRole<HTMLInputElement>("searchbox", { name: /Filter nodes/ });
-	const storageSearch = screen.getByRole<HTMLInputElement>("searchbox", { name: /Filter storage/ });
 	await user.type(nodeSearch, "STAGING online");
 	assert.equal(document.querySelectorAll("[data-proxmox-node]").length, 1);
 	assert.ok(document.querySelector('[data-proxmox-node="pve-staging"]'));
@@ -558,7 +576,12 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 		(await screen.findByRole<HTMLInputElement>("searchbox", { name: /Filter nodes/ })).value,
 		"STAGING online",
 	);
-	await user.type(storageSearch, "nfs");
+	const storageSearch = await screen.findByRole<HTMLInputElement>("searchbox", { name: /Filter storage/ });
+	assert.equal(storageSearch.value, "");
+	// This field moves as the dashboard relays out; type without a coordinate click.
+	storageSearch.focus();
+	assert.equal(document.activeElement === storageSearch, true);
+	await user.keyboard("nfs");
 	assert.ok(screen.getByText("No matching storage pools."));
 	assert.equal(search.value, "117");
 	await user.keyboard("{Escape}");
@@ -586,7 +609,10 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	await user.click(refresh);
 	await screen.findByText("Refresh failed");
 	assert.ok(chart('node="pve1"', "cpu"));
-	assert.equal(storageSearch.value, "rootdir pve1");
+	assert.equal(
+		(await screen.findByRole<HTMLInputElement>("searchbox", { name: /Filter storage/ })).value,
+		"rootdir pve1",
+	);
 	assert.equal(
 		document.querySelector("[data-proxmox-dashboard-summary] time")?.getAttribute("datetime"),
 		new Date(SAMPLE_SUMMARY.status.checkedAt!).toISOString(),
@@ -1119,6 +1145,407 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 	assert.deepEqual(page.errors, []);
 });
 
+it("reviews guest readiness on demand without offering a Machine, account or console", async (t) => {
+	const refused = () =>
+		invalid("args", "Guest readiness refused", { message: messages.message("guestReadinessMissing") });
+	const opened: unknown[] = [];
+	let attempts = 0;
+	const source = standInValue<string>("source-a");
+	const first = { ...SAMPLE_OVERVIEW, summary: { ...SAMPLE_SUMMARY, baseUrlHost: "fixture-a.invalid:8006" } };
+	const second = { ...SAMPLE_OVERVIEW, summary: { ...SAMPLE_SUMMARY, baseUrlHost: "fixture-b.invalid:8006" } };
+	const summary = standInValue(first.summary);
+	const oldInventory = Promise.withResolvers<void>();
+	const oldReview = Promise.withResolvers<void>();
+	const newInventory = Promise.withResolvers<void>();
+	const timedInventory = Promise.withResolvers<void>();
+	let timedStarted = false;
+	let delayOld = false;
+	let oldStarted = false;
+	let oldFinished = false;
+	let oldReviewFinished = false;
+	let oldReviewAborted = false;
+	let newStarted = false;
+	const page = await fixturePage(
+		{
+			as: { person: ids.person("guest-readiness-owner"), name: "Fixture owner", owner: true },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Fixture",
+				things: [{ thing: cluster, kind: ClusterKind.name, name: "Lab", ticks: ["use", "edit"] }],
+			},
+			preferences: [
+				[ProxmoxAutoRefreshPreference, true],
+				[ProxmoxDefaultTimeframePreference, "hour"],
+				[ProxmoxRefreshMinutesPreference, 1],
+			],
+			serve: [
+				standIn(ClusterKind, ({ self }) => ({
+					...NO_MACHINE_LINK,
+					summary: () => summary.watch(self),
+					config: () => constant(SAMPLE_CONFIG),
+					overview: async ({ refresh }) => {
+						if (source.value === "source-a") {
+							if (delayOld) {
+								oldStarted = true;
+								await oldInventory.promise;
+								oldFinished = true;
+							}
+							return first;
+						}
+						newStarted = true;
+						await newInventory.promise;
+						if (refresh) {
+							timedStarted = true;
+							await timedInventory.promise;
+						}
+						return second;
+					},
+					workflow: async () => ({ workflow: "metrics.vm", summary: "", result: [] }),
+					request: NO_MACHINE_LINK.openMachineLink,
+					setConnection: NO_MACHINE_LINK.openMachineLink,
+					setToken: NO_MACHINE_LINK.openMachineLink,
+					clearToken: NO_MACHINE_LINK.openMachineLink,
+					setSafety: NO_MACHINE_LINK.openMachineLink,
+					testConnection: NO_MACHINE_LINK.openMachineLink,
+					guestReadinessSource: () => source.watch(self),
+					reviewGuestReadiness: async ({ guest, sourceRevision }, ctx) => {
+						assert.deepEqual(guest, { type: "qemu", vmid: 117, name: "k3s-worker", node: "pve1" });
+						assert.equal(sourceRevision, source.value);
+						if (++attempts > 3) throw refused();
+						if (attempts === 2) {
+							ctx.abortSignal?.addEventListener(
+								"abort",
+								() => {
+									oldReviewAborted = true;
+								},
+								{ once: true },
+							);
+							await oldReview.promise;
+							oldReviewFinished = true;
+						}
+						return {
+							cluster,
+							clusterName: "Lab",
+							guest,
+							uid: sourceRevision === "source-a" ? "abcdefghijklmnopqrst" : "bcdefghijklmnopqrstu",
+							registration: 1_800_000_000_123,
+							route: "unavailable" as const,
+						};
+					},
+				})),
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.proxmox", facet: proxmoxWeb }],
+			address: `/w/${pi}/t/${cluster}?view=${ClusterView}`,
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	// Advance only the dashboard's one-minute timer; leave browser and RPC timing alone.
+	const clock: Window = window;
+	const { setTimeout, clearTimeout } = clock;
+	const refreshTimers = new Map<number, () => void>();
+	let timerId = 0;
+	clock.setTimeout = (handler, delay, ...args) => {
+		if (delay !== 60_000 || typeof handler !== "function") return setTimeout(handler, delay, ...args);
+		refreshTimers.set(--timerId, () => handler(...args));
+		return timerId;
+	};
+	clock.clearTimeout = (id) => {
+		if (id !== undefined && id < 0) refreshTimers.delete(id);
+		else clearTimeout(id);
+	};
+	t.after(() => {
+		clock.setTimeout = setTimeout;
+		clock.clearTimeout = clearTimeout;
+	});
+	page.render(
+		<ViewHostProvider value={{ open: (target, to) => opened.push({ target, to }) }}>
+			<Page />
+		</ViewHostProvider>,
+	);
+	const { screen, user } = page;
+	const press = async (control: HTMLElement) => {
+		control.focus();
+		await user.keyboard("{Enter}");
+	};
+	await page.loaded();
+	await press(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
+	const readinessButton = () =>
+		screen.findByRole<HTMLButtonElement>("button", { name: "Review guest readiness" }, { timeout: 5000 });
+	const button = await readinessButton();
+	const panel = () => within(document.querySelector<HTMLElement>("[data-proxmox-guest-readiness]")!);
+	assert.equal(attempts, 0);
+	assert.ok(panel().getByText(/does not verify a guest account, enable Work or Files, or start a console/));
+	await press(button);
+	await panel().findByText("Guest registration verified");
+	await waitFor(() => assert.equal(document.activeElement === button, true));
+	for (const viewport of [DESKTOP, PHONE]) {
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(viewport, scheme);
+			assert.equal(document.activeElement === button, true);
+			assert.ok(panel().getByText("abcdefghijklmnopqrst"));
+			assert.ok(panel().getByText("1800000000123"));
+			assert.ok(!panel().queryByRole("textbox"));
+			assert.equal(panel().getAllByRole("button").length, 1);
+			const details = panel().getByText("abcdefghijklmnopqrst");
+			assert.ok(details.getBoundingClientRect().right <= window.innerWidth);
+		}
+	}
+	const refresh = screen.getByRole("button", { name: "Refresh" });
+	const header = () => document.querySelector("[data-proxmox-dashboard-summary]")?.textContent ?? "";
+	assert.ok(header().includes(first.summary.baseUrlHost));
+	delayOld = true;
+	try {
+		await press(button);
+		await waitFor(() => assert.equal(attempts, 2));
+		await press(refresh);
+		await waitFor(() => assert.equal(oldStarted && oldReviewAborted, true));
+		source.set("source-b");
+		summary.set(second.summary);
+		await waitFor(() => assert.equal(newStarted, true, "reload the new source without waiting for the old one"), {
+			timeout: 5000,
+		});
+		assert.ok(!screen.queryByRole("button", { name: "Review guest readiness" }));
+		assert.ok(!screen.queryByRole("button", { name: /details for k3s-worker #117/ }));
+		assert.ok(!header().includes(first.summary.baseUrlHost));
+		assert.equal(attempts, 2);
+		newInventory.resolve();
+		const secondReview = await readinessButton();
+		await waitFor(() => assert.equal(secondReview.disabled, false));
+		assert.ok(header().includes(second.summary.baseUrlHost));
+		await press(secondReview);
+		await panel().findByText("bcdefghijklmnopqrstu");
+		oldInventory.resolve();
+		oldReview.resolve();
+		await waitFor(() => assert.equal(oldFinished && oldReviewFinished, true));
+		assert.equal(await readinessButton(), secondReview);
+		assert.ok(panel().getByText("bcdefghijklmnopqrstu"));
+		assert.ok(!panel().queryByText("abcdefghijklmnopqrst"));
+		assert.ok(header().includes(second.summary.baseUrlHost));
+	} finally {
+		oldInventory.resolve();
+		oldReview.resolve();
+		newInventory.resolve();
+	}
+	const retry = await readinessButton();
+	retry.focus();
+	await waitFor(() => assert.equal(refreshTimers.size, 1));
+	const [due] = refreshTimers.values();
+	assert.ok(due);
+	refreshTimers.clear();
+	try {
+		due();
+		await waitFor(() => assert.equal(timedStarted, true));
+		await waitFor(() => assert.ok(!panel().queryByText("bcdefghijklmnopqrstu")));
+		assert.equal(document.activeElement === retry, true, "timed refresh keeps focus on Review guest readiness");
+		assert.equal(retry.getAttribute("aria-disabled"), "true");
+		await user.keyboard("{Enter}");
+		assert.equal(attempts, 3, "keyboard activation cannot review while inventory is refreshing");
+	} finally {
+		timedInventory.resolve();
+	}
+	await waitFor(() => assert.notEqual(retry.getAttribute("aria-disabled"), "true"));
+	assert.equal(document.activeElement === retry, true);
+	await user.keyboard("{Enter}");
+	await panel().findByText(/could not verify a unique guest registration/);
+	assert.ok(!panel().queryByText("bcdefghijklmnopqrstu"));
+	assert.deepEqual(opened, []);
+	assert.equal(page.log.calls.filter(({ method }) => method === "reviewGuestReadiness").length, 4);
+	assert.equal(
+		page.log.calls.some(({ method }) => /^(?:open|save)MachineLink$/.test(method)),
+		false,
+	);
+	page.behavior.setTicks(cluster, ["use"]);
+	await waitFor(() => assert.ok(!screen.queryByRole("button", { name: "Review guest readiness" })));
+});
+
+it("opens and disconnects a human guest console without exposing a Machine route", async (t) => {
+	const opens: { type: "qemu" | "lxc"; consent: boolean }[] = [];
+	const closes: string[] = [];
+	const inputs: string[] = [];
+	const handle = "07090789-0583-4f25-849d-fa88496c36db";
+	const source = standInValue<string>("verified-a");
+	const summary = { ...SAMPLE_SUMMARY, allowInsecureTls: false };
+	const page = await fixturePage(
+		{
+			as: { person: ids.person("guest-console-owner"), name: "Fixture owner", owner: true },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Fixture",
+				things: [{ thing: cluster, kind: ClusterKind.name, name: "Lab", ticks: ["use", "edit"] }],
+			},
+			serve: [
+				standIn(ClusterKind, ({ self }) => ({
+					...NO_MACHINE_LINK,
+					summary: () => constant(summary),
+					config: () => constant(SAMPLE_CONFIG),
+					overview: async () => ({ ...SAMPLE_OVERVIEW, summary }),
+					workflow: async () => ({ workflow: "metrics.vm", summary: "", result: [] }),
+					request: NO_MACHINE_LINK.openMachineLink,
+					setConnection: NO_MACHINE_LINK.openMachineLink,
+					setToken: NO_MACHINE_LINK.openMachineLink,
+					clearToken: NO_MACHINE_LINK.openMachineLink,
+					setSafety: NO_MACHINE_LINK.openMachineLink,
+					testConnection: NO_MACHINE_LINK.openMachineLink,
+					guestReadinessSource: () => source.watch(self),
+					openGuestConsole: async (args) => {
+						assert.equal(args.sourceRevision, source.value);
+						assert.equal(args.serial, "serial0");
+						opens.push({ type: args.guest.type, consent: args.acceptLxcRoot });
+						return handle;
+					},
+					readGuestConsole: async () => ({ closed: false, output: "" }),
+					inputGuestConsole: async ({ input }) => {
+						inputs.push(atob(input));
+						return null;
+					},
+					closeGuestConsole: async ({ console }) => {
+						closes.push(console);
+						return null;
+					},
+				})),
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.proxmox", facet: proxmoxWeb }],
+			address: `/w/${pi}/t/${cluster}?view=${ClusterView}`,
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	page.render(<Page />);
+	await page.loaded();
+	const { screen, user } = page;
+	const press = async (control: HTMLElement) => {
+		control.focus();
+		await user.keyboard("{Enter}");
+	};
+	await press(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
+	const launch = await screen.findByRole("button", { name: "Open serial console" });
+	assert.equal(opens.length, 0);
+	await press(launch);
+	const terminal = await screen.findByRole("textbox", { name: "Guest console terminal" });
+	await waitFor(() => assert.equal(document.activeElement === terminal, true));
+	assert.deepEqual(inputs, [], "no automatic login or boot input");
+	await user.keyboard("x");
+	await waitFor(() => assert.deepEqual(inputs, ["x"]));
+	for (const viewport of [DESKTOP, PHONE]) {
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(viewport, scheme);
+			assert.equal(document.activeElement === terminal, true);
+			assert.ok(
+				screen.getByRole("region", { name: "Guest console terminal" }).getBoundingClientRect().right <=
+					window.innerWidth,
+			);
+		}
+	}
+	await press(screen.getByRole("button", { name: "Disconnect console" }));
+	await waitFor(() => assert.deepEqual(closes, [handle]));
+	await waitFor(() =>
+		assert.equal(document.activeElement === screen.queryByRole("button", { name: "Open serial console" }), true),
+	);
+	await press(await screen.findByRole("button", { name: "Show details for dns-cache #201" }));
+	assert.ok(screen.getByText(/LXC console can open a root shell/));
+	await press(await screen.findByRole("button", { name: "Open LXC console" }));
+	await screen.findByRole("textbox", { name: "Guest console terminal" });
+	source.set("verified-b");
+	await waitFor(() => assert.equal(screen.queryByRole("textbox", { name: "Guest console terminal" }), null));
+	await waitFor(() => assert.deepEqual(closes, [handle, handle]));
+	assert.deepEqual(opens, [
+		{ type: "qemu", consent: false },
+		{ type: "lxc", consent: true },
+	]);
+	assert.equal(
+		page.log.calls.some(({ method }) => /^(reviewGuestReadiness|openMachineLink|saveMachineLink)$/.test(method)),
+		false,
+	);
+});
+
+it("requires owner consent and a reviewed Linux account before native Guest Machine Make", async (t) => {
+	const states: MakeState<{ review: string }>[] = [];
+	let reviews = 0;
+	const handle = "07090789-0583-4f25-849d-fa88496c36db";
+	const page = await fixturePage(
+		{
+			as: { person: ids.person("guest-machine-owner"), name: "Fixture owner", owner: true },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Fixture",
+				things: [{ thing: cluster, kind: ClusterKind.name, name: "Lab", ticks: ["use", "edit"] }],
+			},
+			serve: [
+				{
+					serve: (host) =>
+						host.serve(
+							GuestMachineDraft,
+							() => ({
+								review: async ({ source, guest, account, standingDelegation }) => {
+									assert.equal(source, cluster);
+									assert.deepEqual(guest, { type: "qemu", node: "pve1", vmid: 117, name: "Fixture VM" });
+									assert.equal(standingDelegation, true);
+									assert.equal(account, "fixture");
+									reviews++;
+									return {
+										review: handle,
+										guest,
+										account,
+										uid: 1001,
+										gid: 1002,
+										home: "/home/fixture",
+										registration: null,
+									};
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						),
+				},
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.proxmox", facet: proxmoxWeb }],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	page.render(
+		<ProxmoxGuestMachineMake
+			workspace={pi}
+			blocked={false}
+			onState={(state) => {
+				states.push(state);
+			}}
+		/>,
+	);
+	await page.loaded();
+	const { screen, user } = page;
+	const press = async (control: HTMLElement) => {
+		control.focus();
+		await user.keyboard("{Enter}");
+	};
+	await press(await screen.findByRole("combobox", { name: "Cluster" }));
+	await user.click(await screen.findByRole("option", { name: "Lab" }));
+	const field = (name: string) => screen.getByRole<HTMLInputElement>("textbox", { name });
+	await user.type(field("Node"), "pve1");
+	await user.type(field("VMID"), "117");
+	await user.type(field("Guest"), "Fixture VM");
+	await user.type(field("Linux guest account"), "fixture");
+	const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review guest Machine" });
+	await press(review);
+	assert.equal(reviews, 0);
+	await user.click(screen.getByRole("checkbox", { name: /Delegate Files and Work/ }));
+	await press(review);
+	await screen.findByText("fixture (1001:1002)");
+	assert.ok(screen.getByText(/Current running instance only/));
+	await waitFor(() =>
+		assert.deepEqual(states.at(-1), { kind: "ready", name: "Fixture VM", input: { review: handle } }),
+	);
+	await user.type(field("Linux guest account"), "-changed");
+	await waitFor(() => assert.equal(states.at(-1)?.kind, "missing"));
+	assert.equal(reviews, 1);
+});
+
 it("uses the native SSH Thing picker, discards late or revoked reviews and opens only the native route", async (t) => {
 	const ssh = ids.thing("approved-ssh", SshHost);
 	const readOnlySsh = ids.thing("readable-ssh", SshHost);
@@ -1160,6 +1587,9 @@ it("uses the native SSH Thing picker, discards late or revoked reviews and opens
 					clearToken: async () => config.value,
 					setSafety: async () => config.value,
 					testConnection: NO_MACHINE_LINK.openMachineLink,
+					...NO_GUEST_CONSOLE,
+					guestReadinessSource: NO_MACHINE_LINK.guestReadinessSource,
+					reviewGuestReadiness: NO_MACHINE_LINK.reviewGuestReadiness,
 					machineLinkRevision: async () => saved,
 					reviewMachineLink: async (args) => {
 						assert.deepEqual(args, {
@@ -1212,6 +1642,7 @@ it("uses the native SSH Thing picker, discards late or revoked reviews and opens
 	const panel = () => within(document.querySelector<HTMLElement>("[data-proxmox-machine-link]")!);
 	await user.click(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
 	const disclosure = await screen.findByRole("button", { name: "SSH Machine association" });
+	assert.ok(!screen.queryByRole("button", { name: "Review guest readiness" }), "non-owner editor");
 	assert.equal(runCount("machineLinkRevision"), 0);
 	await user.click(disclosure);
 	const pick = await screen.findByRole("combobox", { name: "Choose an SSH Machine" });
@@ -1364,6 +1795,7 @@ it("offers native SSH setup independently after Proxmox refuses an unpinned gues
 			<Page />
 		</ViewHostProvider>,
 	);
+	await page.loaded();
 	const { screen, user } = page;
 	await user.click(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
 	const disclosure = await screen.findByRole("button", { name: "SSH Machine association" });
@@ -1666,4 +2098,59 @@ it("stores personal Proxmox disclosures and typed pins across source changes and
 		[],
 	);
 	assert.deepEqual(page.errors, []);
+});
+
+it("disconnects and requires explicit confirmation to revoke a guest Machine delegation", async (t) => {
+	const machine = ids.thing("guest-work-files") as GuestMachineId;
+	const revoked = standInValue<boolean>(false);
+	const requests: string[] = [];
+	const page = await fixturePage(
+		{
+			as: { person: ids.person("guest-machine-owner"), name: "Fixture owner", owner: true },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Fixture",
+				things: [{ thing: machine, kind: GuestMachine.name, name: "Fixture VM", ticks: ["read", "use", "manage"] }],
+			},
+			serve: [
+				standIn(GuestMachine, ({ self }) => ({
+					status: constant("ready" as const),
+					revoked: () => revoked.watch(self),
+					disconnect: async ({ mode }) => {
+						requests.push(mode);
+						if (mode === "revoke") revoked.set(true);
+						return true;
+					},
+				})),
+			],
+			builtIns: [...BUILT_INS],
+			facets: [{ name: "rcarmo.proxmox", facet: proxmoxWeb }],
+			viewport: DESKTOP,
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	page.render(<ThingPart part="Settings" thing={machine} workspace={pi} />);
+	await page.loaded();
+	const { screen, user } = page;
+	await page.behavior.setViewport(DESKTOP, "light");
+	const disconnect = await screen.findByRole("button", { name: /^Disconnect$/ });
+	disconnect.focus();
+	await user.keyboard("{Enter}");
+	await waitFor(() => assert.deepEqual(requests, ["disconnect"]));
+	const revoke = await screen.findByRole("button", { name: "Revoke delegation" });
+	await user.click(revoke);
+	await screen.findByRole("dialog");
+	await page.behavior.setViewport(PHONE, "dark");
+	const focusedInside = screen.getByRole("dialog").contains(document.activeElement);
+	assert.equal(focusedInside, true);
+	assert.deepEqual(requests, ["disconnect"]);
+	await user.keyboard("{Escape}");
+	await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+	assert.equal(document.activeElement === revoke, true);
+	await user.keyboard("{Enter}");
+	await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Revoke delegation" }));
+	await screen.findByText("Guest Machine delegation was revoked.");
+	assert.deepEqual(requests, ["disconnect", "revoke"]);
 });

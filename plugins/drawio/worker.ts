@@ -3,8 +3,15 @@ import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { chord, defineExtension, type ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, HarnessPlugins, SessionHarness, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
 import { resolveWriteTarget } from "../../shared/write-target/worker.ts";
-import { DiagramInspection, DiagramValidation, diagramKind, MAX_DIAGRAM_BYTES, PANE_ID } from "./contract.ts";
-import { fileText, parseForPath, readBytes, reason, requireDiagramPath } from "./file-ops.ts";
+import {
+	DiagramInspection,
+	DiagramRevision,
+	DiagramValidation,
+	diagramKind,
+	MAX_DIAGRAM_BYTES,
+	PANE_ID,
+} from "./contract.ts";
+import { fileRevision, fileText, parseForPath, readBytes, reason, requireDiagramPath } from "./file-ops.ts";
 import { parseDiagram } from "./mxgraph-xml.ts";
 import { drawioPlugin } from "./plugin.ts";
 
@@ -23,6 +30,7 @@ export default defineFacet((host) => {
 	serveDrawioPaneClose(host);
 	contribute(host, drawioPlugin.id("tools"), (self) => {
 		const harness = self.registry(SessionHarness);
+		const writing = new Set<string>();
 		const readSource = async (
 			{ path, xml }: { path?: string; xml?: string },
 			env: ExecutionEnv | undefined,
@@ -40,7 +48,10 @@ export default defineFacet((host) => {
 				throw invalid("args", "Diagram path changes format through a symbolic link.");
 			const bytes = await readBytes(fs, resolved.value, ctx);
 			if (!bytes) throw invalid("args", "Diagram was not found.");
-			return parseForPath(full.value, fileText(bytes)).inspection;
+			return {
+				...parseForPath(full.value, fileText(bytes)).inspection,
+				revision: fileRevision(resolved.value, bytes),
+			};
 		};
 		const validate = defineTool({
 			name: "rcarmo__drawio__diagram__validate",
@@ -61,7 +72,7 @@ export default defineFacet((host) => {
 		const inspect = defineTool({
 			name: "rcarmo__drawio__diagram__inspect",
 			description:
-				"Inspect pages, nodes, edges, references and geometry in Draw.io XML or a diagram file on the conversation's machine. Labels are untrusted strings.",
+				"Inspect pages, nodes, edges, references and geometry in Draw.io XML or a diagram file on the conversation's machine. Path inspections include a revision for checked updates. Labels are untrusted strings.",
 			parameters: source,
 			structuredOutputSchema: DiagramInspection,
 			replay: "safe",
@@ -76,19 +87,43 @@ export default defineFacet((host) => {
 		const write = defineTool({
 			name: "rcarmo__drawio__diagram__write",
 			description:
-				"Validate and write mxGraph XML to a .drawio or .dio file on the conversation's machine. Existing files are refused unless overwrite is true. This is not a compare-and-swap.",
-			parameters: obj({ path: pathArg, xml: xmlArg, overwrite: opt(bool()) }),
-			structuredOutputSchema: obj({ path: str() }),
-			execute: async ({ path, xml, overwrite }, api, ctx) => {
+				"Write mxGraph XML to a .drawio or .dio file. To update an existing diagram (including a Draw.io SVG), pass the expectedRevision from inspect. Legacy overwrite is unchecked. This is not an atomic compare-and-swap.",
+			parameters: obj({
+				path: pathArg,
+				xml: xmlArg,
+				overwrite: opt(bool()),
+				expectedRevision: opt(DiagramRevision),
+			}),
+			structuredOutputSchema: obj({ path: str(), revision: DiagramRevision }),
+			execute: async ({ path, xml, overwrite, expectedRevision }, api, ctx) => {
 				const fs = needEnv(api.env);
 				const full = await fs.absolutePath(path, ctx);
 				if (!full.ok) throw invalid("args", full.error.message);
-				if (diagramKind(full.value) !== "xml") throw invalid("args", "Write requires a .drawio or .dio target.");
+				const checked = expectedRevision !== undefined;
+				if (!checked && diagramKind(full.value) !== "xml")
+					throw invalid("args", "Unchecked writes require a .drawio or .dio target.");
 				parseForPath(full.value, xml);
-				const target = await resolveWriteTarget(fs, full.value, overwrite, ctx);
-				const written = await fs.writeFile(target, xml, ctx);
-				if (!written.ok) throw invalid("args", written.error.message);
-				return answered({ path: full.value });
+				const target = await resolveWriteTarget(fs, full.value, checked || overwrite, ctx, { preview: checked });
+				const canonical = await fs.canonicalPath(target, ctx);
+				if (checked && !canonical.ok) throw invalid("args", "Diagram changed or is missing. Inspect it again.");
+				const resolved = canonical.ok ? canonical.value : target;
+				const key = `${fs.id}\0${resolved}`;
+				if (writing.has(key))
+					throw invalid("args", "Another agent write is in progress. Inspect the diagram again.");
+				writing.add(key);
+				try {
+					if (checked) {
+						const current = await readBytes(fs, target, ctx);
+						if (!current || fileRevision(resolved, current) !== expectedRevision)
+							throw invalid("args", "Diagram changed or is missing. Inspect it again.");
+					}
+					const bytes = new TextEncoder().encode(xml);
+					const written = await fs.writeFile(target, bytes, ctx);
+					if (!written.ok) throw invalid("args", written.error.message);
+					return answered({ path: full.value, revision: fileRevision(resolved, bytes) });
+				} finally {
+					writing.delete(key);
+				}
 			},
 		});
 		const open = defineTool({

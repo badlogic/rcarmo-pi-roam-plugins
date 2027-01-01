@@ -1,0 +1,380 @@
+[
+ {
+  "id": "readme",
+  "path": "sources/docs-readme.md",
+  "label": "docs/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "overview",
+  "path": "sources/pi-roam.md",
+  "label": "docs/pi-roam.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/pi-roam.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "names",
+  "path": "sources/names.md",
+  "label": "docs/names.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/names.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "target",
+  "path": "sources/target-api.md",
+  "label": "docs/target-api.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/target-api.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "things",
+  "path": "sources/things.md",
+  "label": "docs/things.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/things.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "plugins",
+  "path": "sources/plugins.md",
+  "label": "docs/plugins.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/plugins.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "data",
+  "path": "sources/data.md",
+  "label": "docs/data.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/data.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "sessions",
+  "path": "sources/sessions.md",
+  "label": "docs/sessions.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/sessions.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "harness",
+  "path": "sources/harness.md",
+  "label": "docs/harness.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/harness.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "page",
+  "path": "sources/page.md",
+  "label": "docs/page.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/page.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "apps",
+  "path": "sources/apps.md",
+  "label": "docs/apps.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/apps.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "uiext",
+  "path": "sources/ui-extension-points.md",
+  "label": "docs/ui-extension-points.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 docs/ui-extension-points.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "runner",
+  "path": "sources/runner-readme.md",
+  "label": "plugins/runner/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/runner/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "secrets",
+  "path": "sources/secrets-readme.md",
+  "label": "plugins/secrets/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/secrets/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "machines",
+  "path": "sources/environments-readme.md",
+  "label": "plugins/environments/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/environments/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "terminals",
+  "path": "sources/terminals-readme.md",
+  "label": "plugins/terminals/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/terminals/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "mcp",
+  "path": "sources/mcp-readme.md",
+  "label": "plugins/mcp/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/mcp/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "pkg",
+  "path": "sources/pi-roam-package.json",
+  "label": "pi-roam/package.json",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 package.json",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "install",
+  "path": "captures/install.txt",
+  "label": "built-in plugin manifest",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/ directory inventory",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "chord",
+  "path": "sources/chord-design.md",
+  "label": "chord/docs/design.md",
+  "origin": "npm:@earendil-works/chord@1.12.0 docs/design.md",
+  "revision": "chord 1.12.0"
+ },
+ {
+  "id": "durable",
+  "path": "sources/durable-readme.md",
+  "label": "pi-durable/README.md",
+  "origin": "npm:@earendil-works/pi-durable@1.12.0 README.md",
+  "revision": "pi-durable 1.12.0"
+ },
+ {
+  "id": "catreadme",
+  "path": "sources/catalogue-readme.md",
+  "label": "pi-roam-plugins/README.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/README.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "catrules",
+  "path": "sources/catalogue-agents.md",
+  "label": "pi-roam-plugins/AGENTS.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/AGENTS.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "panes",
+  "path": "sources/pane-capabilities.md",
+  "label": "pi-roam-plugins/PANE-CAPABILITIES.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/PANE-CAPABILITIES.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "shared",
+  "path": "sources/shared-components.md",
+  "label": "pi-roam-plugins/shared/README.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/shared/README.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "design",
+  "path": "sources/catalogue-design.md",
+  "label": "pi-roam-plugins/DESIGN.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/DESIGN.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "signin",
+  "path": "sources/sign-in-readme.md",
+  "label": "plugins/sign-in/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/sign-in/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "pubaddr",
+  "path": "sources/public-address-readme.md",
+  "label": "plugins/public-address/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/public-address/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "auth",
+  "path": "sources/auth-readme.md",
+  "label": "plugins/auth/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/auth/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "radius",
+  "path": "sources/radius-readme.md",
+  "label": "plugins/radius/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/radius/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "hostbridge",
+  "path": "sources/host-bridge-readme.md",
+  "label": "plugins/host-bridge/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/host-bridge/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "providers",
+  "path": "sources/providers-readme.md",
+  "label": "plugins/providers/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/providers/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "control",
+  "path": "sources/control-readme.md",
+  "label": "plugins/control/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/control/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "debug",
+  "path": "sources/debug-readme.md",
+  "label": "plugins/debug/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/debug/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "ssh",
+  "path": "sources/ssh-readme.md",
+  "label": "plugins/ssh/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/ssh/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "files",
+  "path": "sources/files-readme.md",
+  "label": "plugins/files/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/files/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "git",
+  "path": "sources/git-readme.md",
+  "label": "plugins/git/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/git/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "ports",
+  "path": "sources/ports-readme.md",
+  "label": "plugins/ports/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/ports/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "shellenv",
+  "path": "sources/shell-env-readme.md",
+  "label": "plugins/shell-env/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/shell-env/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "modeltools",
+  "path": "sources/model-tools-readme.md",
+  "label": "plugins/model-tools/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/model-tools/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "backup",
+  "path": "sources/backup-readme.md",
+  "label": "plugins/backup/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/backup/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "codingtools",
+  "path": "sources/tools-readme.md",
+  "label": "plugins/tools/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/tools/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "mentions",
+  "path": "sources/mentions-readme.md",
+  "label": "plugins/mentions/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/mentions/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "harnessreadme",
+  "path": "sources/harness-readme.md",
+  "label": "plugins/harness/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/harness/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "promptreadme",
+  "path": "sources/prompt-readme.md",
+  "label": "plugins/prompt/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/prompt/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "a2a",
+  "path": "sources/agent-to-agent-readme.md",
+  "label": "plugins/agent-to-agent/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/agent-to-agent/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "search",
+  "path": "sources/search-readme.md",
+  "label": "plugins/search/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/search/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "context",
+  "path": "sources/context-readme.md",
+  "label": "plugins/context/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/context/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "transcript",
+  "path": "sources/transcript-readme.md",
+  "label": "plugins/transcript/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/transcript/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "subagents",
+  "path": "sources/subagents-readme.md",
+  "label": "plugins/subagents/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/subagents/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "mddocs",
+  "path": "sources/markdown-documents-readme.md",
+  "label": "plugins/markdown-documents/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/markdown-documents/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "canvas",
+  "path": "sources/canvas-readme.md",
+  "label": "plugins/canvas/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/canvas/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "vcs",
+  "path": "sources/vcs-readme.md",
+  "label": "plugins/vcs/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/vcs/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "widgets",
+  "path": "sources/html-widgets-readme.md",
+  "label": "plugins/html-widgets/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/html-widgets/README.md",
+  "revision": "pi-roam 1.12.0"
+ }
+]

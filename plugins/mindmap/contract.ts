@@ -35,6 +35,7 @@ import { MAX_MINDMAP_OPERATIONS } from "./mindmap-diff.ts";
 import { mindmapPlugin } from "./plugin.ts";
 import { MINDMAP_LAYOUTS, MINDMAP_MAX_BYTES, MINDMAP_MAX_COORD } from "./yaml-codec.ts";
 
+export const MINDMAP_FILE_TYPES = [{ extension: "myaml", type: "application/yaml" }] as const;
 export { messages } from "./messages.ts";
 export {
 	type AppliedMindmapOperations,
@@ -430,6 +431,27 @@ export const MindmapGuidance = mindmapPlugin.remote("guidance", {
 	methods: {
 		reserve: method(obj({}), MindmapTabIdSchema),
 		discard: method(obj({ request: MindmapTabIdSchema }), nul()),
+	},
+});
+
+export const MindmapCreateResult = obj({ machine: MachineId, path: str(), revision: revisionSchema });
+
+export const MindmapStarter = mindmapPlugin.remote("starter", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: {},
+	methods: {
+		create: method(
+			obj({
+				workspace: WorkspaceId,
+				machine: MachineId,
+				path: str({ min: 1, max: 4096 }),
+				title: str({ min: 1, max: 240 }),
+			}),
+			MindmapCreateResult,
+		),
 	},
 });
 

@@ -3,7 +3,15 @@ import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
 const shared = join(root, "shared");
-const components = ["viewport", "canvas-gestures", "navigation-controls", "guided-navigation"];
+const components = [
+	"viewport",
+	"canvas-gestures",
+	"navigation-controls",
+	"guided-navigation",
+	"decision-form",
+	"decision-request",
+	"system-map",
+];
 const files = components.flatMap((name) =>
 	readdirSync(join(shared, name), { recursive: true, encoding: "utf8" })
 		.filter((file) => /\.test\.tsx?$/u.test(file))

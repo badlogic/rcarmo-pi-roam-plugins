@@ -117,6 +117,20 @@
       "darkAssetPath": "assets/icons/dark/plan.svg"
     },
     {
+      "slug": "decisions",
+      "title": "Decision requests",
+      "pluginName": "rcarmo.decisions",
+      "issueNumber": null,
+      "tier": "tier1",
+      "tierLabel": "CORE",
+      "roamManifestIcon": "how_to_vote",
+      "subtitle": "A decision in chat",
+      "summary": "Review choices and answer in the originating conversation or Inbox.",
+      "assetPath": "assets/icons/decisions.svg",
+      "lightAssetPath": "assets/icons/light/decisions.svg",
+      "darkAssetPath": "assets/icons/dark/decisions.svg"
+    },
+    {
       "slug": "notify",
       "title": "Notify",
       "pluginName": "rcarmo.notify",
@@ -241,6 +255,20 @@
       "assetPath": "assets/icons/editor.svg",
       "lightAssetPath": "assets/icons/light/editor.svg",
       "darkAssetPath": "assets/icons/dark/editor.svg"
+    },
+    {
+      "slug": "flint",
+      "title": "Flint",
+      "pluginName": "rcarmo.flint",
+      "issueNumber": null,
+      "tier": "tier3",
+      "tierLabel": "STUDIO",
+      "roamManifestIcon": "edit_square",
+      "subtitle": "Markdown vault editor",
+      "summary": "Obsidian-style live preview, typed properties, wikilinks, editable tables, image editing, outline, backlinks and autosave for Markdown vaults.",
+      "assetPath": "assets/icons/flint.svg",
+      "lightAssetPath": "assets/icons/light/flint.svg",
+      "darkAssetPath": "assets/icons/dark/flint.svg"
     },
     {
       "slug": "office",

@@ -157,6 +157,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("plan"),
 	},
 	{
+		slug: "decisions",
+		title: "Decision requests",
+		pluginName: "rcarmo.decisions",
+		issueNumber: null,
+		tier: "tier1",
+		tierLabel: "CORE",
+		roamManifestIcon: "how_to_vote",
+		subtitle: "A decision in chat",
+		summary: "Review choices and answer in the originating conversation or Inbox.",
+		...itemPaths("decisions"),
+	},
+	{
 		slug: "notify",
 		title: "Notify",
 		pluginName: "rcarmo.notify",
@@ -263,6 +275,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		subtitle: "Workspace Code IDE",
 		summary: "Embedded CodeMirror 6 workspace file browser and multi-buffer code editor synchronized with agent edits.",
 		...itemPaths("editor"),
+	},
+	{
+		slug: "flint",
+		title: "Flint",
+		pluginName: "rcarmo.flint",
+		issueNumber: null,
+		tier: "tier3",
+		tierLabel: "STUDIO",
+		roamManifestIcon: "edit_square",
+		subtitle: "Markdown vault editor",
+		summary: "Obsidian-style live preview, typed properties, wikilinks, editable tables, image editing, outline, backlinks and autosave for Markdown vaults.",
+		...itemPaths("flint"),
 	},
 	{
 		slug: "office",
@@ -735,6 +759,16 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 			},
 		],
 	},
+	decisions: {
+		wire: [
+			`<path d="M16 17h32a4 4 0 0 1 4 4v19a4 4 0 0 1-4 4H29l-10 7v-7h-3a4 4 0 0 1-4-4V21a4 4 0 0 1 4-4Z"/>`,
+			`<path d="m18 28 3 3 5-6M18 37l6 0"/>`,
+		],
+		groups: [
+			{ originX: 30, originY: 25, cellSize: 5, cells: [[0, 0, "green"], [0, 1, "green"], [0, 2, "cyan"]] },
+			{ originX: 30, originY: 34.5, cellSize: 5, cells: [[0, 0, "blue"], [0, 1, "blue"]] },
+		],
+	},
 	plan: {
 		wire: [
 			`<rect x="25" y="12" width="14" height="5" rx="2"/>`,
@@ -975,6 +1009,28 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 					[2, 8, "blue"],
 					[3, 7, "blue"],
 					[4, 6, "blue"],
+				],
+			},
+		],
+	},
+	flint: {
+		wire: [
+			`<path d="M19 13H39L46 20V51H19V13Z"/>`,
+			`<polyline points="39,13 39,20 46,20"/>`,
+			`<path d="M25 45L32 36L39 45M28.5 42H35.5"/>`,
+		],
+		groups: [
+			{
+				originX: 24,
+				originY: 24,
+				cellSize: 3.6,
+				cells: [
+					[0, 0, "violet"],
+					[0, 1, "blue"],
+					[0, 2, "cyan"],
+					[1, 0, "coral"],
+					[1, 1, "blue"],
+					[1, 2, "cyan"],
 				],
 			},
 		],

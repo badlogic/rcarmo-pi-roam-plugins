@@ -24,7 +24,12 @@ const press = (text: string, id: string) =>
 			text,
 		),
 	);
-const nodes = ["Browser", "Checkout", "Billing", "Ledger"];
+const nodes = [
+	["Browser", 38, 22, 104, 46],
+	["Checkout", 270, 20, 150, 60],
+	["Billing", 38, 132, 104, 46],
+	["Ledger", 270, 132, 150, 46],
+] as const;
 const cards = ["Draft spec", "Review", "Ship", "Archive"];
 
 export default {
@@ -35,10 +40,10 @@ export default {
 		"A map rectangle and a board card are two kinds of target. Show moves only this view. Back returns to where you were.",
 	html: `<div class="gn">
 		<div class="gn-stage">
-			<div class="gn-map" data-gn-map role="img" aria-label="Map with four nodes. The outlined rectangle is your view.">
-				${nodes.map((name, i) => `<span class="gn-node" data-node="${name}" style="left:${8 + (i % 2) * 44}%;top:${14 + Math.floor(i / 2) * 44}%">${name}</span>`).join("")}
-				<span class="gn-view" data-gn-view></span>
-			</div>
+			<svg class="gn-map" viewBox="0 0 480 240" role="img" aria-label="Map with four nodes. The outlined rectangle is your view.">
+				${nodes.map(([name, x, y, w, h]) => `<g><rect class="gn-node" x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/><text x="${x + w / 2}" y="${y + h / 2}">${name}</text></g>`).join("")}
+				<rect class="gn-view" data-gn-view x="24" y="8" width="150" height="75" rx="6"/>
+			</svg>
 			<ol class="gn-board" aria-label="Board">${cards.map((c) => `<li data-card="${c}">${c}</li>`).join("")}</ol>
 		</div>
 		<div class="demo-row">${press("Ann points at Checkout", "ann")}${press("Pi points at Ship", "pi")}${press("Pan by hand", "hand")}</div>

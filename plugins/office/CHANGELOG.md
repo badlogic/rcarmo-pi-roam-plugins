@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.2] - 2027-01-01
+
+- Read a saved worksheet as bounded CSV or typed JSON rows from Code Mode.
+
 ## [0.5.1] - 2026-12-29
 
 - Use the same zoom controls as the map panes while keeping each document’s Fit and reset behaviour.

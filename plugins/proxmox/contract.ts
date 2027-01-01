@@ -570,9 +570,23 @@ export const GuestMachineSelection = obj({
 });
 export type GuestMachineSelection = Static<typeof GuestMachineSelection>;
 const LinkRevision = str({ min: 36, max: 36 });
+const CLUSTER_EDIT_V2 = [
+	"use",
+	"config",
+	"setConnection",
+	"setToken",
+	"clearToken",
+	"setSafety",
+	"testConnection",
+	"machineLinkRevision",
+	"reviewMachineLink",
+	"saveMachineLink",
+	"openMachineLink",
+	"forgetMachineLink",
+] as const;
 
 // Methods only. Saved Machine descriptors never enter the dashboard's state, inventory, or worker tools.
-export const ClusterKind = ClusterKindV1.evolve((e) =>
+const ClusterKindV2 = ClusterKindV1.evolve((e) =>
 	e
 		.addMethod("machineLinkRevision", GuestMachineSlot, union([LinkRevision, nul()]))
 		.addMethod(
@@ -583,20 +597,70 @@ export const ClusterKind = ClusterKindV1.evolve((e) =>
 		.addMethod("saveMachineLink", obj({ review: LinkRevision }), LinkRevision)
 		.addMethod("openMachineLink", obj({ guest: GuestMachineSelection, revision: LinkRevision }), MachineId)
 		.addMethod("forgetMachineLink", obj({ guest: GuestMachineSlot, revision: LinkRevision }), nul())
+		.changeTick("edit", { gives: CLUSTER_EDIT_V2 }),
+);
+
+export const GuestReadiness = obj({
+	cluster: str<IdOf<typeof ClusterKindV2>>(),
+	clusterName: str(),
+	guest: GuestMachineSelection,
+	uid: str({ min: 20, max: 20 }),
+	registration: int({ min: 1, max: 999_999_999_999_999 }),
+	route: lit("unavailable"),
+});
+export type GuestReadiness = Static<typeof GuestReadiness>;
+
+// An opaque source revision for owner reviews. Null is allowed for a saved legacy connection.
+const GuestReadinessSource = union([str({ min: 1, max: 128 }), nul()]);
+
+// A read-only identity snapshot, not an enrolment or execution grant.
+export const ClusterKindV3 = ClusterKindV2.evolve((e) =>
+	e
+		.addState("guestReadinessSource", GuestReadinessSource)
+		.addMethod(
+			"reviewGuestReadiness",
+			obj({ guest: GuestMachineSelection, sourceRevision: GuestReadinessSource }),
+			GuestReadiness,
+		)
+		.changeTick("edit", { gives: [...CLUSTER_EDIT_V2, "guestReadinessSource", "reviewGuestReadiness"] }),
+);
+
+const GuestConsoleId = str({ min: 36, max: 36 });
+const GuestConsoleKey = obj({ console: GuestConsoleId });
+export const GuestConsoleSerial = oneOf("serial0", "serial1", "serial2", "serial3");
+export type GuestConsoleSerial = Static<typeof GuestConsoleSerial>;
+
+// Human session operations. No tool or Machine provider consumes these methods.
+export const ClusterKind = ClusterKindV3.evolve((e) =>
+	e
+		.addMethod(
+			"openGuestConsole",
+			obj({
+				guest: GuestMachineSelection,
+				sourceRevision: GuestReadinessSource,
+				serial: GuestConsoleSerial,
+				acceptLxcRoot: bool(),
+			}),
+			GuestConsoleId,
+		)
+		.addMethod("readGuestConsole", GuestConsoleKey, obj({ closed: bool(), output: str({ max: 32_768 }) }))
+		.addMethod("inputGuestConsole", obj({ console: GuestConsoleId, input: str({ min: 4, max: 21_848 }) }), nul())
+		.addMethod(
+			"resizeGuestConsole",
+			obj({ console: GuestConsoleId, cols: int({ min: 2, max: 500 }), rows: int({ min: 2, max: 300 }) }),
+			nul(),
+		)
+		.addMethod("closeGuestConsole", GuestConsoleKey, nul())
 		.changeTick("edit", {
 			gives: [
-				"use",
-				"config",
-				"setConnection",
-				"setToken",
-				"clearToken",
-				"setSafety",
-				"testConnection",
-				"machineLinkRevision",
-				"reviewMachineLink",
-				"saveMachineLink",
-				"openMachineLink",
-				"forgetMachineLink",
+				...CLUSTER_EDIT_V2,
+				"guestReadinessSource",
+				"reviewGuestReadiness",
+				"openGuestConsole",
+				"readGuestConsole",
+				"inputGuestConsole",
+				"resizeGuestConsole",
+				"closeGuestConsole",
 			],
 		}),
 );

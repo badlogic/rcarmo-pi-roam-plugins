@@ -22,6 +22,7 @@ import {
 	AgentChangeBoardResultSchema,
 	AgentGuideBoardResultSchema,
 	AgentReadBoardResultSchema,
+	CreatedBoardSchema,
 	encodeKanbanShowSpot,
 	isKanbanBoardPath,
 	KANBAN_PANE_ID,
@@ -32,6 +33,7 @@ import {
 	KanbanToolsKind,
 	MAX_KANBAN_BATCH_OPS,
 	RevisionSchema,
+	StarterLanesSchema,
 } from "./contract.ts";
 import { KanbanPaneCloseRequests, serveKanbanPaneClose } from "./pane-close.worker.ts";
 import { kanbanPlugin } from "./plugin.ts";
@@ -202,6 +204,29 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				);
 			},
 		});
+		const create = defineTool({
+			name: "rcarmo__kanban__board__create",
+			description:
+				"Create a new .kanban.md board with named empty lanes in an existing session folder. Uses the Change board switch and the session-local File editor grant. Refuses an existing target.",
+			parameters: obj({ ...spotFields, lanes: StarterLanesSchema }),
+			structuredOutputSchema: CreatedBoardSchema,
+			replay: "unsafe",
+			execute: async ({ path, machine, lanes }, api, context) => {
+				const spot = await resolveBoardTarget({
+					path,
+					explicitMachine: machine,
+					conversationId: api.conversationId,
+					context,
+					requireExisting: false,
+				});
+				return answered(
+					await chord(
+						async (ctx) => (await ctx.get(KanbanAgentService, { session })).createBoard({ ...spot, lanes }, ctx),
+						context,
+					),
+				);
+			},
+		});
 		const change = defineTool({
 			name: "rcarmo__kanban__board__change",
 			description:
@@ -256,9 +281,9 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				);
 			},
 		});
-		switchedTools(self, KanbanToolsKind, [openTool, closeTool, read, change, guide], {
+		switchedTools(self, KanbanToolsKind, [openTool, closeTool, read, create, change, guide], {
 			name: "rcarmo__kanban",
-			description: "Open, inspect, guide or edit session-folder .kanban.md boards.",
+			description: "Open, create, inspect, guide or edit session-folder .kanban.md boards.",
 		});
 	});
 });

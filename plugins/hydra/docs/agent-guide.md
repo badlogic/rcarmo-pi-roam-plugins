@@ -8,14 +8,18 @@ Inspect `api("pi__things__workspace")` in Code Mode. Use `pi__things__workspace_
 
 Check the selected machine and working folder in the tool you intend to use. Commands run as `pi-hydra` by default, or as the selected existing Linux account bound at installation or by an explicit host migration. Confirm the host and scope before making changes. If Hydra reports too many targets or channels, let existing work finish before retrying.
 
-Changing the account on a paired machine is root maintenance on that host. It is not a provisioning request. Check who inherits Work and Use, let active sessions finish, and follow [the execution account migration](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/installation.md#change-a-paired-hosts-execution-account) from a verified bundle. Do not revoke the existing pairing or change account metadata by hand.
+On [rooted Android with Termux](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/ANDROID.md), use the fixed ADB handoff. The link and all work share the Termux app account. There is no account migration on Android.
+
+Changing the account on a paired Linux machine is root maintenance on that host. It is not a provisioning request. Check who inherits Work and Use, let active sessions finish, and follow [the execution account migration](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/installation.md#change-a-paired-hosts-execution-account) from a verified bundle. Do not revoke the existing pairing or change account metadata by hand.
 
 ## Inspect the link in this session
 
 - `rcarmo__hydra__pane__open({})` opens the Hydra dashboard beside this conversation and returns `{ "opened": true }`.
 - `rcarmo__hydra__pane__close({})` requests closure of matching dashboard tabs in this session and returns `{ "requested": true }`. It does not confirm that a viewer closed a tab.
 
-The pane shows link status and Iroh history for machines the viewer can read. A person can refresh a card’s current window or open its native machine settings with edit access. Hydra paces repeat requests for the same pane action in the session. If a repeat request is refused, wait before retrying. The pane tools do not return chart data, grant access, navigate to settings, or start or stop a remote process.
+A person can make a **Hydra dashboard** Thing in a folder and open it to see readable machines that live there or below it. This includes machines in descendant sessions that the person can read. The dashboard does not grant machine access. The dashboard follows its home folder when moved. Agents cannot make or open it for the person. The pane shows link status and Iroh history for machines the viewer can read. A person can refresh a card’s current window or open its native machine settings with edit access. Hydra paces repeat requests for the same pane action in the session. If a repeat request is refused, wait before retrying. The pane tools do not return chart data, grant access, navigate to settings, or start or stop a remote process.
+
+Use `rcarmo__hydra__link__read({ machine, scale: "hour" })` for the current link category and bounded interval samples. `scale` is `hour`, `day` or `week`. It needs Work on the exact Hydra machine and checks access in this session. It releases the subscription when done, starts no command, and returns no peer identifiers, credentials or host CPU/RAM statistics.
 
 ## Request owner-approved provisioning
 
