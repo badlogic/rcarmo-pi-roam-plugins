@@ -695,20 +695,27 @@
  {
   "id": "C32",
   "status": "source-stated",
-  "text": "The file vault stores its encryption key outside the backed-up data directory; backups hold ciphertexts and key fingerprints, requiring original keys (or both keys across an interrupted migration) on restore.",
+  "text": "One vault is active per Pi while Secrets stores encrypted values bound to their owning things: the file vault keeps its key outside the backed-up data directory and the macOS Keychain vault loads its key without caching, while backups contain ciphertexts and key fingerprints so restoring saved values requires the original key material.",
   "sources": [
    {
     "id": "secrets",
     "lines": [
      10,
-     21
+     62
     ]
    },
    {
-    "id": "secrets",
+    "id": "target",
     "lines": [
-     48,
-     55
+     6122,
+     6129
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6304,
+     6308
     ]
    }
   ]
@@ -1703,6 +1710,153 @@
     "lines": [
      56,
      79
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C61",
+  "status": "source-stated",
+  "text": "The server resolves provider credentials and returns request-scoped authorisation in memory; for configurable providers, workers bind each request to the model definition's revision (retrying a stale definition once while route edits clear saved keys), whereas other provider kinds use plain authorisation, and workers send requests directly with optional one-token prompt-cache warming.",
+  "sources": [
+   {
+    "id": "providers",
+    "lines": [
+     88,
+     107
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     625,
+     639
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2917,
+     2937
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     3084,
+     3118
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C62",
+  "status": "source-stated",
+  "text": "Configuration can enable backup while Settings can disable an existing backup without enabling one from off; the server and running session workers upload changes independently with two-worker catch-up and per-session stopped-upload states, and restore replaces a new supervised Pi while reapplying sealed first-start records after restart.",
+  "sources": [
+   {
+    "id": "backup",
+    "lines": [
+     7,
+     30
+    ]
+   },
+   {
+    "id": "backup",
+    "lines": [
+     48,
+     96
+    ]
+   },
+   {
+    "id": "secrets",
+    "lines": [
+     48,
+     60
+    ]
+   },
+   {
+    "id": "providers",
+    "lines": [
+     108,
+     110
+    ]
+   },
+   {
+    "id": "ssh",
+    "lines": [
+     73,
+     74
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6313,
+     6369
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C63",
+  "status": "source-stated",
+  "text": "The server reads followed login-shell variables through a private temporary directory on startup-file changes and runs configured credential commands once per request, keeping the configuration expression without saving the resolved secret.",
+  "sources": [
+   {
+    "id": "shellenv",
+    "lines": [
+     7,
+     41
+    ]
+   },
+   {
+    "id": "providers",
+    "lines": [
+     88,
+     95
+    ]
+   },
+   {
+    "id": "providers",
+    "lines": [
+     114,
+     146
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     3070,
+     3083
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C64",
+  "status": "source-stated",
+  "text": "Enabled model tools use the provider's authorisation through TypedModels to classify inputs and generate images, saving generated images in the conversation machine's uploads folder without replaying interrupted paid image generation after a restart.",
+  "sources": [
+   {
+    "id": "providers",
+    "lines": [
+     104,
+     107
+    ]
+   },
+   {
+    "id": "modeltools",
+    "lines": [
+     10,
+     88
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     645,
+     646
     ]
    }
   ]

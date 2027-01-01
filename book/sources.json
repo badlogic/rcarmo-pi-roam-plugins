@@ -264,5 +264,26 @@
   "label": "plugins/ports/README.md",
   "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/ports/README.md",
   "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "shellenv",
+  "path": "sources/shell-env-readme.md",
+  "label": "plugins/shell-env/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/shell-env/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "modeltools",
+  "path": "sources/model-tools-readme.md",
+  "label": "plugins/model-tools/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/model-tools/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "backup",
+  "path": "sources/backup-readme.md",
+  "label": "plugins/backup/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/backup/README.md",
+  "revision": "pi-roam 1.12.0"
  }
 ]

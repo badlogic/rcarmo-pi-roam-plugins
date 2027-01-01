@@ -55,7 +55,7 @@ The reference describes Pi Roam 1.12.0, its companion packages and `rcarmo/pi-ro
 Pi Roam separates shared workspace state on the server from agent execution in session workers. Browser views render shared state over live Chord references and may keep local drafts while a person edits.
 
 - **Part 1 -- Core abstractions and object model:** [workspaces and interfaces](#ia-places), [configuration cascade and policy locks](#ia-effect), [roles, ticks and sessions](#ia-roles), and [the host perimeter and sign-in flows](#ia-auth).
-- **Part 2 -- Runtime components and state machines:** [the base daemon and three-facet bundles](#mx-kernel), [atomic commit pipelines in Chord and Durable](#mx-commit), and [session workers, `pi-env` terminals and vault isolation](#mx-boundaries).
+- **Part 2 -- Runtime components and state machines:** [the base daemon and three-facet bundles](#mx-kernel), [atomic commit pipelines in Chord and Durable](#mx-commit), [session workers, machines and `pi-env` terminals](#mx-boundaries), and [secrets, model authorisation and backup](#mx-credentials).
 - **Part 3 -- Agent harness, Code Mode and UI host:** [harness assembly and Code Mode](#ag-session), [subagents, peer messaging and transcript continuity](#ag-hands), and [the page host and UI extension points](#ag-ui).
 - **Part 4 -- Extending Pi Roam in `rcarmo/pi-roam-plugins`:** [server and worker internals](#as-internals), [collaborative UX](#as-ux), and [architectural trade-offs](#as-strain).
 
@@ -311,7 +311,7 @@ A plugin's store follows the same commit discipline: one owner per datum, and mu
 
 ## Workers, Durable tasks, machines and terminals
 
-<!-- sec id=mx-boundaries deck="A worker can stop without losing committed work or terminating an open shell." claims="C13 C14 C15 C17 C18 C23 C24 C32 C59 C60" -->
+<!-- sec id=mx-boundaries deck="A worker can stop without losing committed work or terminating an open shell." claims="C14 C15 C17 C18 C23 C24 C59 C60" -->
 
 `pi.runner` starts one OS worker process per active session inside its own process group (killing start attempts that exceed 60 seconds) and serialises transitions so two workers for one session never overlap. The worker exits after five minutes without references, calls, jobs, lingering objects or other activity. [[runner:9-30]]
 
@@ -339,12 +339,47 @@ Each machine's `pi-env` daemon keeps interactive terminals (`pi.terminals`) runn
 
 Attached browser terminal views follow machine access live. When `Use` falls to `See`, the old connection stops accepting input, discards pending keystrokes and reattaches read-only; losing `See` closes the browser view while leaving the shell alive, whereas closing the terminal or archiving or removing its session kills the shell programs. [[terminals:76-92]]
 
-Stored secrets stay inside the central server. `pi.secrets` maintains one active vault key per Pi -- `pi.secrets.file` outside the backed-up data directory, or `pi.secrets.macos-keychain` -- and encrypts per-thing values in its own store, while `pi.providers` resolves per-request authorisation in memory at dispatch. Restoring encrypted values from a backup requires the original vault key material, and a backup taken during a vault migration may require both keys. [[secrets:10-27]] [[secrets:48-55]] [[target:6122-6129]] [[harness:625-639]]
-
 <!-- fig id=fig-lifecycle title="Worker, Durable call and terminal state machines" tag="source-derived · state machines" source="runner sessions durable harness terminals machines" claims="C14 C17 C18 C23 C24 C36" -->
 ![Worker, Durable call and terminal state machines](figures/lifecycle.json)
 
 **Stopping a worker does not close a terminal.** Durable resumes committed work when the worker restarts, and a parked call can resume after the worker exits; the machine daemon keeps the shell running until the terminal closes or the session is archived or removed, while losing read access ends only the browser attachment.
+
+## Secrets, model authorisation and backup
+
+<!-- sec id=mx-credentials deck="The server controls credential storage and resolution while workers receive request authorisation in memory and upload changes from their own stores." claims="C13 C32 C61 C62 C63 C64" -->
+
+Pi Roam keeps one active vault per Pi while `Secrets` stores AES-256-GCM ciphertexts in its own server table, bound to each owning thing. On Linux and macOS, the default file vault (`pi.secrets.file`) keeps its key outside the backed-up data directory, whereas the macOS Keychain vault loads its key through `security` on each read without caching. Migrating to another vault or rotating the active key re-encrypts every saved secret and never deletes earlier keys. A backup still needs the key that encrypted its values: the recovery key for a file vault, original Keychain item access on macOS, or both keys when taken during a migration. [[secrets:10-62]] [[target:6122-6129]] [[target:6304-6308]]
+
+Owners can also configure provider keys and headers in Settings or `models.json` using login-shell variables (`"$NAME"`) or command expressions (`"!command"`); a provider using either dynamic form accepts configuration edits only from owners. On Linux, entries in `/etc/pi/models.json` and `models.d/` take precedence over entries of the same name in the Pi's server config folder, and device policy rejects literal API keys. On Unix, `pi.shell-env` reads the server user's login shell with a minimal terminal environment when a variable is first followed and re-reads only when a startup file it read changes (Windows reads user and system registry environments). A failed read marks values untrusted, and two watch failures stop following until reload or restart; for `"!command"` entries, the server keeps the command expression, runs it once per request in the server user's home directory, and uses its output without saving the resolved credential. [[providers:88-95]] [[providers:114-146]] [[shellenv:7-41]] [[target:3070-3083]]
+
+The session worker sends model requests directly to the provider while the server resolves the credential for each request (serialising at most one credential refresh per provider at a time) and returns authorisation in memory. The worker fetches the definitions of the models in use together and refreshes them when configuration changes; for configurable providers, it binds each request to the model definition's revision. A changed definition refuses as `stale` so the worker fetches the new definition and retries once within its request budget, whereas a changed key with an unchanged definition resolves against the current configuration. The authorisation address overrides the definition's address and headers merge once, while changing a provider's route clears its saved key on the server. [[providers:90-98]] [[harness:625-639]] [[target:2917-2937]] [[target:2986-2994]] [[target:3084-3093]]
+
+When prompt-cache warming is enabled and the estimated saving exceeds the refresh cost, the worker repeats a conversation's last bound request with a one-token cap before its cache entry expires. Warming ends at most an hour after the original request, tightening to 30 minutes after that request once a top-level run settles while subagents stop when their run ends. A new request or compaction cancels warming, and a changed context or definition, failed refresh, worker stop, reload or loss of `Use` ends the cycle without retry; Durable records reported refresh usage against the conversation. [[providers:99-103]] [[target:3094-3118]] [[harness:636-638]]
+
+Image and classifier models stay out of chat pickers and are exposed to the `classify` and `generate_images` tools through `TypedModels` on the worker under the same provider `Use` rule. Generated images are saved into the conversation machine's session uploads folder; image generation requires a machine and is never replayed after a restart because the operation is paid. [[providers:104-107]] [[modeltools:10-88]] [[harness:645-646]]
+
+| Credential or model mechanism | Server storage and execution | Worker or browser boundary |
+|---|---|---|
+| File & Keychain vaults (`pi.secrets`) | File vault: `0700` sibling folder, `0600`/`0400` 32-byte key file, Crockford-base32 recovery key; Keychain: uncached `security` lookup | Workers cannot open `Secrets`; owners can reveal the file-vault recovery key in Backup Settings without the page keeping it |
+| Dynamic keys (`pi.shell-env`) | Login shell capped at 5 s and 16 MiB per stream via fresh `0700` temp directory; `"!command"` capped at 10 s within a 15 s request wait | Server keeps the variable or command expression; resolved values enter only per-request authorisation in memory |
+| Request authorisation (`ModelProvider`) | Configurable providers check `authorize({ model, revision })` (`Use` tick); external providers such as Radius use plain `authorize({})` | Worker keeps catalogue headers separate, merges auth once and sends HTTP(S) requests directly to the provider |
+| Typed models (`pi.model-tools`) | Uses the provider's credential; never accepts tool-supplied URLs or headers | Writes generated images to `<uploads>/<session>` on the conversation machine; interrupted image runs return `interrupted` |
+
+The backup plugin stays loaded (unless denied by device policy) so it can remove obsolete pending changes from store outboxes even while uploads are off; in 1.12.0, Settings can turn an existing backup off while configuration (`pi.json`) enables backups once a valid machine-folder or Radius target is available. The server (`server-<device-id>`) and each running session worker upload changes from their own stores independently, and the server starts up to two idle workers at a time to bring behind-target session backups up to date. The first upload or a changed target copies the whole store, whereas later uploads send increments unless a paused or stopped store discards pending history after 30 days without uploads (stores that are merely retrying keep their increments). Updating a plugin creates no automatic restore point: if an update migrates stored data, subsequent backups record the migrated state. [[backup:7-30]] [[backup:48-68]] [[backup:82-96]]
+
+| Backup state or restore phase | Condition and retry rule | Operational effect |
+|---|---|---|
+| `synced` / `retrying` / `paused` | `retrying` retries by itself; a failing catch-up backs off from 30 min, doubling, up to 1 day; `paused` holds commits for 30 days while off | Session execution continues unaffected; resuming within 30 days uploads pending increments |
+| `stopped` upload states | `diverged`, `behind` (lost uploaded commits), `refused`, `invalid_target`, or `catch_up_failed` (7 days) | Stops backup uploads for that session without stopping the session itself; requires owner action or session reopen |
+| Restore eligibility & cut-over | Supervised `pi-roam start` on a new Pi with no sessions (archived included) and active `File vault`; refuses edits during restore | Checks any supplied recovery key before staging; cancellable until the server starts writing the restore mark |
+| Sealed first-start setup | `restore-carry-overs` exports initial records before pull, refreshes and seals them afterwards, and applies in order: browser sign-ins, vault, logins, machines | Updates matching Global providers and SSH hosts without replacing working or file-managed accounts; without the old file-vault key, logins under it are discarded (self-managed vaults keep readable values) |
+
+Restoring replaces a new supervised Pi that holds no active or archived sessions, taking the server data left by a chosen device together with every session whose latest upload came from that device, then assigning a fresh device ID. Before pulling the backup, the new Pi exports its initial records. After the pull, it refreshes eligible records and seals them with its own key, and the restored Pi reapplies them after restart in prescribed order so the owner's browser sign-in, vault, Global provider logins and configured SSH hosts survive. Without the original file-vault recovery key, the restored Pi discards logins encrypted under that key, whereas a vault managing its own key keeps values whose key stays readable. [[backup:19-25]] [[backup:70-86]] [[secrets:48-60]] [[providers:108-110]] [[ssh:73-74]] [[target:6313-6369]]
+
+<!-- fig id=fig-dispatch title="Revision-bound model authorisation and split-store backup" tag="source-derived · model auth & backup" source="secrets shellenv providers target harness backup" claims="C13 C32 C61 C62 C63" -->
+![Revision-bound model authorisation and split-store backup](figures/dispatch.json)
+
+**Model requests and backups cross different boundaries.** A worker obtains in-memory authorisation for each request and sends it directly to the provider, while the server and workers upload their own store changes independently and restore requires the original vault keys to recover saved credentials.
 
 # Agent harness, Code Mode and UI host
 
