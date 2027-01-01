@@ -1548,6 +1548,10 @@ export async function fetchMiniMaxSubscriptionUsage(
 		allowed: null,
 		// The weekly limit covers every model; past the 5-hour one, some models still run.
 		limitReached: plan.current_weekly_status === MINIMAX_EXHAUSTED,
-		windows: windows.map((window, index) => ({ ...window, kind: index === 0 ? "primary" : "secondary" })),
+		// Some models never count towards the 5-hour window, so the weekly one is the account's summary.
+		windows: windows.map((window) => ({
+			...window,
+			kind: window.durationSeconds === 7 * 86400 || windows.length === 1 ? "primary" : "secondary",
+		})),
 	};
 }

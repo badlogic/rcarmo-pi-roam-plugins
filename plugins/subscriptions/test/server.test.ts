@@ -558,7 +558,7 @@ it("reads the MiniMax M Plan windows by region, and refusals MiniMax sends with 
 				usedPercent: 8,
 				durationSeconds: 18_000,
 				resetsAt: new Date(general.end_time).toISOString(),
-				kind: "primary",
+				kind: "secondary",
 			},
 			{
 				limitName: "M Plan",
@@ -566,7 +566,7 @@ it("reads the MiniMax M Plan windows by region, and refusals MiniMax sends with 
 				usedPercent: 19,
 				durationSeconds: 604_800,
 				resetsAt: new Date(general.weekly_end_time).toISOString(),
-				kind: "secondary",
+				kind: "primary",
 			},
 		]);
 	}
@@ -586,6 +586,15 @@ it("reads the MiniMax M Plan windows by region, and refusals MiniMax sends with 
 	const fiveHoursGone = await read({ current_interval_used_percent: "100%", current_interval_status: 2 });
 	assert.equal(fiveHoursGone.windows[0]?.limitReached, true);
 	assert.equal(fiveHoursGone.limitReached, false, "models on the weekly limit still run");
+
+	// M4 counts towards the weekly limit only: the summary must not show the untouched 5-hour window.
+	const end = Date.parse("2027-01-08T00:00:00Z");
+	const m4 = await read({
+		current_interval_used_percent: "0%",
+		current_weekly_used_percent: "20%",
+		weekly_end_time: end,
+	});
+	assert.equal(selectSummaryWindow(m4.windows, new Date(end - 2 * 86_400_000))?.usedPercent, 20);
 
 	const unused = await read({ current_interval_used_percent: "0%", end_time: 0 });
 	assert.equal(unused.windows[0]?.resetsAt, null);
