@@ -154,6 +154,7 @@ function DashboardFixture() {
 }
 
 it("opens the native Add Thing sheet with only its launching host or container selected", async (t) => {
+	let containerListed = true;
 	const page = await fixturePage(
 		{
 			...options,
@@ -177,7 +178,9 @@ it("opens the native Add Thing sheet with only its launching host or container s
 										items:
 											target.mode === "sandbox"
 												? [{ id: IMAGE, name: "fixture:test" }]
-												: [{ id: CONTAINER, name: "Prepared app" }],
+												: containerListed
+													? [{ id: CONTAINER, name: "Prepared app" }]
+													: [{ id: "f".repeat(64), name: "Prepared app" }],
 										limited: false,
 										pin: PIN,
 									};
@@ -204,14 +207,15 @@ it("opens the native Add Thing sheet with only its launching host or container s
 	await user.keyboard("{Enter}");
 	const sheet = within(await screen.findByRole("dialog"));
 	const image = await sheet.findByRole("combobox", { name: "Local Docker image" });
-	assert.match(sheet.getByRole("combobox", { name: "Source Portainer endpoint" }).textContent ?? "", /Source A/);
-	assert.match(sheet.getByRole("combobox", { name: "Docker host" }).textContent ?? "", /First Docker/);
+	assert.ok(sheet.getByText("Source A · First Docker (#1)"));
+	assert.equal(sheet.queryByRole("combobox", { name: "Docker host" }), null);
+	assert.equal(sheet.queryByRole("combobox", { name: "Saved image template" }), null);
 	assert.equal(image.textContent, "Local Docker image", "even one image must be picked explicitly");
 	assert.ok(sheet.getByRole<HTMLButtonElement>("button", { name: "Review sandbox" }).disabled);
 	image.focus();
 	await page.behavior.setViewport(PHONE, "light");
 	assert.equal(document.activeElement === image, true);
-	assert.match(sheet.getByRole("combobox", { name: "Docker host" }).textContent ?? "", /First Docker/);
+	assert.ok(sheet.getByText("Source A · First Docker (#1)"));
 	assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
 	await choose(page, "Local Docker image", `fixture:test · ${"a".repeat(12)}`);
 	await user.click(sheet.getByRole("checkbox", { name: /verified that.*HTTP\/1\.1 only/ }));
@@ -219,16 +223,20 @@ it("opens the native Add Thing sheet with only its launching host or container s
 	await waitFor(() => assert.equal(review.disabled, false));
 	const reads = () => page.log.calls.filter((call) => call.contract === MachineDiscovery.name).length;
 	const beforeTemplate = reads();
+	await user.click(sheet.getByRole("button", { name: "Use a template" }));
 	await choose(page, "Saved image template", "Nix — docker.io/nixos/nix:latest");
 	assert.ok(sheet.getByText("docker.io/nixos/nix:latest", { selector: "code" }));
 	assert.ok(sheet.getByText(/Make resolves the selected template/));
-	assert.equal(image.textContent, "Local Docker image");
+	assert.equal(sheet.queryByRole("combobox", { name: "Local Docker image" }), null);
 	assert.equal(sheet.queryByRole("button", { name: "Review sandbox" }), null);
 	assert.equal(reads(), beforeTemplate, "selecting a template does not reread Docker");
 	assert.equal(
 		sheet.getByRole("checkbox", { name: /Docker support \(privileged/ }).getAttribute("aria-checked"),
 		"false",
 	);
+	await user.click(sheet.getByRole("button", { name: "Prepared local image" }));
+	assert.equal(sheet.queryByRole("combobox", { name: "Saved image template" }), null);
+	assert.equal(sheet.getByRole<HTMLButtonElement>("button", { name: "Review sandbox" }).disabled, true);
 	await choose(page, "Local Docker image", `fixture:test · ${"a".repeat(12)}`);
 	assert.equal(sheet.queryByText(/Make resolves the selected template/), null);
 	await waitFor(() =>
@@ -240,14 +248,31 @@ it("opens the native Add Thing sheet with only its launching host or container s
 	enrol.focus();
 	await user.keyboard("{Enter}");
 	const second = within(await screen.findByRole("dialog"));
-	const prepared = await second.findByRole("combobox", { name: "Prepared container" });
-	assert.match(prepared.textContent ?? "", /Prepared app/);
-	assert.match(second.getByRole("combobox", { name: "Docker host" }).textContent ?? "", /Second Docker/);
+	const change = await second.findByRole("button", { name: "Change target" });
+	assert.ok(second.getByText(`Source A · Second Docker (#2) · Prepared app · ${CONTAINER.slice(0, 12)}`));
+	assert.equal(second.queryByRole("combobox", { name: "Prepared container" }), null);
 	assert.ok(second.getByRole<HTMLButtonElement>("button", { name: "Review container" }).disabled);
-	prepared.focus();
+	change.focus();
 	await page.behavior.setViewport(DESKTOP, "dark");
-	assert.equal(document.activeElement === prepared, true);
-	assert.match(prepared.textContent ?? "", /Prepared app/);
+	assert.equal(document.activeElement === change, true);
+	await user.keyboard("{Enter}");
+	await waitFor(() =>
+		assert.equal(document.activeElement === second.getByRole("group", { name: "Source Portainer endpoint" }), true),
+	);
+	await user.tab();
+	assert.equal(document.activeElement === second.getByRole("combobox", { name: "Source Portainer endpoint" }), true);
+	assert.match(second.getByRole("combobox", { name: "Prepared container" }).textContent ?? "", /Prepared app/);
+	await user.click(second.getByRole("checkbox", { name: "Enter target details manually" }));
+	assert.equal(second.getByRole<HTMLInputElement>("textbox", { name: "Full Docker container ID" }).value, CONTAINER);
+	await close();
+	containerListed = false;
+	enrol.focus();
+	await user.keyboard("{Enter}");
+	const missing = within(await screen.findByRole("dialog"));
+	await missing.findByText(/selected target is not in this host’s list/);
+	assert.equal(missing.getByRole("combobox", { name: "Prepared container" }).textContent, "Prepared container");
+	assert.equal(missing.queryByRole("button", { name: "Change target" }), null);
+	assert.ok(missing.getByRole<HTMLButtonElement>("button", { name: "Review container" }).disabled);
 	await close();
 	await user.click(screen.getByRole("button", { name: "Open standalone Machine form" }));
 	const third = within(await screen.findByRole("dialog"));
@@ -327,7 +352,7 @@ it("uses the session destination for inherited endpoint launches and requires Ma
 	const form = within(dialog);
 	await form.findByRole("combobox", { name: "Local Docker image" });
 	assert.equal(dialog.querySelector("[data-things-add-thing]")?.getAttribute("data-things-add-thing"), session);
-	assert.match(form.getByRole("combobox", { name: "Source Portainer endpoint" }).textContent ?? "", /Source A/);
+	assert.ok(form.getByText("Source A · First Docker (#1)"));
 	await user.keyboard("{Escape}");
 	await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
 	await page.setRole("viewer");
@@ -643,6 +668,7 @@ it(
 		const form = () => within(screen.getByRole("dialog"));
 		const make = () => form().getByRole<HTMLButtonElement>("button", { name: "Make" });
 		const calls = () => page.log.calls.filter((call) => call.method === "makeThing");
+		await user.click(await form().findByRole("button", { name: "Use a template" }));
 		await choose(page, "Saved image template", "Alpine — docker.io/library/alpine:latest");
 		assert.equal(plans.length, 0);
 		assert.equal(make().disabled, true);
@@ -698,6 +724,7 @@ it(
 		await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
 		await page.behavior.setViewport(PHONE, "light");
 		await open();
+		await user.click(await form().findByRole("button", { name: "Use a template" }));
 		await choose(page, "Saved image template", "Nix — docker.io/nixos/nix:latest");
 		await checkTheme();
 		assert.equal(calls().length, 1);
@@ -762,7 +789,9 @@ it(
 		assert.ok(await sheet.findByText(/Save the Portainer connection/));
 		assert.ok(sheet.getByText(/Read-only mode is on/));
 		assert.ok(sheet.getByText(/Allow destructive workflows is off/));
-		assert.ok(sheet.getByText(/Allow self-signed TLS is on/));
+		const policyRefusal = /This saved connection cannot be used for Machines/;
+		assert.ok(sheet.getByText(policyRefusal));
+		assert.equal(sheet.queryByText(/self-signed TLS|verified TLS/i), null);
 		assert.ok(sheet.getByRole("link", { name: /Endpoint Settings/ }));
 		assert.ok(sheet.getByRole<HTMLButtonElement>("combobox", { name: "Docker host" }).disabled);
 		assert.equal(
@@ -779,7 +808,7 @@ it(
 		await waitFor(() =>
 			assert.equal(sheet.getByRole<HTMLButtonElement>("combobox", { name: "Docker host" }).disabled, false),
 		);
-		assert.equal(sheet.queryByText(/Allow self-signed TLS is on/), null);
+		assert.equal(sheet.queryByText(policyRefusal), null);
 		await choose(page, "Docker host", "Second Docker (#2)");
 		assert.ok(await sheet.findByRole("combobox", { name: "Local Docker image" }));
 		const bindings = () => page.log.calls.filter((call) => call.method === "bind").length;

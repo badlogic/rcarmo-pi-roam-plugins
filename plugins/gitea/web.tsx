@@ -1247,6 +1247,7 @@ function Preferences({ client, state }: Props) {
 				<RowList>
 					<CheckRow
 						label={t("allowInsecureTlsLabel")}
+						description={t("allowInsecureTlsDescription")}
 						checked={allowInsecureTls}
 						disabled={action.pending}
 						onChange={setAllowInsecureTls}

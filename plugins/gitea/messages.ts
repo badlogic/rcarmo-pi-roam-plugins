@@ -14,9 +14,10 @@ export const messages = giteaPlugin.messages({
 		origin: "HTTPS origin",
 		accessToken: "Access token",
 		tokenNote: "Pi stores the token on the server and never displays it again.",
-		allowInsecureTlsLabel: "Allow self-signed TLS",
+		allowInsecureTlsLabel: "Trust this certificate",
+		allowInsecureTlsDescription: "Use only on trusted local networks.",
 		allowInsecureTlsNote:
-			"Use only on a trusted network. A CA configured for this origin on the Pi server automatically accepts certificate renewals. Otherwise this option trusts only the current certificate.",
+			"A CA configured for this origin on the Pi server automatically accepts certificate renewals. Otherwise this option trusts only the current certificate.",
 		customCa: "This connection has a saved certificate. A CA configured for this origin takes precedence.",
 		connected: (account: string, origin: string) => `Connected as ${account} · ${origin}`,
 		connect: "Connect",

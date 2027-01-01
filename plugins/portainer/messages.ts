@@ -56,12 +56,16 @@ export const messages = portainerPlugin.messages({
 		machineSourceDestructive:
 			"Allow destructive workflows is off. Choose a dedicated endpoint or ask its owner to enable it.",
 		machineSourceTls: "Allow self-signed TLS is on. Use a verified TLS connection and turn this setting off.",
+		machineSourceConnectionPolicy:
+			"This saved connection cannot be used for Machines. Check Endpoint Settings or choose another source.",
 		machineSourceCheckFailed: "Could not check the saved source. Check your access and retry.",
 		machineSourceSettings: "Endpoint Settings",
 		machineRetrySource: "Retry source check",
 		machineSourceMissing: "No Portainer endpoint with Edit access is available here.",
+		machinePrefillSourceMissing: "The selected endpoint is unavailable here. Choose a source to change the target.",
+		machineChangeTarget: "Change target",
 		machineTransportLead:
-			"Use a dedicated direct Docker environment with verified TLS and HTTP/1.1 upgrade support. Review does not start a container process.",
+			"Use a dedicated direct Docker environment with HTTP/1.1 upgrade support. Review does not start a container process.",
 		machineEnvironment: "Docker environment ID",
 		machineContainer: "Full Docker container ID",
 		machineManual: "Enter target details manually",
@@ -128,6 +132,10 @@ export const messages = portainerPlugin.messages({
 		sandboxTemplateRemove: "Remove",
 		sandboxTemplateRemoveRow: (n: number) => `Remove template ${n}`,
 		sandboxTemplateAdd: "Add image template",
+		sandboxImageSource: "Sandbox image source",
+		sandboxImageSourceLocal: "Prepared local image",
+		sandboxImageSourceTemplate: "Use a template",
+		sandboxChooseStockTemplate: "Choose a supported template or switch to a prepared local image.",
 		sandboxTemplatePicker: "Saved image template",
 		sandboxTemplateOption: (name: string, image: string) => `${name} — ${image}`,
 		sandboxStockConsent: (version: string) =>

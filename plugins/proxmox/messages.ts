@@ -112,6 +112,11 @@ export const messages = proxmoxPlugin.messages({
 		guestMachineLead:
 			"Connect Work and Files to a running Linux QEMU VM using its guest agent. Choose an existing non-root guest account. This does not install anything or open a console.",
 		guestMachineChooseCluster: "Choose a Proxmox cluster",
+		guestMachineClusterMissing: "The selected cluster is unavailable here. Choose a cluster to change the target.",
+		guestMachineTarget: (cluster: string, node: string, vmid: number, name: string) =>
+			`${cluster} · ${node} · QEMU #${vmid}: ${name}`,
+		guestMachineTargetFields: "Guest target",
+		guestMachineChangeTarget: "Change target",
 		guestMachineAccount: "Linux guest account",
 		guestMachineStandingConsent:
 			"Delegate Files and Work for this account to people and agents with native Machine access",
@@ -145,9 +150,9 @@ export const messages = proxmoxPlugin.messages({
 			"Pi could not verify a unique guest registration. The guest may be locked, or its registration UID and time may be missing or conflicting.",
 		machineLinkHeading: (guest: string) => `SSH Machine association for ${guest}`,
 		machineLinkLead:
-			"To associate an SSH Machine, Proxmox must report the guest’s registration UID and time. Verify that the Machine points to this guest and uses the approved account (prefer a non-root account). Pi does not check the SSH destination or account here.",
+			"To link an existing SSH Machine, check that it points to this guest and uses the approved account (prefer non-root). The review checks the guest registration, not the SSH destination or account.",
 		machineLinkIndependentNote:
-			"You can add an SSH host or open an existing one in Pi’s workspace settings without a Proxmox association. Adding a host here will not link it to this guest or move the conversation.",
+			"Add SSH host opens separate setup. It does not link the host or move this conversation.",
 		machineLinkAddHost: "Add SSH host",
 		machineLinkWorkspaceSettings: "Open workspace settings",
 		machineLinkLoading: "Checking the saved association…",

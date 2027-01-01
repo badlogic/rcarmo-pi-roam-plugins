@@ -44,6 +44,7 @@ const CURRENT = ["current"] as const;
 const SUMMARY = ["summary", "connectionStamp"] as const;
 const TEMPLATE_PARAMS = { key: PortainerSandboxTemplatesPreference.name };
 type Mode = "enrol" | "sandbox";
+type ImageSource = "local" | "template";
 type Preset = "small" | "medium" | "large";
 type Network = "none" | "egress";
 type Storage = "tmpfs" | "layer";
@@ -121,6 +122,16 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 			: [];
 	const [mode, setMode] = useState<Mode>(start?.container ? "enrol" : "sandbox");
 	const [manual, setManual] = useState(false);
+	const [editingTarget, setEditingTarget] = useState(false);
+	const targetEditor = useRef<HTMLFieldSetElement>(null);
+	const focusTargetEditor = useRef(false);
+	useLayoutEffect(() => {
+		if (!editingTarget || !focusTargetEditor.current) return;
+		focusTargetEditor.current = false;
+		targetEditor.current?.focus();
+	}, [editingTarget]);
+	const [imageSource, setImageSource] = useState<ImageSource>("local");
+	const templateMode = !manual && mode === "sandbox" && imageSource === "template";
 	const templateHold = useHeld(MyPreferences, mode === "sandbox" && !manual ? TEMPLATE_PARAMS : undefined, CURRENT);
 	const currentTemplates = templateHold.kind === "ready" ? templateHold.held.data.current : undefined;
 	const templates =
@@ -154,7 +165,8 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const [sandboxReview, setSandboxReview] = useState<Static<typeof SandboxReview>>();
 	const latest = useRef(0);
 	const id = container.trim();
-	const from = choices.find((row) => row.value === source)?.value;
+	const sourceChoice = choices.find((row) => row.value === source);
+	const from = sourceChoice?.value;
 	const sourceWorkspace =
 		candidates.kind === "ready" ? (candidates.rows.find((row) => row.thing === from)?.from ?? workspace) : workspace;
 	const links = useLinks();
@@ -241,9 +253,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const targetValid = manual || (chosen !== undefined && discoveryPin !== undefined);
 	const optionsValid = /^[1-9][0-9]{0,9}:[1-9][0-9]{0,9}$/.test(user.trim());
 	const stockRef =
-		!manual && mode === "sandbox" && stagedTemplate && stockTemplate(stagedTemplate.image)
-			? stagedTemplate.image
-			: undefined;
+		templateMode && stagedTemplate && stockTemplate(stagedTemplate.image) ? stagedTemplate.image : undefined;
 	const bootstrapHold = useHeld(SandboxBootstrap, stockRef ? { workspace } : undefined, EMPTY_READ);
 	const bootstrap = bootstrapHold.kind === "ready" ? bootstrapHold.held.plain : undefined;
 	const draft = useMemo(() => {
@@ -322,12 +332,24 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		from !== undefined &&
 		hostValid &&
 		targetValid &&
-		templateChoice === undefined &&
+		!templateMode &&
 		/^[A-Za-z0-9][A-Za-z0-9._\-/:@]{0,254}$/.test(image.trim()) &&
 		optionsValid &&
 		(!docker || dockerConfirm);
 	const valid = mode === "enrol" ? enrolValid : sandboxValid;
 	const busy = blocked || action.pending;
+	const compactTarget =
+		start &&
+		!editingTarget &&
+		!manual &&
+		sourceEligible &&
+		sourceChoice &&
+		candidateHost &&
+		enginePin &&
+		(!start.container || (chosen?.id === start.container && discoveryPin !== undefined))
+			? { source: sourceChoice.label, host: candidateHost, container: start.container ? chosen : undefined }
+			: undefined;
+	const showTargetPicker = !templateMode && !(compactTarget && mode === "enrol");
 	const activeHold = mode === "enrol" ? hold : sandboxHold;
 	const name =
 		mode === "enrol"
@@ -364,12 +386,14 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 	const changeHost = (next: string) => {
 		const choice = manual ? undefined : eligibleHosts.find((entry) => String(entry.id) === next)?.choice;
 		if (next === environment && choice === selectedHostChoice) return;
+		setEditingTarget(true);
 		changed(setEnvironment, true)(next);
 		setHostChoice(choice);
 		clearTarget();
 	};
 	const changeSource = (next: EndpointId) => {
 		if (next === source) return;
+		setEditingTarget(true);
 		changed(setSource, true)(next);
 		setAutoHost(true);
 		setHostChoice(undefined);
@@ -378,6 +402,8 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		clearTarget();
 	};
 	const changeManual = (next: boolean) => {
+		setEditingTarget(true);
+		setImageSource("local");
 		changed(setManual, true)(next);
 		setTemplateChoice(undefined);
 		if (!next && environment && !canonicalEnvironment) {
@@ -401,6 +427,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		setTemplateChoice(key);
 	};
 	const refreshHosts = () => {
+		setEditingTarget(true);
 		invalidateReview(true);
 		setEnvironment("");
 		setHostChoice(undefined);
@@ -455,6 +482,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 			if (!token || !draft) return { kind: "missing", name, line: stockPlan.error ?? t("sandboxStockNeedsHost") };
 			return { kind: "ready", name, input: { review: token } };
 		}
+		if (templateMode) return { kind: "missing", name, line: t("sandboxChooseStockTemplate") };
 		if (mode === "enrol") {
 			if (!review || !valid || hold.kind !== "ready")
 				return { kind: "missing", name, line: t("machineReviewFirst") };
@@ -476,6 +504,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 		sandboxReview,
 		valid,
 		mode,
+		templateMode,
 		stockRef,
 		stockPlan.loading,
 		stockPlan.error,
@@ -531,6 +560,8 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 				value={[mode]}
 				onValueChange={([next]) => {
 					if (!busy && next && next !== mode) {
+						setEditingTarget(true);
+						setImageSource("local");
 						changed(setMode, true)(next);
 						if (!manual) clearTarget();
 					}
@@ -542,23 +573,74 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 			</SegmentedControl.Root>
 			<RowNote>{mode === "sandbox" ? t("sandboxLead") : t("machineMakeLead")}</RowNote>
 			<RowNote>{t("machineTransportLead")}</RowNote>
-			{choices.length > 0 && (
-				<fieldset disabled={busy} style={{ border: 0, margin: 0, minInlineSize: 0, padding: 0 }}>
-					<TargetPicker
-						items={choices}
-						label={t("machineSource")}
-						placeholder={t("machineSource")}
-						onChange={changeSource}
-						value={from ?? null}
-					/>
-				</fieldset>
+			{compactTarget ? (
+				<Stack gap="small" style={{ overflowWrap: "anywhere" }}>
+					<Text>
+						{t(
+							"machineTargetName",
+							compactTarget.source,
+							t("machineHostName", compactTarget.host.name, compactTarget.host.id),
+						)}
+						{compactTarget.container && (
+							<>
+								{" "}
+								·{" "}
+								{t(
+									"machineTargetName",
+									compactTarget.container.name || t("machineUnnamedContainer"),
+									compactTarget.container.id.slice(0, 12),
+								)}
+							</>
+						)}
+					</Text>
+					<div>
+						<Button
+							type="button"
+							density="compact"
+							hierarchy="tertiary"
+							disabled={busy}
+							onClick={() => {
+								focusTargetEditor.current = true;
+								setEditingTarget(true);
+							}}
+						>
+							{t("machineChangeTarget")}
+						</Button>
+					</div>
+					{(hosts.value?.limited || (mode === "enrol" && targets.value?.limited)) && (
+						<RowNote>{t("machineInventoryLimited")}</RowNote>
+					)}
+				</Stack>
+			) : (
+				choices.length > 0 && (
+					<fieldset
+						ref={targetEditor}
+						tabIndex={-1}
+						aria-label={t("machineSource")}
+						disabled={busy}
+						style={{ border: 0, margin: 0, minInlineSize: 0, padding: 0 }}
+					>
+						<TargetPicker
+							items={choices}
+							label={t("machineSource")}
+							placeholder={t("machineSource")}
+							onChange={changeSource}
+							value={from ?? null}
+						/>
+					</fieldset>
+				)
 			)}
-			<CheckRow
-				checked={manual}
-				disabled={busy || !sourceEligible}
-				label={t("machineManual")}
-				onChange={changeManual}
-			/>
+			{start && !editingTarget && candidates.kind !== "loading" && !from && (
+				<RowNote>{t("machinePrefillSourceMissing")}</RowNote>
+			)}
+			{!compactTarget && (
+				<CheckRow
+					checked={manual}
+					disabled={busy || !sourceEligible}
+					label={t("machineManual")}
+					onChange={changeManual}
+				/>
+			)}
 			{from !== undefined && eligibility.loading && <LoadingStatus label={t("machineSourceChecking")} />}
 			{sourceProblem && from !== undefined && (
 				<Stack gap="small">
@@ -571,7 +653,9 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 						disabled
 					/>
 					{eligibility.value?.problems.map((problem) => (
-						<RowNote key={problem}>{t(problem)}</RowNote>
+						<RowNote key={problem}>
+							{t(problem === "machineSourceTls" ? "machineSourceConnectionPolicy" : problem)}
+						</RowNote>
 					))}
 					{!eligibility.value && <ErrorLine text={t("machineSourceCheckFailed")} />}
 					<ValueRow
@@ -610,7 +694,10 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 						</Field.Root>
 					)}
 				</>
-			) : from !== undefined && !sourceProblem && (sourceEligible || discoveryHold.kind !== "ready") ? (
+			) : !compactTarget &&
+				from !== undefined &&
+				!sourceProblem &&
+				(sourceEligible || discoveryHold.kind !== "ready") ? (
 				<Stack gap="small">
 					{discoveryHold.kind === "loading" || hosts.loading ? (
 						<LoadingStatus label={t("machineHostsLoading")} />
@@ -671,6 +758,25 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 							</Button>
 						</>
 					)}
+				</Stack>
+			) : null}
+			{mode === "sandbox" && !manual && (templateOptions.size > 0 || templateMode) && (
+				<SegmentedControl.Root<ImageSource>
+					aria-label={t("sandboxImageSource")}
+					value={[imageSource]}
+					onValueChange={([next]) => {
+						if (!next || next === imageSource || busy) return;
+						changeImage("");
+						setDockerConfirm(false);
+						setImageSource(next);
+					}}
+				>
+					<SegmentedControl.Item value="local">{t("sandboxImageSourceLocal")}</SegmentedControl.Item>
+					<SegmentedControl.Item value="template">{t("sandboxImageSourceTemplate")}</SegmentedControl.Item>
+				</SegmentedControl.Root>
+			)}
+			{showTargetPicker && !manual && (targets.loading || targets.error || targets.value) && (
+				<Stack gap="small">
 					{targets.loading && (
 						<LoadingStatus label={t(mode === "sandbox" ? "machineImagesLoading" : "machineContainersLoading")} />
 					)}
@@ -709,8 +815,8 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 						</>
 					)}
 				</Stack>
-			) : null}
-			{mode === "sandbox" && !manual && templateOptions.size > 0 && (
+			)}
+			{templateMode && (
 				<Stack gap="small">
 					<TargetPicker
 						items={Array.from(templateOptions, ([value, { name, image }]) => ({
@@ -721,8 +827,9 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 						placeholder={t("sandboxTemplatePicker")}
 						value={stagedTemplate ? (templateChoice ?? null) : null}
 						onChange={chooseTemplate}
-						disabled={busy}
+						disabled={busy || templateOptions.size === 0}
 					/>
+					{templateOptions.size === 0 && <RowNote>{t("sandboxTemplatesUnavailable")}</RowNote>}
 					{stagedTemplate && (
 						<>
 							<Text style={{ overflowWrap: "anywhere" }}>
@@ -838,7 +945,7 @@ function ReviewForm({ workspace, onState, blocked, start }: MakeProps<InputValue
 				</Stack>
 			)}
 			{stockRef && blocked && token && <LoadingStatus label={t("sandboxStockProgress", phase)} />}
-			{!stockRef && (
+			{!templateMode && (
 				<Button
 					type="button"
 					disabled={busy || !valid || activeHold.kind !== "ready"}

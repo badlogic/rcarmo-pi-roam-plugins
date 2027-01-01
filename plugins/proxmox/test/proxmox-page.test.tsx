@@ -1754,6 +1754,7 @@ it("uses the native SSH Thing picker, discards late or revoked reviews and opens
 	assert.equal(saved, null, "closing the panel cancels a save that has not committed");
 	assert.deepEqual(opens, []);
 	await user.click(disclosure);
+	assert.ok(await screen.findByText(/link an existing SSH Machine/));
 	await user.click(await screen.findByRole("combobox", { name: "Choose an SSH Machine" }));
 	await user.click(await screen.findByRole("option", { name: "Approved SSH" }));
 	await user.click(await screen.findByRole("button", { name: "Review association" }));
@@ -1853,6 +1854,7 @@ it("offers native SSH setup independently after Proxmox refuses an unpinned gues
 	const { screen, user } = page;
 	const disclosure = await screen.findByRole("button", { name: "SSH Machine association for k3s-worker #117" });
 	await user.click(disclosure);
+	assert.ok(await screen.findByText(/Add SSH host opens separate setup/));
 	await user.click(await screen.findByRole("combobox", { name: "Choose an SSH Machine" }));
 	await user.click(await screen.findByRole("option", { name: "Approved SSH" }));
 	await user.click(screen.getByRole("button", { name: "Review association" }));

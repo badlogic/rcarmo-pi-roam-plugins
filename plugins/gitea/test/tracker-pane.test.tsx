@@ -490,9 +490,15 @@ it("uses a write-only token and validates the instance origin before connecting"
 	assert.deepEqual(connections, []);
 	await user.clear(instance);
 	await user.type(instance, origin);
-	const tls = screen.getByRole("checkbox", { name: "Allow self-signed TLS" });
+	const tls = screen.getByRole("checkbox", { name: "Trust this certificate" });
+	assert.ok(screen.getByText("Use only on trusted local networks.", { exact: true }));
 	assert.equal(tls.getAttribute("aria-checked"), "false");
 	assert.ok(screen.getByText(/automatically accepts certificate renewals/));
+	await user.click(tls);
+	await user.type(instance, "x");
+	assert.equal(tls.getAttribute("aria-checked"), "false", "editing the origin clears certificate trust");
+	await user.clear(instance);
+	await user.type(instance, origin);
 	await user.click(tls);
 	await user.click(screen.getByRole("button", { name: "Connect" }));
 	await screen.findByText(/Connected as rui/);
@@ -732,6 +738,8 @@ it("reads private details and native diff only on request, preserving focus in f
 	inside.getByText("Published releases");
 	screen.getByRole("button", { name: "Refresh now" });
 	screen.getByRole("button", { name: "Gitea Tracker preferences" });
+	assert.equal(screen.queryByRole("checkbox", { name: "Trust this certificate" }), null);
+	assert.equal(screen.queryByText("Use only on trusted local networks."), null);
 	assert.equal(reads.length, 0);
 	assert.equal(diffs.length, 0);
 	assert.ok(!inside.queryByRole("button", { name: /^Send to Agent:/ }));

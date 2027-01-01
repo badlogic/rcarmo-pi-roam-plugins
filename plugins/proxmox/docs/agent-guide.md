@@ -28,7 +28,7 @@ For Pi owners with cluster **Edit**, opening the **SSH Machine association** ico
 
 ## Use an enrolled QEMU guest Machine
 
-Only a Pi owner with cluster **Edit** and destination **Make** can enrol a Linux QEMU guest. Ask them to choose an existing non-root account, review the running guest, approve the standing delegation and make the Machine in native Settings. This is separate from SSH association and guest registration review. There is no enrolment agent tool.
+Only a Pi owner with cluster **Edit** and destination **Make** can enrol a Linux QEMU guest. Ask them to choose an existing non-root account, review the running guest, approve the standing delegation and make the Machine in native Settings. The card start shows the exact target. **Change target** opens the guest fields. Pi does not substitute another cluster or VM when a selected target is unavailable. This is separate from SSH association and guest registration review. There is no enrolment agent tool.
 
 When enrolment blocks the task, use the native Question tool (`pi__things__workspace__ask`) or ask in chat. Identify the cluster, node, VMID and destination workspace. Ask the owner to review current guest readiness and the intended non-root account privately, then enrol the Machine in Settings. The request does not inspect the registration, enrol a guest or grant Work. After they reply, verify the Machine and Work grant with `pi__things__workspace__things`. Do not start a console or run guest commands as a substitute for the review.
 
