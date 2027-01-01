@@ -2105,5 +2105,110 @@
     ]
    }
   ]
+ },
+ {
+  "id": "C66",
+  "status": "source-stated",
+  "text": "The shared text owner applies each accepted browser batch once in arrival order using stable character identifiers while clients display pending edits locally and reconcile them against committed rows; Markdown comments store character anchors and resolve their quotations from the server at send time, whereas Canvas uses separate keyed texts for text items and keeps cursor motion outside persisted board state.",
+  "sources": [
+   {
+    "id": "target",
+    "lines": [
+     851,
+     926
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     948,
+     960
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6712,
+     6735
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     368,
+     373
+    ]
+   },
+   {
+    "id": "mddocs",
+    "lines": [
+     7,
+     82
+    ]
+   },
+   {
+    "id": "canvas",
+    "lines": [
+     7,
+     114
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C67",
+  "status": "source-stated",
+  "text": "The review service checks machine access on repository reads (requiring Work for agents, and both working folder and repository root within the session's permitted folders under Read alone); review threads keep file, side, line range and quoted text, while a person's new comments stay private until sent and agent comments appear immediately.",
+  "sources": [
+   {
+    "id": "vcs",
+    "lines": [
+     7,
+     105
+    ]
+   },
+   {
+    "id": "files",
+    "lines": [
+     24,
+     30
+    ]
+   },
+   {
+    "id": "files",
+    "lines": [
+     86,
+     101
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C68",
+  "status": "source-stated",
+  "text": "The widget plugin retains HTML versions and executes a selected version in an opaque-origin sandboxed frame without access to Pi Roam's sign-in, Pi browser storage or host DOM (though HTTPS resources may load); Read permits reading and changing shared widget state, Write permits publishing versions, listing frames and executing code in a selected frame, presence is transient, and widget messages require the viewing person's session Send permission.",
+  "sources": [
+   {
+    "id": "widgets",
+    "lines": [
+     7,
+     110
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6621,
+     6640
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6672,
+     6697
+    ]
+   }
+  ]
  }
 ]

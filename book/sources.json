@@ -348,5 +348,33 @@
   "label": "plugins/subagents/README.md",
   "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/subagents/README.md",
   "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "mddocs",
+  "path": "sources/markdown-documents-readme.md",
+  "label": "plugins/markdown-documents/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/markdown-documents/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "canvas",
+  "path": "sources/canvas-readme.md",
+  "label": "plugins/canvas/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/canvas/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "vcs",
+  "path": "sources/vcs-readme.md",
+  "label": "plugins/vcs/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/vcs/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "widgets",
+  "path": "sources/html-widgets-readme.md",
+  "label": "plugins/html-widgets/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/html-widgets/README.md",
+  "revision": "pi-roam 1.12.0"
  }
 ]
