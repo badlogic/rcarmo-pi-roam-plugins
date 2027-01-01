@@ -48,6 +48,8 @@ const OG_DIR = join(OUT, "assets", "og");
 const catalog = JSON.parse(readFileSync(join(ROOT, "catalog.json"), "utf8")) as Catalog;
 const shippedSlugs = new Set(catalog.plugins.map((p) => p.slug));
 const book = await buildBookArtifacts();
+const testStandalone = process.env.BOOK_TEST_STANDALONE;
+if (testStandalone) writeFileSync(testStandalone, book.standaloneHtml, { flag: "wx", mode: 0o600 });
 const iconBySlug = new Map(ICON_ITEMS.map((i) => [i.slug, i]));
 
 rmSync(OUT, { recursive: true, force: true });

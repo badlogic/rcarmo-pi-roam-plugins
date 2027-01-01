@@ -453,7 +453,7 @@ it("appends tags inline, wraps within the property on phones and returns focus",
 
 it("inserts one table from Note actions, shortcut and slash completion", async () => {
 	const markdown = "---\ntags: [review]\n---\n\n| Existing | B |\n| --- | --- |\n| x | y |\n\nProse here\nMore text\n";
-	const { page } = await openNote(markdown);
+	const { page, disk } = await openNote(markdown);
 	const { root, node, view } = editor();
 	const actions = () => page.screen.getByRole("button", { name: "Note actions" });
 	const at = (text: string) => view.state.doc.toString().indexOf(text);
@@ -503,11 +503,29 @@ it("inserts one table from Note actions, shortcut and slash completion", async (
 	fireEvent.keyDown(node, { key: "Enter" });
 	assert.match(view.state.doc.toString(), /\nProse {2}here\n\n\| Header .*\n\nMore text/s);
 	assert.equal(undo(view), true);
-	assert.match(view.state.doc.toString(), /Prose \/table here/);
+	const undone = view.state.doc.toString();
+	assert.match(undone, /Prose \/table here/);
 
-	await page.user.click(actions());
-	await page.user.click(await page.screen.findByRole("menuitemradio", { name: "Reading" }));
-	await page.user.click(actions());
+	// Undo restores the slash draft, not the saved note. Let autosave settle before
+	// opening the mode menu so its trigger cannot be replaced during activation.
+	await waitFor(
+		() => {
+			assert.equal(disk.content, undone);
+			assert.ok(Boolean(document.querySelector('[data-flint-status="clean"]')));
+		},
+		{ timeout: 5000 },
+	);
+	actions().focus();
+	await page.user.keyboard("{Enter}");
+	(await page.screen.findByRole("menuitemradio", { name: "Reading" })).focus();
+	await page.user.keyboard("{Enter}");
+	await waitFor(() => assert.ok(Boolean(document.querySelector("[data-flint-reading]"))));
+	actions().focus();
+	await page.user.keyboard("{Enter}");
+	assert.equal(
+		(await page.screen.findByRole("menuitemradio", { name: "Reading" })).getAttribute("aria-checked"),
+		"true",
+	);
 	assert.equal(Boolean(page.screen.queryByRole("menuitem", { name: "Insert table" })), false);
 	assert.deepEqual(page.errors, []);
 });
