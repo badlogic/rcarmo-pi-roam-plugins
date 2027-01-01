@@ -784,10 +784,10 @@ describe("static catalog site layout & copy hygiene", () => {
 			const html = readFileSync(join(DOCS, "plugins", slug, "index.html"), "utf8");
 			const article = html.split('<article class="prose">')[1].split("</article>")[0];
 			const shots = [...article.matchAll(/<img [^>]*src="\.\.\/\.\.\/assets\/screenshots\/([\w-]+\.png)"[^>]*>/g)];
-			if (slug === "images") {
-				// Images is a worker-only tool plugin. It has no surface to capture.
-				expect(existsSync(join(ROOT, "plugins", slug, "worker.ts"))).toBe(true);
-				expect(readdirSync(join(ROOT, "plugins", slug)).some((name) => /^web\.[cm]?tsx?$/.test(name))).toBe(false);
+			const workerOnly = !readdirSync(join(ROOT, "plugins", slug)).some((name) => /^web\.[cm]?tsx?$/.test(name));
+			if (workerOnly) {
+				// Worker-only tool plugins (Images, ast-grep) have no surface to capture.
+				expect(existsSync(join(ROOT, "plugins", slug, "worker.ts")), slug).toBe(true);
 			} else {
 				expect(shots.length, slug).toBeGreaterThan(0);
 			}
