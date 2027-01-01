@@ -411,5 +411,89 @@
   "label": "@earendil-works/pi-env/docs/semantics.md",
   "origin": "npm:@earendil-works/pi-env@1.12.0 docs/semantics.md",
   "revision": "pi-env 1.12.0"
+ },
+ {
+  "id": "hydrareadme",
+  "path": "sources/hydra-readme.md",
+  "label": "plugins/hydra/README.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/hydra/README.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "hydraconn",
+  "path": "sources/hydra-connector.ts",
+  "label": "plugins/hydra/connector.ts",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/hydra/connector.ts",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "hydrabrk",
+  "path": "sources/hydra-broker.ts",
+  "label": "plugins/hydra/broker.ts",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/hydra/broker.ts",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "hydrawrk",
+  "path": "sources/hydra-worker.ts",
+  "label": "plugins/hydra/worker.ts",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/hydra/worker.ts",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "stewardreadme",
+  "path": "sources/steward-readme.md",
+  "label": "plugins/steward/README.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/steward/README.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "stewardwrk",
+  "path": "sources/steward-worker.ts",
+  "label": "plugins/steward/worker.ts",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/steward/worker.ts",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "usagereadme",
+  "path": "sources/usage-readme.md",
+  "label": "plugins/usage/README.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/usage/README.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "telemetryreadme",
+  "path": "sources/telemetry-readme.md",
+  "label": "plugins/telemetry/README.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/telemetry/README.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "planreadme",
+  "path": "sources/plan-readme.md",
+  "label": "plugins/plan/README.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/plan/README.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "planwrk",
+  "path": "sources/plan-worker.ts",
+  "label": "plugins/plan/worker.ts",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/plan/worker.ts",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "giteareadme",
+  "path": "sources/gitea-readme.md",
+  "label": "plugins/gitea/README.md",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/gitea/README.md",
+  "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "giteacomm",
+  "path": "sources/gitea-comments-server.ts",
+  "label": "plugins/gitea/comments-server.ts",
+  "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/gitea/comments-server.ts",
+  "revision": "rcarmo/pi-roam-plugins"
  }
 ]

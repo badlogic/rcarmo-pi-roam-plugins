@@ -694,14 +694,14 @@ ol>li::marker{color:var(--faint);font-family:var(--font-mono);font-variant-numer
 
 /* Reference back matter */
 .reference{break-before:page}
-.reference table{table-layout:fixed;font-size:6.9pt;line-height:1.32}
+.reference table{table-layout:fixed;font-size:6.6pt;line-height:1.24}
 .reference th:nth-child(1),.reference td:nth-child(1){width:31%}
 .reference th:nth-child(2),.reference td:nth-child(2){width:22%}
 .reference th:nth-child(3),.reference td:nth-child(3){width:9%;text-align:right}
 .reference td:nth-child(3){font-family:var(--font-mono);font-size:.94em;font-variant-numeric:lining-nums tabular-nums}
 .reference th:nth-child(4),.reference td:nth-child(4){width:38%;overflow-wrap:anywhere}
 .reference td code{overflow-wrap:break-word;word-break:normal;background:transparent;padding:0;box-shadow:none}
-.reference td{padding-top:1.7pt;padding-bottom:1.7pt}
+.reference td{padding-top:1.15pt;padding-bottom:1.15pt}
 .reference td a{text-decoration:underline;text-decoration-color:var(--link-rule);text-decoration-thickness:.6pt;text-underline-offset:.18em}
 .figure-index{break-before:page;break-after:auto}
 .figure-entry{break-inside:avoid}

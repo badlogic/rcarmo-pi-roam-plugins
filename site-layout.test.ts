@@ -191,14 +191,14 @@ describe("static catalog site layout & copy hygiene", () => {
 		}
 	});
 
-	test("publishes a tagged, bookmarked, Letter-size 53-page PDF", async () => {
+	test("publishes a tagged, bookmarked, Letter-size 56-page PDF", async () => {
 		const file = join(DOCS, "book/pi-roam-architecture.pdf");
 		expect(statSync(file).size).toBeGreaterThan(500_000);
 		const bytes = readFileSync(file);
 		expect(bytes.subarray(0, 5).toString()).toBe("%PDF-");
 		const pdf = await PDFDocument.load(bytes);
 		expect(pdf.getTitle()).toBe("Pi Roam architecture");
-		expect(pdf.getPageCount()).toBe(53);
+		expect(pdf.getPageCount()).toBe(56);
 		for (const page of pdf.getPages()) {
 			for (const box of [page.getMediaBox(), page.getTrimBox()]) expect([box.width, box.height]).toEqual([612, 792]);
 		}
@@ -238,9 +238,9 @@ describe("static catalog site layout & copy hygiene", () => {
 
 	test("reproduces the frozen book text block for block before adding catalogue links", () => {
 		const hashes = {
-			"memo.md": "71671eb023d3742f3c31c6a32d838ccd38f9a1b793f2fe53924c454518d2c93a",
-			"claims.json": "473215b7e4bf6023c6667821f01080d27805a917fd7da24e125a1ec9b0ad9985",
-			"sources.json": "7c3030a0bdfd439bd14d5428fc36d9ff5e6f861f8e9035a8a6c3c0b840a57ac0",
+			"memo.md": "da842e2d5488a9768a6d7b3d8d8924f4b1a0149cc4ef299b11bac53afde4e173",
+			"claims.json": "1ff145d4edd9b7fe9961ab4c6192b098904ad8f26e8d27fbfa736b4420ebf4a1",
+			"sources.json": "3d91dacd3cc2e2918f32496201ba32f3f44c2ea00972ac1be4ad9eec10191b7c",
 		};
 		for (const [name, hash] of Object.entries(hashes)) {
 			expect(
@@ -261,7 +261,7 @@ describe("static catalog site layout & copy hygiene", () => {
 					expect(rule).not.toMatch(/&(?:amp;)*gt;/u);
 				}
 				const styles = [...page.window.document.querySelectorAll("svg[data-pmw-scene] > style")];
-				expect(styles).toHaveLength(15);
+				expect(styles).toHaveLength(16);
 				for (const style of styles) {
 					for (const selector of [
 						"[data-kind=node]>rect:first-child",
@@ -299,8 +299,8 @@ describe("static catalog site layout & copy hygiene", () => {
 			const ids = [...doc.querySelectorAll("[id]")].map(({ id }) => id);
 			expect(new Set(ids).size).toBe(ids.length);
 			expect(article.querySelectorAll(".sec").length).toBe(16);
-			expect(article.querySelectorAll("figure.fig svg[data-pmw-scene]").length).toBe(15);
-			expect(article.querySelectorAll('#book-sources tbody tr[id^="source-"]').length).toBe(59);
+			expect(article.querySelectorAll("figure.fig svg[data-pmw-scene]").length).toBe(16);
+			expect(article.querySelectorAll('#book-sources tbody tr[id^="source-"]').length).toBe(71);
 			for (const area of [".book-bar", ".book-rail", ".book-end"]) {
 				expect(doc.querySelector(`${area} a[href="pi-roam-architecture.pdf"][download]`)).not.toBeNull();
 			}
