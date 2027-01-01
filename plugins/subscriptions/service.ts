@@ -10,6 +10,7 @@ import {
 	fetchCodexSubscriptionUsage,
 	fetchDeepSeekUsage,
 	fetchGitHubCopilotSubscriptionUsage,
+	fetchMiniMaxSubscriptionUsage,
 	fetchMistralSubscriptionUsage,
 	fetchMoonshotUsage,
 	fetchOpenCodeGoSubscriptionUsage,
@@ -128,6 +129,10 @@ async function queryProvider(
 			return fetchDeepSeekUsage(cred.token, fetchUsage);
 		case "mistral":
 			return fetchMistralSubscriptionUsage(cred.token, fetchUsage, { billingDetails });
+		case "minimax":
+			return fetchMiniMaxSubscriptionUsage(cred.token, fetchUsage, "global");
+		case "minimax-cn":
+			return fetchMiniMaxSubscriptionUsage(cred.token, fetchUsage, "cn");
 		case "moonshotai":
 			return fetchMoonshotUsage(cred.token, fetchUsage, "global");
 		case "moonshotai-cn":

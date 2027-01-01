@@ -47,6 +47,8 @@ export const SUBSCRIPTION_PROVIDERS = [
 	"moonshotai",
 	"moonshotai-cn",
 	"mistral",
+	"minimax",
+	"minimax-cn",
 ] as const;
 
 export const SubscriptionProvider = oneOf(...SUBSCRIPTION_PROVIDERS);
