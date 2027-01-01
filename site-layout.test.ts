@@ -353,6 +353,10 @@ describe("static catalog site layout & copy hygiene", () => {
 		});
 		try {
 			const doc = window.document;
+			const clarityCalls: string[][] = [];
+			(window as unknown as { clarity: (...args: string[]) => void }).clarity = (...args) => {
+				clarityCalls.push(args);
+			};
 			const dialog = doc.querySelector<HTMLDialogElement>("#book-zoom")!;
 			dialog.showModal = () => {
 				dialog.open = true;
@@ -364,6 +368,12 @@ describe("static catalog site layout & copy hygiene", () => {
 			window.eval(
 				[...doc.scripts].find((script) => script.textContent?.includes("function bookInteractions"))!.textContent!,
 			);
+			expect(clarityCalls).toContainEqual(["set", "surface", "book"]);
+			const feedback = doc.querySelector("#book-feedback")!;
+			expect(feedback.querySelector('a[href="https://clarity.microsoft.com/"]')?.textContent).toBe(
+				"Microsoft Clarity",
+			);
+			expect(feedback.querySelector('a[href="https://github.com/rcarmo/pi-roam-plugins/issues"]')).not.toBeNull();
 			for (const svg of doc.querySelectorAll(".topbar svg, .cover svg")) {
 				expect(svg.hasAttribute("tabindex")).toBe(false);
 				svg.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
@@ -372,6 +382,13 @@ describe("static catalog site layout & copy hygiene", () => {
 			const figure = doc.querySelector<SVGElement>("#fig-ia svg[data-pmw-scene]")!;
 			figure.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
 			expect(dialog.open).toBe(true);
+			expect(clarityCalls).toContainEqual(["set", "book_diagram", "fig-ia"]);
+			expect(clarityCalls).toContainEqual(["event", "book_diagram_zoom"]);
+			doc.querySelector<HTMLAnchorElement>(
+				'.book-bar a[href="pi-roam-architecture.pdf"][download]',
+			)!.addEventListener("click", (event) => event.preventDefault());
+			doc.querySelector<HTMLAnchorElement>('.book-bar a[href="pi-roam-architecture.pdf"][download]')!.click();
+			expect(clarityCalls).toContainEqual(["event", "book_pdf_download"]);
 			const clone = dialog.querySelector("svg")!;
 			const originalIds = [...figure.querySelectorAll("[id]")].map(({ id }) => `zoom-${id}`);
 			expect([...clone.querySelectorAll("[id]")].map(({ id }) => id)).toEqual(originalIds);

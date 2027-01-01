@@ -159,6 +159,7 @@ export function renderBookWeb(book: BookArtifacts, catalog: Catalog, gallery: Ga
 		<a class="guide-link" href="#book-top">Back to top ↑</a>
 	</aside>
 	<p class="book-diagram-hint col-prose" id="book-diagram-hint">Select a diagram to enlarge it. Use + or − to resize it, or Escape to close it.</p>
+	<p class="book-feedback col-prose" id="book-feedback">Feedback via <a href="https://github.com/rcarmo/pi-roam-plugins/issues">GitHub Issues</a> · Reader interaction telemetry via <a href="https://clarity.microsoft.com/" rel="noopener noreferrer">Microsoft Clarity</a>.</p>
 	<dialog id="book-zoom" aria-label="Enlarged diagram">
 		<div class="book-zoom-bar"><button type="button" data-zoom="close" autofocus>Close</button><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="out" aria-label="Zoom out">−</button></div>
 		<div class="book-zoom-scroll" tabindex="0" role="region" aria-label="Scrollable enlarged diagram"></div>
@@ -167,6 +168,15 @@ export function renderBookWeb(book: BookArtifacts, catalog: Catalog, gallery: Ga
 }
 
 function bookInteractions() {
+	type ClarityFn = (command: string, ...args: string[]) => void;
+	const track = (command: string, ...args: string[]) => {
+		const clarity = (window as Window & { clarity?: ClarityFn }).clarity;
+		if (typeof clarity === "function") clarity(command, ...args);
+	};
+	track("set", "surface", "book");
+	for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href$="pi-roam-architecture.pdf"][download]')) {
+		link.addEventListener("click", () => track("event", "book_pdf_download"));
+	}
 	const mobile = document.querySelector<HTMLDetailsElement>(".book-mobile-toc");
 	mobile?.addEventListener("click", (event) => {
 		const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="#"]');
@@ -174,6 +184,7 @@ function bookInteractions() {
 		const target = document.getElementById(decodeURIComponent(link.hash.slice(1)));
 		mobile.open = false;
 		if (target) {
+			if (target.id) track("set", "book_section", target.id);
 			target.tabIndex = -1;
 			target.focus({ preventScroll: true });
 		}
@@ -192,6 +203,7 @@ function bookInteractions() {
 			active = index;
 			rail[active]?.setAttribute("data-active", "true");
 			rail[active]?.setAttribute("aria-current", "location");
+			if (targets[active]?.id) track("set", "book_section", targets[active].id);
 		};
 		const observer = new IntersectionObserver(update, { rootMargin: "0px 0px -75% 0px" });
 		for (const target of targets) if (target) observer.observe(target);
@@ -204,6 +216,9 @@ function bookInteractions() {
 	function open(svg: SVGElement) {
 		if (dialog?.open || !dialog || !scroll) return;
 		trigger = svg;
+		const figId = svg.closest("figure.fig")?.id || svg.id;
+		if (figId) track("set", "book_diagram", figId);
+		track("event", "book_diagram_zoom");
 		const clone = svg.cloneNode(true) as SVGElement;
 		const elements = [clone, ...clone.querySelectorAll("*")];
 		const ids = new Map<string, string>();

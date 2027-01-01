@@ -992,7 +992,7 @@ ${opts.body}
   <footer class="site-footer">
     <div class="site-footer-inner">
       <span>Community &amp; operator plugins for Pi Roam · <a href="${r}book/">Book</a> · <a href="${r}book/${BOOK_PDF}">PDF</a> · <a href="${r}design/">Design</a></span>
-      <span><a href="${REPO_URL}">rcarmo/pi-roam-plugins</a> · MIT License</span>
+      <span><a href="${REPO_URL}">rcarmo/pi-roam-plugins</a> · MIT License · Telemetry via <a href="https://clarity.microsoft.com/" rel="noopener noreferrer">Microsoft Clarity</a></span>
     </div>
   </footer>
   <script>
