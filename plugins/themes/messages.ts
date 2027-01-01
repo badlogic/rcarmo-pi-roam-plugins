@@ -119,7 +119,7 @@ export const messages = themesPlugin.messages({
 		exportLabel: "Theme JSON",
 		copyExport: "Copy JSON",
 		downloadExport: "Download JSON",
-		importLabel: "Import JSON (replaces the draft; never activates)",
+		importLabel: "Import theme JSON or VS Code JSONC (replaces the draft; never activates)",
 		importApply: "Import into draft",
 		importDropped: (fields: string) => `Imported. Dropped unknown field(s): ${fields}.`,
 		importClean: "Imported into the draft. Save to keep it. Activation is unchanged.",
