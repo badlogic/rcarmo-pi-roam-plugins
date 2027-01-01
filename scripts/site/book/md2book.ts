@@ -704,7 +704,7 @@ ol>li::marker{color:var(--faint);font-family:var(--font-mono);font-variant-numer
 .figure-index .figure-entry a{padding-top:3pt}
 .figure-finding{padding-bottom:2pt;font-size:7.4pt}
 .reference td a{text-decoration:underline;text-decoration-color:var(--link-rule);text-decoration-thickness:.6pt;text-underline-offset:.18em}
-.figure-index{break-before:auto;break-after:auto;margin-top:12pt}
+.figure-index{break-before:page;break-after:auto}
 .figure-entry{break-inside:avoid}
 .figure-index .figure-entry a{border-bottom:0;padding:4pt 0 0;font-weight:600;font-variant-numeric:lining-nums tabular-nums}
 .figure-finding{font-size:7.8pt;color:var(--muted);margin:0;padding:0 0 4pt;border-bottom:.5pt solid var(--rule)}

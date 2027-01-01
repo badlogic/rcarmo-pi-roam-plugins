@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.13] - 2027-01-01
+
+- Load the editor through the signed-in page instead of the sandboxed frame requesting its own files, so diagrams open when Pi is reached through Radius or another sign-in proxy.
+
 ## [0.1.12] - 2026-12-26
 
 - Add an agent guide for `rcarmo.drawio:agent-guide` in Pi Roam’s built-in Docs.
