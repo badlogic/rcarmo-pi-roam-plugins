@@ -797,6 +797,7 @@ ${perPart((c, t) => `  section.sec[data-part="${c.index}"]{--tier:${t.darkPrimar
 		title: meta.title,
 		short: meta.short ?? brand,
 		subtitle: meta.subtitle,
+		edition: publicationLabel,
 		publicationLabel,
 		author: meta.author ?? `${brand} ${meta.kind ?? "manual"}`,
 		kind: meta.kind,

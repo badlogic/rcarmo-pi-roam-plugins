@@ -229,5 +229,12 @@
   "label": "plugins/control/README.md",
   "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/control/README.md",
   "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "debug",
+  "path": "sources/debug-readme.md",
+  "label": "plugins/debug/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/debug/README.md",
+  "revision": "pi-roam 1.12.0"
  }
 ]

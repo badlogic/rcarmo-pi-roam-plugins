@@ -380,13 +380,13 @@
  {
   "id": "C19",
   "status": "source-stated",
-  "text": "ThingsStore validates permissions and tree invariants inside one atomic SQLite commit step, returns uniform denied errors, flushes reactive World frames before resolving, and persists post-commit jobs in the same transaction.",
+  "text": "ThingsStore checks permissions and tree rules over current commit state in one SQLite transaction, returns a uniform denied error for refused callers (and structural refusals for tree violations), sends updated state before resolving on the server and caller link, and persists retryable lifecycle jobs in the same transaction.",
   "sources": [
    {
     "id": "things",
     "lines": [
      20,
-     35
+     42
     ]
    },
    {
@@ -394,6 +394,27 @@
     "lines": [
      232,
      246
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     1735,
+     1742
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     540,
+     548
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     665,
+     670
     ]
    }
   ]
@@ -1472,6 +1493,118 @@
     "lines": [
      28,
      31
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C56",
+  "status": "source-stated",
+  "text": "Chord routes client holds to session workers through the server by typed host address without interpreting payload parts (while Pi Roam's session route refuses worker-to-worker holds); relays preserve per-origin call ordering and fence re-admission with a ping and matching pong, eligible references on one consuming host share a wire hold, and providers can expose principal-specific views over a shared local store.",
+  "sources": [
+   {
+    "id": "chord",
+    "lines": [
+     83,
+     162
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     598,
+     656
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     1368,
+     1418
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     1548,
+     1566
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     170,
+     171
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C57",
+  "status": "source-stated",
+  "text": "When telemetry is enabled, Durable records submission and task-phase spans with control metadata while failed-phase diagnostics are capped at 500 characters and may hold caller content; optional trace propagation stores opaque carriers in submission and task JSON so reopened tasks can continue the original trace, and Session Info displays timings, cached-input counts and recorded system prompts.",
+  "sources": [
+   {
+    "id": "durable",
+    "lines": [
+     68,
+     93
+    ]
+   },
+   {
+    "id": "debug",
+    "lines": [
+     7,
+     50
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C58",
+  "status": "source-stated",
+  "text": "JSON watches report values, change operations and recoverable failures while derives publish one consistent update per commit, watched list readers pause when their last follower leaves, events deliver lossy messages without replay, and large byte transfers use an explicit chunk protocol with offset-based recovery.",
+  "sources": [
+   {
+    "id": "chord",
+    "lines": [
+     2958,
+     2972
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     3055,
+     3106
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     3180,
+     3193
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4979,
+     4996
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     669,
+     673
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     698,
+     699
     ]
    }
   ]

@@ -11,7 +11,7 @@ import { verifyBookCopy } from "./verify.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 export const BOOK_PDF = "pi-roam-architecture.pdf";
-export const BOOK_PAGES = 38;
+export const BOOK_PAGES = 40;
 
 /** BOOK_PUBLISHED_AT accepts an ISO 8601 date-time with Z or a numeric UTC offset. */
 function bookPublicationLabel(value = process.env.BOOK_PUBLISHED_AT) {
