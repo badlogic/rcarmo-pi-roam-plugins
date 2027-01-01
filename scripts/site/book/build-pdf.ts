@@ -11,7 +11,7 @@ import { verifyBookCopy } from "./verify.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 export const BOOK_PDF = "pi-roam-architecture.pdf";
-export const BOOK_PAGES = 37;
+export const BOOK_PAGES = 38;
 
 /** All transient inputs and PDF checks run outside the canonical source tree. */
 export async function buildBookArtifacts() {

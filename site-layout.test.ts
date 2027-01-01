@@ -190,14 +190,14 @@ describe("static catalog site layout & copy hygiene", () => {
 		}
 	});
 
-	test("publishes a tagged, bookmarked, Letter-size 37-page PDF", async () => {
+	test("publishes a tagged, bookmarked, Letter-size 38-page PDF", async () => {
 		const file = join(DOCS, "book/pi-roam-architecture.pdf");
 		expect(statSync(file).size).toBeGreaterThan(500_000);
 		const bytes = readFileSync(file);
 		expect(bytes.subarray(0, 5).toString()).toBe("%PDF-");
 		const pdf = await PDFDocument.load(bytes);
 		expect(pdf.getTitle()).toBe("Pi Roam architecture");
-		expect(pdf.getPageCount()).toBe(37);
+		expect(pdf.getPageCount()).toBe(38);
 		for (const page of pdf.getPages()) {
 			for (const box of [page.getMediaBox(), page.getTrimBox()]) expect([box.width, box.height]).toEqual([612, 792]);
 		}
@@ -207,9 +207,9 @@ describe("static catalog site layout & copy hygiene", () => {
 
 	test("reproduces the frozen book text block for block before adding catalogue links", () => {
 		const hashes = {
-			"memo.md": "c8ce42dabd6fc653226787226de9f540027a52dc41b03250c599dfabf5e0b716",
-			"claims.json": "70db6e5bd1577ac1a977bf6c66071bdfef7be4241bcd2a36d7f3a44e2c5a14cb",
-			"sources.json": "41cb5e9a6c472264e22257ed43977c751689c9b2de44dc03d1549888c1969026",
+			"memo.md": "67adaba72d7df985953e7eedfd972823a8f0e0708cc989a7f1af3db0f52c19d0",
+			"claims.json": "e39f9272b8754bc1b4244e35a8d5ffe9487183b5c8f64f0b5e524f62e2363973",
+			"sources.json": "eecc29147ca76e81bdfc7ff1a44b5b45a643d6dca20ae785e554d6d0011d61a7",
 		};
 		for (const [name, hash] of Object.entries(hashes)) {
 			expect(
@@ -269,7 +269,7 @@ describe("static catalog site layout & copy hygiene", () => {
 			expect(new Set(ids).size).toBe(ids.length);
 			expect(article.querySelectorAll(".sec").length).toBe(13);
 			expect(article.querySelectorAll("figure.fig svg[data-pmw-scene]").length).toBe(10);
-			expect(article.querySelectorAll('#book-sources tbody tr[id^="source-"]').length).toBe(32);
+			expect(article.querySelectorAll('#book-sources tbody tr[id^="source-"]').length).toBe(33);
 			for (const area of [".book-bar", ".book-rail", ".book-end"]) {
 				expect(doc.querySelector(`${area} a[href="pi-roam-architecture.pdf"][download]`)).not.toBeNull();
 			}

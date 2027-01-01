@@ -222,5 +222,12 @@
   "label": "plugins/providers/README.md",
   "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/providers/README.md",
   "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "control",
+  "path": "sources/control-readme.md",
+  "label": "plugins/control/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/control/README.md",
+  "revision": "pi-roam 1.12.0"
  }
 ]

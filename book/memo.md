@@ -204,28 +204,55 @@ Adopting a completed credential checks the person, flow and expected destination
 
 # Runtime components and state machines
 
-<!-- part id=part-machinery tier="INFRA" art=commit deck="Process boundaries, three-facet plugin compilation, atomic commit lines, persistent shells and server-only secrets." -->
+<!-- part id=part-machinery tier="INFRA" art=commit deck="Process boundaries, three-facet plugin loading, Chord and Durable commit pipelines, machine backends and server-side secret storage with request-scoped authorisation." -->
 
 ## Base daemon, facets and live reload
 
-<!-- sec id=mx-kernel deck="A minimal base daemon hosts 44 built-in plugins and external repositories compiled into isolated server, browser and worker bundles." claims="C1 C2 C3 C4 C5 C16 C29 C30" -->
+<!-- sec id=mx-kernel deck="The base server loads built-in and external plugins into isolated server, browser and worker bundles that reload live." claims="C1 C2 C3 C4 C5 C16 C29 C30 C54 C55" -->
 
-Pi Roam restricts its non-plugin base to HTTP and WebSocket transport, `ThingsStore` and the in-memory `World` engine, `WorkerRunners`, browser bootstrap (`src/web/page.tsx`), and the versioned `@earendil-works/pi-roam/v1*` entry points. Every user-facing subsystem -- `pi.coding`, `pi.sessions`, `pi.harness`, `pi.transcript`, `pi.canvas`, `pi.markdown-documents`, `pi.html-widgets`, `pi.vcs`, `pi.environments`, `pi.ssh`, `pi.radius`, `pi.terminals`, `pi.providers`, `pi.mcp` and `pi.secrets` -- ships among 44 built-in plugins importing the same public `/v1*` surface available to third-party plugins. [[readme:3-11]] [[overview:14-18]] [[pkg:14-40]] [[install:1-7]]
+The base server manages transport, shared workspace state, session worker processes and plugin loading. Built-in and external plugins contribute code to the server, the browser and the session worker over the same versioned public API; each host runs that code under a distinct principal, so a plugin's choice of facet determines which data and operations it can reach. [[readme:3-11]] [[overview:14-18]] [[pkg:14-40]] [[runner:9-11]] [[target:9568-9586]]
 
-Each plugin directory pairs a declarative `plugin.json` manifest (read without executing plugin code) with up to three TypeScript entry facets compiled on demand by Chord and `esbuild`:
+Pi Roam reads each `plugin.json` manifest without running plugin code. Chord builds the required facets on demand with `esbuild`, while file watchers mark edits and `Apply` rebuilds changed bundles and affected importers: [[plugins:61-61]] [[plugins:206-208]] [[target:9543-9552]] [[chord:4081-4085]] [[chord:4112-4119]]
 
-- `server.ts` executes once per Pi inside the central Node daemon with trusted server authority, registering kind stores, background schedulers and server-only services. [[plugins:5-28]]
-- `web.tsx` executes inside each connected browser tab as the signed-in person on React 19 and Elanor (`@earendil-works/elanor-react`), contributing apps, target views, session panes and chrome tokens. [[plugins:18-28]] [[pkg:145-163]]
-- `worker.ts` executes inside each active session's `worker.js` OS process under that session's `agent:S` party, contributing harness extensions, prompt sections and Code Mode tools. [[plugins:18-28]]
+- `server.ts` runs once per Pi inside the central Node daemon with trusted server authority, registering kind servers, stores and routes. [[plugins:5-28]]
+- `web.tsx` runs inside each connected browser tab as the signed-in person on React 19 and Elanor, contributing apps, target views, session panes and chrome tokens. [[plugins:18-28]] [[pkg:145-163]]
+- `worker.ts` runs inside each active session's OS process under that session's `agent:S` party, contributing harness extensions, prompt sections and Code Mode tools. [[plugins:18-28]] [[runner:9-11]]
 
-Plugin bundles share no live JavaScript module instances outside host-provided packages (`react`, `react-dom`, `@base-ui/react`, `@earendil-works/elanor-*`, `@earendil-works/chord`, `@earendil-works/pi-durable`, `@earendil-works/pi-ai` and `/v1*`). Importing another plugin's `contract.ts` or a repository-local `shared/` helper compiles a private copy into the consumer bundle. Cross-plugin coupling occurs strictly through versioned Chord contracts, replaceable UI component tokens, place registries and `namedContext(name, fallback)` instances whose default values must be plain JSON so old plugin closures are never retained across reloads. [[plugins:169-175]] [[plugins:210-212]] [[page:20-26]]
+Plugin bundles share no live JavaScript module instances outside host-provided packages, and the build refuses a second copy of any host package. Importing another plugin's contract or a repository-local helper copies that module into the consumer; because each facet build bundles everything its imports reach, plugins separate portable schemas from host-specific contracts. Cross-plugin coordination happens only through versioned Chord contracts, component tokens, registries and named React contexts, whose fallback must be JSON data or `undefined` so the page-lifetime fallback cannot retain plugin code. [[plugins:169-225]] [[page:20-26]]
 
-Startup fails open for optional plugins: a compile or activation error disables and reports the offending plugin while the server continues booting, halting only when one of Pi Roam's six required built-in plugins fails. Disabled plugins are neither built nor loaded. Toggling optional plugins or triggering `Apply` recompiles changed facets live while `store.sqlite`, active session workers and open browser tabs stay up -- remounting affected React subtrees and requiring superseded server and worker closures to become unreachable within one code generation. Stored schemas never mutate in place: altering any SQLite table, Durable document or kind state contract requires incrementing its version, supplying a migration and testing against prior store snapshots. [[plugins:28-38]] [[plugins:206-208]] [[plugins:617-621]] [[plugins:698-716]] [[data:3-8]]
+| Plugin boundary | Files or packages | Isolation and coupling rule |
+|---|---|---|
+| Portable & facet contracts | `contract.ts`; `contract.server.ts`, `.worker.ts`, `.web.ts` | Shared contract holds portable declarations; facet contracts publish APIs and helpers for that host only |
+| Private plugin modules | `own.ts`, `own.<facet>.ts`, `store.ts`, `messages.ts` | Unmapped outside the plugin; built-in boundary tests refuse cross-plugin or `src/` paths, and external paths outside the root fail the build |
+| Host-provided packages | `react`, `react-dom`, `@base-ui/react` exports, `@earendil-works/elanor-*`, `marked`, `/v1*` | Supplied once by the host; plugins use Pi Roam's public `/v1*` APIs without importing Chord directly |
+| Catalogue package rules | `@earendil-works/pi-roam` in `peerDependencies` | Catalogue rules forbid listing host packages, Chord, Durable or `pi-ai` in `dependencies` or `optionalDependencies`, and forbid `.npmrc` files or symlinks |
 
-<!-- fig id=fig-components title="Runtime process topology and credential boundaries" tag="source-derived · runtime topology" source="readme plugins runner secrets machines terminals" claims="C1 C13 C14 C16 C17 C18" -->
+Plugins come from shipped built-in directories, owner plugin folders and external plugin sources (npm packages, Git repositories or local folders). Owners manage sources through Settings or the local command line, whereas session agents use separately enabled tools that check `Work` on `This device` on every call. [[plugins:40-44]] [[control:18-28]] [[control:99-108]] [[target:9695-9705]] [[catrules:28-31]] [[plugins:150-163]] [[plugins:186-198]] [[install:1-7]]
+
+| Plugin origin | Precedence and mutability | Startup and update rule |
+|---|---|---|
+| Shipped built-ins (44 folders) | Six base plugins are required; `pi.backup` stays on unless device policy denies it | Required server failures stop startup; optional built-ins toggle live without restarting |
+| Device policy sources | Highest source-key precedence (`admin`); read-only in UI and CLI | Policy-sourced plugins join the required set; policy can also exclude owner folders or deny plugins |
+| Instance `pi.json` sources | Middle source-key precedence (`plugins.sources`) | Followed live across generations; `plugins.on` and `plugins.off` lock UI switches |
+| App source list | Lowest source-key precedence; managed by owners or agents with `Work` on `This device` | Optional unless a required plugin requires it; unless turned off via `plugins.updateChecks`, startup and daily checks inspect tracked sources without installing |
+| Owner plugin folders | Separate discovery roots (the Pi's folder, then `~/.config/pi/plugins`) | Discovered directly outside source-key merging unless excluded by device policy |
+
+Pi Roam previews a source without executing plugin code or installing dependencies. Fetched packages use a staged copy under `<data>/plugin-copies/`, while local folder sources link to their folder; installation checks the `@earendil-works/pi-roam` peer range (refusing mismatches and warning when absent), installs dependencies and rechecks plugin selection before publishing. [[target:9686-9728]]
+
+A failed optional plugin is reported and omitted. Failed required discovery or a failed required server facet prevents startup, whereas a failed required worker facet stops workers from starting without stopping the server. If first selection or loading fails while provisional source copies (device-policy installs or pending updates) are linked, the server marks those copies `loadFailed`. The next startup skips the failed request and uses the earlier copy when one exists, or refuses startup when a policy source has no fallback. [[plugins:28-38]] [[target:9568-9599]] [[target:9768-9787]]
+
+A plugin switch or `Apply` runs through one ordering queue and rolls out to the server, running session workers and connected pages in that order (switching a plugin off leaves it unbuilt and unloaded). Existing calls may finish on the old code until `reloadDrainTimeout`, after which still-running calls end as `released`; a committed switch not yet delivered to every host stays `owed` and can be retried, while a failed build leaves the prior code and stylesheet active. To avoid a version gap across hosts, a cross-host contract change deploys the provider first with support for both contract versions and updates consumers in a second `Apply`. [[plugins:206-208]] [[target:9608-9615]] [[chord:4048-4074]]
+
+A plugin reload preserves tables and documents while recreating in-memory writable state; when the client reloads changed plugin scripts, Pi Roam remounts the page at the end of that client reload. Plugins must release listeners, timers and external references when their old code stops: normally only the current and previous generations stay in memory, though slow successors across two consecutive client reloads can temporarily hold one extra generation. [[plugins:698-716]] [[page:445-456]] [[chord:4068-4074]]
+
+When base files under `src/` or `/v1*` change on disk, `Apply` reports that a restart is needed without rebuilding: existing sessions continue, newly forked workers exit immediately, and the agent `restart` tool (main agent only) requires a supervisor and fresh build outputs. [[control:31-42]] [[runner:19-22]] [[chord:4075-4075]]
+
+Persisted SQLite tables, Durable documents and kind contracts never mutate in place: every schema edit increments its version, supplies a migration and tests opening prior stores. [[plugins:617-621]] [[data:3-8]]
+
+<!-- fig id=fig-components title="Runtime process topology and credential boundaries" tag="source-derived · runtime topology" source="readme plugins runner target harness secrets providers radius machines terminals" claims="C1 C13 C14 C16 C17 C18 C24" -->
 ![Runtime process topology and credential boundaries](figures/components.json)
 
-**Persistent state and vault keys stay in the server daemon while clients and workers talk over scoped links.** Each session runs an isolated worker process for Durable and QuickJS, whereas `pi-env` daemons own filesystem operations and long-lived PTYs.
+**Shared workspace state and vault keys stay on the server while each active session worker owns its Durable log.** Machine backends provide file and command access, and each machine's `pi-env` daemon keeps persistent terminals running across disconnects and restarts.
 
 ## Chord, the World and commits
 

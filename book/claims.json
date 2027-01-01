@@ -250,6 +250,13 @@
     ]
    },
    {
+    "id": "target",
+    "lines": [
+     6122,
+     6129
+    ]
+   },
+   {
     "id": "providers",
     "lines": [
      93,
@@ -275,13 +282,27 @@
  {
   "id": "C14",
   "status": "source-stated",
-  "text": "Execution backends implement the Machine interface under one access rule: people require See or Use, and agents require Work.",
+  "text": "Execution backends implement the Machine interface: See permits people to observe a machine, Use permits hands-on access through the current workspace, session agents require Work, and trusted server code can use the machine directly.",
   "sources": [
    {
     "id": "machines",
     "lines": [
      10,
      32
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2592,
+     2615
+    ]
+   },
+   {
+    "id": "radius",
+    "lines": [
+     55,
+     56
     ]
    }
   ]
@@ -1339,6 +1360,118 @@
     "lines": [
      235,
      263
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C54",
+  "status": "source-stated",
+  "text": "Pi Roam merges plugin sources by key with device policy taking precedence over instance configuration and the app list, checks package compatibility before installation, and rolls out changes to the server, running workers and connected pages in order while requiring a restart for base-file edits.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     40,
+     44
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     698,
+     716
+    ]
+   },
+   {
+    "id": "control",
+    "lines": [
+     10,
+     58
+    ]
+   },
+   {
+    "id": "control",
+    "lines": [
+     99,
+     108
+    ]
+   },
+   {
+    "id": "runner",
+    "lines": [
+     19,
+     22
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     9543,
+     9615
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     9686,
+     9787
+    ]
+   },
+   {
+    "id": "page",
+    "lines": [
+     443,
+     456
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4038,
+     4088
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4112,
+     4119
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C55",
+  "status": "source-stated",
+  "text": "Facet builds refuse duplicate host packages while external catalogue rules forbid listing host packages in dependencies or including .npmrc files and symlinks, and compatibility-preserving cross-host contract changes deploy the dual-version provider before updating consumers.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     150,
+     163
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     186,
+     198
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4048,
+     4055
+    ]
+   },
+   {
+    "id": "catrules",
+    "lines": [
+     28,
+     31
     ]
    }
   ]
