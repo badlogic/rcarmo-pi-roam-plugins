@@ -25,12 +25,12 @@ interface ConsoleSocket {
 	send(payload: Buffer | string, callback: (error?: Error) => void): void;
 	terminate(): void;
 }
-const dialGuest = (url: URL, authorization: string): ConsoleSocket =>
+const dialGuest = (url: URL, authorization: string, rejectUnauthorized: boolean): ConsoleSocket =>
 	new WebSocket(url, "binary", {
 		headers: { Authorization: authorization },
 		handshakeTimeout: OPEN_MS,
 		followRedirects: false,
-		rejectUnauthorized: true,
+		rejectUnauthorized,
 		perMessageDeflate: false,
 		maxPayload: MAX_FRAME,
 	});
@@ -58,8 +58,7 @@ export async function openGuestConsoleTransport({
 	readonly transport?: ProxmoxHttpTransport;
 	readonly dial?: typeof dialGuest;
 }) {
-	if (new URL(auth.baseUrl).protocol !== "https:" || auth.allowInsecureTls !== false)
-		throw new Error("The Proxmox guest console requires verified HTTPS.");
+	if (new URL(auth.baseUrl).protocol !== "https:") throw new Error("The Proxmox guest console requires HTTPS.");
 	if (auth.readOnly !== false || auth.allowDestructive !== true)
 		throw new Error("The Proxmox guest console requires cluster mutations and destructive workflows to be enabled.");
 	if (
@@ -142,7 +141,7 @@ export async function openGuestConsoleTransport({
 				url.protocol = "wss:";
 				url.pathname = `${url.pathname}${path}/vncwebsocket`;
 				url.search = new URLSearchParams({ port: String(port), vncticket: ticket }).toString();
-				ws = dial(url, `PVEAPIToken=${auth.tokenId.trim()}=${auth.secret.trim()}`);
+				ws = dial(url, `PVEAPIToken=${auth.tokenId.trim()}=${auth.secret.trim()}`, auth.allowInsecureTls !== true);
 				ws.on("error", close);
 				ws.on("close", close);
 				ws.on("open", () => {

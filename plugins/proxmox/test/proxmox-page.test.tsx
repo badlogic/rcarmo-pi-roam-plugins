@@ -1145,7 +1145,7 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 	assert.deepEqual(page.errors, []);
 });
 
-it("reviews guest readiness on demand without offering a Machine, account or console", async (t) => {
+it("checks guest readiness only when the Machine icon opens the association panel", async (t) => {
 	const refused = () =>
 		invalid("args", "Guest readiness refused", { message: messages.message("guestReadinessMissing") });
 	const opened: unknown[] = [];
@@ -1156,6 +1156,7 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 	const summary = standInValue(first.summary);
 	const oldInventory = Promise.withResolvers<void>();
 	const oldReview = Promise.withResolvers<void>();
+	const sourceReview = Promise.withResolvers<void>();
 	const newInventory = Promise.withResolvers<void>();
 	const timedInventory = Promise.withResolvers<void>();
 	let timedStarted = false;
@@ -1164,6 +1165,7 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 	let oldFinished = false;
 	let oldReviewFinished = false;
 	let oldReviewAborted = false;
+	let sourceReviewAborted = false;
 	let newStarted = false;
 	const page = await fixturePage(
 		{
@@ -1212,7 +1214,17 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 					reviewGuestReadiness: async ({ guest, sourceRevision }, ctx) => {
 						assert.deepEqual(guest, { type: "qemu", vmid: 117, name: "k3s-worker", node: "pve1" });
 						assert.equal(sourceRevision, source.value);
-						if (++attempts > 3) throw refused();
+						if (++attempts === 4) throw refused();
+						if (attempts === 5) {
+							ctx.abortSignal?.addEventListener(
+								"abort",
+								() => {
+									sourceReviewAborted = true;
+								},
+								{ once: true },
+							);
+							await sourceReview.promise;
+						}
 						if (attempts === 2) {
 							ctx.abortSignal?.addEventListener(
 								"abort",
@@ -1271,28 +1283,44 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 		await user.keyboard("{Enter}");
 	};
 	await page.loaded();
-	await press(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
-	const readinessButton = () =>
-		screen.findByRole<HTMLButtonElement>("button", { name: "Review guest readiness" }, { timeout: 5000 });
-	const button = await readinessButton();
-	const panel = () => within(document.querySelector<HTMLElement>("[data-proxmox-guest-readiness]")!);
+	const associationName = "SSH Machine association for k3s-worker #117";
+	const associationButton = () =>
+		screen.findByRole<HTMLButtonElement>("button", { name: associationName }, { timeout: 5000 });
+	const button = await associationButton();
+	const readiness = () => document.querySelector<HTMLElement>("[data-proxmox-guest-readiness]");
+	const panel = () => within(readiness()!);
+	assert.equal(button.getAttribute("aria-expanded"), "false");
+	assert.equal(readiness() !== null, false);
 	assert.equal(attempts, 0);
-	assert.ok(panel().getByText(/does not verify a guest account, enable Work or Files, or start a console/));
-	await press(button);
-	await panel().findByText("Guest registration verified");
+	await press(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
+	assert.equal(readiness() !== null, false, "expanding Details never mounts readiness");
+	assert.equal(attempts, 0);
+	button.focus();
+	assert.equal((await screen.findByRole("tooltip", { name: associationName })).textContent, associationName);
+	await user.keyboard("{Enter}");
+	await screen.findByText("Guest registration verified");
 	await waitFor(() => assert.equal(document.activeElement === button, true));
+	assert.equal(button.getAttribute("aria-expanded"), "true");
+	assert.ok(
+		screen.getByRole("button", { name: "Open workspace settings" }),
+		"independent SSH actions remain available",
+	);
 	for (const viewport of [DESKTOP, PHONE]) {
 		for (const scheme of ["dark", "light"] as const) {
 			await page.behavior.setViewport(viewport, scheme);
 			assert.equal(document.activeElement === button, true);
+			assert.equal(attempts, 1, "theme and viewport changes do not re-check registration");
 			assert.ok(panel().getByText("abcdefghijklmnopqrst"));
 			assert.ok(panel().getByText("1800000000123"));
 			assert.ok(!panel().queryByRole("textbox"));
-			assert.equal(panel().getAllByRole("button").length, 1);
-			const details = panel().getByText("abcdefghijklmnopqrst");
-			assert.ok(details.getBoundingClientRect().right <= window.innerWidth);
+			assert.equal(panel().queryAllByRole("button").length, 0);
+			assert.ok(panel().getByText("abcdefghijklmnopqrst").getBoundingClientRect().right <= window.innerWidth);
 		}
 	}
+	await press(button);
+	assert.equal(readiness() !== null, false);
+	assert.equal(document.activeElement === button, true);
+	assert.equal(screen.queryByRole("button", { name: "Open workspace settings" }) !== null, false);
 	const refresh = screen.getByRole("button", { name: "Refresh" });
 	const header = () => document.querySelector("[data-proxmox-dashboard-summary]")?.textContent ?? "";
 	assert.ok(header().includes(first.summary.baseUrlHost));
@@ -1307,20 +1335,23 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 		await waitFor(() => assert.equal(newStarted, true, "reload the new source without waiting for the old one"), {
 			timeout: 5000,
 		});
-		assert.ok(!screen.queryByRole("button", { name: "Review guest readiness" }));
+		assert.ok(!screen.queryByRole("button", { name: associationName }));
 		assert.ok(!screen.queryByRole("button", { name: /details for k3s-worker #117/ }));
 		assert.ok(!header().includes(first.summary.baseUrlHost));
 		assert.equal(attempts, 2);
 		newInventory.resolve();
-		const secondReview = await readinessButton();
-		await waitFor(() => assert.equal(secondReview.disabled, false));
+		const secondReview = await associationButton();
+		await waitFor(() => assert.notEqual(secondReview.getAttribute("aria-disabled"), "true"));
 		assert.ok(header().includes(second.summary.baseUrlHost));
+		assert.equal(secondReview.getAttribute("aria-expanded"), "false");
+		assert.equal(readiness() !== null, false);
+		assert.equal(attempts, 2, "the new source waits for another explicit opening");
 		await press(secondReview);
-		await panel().findByText("bcdefghijklmnopqrstu");
+		await screen.findByText("bcdefghijklmnopqrstu");
 		oldInventory.resolve();
 		oldReview.resolve();
 		await waitFor(() => assert.equal(oldFinished && oldReviewFinished, true));
-		assert.equal(await readinessButton(), secondReview);
+		assert.ok((await associationButton()) === secondReview);
 		assert.ok(panel().getByText("bcdefghijklmnopqrstu"));
 		assert.ok(!panel().queryByText("abcdefghijklmnopqrst"));
 		assert.ok(header().includes(second.summary.baseUrlHost));
@@ -1329,8 +1360,8 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 		oldReview.resolve();
 		newInventory.resolve();
 	}
-	const retry = await readinessButton();
-	retry.focus();
+	const trigger = await associationButton();
+	trigger.focus();
 	await waitFor(() => assert.equal(refreshTimers.size, 1));
 	const [due] = refreshTimers.values();
 	assert.ok(due);
@@ -1338,36 +1369,53 @@ it("reviews guest readiness on demand without offering a Machine, account or con
 	try {
 		due();
 		await waitFor(() => assert.equal(timedStarted, true));
-		await waitFor(() => assert.ok(!panel().queryByText("bcdefghijklmnopqrstu")));
-		assert.equal(document.activeElement === retry, true, "timed refresh keeps focus on Review guest readiness");
-		assert.equal(retry.getAttribute("aria-disabled"), "true");
+		await waitFor(() => assert.equal(readiness() !== null, false));
+		assert.equal(document.activeElement === trigger, true, "timed refresh keeps focus on the Machine action");
+		assert.equal(trigger.getAttribute("aria-disabled"), "true");
 		await user.keyboard("{Enter}");
 		assert.equal(attempts, 3, "keyboard activation cannot review while inventory is refreshing");
+		assert.equal(trigger.getAttribute("aria-expanded"), "true");
 	} finally {
 		timedInventory.resolve();
 	}
-	await waitFor(() => assert.notEqual(retry.getAttribute("aria-disabled"), "true"));
-	assert.equal(document.activeElement === retry, true);
+	await waitFor(() => assert.notEqual(trigger.getAttribute("aria-disabled"), "true"));
+	assert.equal(document.activeElement === trigger, true);
+	assert.equal(attempts, 3, "inventory refresh does not re-open readiness");
 	await user.keyboard("{Enter}");
-	await panel().findByText(/could not verify a unique guest registration/);
+	assert.equal(trigger.getAttribute("aria-expanded"), "false");
+	await user.keyboard("{Enter}");
+	await screen.findByText(/could not verify a unique guest registration/);
 	assert.ok(!panel().queryByText("bcdefghijklmnopqrstu"));
+
+	try {
+		await press(trigger);
+		await press(trigger);
+		await waitFor(() => assert.equal(attempts, 5));
+		source.set("source-c");
+		await waitFor(() => assert.equal(sourceReviewAborted, true, "changing source alone aborts the pending review"));
+		const replacement = await associationButton();
+		assert.equal(replacement.getAttribute("aria-expanded"), "false");
+		assert.equal(readiness() !== null, false);
+	} finally {
+		sourceReview.resolve();
+	}
 	assert.deepEqual(opened, []);
-	assert.equal(page.log.calls.filter(({ method }) => method === "reviewGuestReadiness").length, 4);
+	assert.equal(page.log.calls.filter(({ method }) => method === "reviewGuestReadiness").length, 5);
 	assert.equal(
 		page.log.calls.some(({ method }) => /^(?:open|save)MachineLink$/.test(method)),
 		false,
 	);
 	page.behavior.setTicks(cluster, ["use"]);
-	await waitFor(() => assert.ok(!screen.queryByRole("button", { name: "Review guest readiness" })));
+	await waitFor(() => assert.ok(!screen.queryByRole("button", { name: associationName })));
 });
 
-it("opens and disconnects a human guest console without exposing a Machine route", async (t) => {
+it("opens and disconnects a human guest console with the saved self-signed TLS opt-in", async (t) => {
 	const opens: { type: "qemu" | "lxc"; consent: boolean }[] = [];
 	const closes: string[] = [];
 	const inputs: string[] = [];
 	const handle = "07090789-0583-4f25-849d-fa88496c36db";
-	const source = standInValue<string>("verified-a");
-	const summary = { ...SAMPLE_SUMMARY, allowInsecureTls: false };
+	const source = standInValue<string>("source-a");
+	const summary = SAMPLE_SUMMARY;
 	const page = await fixturePage(
 		{
 			as: { person: ids.person("guest-console-owner"), name: "Fixture owner", owner: true },
@@ -1450,7 +1498,7 @@ it("opens and disconnects a human guest console without exposing a Machine route
 	assert.ok(screen.getByText(/LXC console can open a root shell/));
 	await press(await screen.findByRole("button", { name: "Open LXC console" }));
 	await screen.findByRole("textbox", { name: "Guest console terminal" });
-	source.set("verified-b");
+	source.set("source-b");
 	await waitFor(() => assert.equal(screen.queryByRole("textbox", { name: "Guest console terminal" }), null));
 	await waitFor(() => assert.deepEqual(closes, [handle, handle]));
 	assert.deepEqual(opens, [
@@ -1640,12 +1688,13 @@ it("uses the native SSH Thing picker, discards late or revoked reviews and opens
 	const { screen, user } = page;
 	const runCount = (method: string) => page.log.calls.filter((call) => call.method === method).length;
 	const panel = () => within(document.querySelector<HTMLElement>("[data-proxmox-machine-link]")!);
-	await user.click(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
-	const disclosure = await screen.findByRole("button", { name: "SSH Machine association" });
-	assert.ok(!screen.queryByRole("button", { name: "Review guest readiness" }), "non-owner editor");
+	await page.loaded();
+	const disclosure = await screen.findByRole("button", { name: "SSH Machine association for k3s-worker #117" });
+	assert.equal(runCount("reviewGuestReadiness"), 0, "non-owner editor");
 	assert.equal(runCount("machineLinkRevision"), 0);
 	await user.click(disclosure);
 	const pick = await screen.findByRole("combobox", { name: "Choose an SSH Machine" });
+	assert.equal(runCount("reviewGuestReadiness"), 0, "the association stays independent for a non-owner editor");
 	assert.equal(screen.queryByRole("button", { name: "Add SSH host" }), null, "native Make is not available here");
 	await user.click(pick);
 	await screen.findByRole("option", { name: "Approved SSH" });
@@ -1730,7 +1779,12 @@ it("uses the native SSH Thing picker, discards late or revoked reviews and opens
 	await page.loaded();
 	assert.equal(opens.length, 1, "a late reply cannot open a route after closing the association");
 	page.behavior.setTicks(cluster, ["use"]);
-	await waitFor(() => assert.equal(screen.queryByRole("button", { name: "SSH Machine association" }) !== null, false));
+	await waitFor(() =>
+		assert.equal(
+			screen.queryByRole("button", { name: "SSH Machine association for k3s-worker #117" }) !== null,
+			false,
+		),
+	);
 	assert.equal(screen.queryByText("Approved SSH"), null);
 });
 
@@ -1797,8 +1851,7 @@ it("offers native SSH setup independently after Proxmox refuses an unpinned gues
 	);
 	await page.loaded();
 	const { screen, user } = page;
-	await user.click(await screen.findByRole("button", { name: "Show details for k3s-worker #117" }));
-	const disclosure = await screen.findByRole("button", { name: "SSH Machine association" });
+	const disclosure = await screen.findByRole("button", { name: "SSH Machine association for k3s-worker #117" });
 	await user.click(disclosure);
 	await user.click(await screen.findByRole("combobox", { name: "Choose an SSH Machine" }));
 	await user.click(await screen.findByRole("option", { name: "Approved SSH" }));

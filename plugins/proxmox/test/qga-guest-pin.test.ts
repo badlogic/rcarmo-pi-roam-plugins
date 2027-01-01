@@ -59,7 +59,10 @@ it("uses a verified UID/rtime or the older-PVE host PID without relaxing the run
 	status = { status: "running", qmpstatus: "paused", pid: 4321 };
 	await assert.rejects(inspectQgaGuest(auth, guest, signal), /could not be verified/);
 	const count = requests.length;
-	await assert.rejects(inspectQgaGuest({ ...auth, allowInsecureTls: true }, guest, signal), /could not be verified/);
+	await assert.rejects(
+		inspectQgaGuest({ ...auth, baseUrl: "http://pve.example.invalid", allowInsecureTls: true }, guest, signal),
+		/could not be verified/,
+	);
 	await assert.rejects(inspectQgaGuest(auth, { ...guest, type: "lxc" }, signal), /could not be verified/);
 	assert.equal(requests.length, count);
 	assert.ok(requests.every((req) => req.startsWith("GET ")));

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Duplex } from "node:stream";
 import { it } from "node:test";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import {
@@ -24,6 +26,7 @@ import { ids, owner, Place, person, TEST_PLACES, testServer, thingsStore } from 
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { setProxmoxTransportForTests } from "../client.ts";
 import { ClusterKind, EMPTY_PROXMOX_HEALTH_STATUS, ProxmoxDraft } from "../contract.ts";
+import { openGuestConsoleTransport } from "../guest-console-transport.server.ts";
 import { createMachineLinkReviews, machineLinkMethods } from "../machine-links.server.ts";
 import { migrateClusterRecord } from "../server.ts";
 
@@ -307,7 +310,7 @@ it("links one reviewed guest registration in one source and workspace with nativ
 		return revision;
 	}, context);
 
-	await test.test("checks guest readiness over verified HTTPS", async (test) => {
+	await test.test("uses the saved HTTPS TLS setting for guest readiness and console", async (test) => {
 		const requestCount = calls.length;
 		await server.host.root(async (ctx) => {
 			const link = await ctx.get(ClusterKind.contract, parts);
@@ -343,21 +346,61 @@ it("links one reviewed guest registration in one source and workspace with nativ
 			{ stdio: "ignore" },
 		);
 		const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
-		const https = createHttpsServer({ key, cert }, reply);
+		const tokenId = "fixture@pve!standin";
+		const secret = "fake-not-a-real-credential-00000000";
+		const authorization = `PVEAPIToken=${tokenId}=${secret}`;
+		const ticket = "PVEVNC:fixture-ticket";
+		const ticketBody = JSON.stringify({ data: { user: tokenId, ticket, port: 5902 } });
+		const serial = "serial0";
+		const guestPath = `/api2/json/nodes/${guest.node}/qemu/${guest.vmid}`;
+		const consoleCalls: string[] = [];
+		const https = createHttpsServer({ key, cert }, (req, res) => {
+			assert.equal(req.headers.authorization, authorization);
+			if (req.url === `${guestPath}/config?current=1`) {
+				consoleCalls.push(`${req.method} ${req.url}`);
+				res.end(JSON.stringify({ data: { [serial]: "socket" } }));
+			} else if (req.url === `${guestPath}/termproxy`) {
+				consoleCalls.push(`${req.method} ${req.url}`);
+				res.end(ticketBody);
+			} else void reply(req, res);
+		});
+		let upgrades = 0;
+		const sockets = new Set<Duplex>();
+		https.on("upgrade", (req, socket) => {
+			upgrades++;
+			sockets.add(socket);
+			socket.once("close", () => sockets.delete(socket));
+			socket.on("error", () => socket.destroy());
+			const url = new URL(req.url!, "https://fixture.invalid");
+			assert.equal(url.pathname, `${guestPath}/vncwebsocket`);
+			assert.deepEqual(Object.fromEntries(url.searchParams), { port: "5902", vncticket: ticket });
+			assert.equal(req.headers.authorization, authorization);
+			assert.equal(req.headers["sec-websocket-protocol"], "binary");
+			const accept = createHash("sha1")
+				.update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+				.digest("base64");
+			socket.write(
+				`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: binary\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+			);
+			// Reply with one short binary frame after the client sends the terminal handshake.
+			const output = Buffer.from("OKfixture console output");
+			socket.once("data", () => socket.write(Buffer.concat([Buffer.from([0x82, output.length]), output])));
+		});
 		await new Promise<void>((resolve) => https.listen(0, "127.0.0.1", resolve));
-		test.after(() => new Promise<void>((resolve) => https.close(() => resolve())));
+		test.after(() => {
+			for (const socket of sockets) socket.destroy();
+			return new Promise<void>((resolve) => https.close(() => resolve()));
+		});
 		const address = https.address();
 		assert.ok(address && typeof address !== "string");
+		const baseUrl = `https://127.0.0.1:${address.port}/api2/json`;
 		const trusted = getCACertificates("default");
 		test.after(() => setDefaultCACertificates(trusted));
 		const secureCluster = await server.host.root(
 			async (ctx) => {
 				const things = await ctx.get(Things, {});
 				const draft = await ctx.get(ProxmoxDraft, {});
-				const token = await draft.stageToken(
-					{ tokenId: "fixture@pve!standin", secret: "fake-not-a-real-credential-00000000" },
-					ctx,
-				);
+				const token = await draft.stageToken({ tokenId, secret }, ctx);
 				return (
 					await makeThing(
 						things,
@@ -367,10 +410,12 @@ it("links one reviewed guest registration in one source and workspace with nativ
 							name: "TLS fixture",
 							by: { kind: "person", person: admin.person },
 							input: {
-								baseUrl: `https://127.0.0.1:${address.port}`,
+								baseUrl,
 								tokenId: token.tokenId,
 								tokenHandle: token.tokenHandle,
 								allowInsecureTls: true,
+								readOnly: false,
+								allowDestructive: true,
 							},
 						},
 						ctx,
@@ -392,14 +437,44 @@ it("links one reviewed guest registration in one source and workspace with nativ
 					await state.stop();
 				}
 			};
-			for (const link of [http, tls]) {
-				await assert.rejects(
-					link.reviewGuestReadiness!({ guest, sourceRevision: await source(link) }, ctx),
-					/guestReadinessVerifiedHttps/,
-				);
-			}
-			assert.equal(calls.length, requestCount, "HTTP and verification-disabled HTTPS are refused before dispatch");
+			const consoleInput = { guest, serial, acceptLxcRoot: false } as const;
+			// Use a fully enabled HTTP source: the scheme check, not read-only or destructive-workflow policy, must refuse it.
+			const otherHttp = await ctx.get(ClusterKind.contract, { ...parts, thing: other });
+			await otherHttp.setConnection!({ allowInsecureTls: true }, ctx);
+			await otherHttp.setSafety!({ readOnly: false, allowDestructive: true }, ctx);
+			const otherRevision = await source(otherHttp);
+			await assert.rejects(
+				otherHttp.reviewGuestReadiness!({ guest, sourceRevision: otherRevision }, ctx),
+				/guestReadinessVerifiedHttps/,
+			);
+			await assert.rejects(
+				otherHttp.openGuestConsole!({ ...consoleInput, sourceRevision: otherRevision }, ctx),
+				/guest console unavailable/,
+			);
+			assert.equal(calls.length, requestCount, "HTTP guest readiness and console are refused before dispatch");
+			assert.equal(upgrades, 0);
 			const staleRevision = await source(tls);
+			assert.equal(
+				(await tls.reviewGuestReadiness!({ guest, sourceRevision: staleRevision }, ctx)).uid,
+				registered.uid,
+			);
+			rows = [{ ...registered, status: "running" }];
+			const console = await tls.openGuestConsole!({ ...consoleInput, sourceRevision: staleRevision }, ctx);
+			try {
+				assert.deepEqual(await tls.readGuestConsole!({ console }, ctx), {
+					closed: false,
+					output: Buffer.from("fixture console output").toString("base64"),
+				});
+			} finally {
+				await tls.closeGuestConsole!({ console }, ctx);
+			}
+			assert.equal(upgrades, 1);
+			assert.deepEqual(consoleCalls, [
+				`GET ${guestPath}/config?current=1`,
+				`POST ${guestPath}/termproxy`,
+				`GET ${guestPath}/config?current=1`,
+			]);
+			const afterAllowed = calls.length;
 			await tls.setConnection!({ allowInsecureTls: false }, ctx);
 			const sourceRevision = await source(tls);
 			assert.notEqual(sourceRevision, staleRevision);
@@ -407,9 +482,31 @@ it("links one reviewed guest registration in one source and workspace with nativ
 				tls.reviewGuestReadiness!({ guest, sourceRevision: staleRevision }, ctx),
 				/guestReadinessSourceChanged/,
 			);
-			assert.equal(calls.length, requestCount, "an obsolete source revision is refused before dispatch");
+			assert.equal(calls.length, afterAllowed, "an obsolete source revision is refused before dispatch");
 			await assert.rejects(tls.reviewGuestReadiness!({ guest, sourceRevision }, ctx), /guestReadinessUnavailable/);
-			assert.equal(calls.length, requestCount, "an untrusted TLS peer does not receive the request");
+			await assert.rejects(
+				tls.openGuestConsole!({ ...consoleInput, sourceRevision }, ctx),
+				/guest console unavailable/,
+			);
+			// Isolate WSS validation by supplying a synthetic termproxy reply with verification still on.
+			await assert.rejects(
+				openGuestConsoleTransport({
+					auth: { baseUrl, tokenId, secret, allowInsecureTls: false, readOnly: false, allowDestructive: true },
+					target: { ...guest, serial },
+					dispatch: async (start, approve) => {
+						await approve?.();
+						return start();
+					},
+					approve: async () => {},
+					signal: AbortSignal.timeout(5_000),
+					output: () => false,
+					transport: async () => ({ status: 200, bodyText: ticketBody }),
+				}),
+				/console is unavailable/,
+			);
+			assert.equal(calls.length, afterAllowed, "an untrusted TLS peer does not receive HTTPS requests");
+			assert.equal(consoleCalls.length, 3);
+			assert.equal(upgrades, 1, "an untrusted TLS peer does not receive a WebSocket upgrade");
 			setDefaultCACertificates([...trusted, cert]);
 			for (const type of ["qemu", "lxc"] as const) {
 				const selection = { ...guest, type };

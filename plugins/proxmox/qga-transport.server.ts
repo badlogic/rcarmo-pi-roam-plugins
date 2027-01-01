@@ -61,8 +61,7 @@ export function qgaTransport(
 	approve: (signal: AbortSignal) => Promise<void>,
 	transport?: ProxmoxHttpTransport,
 ) {
-	if (new URL(auth.baseUrl).protocol !== "https:" || auth.allowInsecureTls !== false)
-		throw new Error("Proxmox guest work requires verified HTTPS.");
+	if (new URL(auth.baseUrl).protocol !== "https:") throw new Error("Proxmox guest work requires HTTPS.");
 	if (auth.readOnly !== false || auth.allowDestructive !== true)
 		throw new Error("Proxmox guest work requires cluster mutations and destructive workflows to be enabled.");
 	if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(target.node)) throw invalidResult();

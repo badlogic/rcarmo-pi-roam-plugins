@@ -69,7 +69,6 @@ import {
 } from "./contract.ts";
 import { GuestConsole } from "./guest-console.web.tsx";
 import { EnrolProxmoxGuest } from "./guest-machine.web.tsx";
-import { GuestReadinessReview } from "./guest-readiness.web.tsx";
 import { ProxmoxIcon } from "./icon.tsx";
 import { GuestMachineLink } from "./machine-link.web.tsx";
 import styles from "./proxmox.module.css";
@@ -965,7 +964,7 @@ export function ProxmoxClusterDashboard({
 							busy={busy}
 							access={useAccess}
 							refresh={historyRefresh}
-							guestReadiness={
+							guestControls={
 								readinessEdit && readinessSource !== undefined && overview
 									? (guest) => {
 											const selected = {
@@ -983,19 +982,10 @@ export function ProxmoxClusterDashboard({
 											]);
 											const consoleAllowed =
 												overview.summary.tokenConfigured &&
-												!overview.summary.allowInsecureTls &&
 												!overview.summary.readOnly &&
 												overview.summary.allowDestructive;
 											return (
 												<>
-													<GuestReadinessReview
-														access={readinessEdit}
-														busy={busy}
-														refresh={readinessRefresh}
-														sourceRevision={readinessSource}
-														guest={selected}
-														key={`readiness:${key}`}
-													/>
 													{consoleAllowed && guest.type === "qemu" && guest.status === "running" && (
 														<EnrolProxmoxGuest
 															key={`enrol:${key}`}
@@ -1021,9 +1011,13 @@ export function ProxmoxClusterDashboard({
 							}
 							machineLink={
 								machineLinkEdit &&
-								((guest) => (
+								((guest, render) => (
 									<GuestMachineLink
 										access={machineLinkEdit}
+										busy={busy}
+										refresh={readinessRefresh}
+										readiness={readinessEdit ? readinessSource : undefined}
+										render={render}
 										guest={{ type: guest.type, vmid: guest.vmid, name: guest.name, node: guest.node }}
 										key={JSON.stringify([
 											me?.kind === "person" ? me.person : "",
@@ -1033,6 +1027,7 @@ export function ProxmoxClusterDashboard({
 											guest.vmid,
 											guest.node,
 											guest.name,
+											readinessSource,
 										])}
 										workspace={workspace}
 									/>
