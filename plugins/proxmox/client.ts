@@ -307,7 +307,7 @@ function prepareRequest(config: ProxmoxAuthConfig, request: ProxmoxApiRequestInp
 			url: url.href,
 			headers,
 			...(encodedBody !== undefined ? { body: encodedBody } : {}),
-			allowInsecureTls: config.allowInsecureTls,
+			allowInsecureTls: url.protocol === "https:" && config.allowInsecureTls === true,
 			timeoutMs,
 		},
 	};

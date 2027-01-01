@@ -219,12 +219,7 @@ export async function connectGuestConsole({
 	readonly output: (data: Uint8Array) => boolean;
 	readonly publish: (wire: ConsoleWire) => void;
 }) {
-	if (
-		new URL(auth.baseUrl).protocol !== "https:" ||
-		auth.allowInsecureTls !== false ||
-		auth.readOnly !== false ||
-		auth.allowDestructive !== true
-	)
+	if (new URL(auth.baseUrl).protocol !== "https:" || auth.readOnly !== false || auth.allowDestructive !== true)
 		throw consoleUnavailable();
 	if (guest.type === "lxc" && !acceptLxcRoot) throw consoleUnavailable();
 	const target: ConsoleTarget = guest.type === "qemu" ? { ...guest, type: "qemu", serial } : { ...guest, type: "lxc" };

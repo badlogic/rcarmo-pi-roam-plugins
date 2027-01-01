@@ -46,7 +46,6 @@ export async function inspectQgaGuest(
 	if (
 		guest.type !== "qemu" ||
 		new URL(auth.baseUrl).protocol !== "https:" ||
-		auth.allowInsecureTls !== false ||
 		auth.allowDestructive !== true ||
 		auth.readOnly !== false
 	)

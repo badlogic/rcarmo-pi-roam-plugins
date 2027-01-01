@@ -982,7 +982,6 @@ export function ProxmoxClusterDashboard({
 											]);
 											const consoleAllowed =
 												overview.summary.tokenConfigured &&
-												!overview.summary.allowInsecureTls &&
 												!overview.summary.readOnly &&
 												overview.summary.allowDestructive;
 											return (

@@ -136,8 +136,7 @@ export const messages = proxmoxPlugin.messages({
 			"The guest console is unavailable. Check the cluster connection, token permissions and guest configuration.",
 		guestReadinessAuthority: "This review requires a Pi owner with cluster Edit in this workspace.",
 		guestReadinessSourceChanged: "The cluster connection changed. Review the guest again.",
-		guestReadinessVerifiedHttps:
-			"Guest readiness requires HTTPS with certificate verification. Check the URL and TLS setting in cluster Settings.",
+		guestReadinessVerifiedHttps: "Guest readiness requires an HTTPS URL in cluster Settings.",
 		guestReadinessUnavailable:
 			"Pi could not read the live guest inventory. Check the cluster connection and token access.",
 		guestReadinessChanged:
@@ -220,7 +219,8 @@ export const messages = proxmoxPlugin.messages({
 		tokenSecretPlaceholder: "Paste UUID secret or user@realm!id=secret",
 		replaceTokenPlaceholder: "•••••••• (enter new secret to replace)",
 		allowInsecureTlsLabel: "Allow self-signed TLS",
-		allowInsecureTlsDescription: "Accept self-signed certificates on port 8006 for lab clusters.",
+		allowInsecureTlsDescription:
+			"Skip certificate verification for this HTTPS connection. Use only on a trusted network.",
 		readOnlyModeLabel: "Read-only mode",
 		readOnlyModeDescription: "Block mutating workflows and non-GET raw API requests.",
 		allowDestructiveLabel: "Allow destructive workflows",

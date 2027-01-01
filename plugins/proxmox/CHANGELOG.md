@@ -3,6 +3,7 @@
 ## [1.2.2] - 2027-01-01
 
 - Move SSH Machine association to a guest-card icon. Guest registration is checked only when a Pi owner opens that panel, not when expanding Details.
+- Use the saved **Allow self-signed TLS** setting for guest readiness, QEMU guest Machines, and guest consoles including the WebSocket. These routes still require HTTPS.
 
 ## [1.2.1] - 2027-01-01
 

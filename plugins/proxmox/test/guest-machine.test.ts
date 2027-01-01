@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import {
 	BACKGROUND_CONTEXT as ctx,
 	type PiRoamPrincipal,
@@ -62,9 +62,6 @@ it(
 		);
 		const key = await readFile(keyPath);
 		const cert = await readFile(certPath);
-		const trusted = getCACertificates("default");
-		setDefaultCACertificates([...trusted, cert]);
-		t.after(() => setDefaultCACertificates(trusted));
 		const guest = { type: "qemu", vmid: 117, name: "Fixture guest", node: "pve1" } as const;
 		const tokenId = "fixture@pve!standin";
 		const secret = "fake-not-a-real-credential-00000000";
@@ -157,6 +154,15 @@ it(
 		t.after(() => new Promise<void>((resolve) => pve.close(() => resolve())));
 		const addr = pve.address();
 		assert.ok(addr && typeof addr !== "string");
+		const http = createHttpServer((request, response) => {
+			calls.push(`${request.method} ${request.url}`);
+			response.writeHead(500).end();
+		});
+		http.listen(0, "127.0.0.1");
+		await once(http, "listening");
+		t.after(() => new Promise<void>((resolve) => http.close(() => resolve())));
+		const httpAddr = http.address();
+		assert.ok(httpAddr && typeof httpAddr !== "string");
 		const staged = join(root, "stage");
 		const plugin = await stagePlugin(staged, "proxmox", ["@xterm/xterm", "@xterm/addon-fit"]);
 		const admin = join(root, "admin");
@@ -175,40 +181,53 @@ it(
 				const viewer = await person(server, { name: "Fixture viewer", role: "viewer", in: [h.workspace] }, ctx);
 				const run = <T>(principal: PiRoamPrincipal, fn: Parameters<typeof server.host.root<T>>[0]) =>
 					server.host.root(fn, ctx, { principal });
-				const source = await run(by, async (c) => {
-					const draft = await c.get(ProxmoxDraft, {});
-					const token = await draft.stageToken({ tokenId, secret }, c);
-					const workspace = await c.get(Workspace, { workspace: h.workspace });
-					const made = await workspace.makeThing!(
-						{
-							kind: ClusterKind.name,
-							name: "Fixture source",
-							input: {
-								baseUrl: `https://127.0.0.1:${addr.port}`,
-								tokenId: token.tokenId,
-								tokenHandle: token.tokenHandle,
-								readOnly: false,
-								allowDestructive: true,
+				const makeSource = (baseUrl: string) =>
+					run(by, async (c) => {
+						const draft = await c.get(ProxmoxDraft, {});
+						const token = await draft.stageToken({ tokenId, secret }, c);
+						const workspace = await c.get(Workspace, { workspace: h.workspace });
+						const made = await workspace.makeThing!(
+							{
+								kind: ClusterKind.name,
+								name: "Fixture source",
+								input: {
+									baseUrl,
+									tokenId: token.tokenId,
+									tokenHandle: token.tokenHandle,
+									readOnly: false,
+									allowDestructive: true,
+								},
 							},
-						},
-						c,
-					);
-					return made.thing as ClusterId;
-				});
+							c,
+						);
+						return made.thing as ClusterId;
+					});
+				const source = await makeSource(`https://127.0.0.1:${addr.port}`);
 				await run(by, async (c) => {
 					const v3 = await c.get(ClusterKindV3.contract, { workspace: h.workspace, thing: source });
 					assert.equal(v3.summary?.value.allowDestructive, true);
 				});
-				const review = (principal: PiRoamPrincipal) =>
+				const review = (principal: PiRoamPrincipal, selected = source) =>
 					run(principal, async (c) =>
 						(await c.get(GuestMachineDraft, { workspace: h.workspace })).review(
-							{ source, guest, account: "fixture", standingDelegation: true },
+							{ source: selected, guest, account: "fixture", standingDelegation: true },
 							c,
 						),
 					);
 				await assert.rejects(review(viewer));
 				await assert.rejects(review({ kind: "worker", session: h.session }));
+				await assert.rejects(review(delegate), /TLS certificate verification failed/);
+				const httpSource = await makeSource(`http://127.0.0.1:${httpAddr.port}`);
+				const allowSelfSigned = (thing: ClusterId) =>
+					run(by, async (c) => {
+						const link = await c.get(ClusterKind.contract, { workspace: h.workspace, thing });
+						await link.setConnection!({ allowInsecureTls: true }, c);
+					});
+				await allowSelfSigned(httpSource);
+				await assert.rejects(review(delegate, httpSource), /guest Machines require saved HTTPS/);
+				assert.equal(calls.length, 0, "neither untrusted TLS nor the HTTP source receives a guest request");
 				assert.equal(starts, 0);
+				await allowSelfSigned(source);
 				const make = (id: string) =>
 					run(delegate, async (c) => {
 						const workspace = await c.get(Workspace, { workspace: h.workspace });

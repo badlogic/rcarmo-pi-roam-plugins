@@ -1409,13 +1409,13 @@ it("checks guest readiness only when the Machine icon opens the association pane
 	await waitFor(() => assert.ok(!screen.queryByRole("button", { name: associationName })));
 });
 
-it("opens and disconnects a human guest console without exposing a Machine route", async (t) => {
+it("opens and disconnects a human guest console with the saved self-signed TLS opt-in", async (t) => {
 	const opens: { type: "qemu" | "lxc"; consent: boolean }[] = [];
 	const closes: string[] = [];
 	const inputs: string[] = [];
 	const handle = "07090789-0583-4f25-849d-fa88496c36db";
-	const source = standInValue<string>("verified-a");
-	const summary = { ...SAMPLE_SUMMARY, allowInsecureTls: false };
+	const source = standInValue<string>("source-a");
+	const summary = SAMPLE_SUMMARY;
 	const page = await fixturePage(
 		{
 			as: { person: ids.person("guest-console-owner"), name: "Fixture owner", owner: true },
@@ -1498,7 +1498,7 @@ it("opens and disconnects a human guest console without exposing a Machine route
 	assert.ok(screen.getByText(/LXC console can open a root shell/));
 	await press(await screen.findByRole("button", { name: "Open LXC console" }));
 	await screen.findByRole("textbox", { name: "Guest console terminal" });
-	source.set("verified-b");
+	source.set("source-b");
 	await waitFor(() => assert.equal(screen.queryByRole("textbox", { name: "Guest console terminal" }), null));
 	await waitFor(() => assert.deepEqual(closes, [handle, handle]));
 	assert.deepEqual(opens, [

@@ -71,12 +71,15 @@ it("uses only QGA exec and exec-status, with ASCII stdin frames and no heuristic
 	assert.throws(() => decodeQgaFrame(frame, 3), /invalid guest agent response/);
 });
 
-it("refuses insecure or read-only sources, unsafe targets and oversize inputs before outbound dispatch", async () => {
+it("refuses HTTP or read-only sources, unsafe targets and oversize inputs before outbound dispatch", async () => {
 	const never = () => {
 		throw new Error("unexpected dispatch");
 	};
-	for (const unsafe of [{ allowInsecureTls: true }, { baseUrl: "http://pve.example.invalid" }])
-		assert.throws(() => qgaTransport({ ...auth, ...unsafe }, target, never, never), /verified HTTPS/);
+	for (const allowInsecureTls of [false, true])
+		assert.throws(
+			() => qgaTransport({ ...auth, baseUrl: "http://pve.example.invalid", allowInsecureTls }, target, never, never),
+			/requires HTTPS/,
+		);
 	for (const unsafe of [{ readOnly: true }, { allowDestructive: false }])
 		assert.throws(() => qgaTransport({ ...auth, ...unsafe }, target, never, never), /cluster mutations/);
 	for (const unsafe of [{ node: "../other-node" }, { vmid: Number.NaN }, { vmid: 99 }])

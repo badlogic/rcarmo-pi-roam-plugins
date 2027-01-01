@@ -267,12 +267,11 @@ export default defineFacet((host, self) => {
 					!saved?.baseUrl.startsWith("https://") ||
 					!saved.secretToken ||
 					!saved.tokenId ||
-					saved.allowInsecureTls ||
 					saved.readOnly ||
 					!saved.allowDestructive
 				)
 					throw forbidden(
-						"Proxmox guest Machines require saved, verified HTTPS with mutations and destructive workflows enabled.",
+						"Proxmox guest Machines require saved HTTPS with mutations and destructive workflows enabled.",
 					);
 				return saved;
 			},
@@ -764,7 +763,7 @@ export default defineFacet((host, self) => {
 									message: messages.message("guestReadinessSourceChanged"),
 								});
 							}
-							if (!stored.baseUrl.startsWith("https://") || stored.allowInsecureTls !== false) {
+							if (!stored.baseUrl.startsWith("https://")) {
 								throw invalid("args", "Proxmox: guestReadinessVerifiedHttps", {
 									message: messages.message("guestReadinessVerifiedHttps"),
 								});
@@ -804,7 +803,6 @@ export default defineFacet((host, self) => {
 										if (
 											stored.connectionRevision !== sourceRevision ||
 											!stored.baseUrl.startsWith("https://") ||
-											stored.allowInsecureTls ||
 											stored.readOnly ||
 											!stored.allowDestructive
 										)
