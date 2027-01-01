@@ -303,6 +303,11 @@ export default defineFacet((host, self) => {
 		},
 		{
 			admit: ({ machine, workspace }, principal, self) => {
+				if (principal.kind === "worker") {
+					if (workspace !== principal.session) return constant(denied);
+					const work = targetWork(self, workspace, machine, principal);
+					return self.derive([work], ([admitted]) => (admitted ? allowed : denied));
+				}
 				const caller = callerOfPrincipal(principal);
 				if (caller.kind !== "person") return constant(denied);
 				const gives = self.get(Gives, { workspace, callerKey: callerKey(principal) });

@@ -546,6 +546,9 @@ export const KanbanBoardFeed = kanbanPlugin.remote("board-feed", {
 	},
 });
 
+export const StarterLanesSchema = arr(str({ min: 1, max: MAX_LANE_TITLE_CHARS }), { min: 1, max: 12 });
+export const CreatedBoardSchema = obj({ machine: MachineId, path: str(), revision: RevisionSchema });
+
 export const KanbanAgentService = kanbanPlugin.remote("agent-service", {
 	version: 1,
 	params: { session: SessionId },
@@ -564,6 +567,10 @@ export const KanbanAgentService = kanbanPlugin.remote("agent-service", {
 				path: str({ min: 1, max: 4096 }),
 			}),
 			AgentReadBoardResultSchema,
+		),
+		createBoard: method(
+			obj({ machine: MachineId, path: str({ min: 1, max: 4096 }), lanes: StarterLanesSchema }),
+			CreatedBoardSchema,
 		),
 		changeBoard: method(
 			obj({

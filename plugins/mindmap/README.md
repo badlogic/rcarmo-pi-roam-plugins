@@ -6,7 +6,7 @@ Sketch a plan or a topic as a tree of ideas and work on it with the people and a
 
 ## Open a mind map
 
-Mindmap has no command to create a map. To start one, save a file such as `trip.mindmap.yaml` in a workspace folder:
+In Files, start by saving a file such as `trip.mindmap.yaml` in a workspace folder:
 
 ```yaml
 title: Trip plan
@@ -14,6 +14,8 @@ children:
   - title: Travel
   - title: Stay
 ```
+
+Agents with the session-local File editor grant and machine Work can use `rcarmo__mindmap__map__create({ path, title })` to make a starter map in an existing folder. See the [agent guide](docs/agent-guide.md) for the portable `mindmap-edit` skill.
 
 Choose **Mindmap** from a session pane’s **+** menu, run **Open mind map**, or enter a `.myaml`, `.mindmap.yaml` or `.mindmap.yml` path in the top bar. Opening a target that already has a **Mindmap** tab in the area focuses that tab instead of creating a duplicate.
 

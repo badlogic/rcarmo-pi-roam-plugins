@@ -13,8 +13,11 @@ import {
 	invalid,
 	isChordError,
 	isFullPath,
+	lastName,
 	type PiRoamPrincipal,
+	parentPath,
 	type Reference,
+	resolvedPath,
 	type Watchable,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -52,6 +55,7 @@ import {
 	MINDMAP_TOOL_SWITCHES,
 	type MindmapActor,
 	MindmapService,
+	MindmapStarter,
 	type MindmapToolSwitch,
 	MindmapToolsKind,
 	parseMindmapYaml,
@@ -276,6 +280,7 @@ export default defineFacet((host, self) => {
 	fileTypes(self, MINDMAP_FILE_TYPES);
 	// Single shared revision guard across ALL human `saveFile` and agent `changeMap` calls in this server process.
 	const saves = createFileRevisionGuard();
+	const creating = new Set<string>();
 	const searchPool = new WorkspaceSearchPool();
 	const coordinator = new MindmapLiveCoordinator();
 
@@ -294,6 +299,60 @@ export default defineFacet((host, self) => {
 			coordinator.closeAll();
 		});
 	});
+
+	host.serve(
+		MindmapStarter,
+		(_params, _principal, _admitted, svc) => {
+			const things = svc.get(Things, {});
+			const keep = svc.registry(MachineConnections);
+			return {
+				create: async ({ workspace, machine, path, title }, ctx) => {
+					if (ctx.principal?.kind !== "worker")
+						throw forbidden("Starter map creation uses the session agent tool.");
+					if (!isFullPath(path) || !isMindmapPath(path))
+						throw invalid("args", "Expected a full Mindmap file path.");
+					if (path.includes("\0") || resolvedPath(path, "") !== path)
+						throw invalid("args", "Use a normalized Mindmap path.");
+					const parent = parentPath(path);
+					if (!parent || !title.trim()) throw invalid("args", "Give a title and an existing parent folder.");
+					const yaml = `id: root\ntitle: ${JSON.stringify(title.trim())}\n`;
+					if (!parseMindmapYaml(yaml).ok) throw invalid("args", "Invalid starter map title.");
+					const auth = await authorizeCallerMachine(things, keep.value, workspace, machine, ctx, {
+						requireWrite: true,
+					});
+					const { env } = auth.host;
+					const resolvedParent = await resolveBoardPath(auth.host, auth.reach, workspace, machine, parent, ctx);
+					if (resolvedParent !== parent)
+						throw invalid("args", "Use a canonical parent folder, not a symbolic link.");
+					const parentInfo = await env.fileInfo(resolvedParent, ctx);
+					const target = appendedPath(resolvedParent, lastName(path));
+					if (!target || !parentInfo.ok || parentInfo.value.kind !== "directory")
+						throw invalid("args", "The map needs an existing parent folder.");
+					const key = `${env.id}\0${target}`;
+					if (creating.has(key)) throw invalid("args", "This map is already being created.");
+					creating.add(key);
+					try {
+						await recheckWrite(things, workspace, machine, auth.caller, target, ctx);
+						const found = await env.fileInfo(target, ctx);
+						if (found.ok || found.error.code !== "not_found")
+							throw invalid("args", "The map already exists or cannot be inspected.");
+						const bytes = new TextEncoder().encode(yaml);
+						const wrote = await env.writeFile(target, bytes, ctx);
+						if (!wrote.ok) throw invalid("args", wrote.error.message);
+						return { machine, path: target, revision: fileRevision(target, bytes) };
+					} finally {
+						creating.delete(key);
+					}
+				},
+			};
+		},
+		{
+			admit: (_params, principal) =>
+				constant(
+					principal?.kind === "worker" ? allow({}) : deny("Starter map creation uses the session agent tool."),
+				),
+		},
+	);
 
 	host.serve(
 		MindmapService,

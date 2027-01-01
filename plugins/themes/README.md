@@ -10,7 +10,7 @@ Open **Your preferences → Themes** or run **Open theme gallery…** from `Cmd+
 
 **Light** and **Dark** filter the gallery to palettes with a fixed appearance. **Auto** lists palettes such as Default, GitHub and Solarized that follow Pi Roam’s appearance setting. If Pi Roam follows the system, those palettes switch when the system changes.
 
-Agents can list palettes, accent swatches and visible folder themes with `rcarmo__themes__catalog__list` in Code Mode. For each folder theme, the tool returns its name, mode, active status and home folder depth.
+Agents can list palettes, accent swatches and visible folder themes with `rcarmo__themes__catalog__list` in Code Mode, and read one palette's full colour values with `rcarmo__themes__catalog__read`.
 
 ## Folder themes
 
@@ -26,7 +26,7 @@ To make one, open the gallery in the folder and choose **Duplicate as theme Thin
 
 Precedence is folder theme, then your personal palette/tint, then Default. If you would rather always see your own palette, turn on **Always use my palette** in **Your preferences → Themes** (off by default). A theme’s striped-tables setting can follow your preference, or force stripes on or off in its folder; glow is a theme property too.
 
-Only people can create, edit or activate themes. The catalogue tool never exposes folder theme colour values. Deleting the selected theme restores the nearest ancestor theme or your palette.
+Session agents can create, edit, activate and export/import themes under the same role rules as people (Read at Viewer; make, save and activate at Editor of the theme's home folder), through `rcarmo__themes__theme__list`, `__read`, `__make`, `__save`, `__set_active`, `__export` and `__import`. A theme made or imported by an agent starts inactive. Personal palette and tint preferences stay the person's. Deleting the selected theme restores the nearest ancestor theme or your palette.
 
 ## Edit a theme
 
@@ -34,7 +34,7 @@ Open the theme Thing for its editor: token groups (surfaces, text, accent, statu
 
 Choose a **Starting template** by name or mode, then select **Apply to draft**. Confirm if you have unsaved edits. This replaces the draft’s base, mode, palettes and glow, but keeps its striped-tables setting and activation. A fixed light or dark template clears the other variant; you can still derive it. Select **Save** to keep the change, or **Reload saved theme** to discard unsaved edits.
 
-Contrast readouts show WCAG ratios and APCA Lc per pair (targets Lc 75 for body text, 60 for labels, 24 for non-text), authored versus derived where derivation lifts a colour. They warn, never block. Reset a token, a group, or everything back to the base palette; duplicate the theme; or export/import plain JSON. Import is validated and size-capped, unknown fields are dropped with a report, and an imported theme never activates itself. VS Code theme JSON is not accepted yet.
+Contrast readouts show WCAG ratios and APCA Lc per pair (targets Lc 75 for body text, 60 for labels, 24 for non-text), authored versus derived where derivation lifts a colour. They warn, never block. Reset a token, a group, or everything back to the base palette; duplicate the theme; or export/import plain JSON. Import is validated and size-capped, unknown fields are dropped with a report, and an imported theme never activates itself. Import also accepts a self-contained VS Code colour theme in JSON or JSONC. It maps supported workbench colours, representative TextMate syntax scopes and ANSI colours into one light or dark variant. External includes and token files are not loaded. Unmapped workbench colours are reported; semantic token rules and font styles are not applied.
 
 ## Adjust the default colours
 

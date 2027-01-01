@@ -79,6 +79,10 @@ Use **… → Manage notes and folders** for vault operations. The current note 
 
 In a session Flint pane, **Send to Agent** previews a file reference. In Source mode you can include a short selected excerpt. Flint never sends the whole buffer automatically, and it omits excerpts from common credential files. Review the preview before sending.
 
+## Work with saved notes from Code Mode
+
+With Work on the machine, agents can search saved notes, find backlinks, create a new note from a selected template and preview a Markdown rename with link updates. The exact conversation working folder is the boundary. Review the paths and link updates before approving a rename. Agent tools do not read the browser draft or delete notes. See the [agent guide](docs/agent-guide.md) for tool names and a portable skill.
+
 ## Limits
 
 Flint is an editor and metadata surface, not a complete Obsidian replacement. It does not provide graph view, canvas, bases, sync, themes, CSS snippets or an Obsidian plugin API. Transcluded embeds render read-only; edit the source note to change them. Tables inside lists or blockquotes stay in source form. The vault index is held in memory on the server (note metadata and text, partitioned by machine, workspace and access level) and rebuilt incrementally; it is not persisted to disk.

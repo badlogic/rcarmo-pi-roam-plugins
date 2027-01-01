@@ -302,7 +302,7 @@ it("registers FileViewer, toggles Wrap & Vim inline in the toolbar, detects conc
 	assert.deepEqual(page.errors, []);
 });
 
-it("debounces workspace file typeahead, caches LRU queries, opens selected files and previews only an explicit source range", async () => {
+it("debounces workspace file typeahead, caches LRU queries, opens selected files and previews only an explicit source or Live preview range", async () => {
 	const slow = Promise.withResolvers<void>();
 	let resolving: AbortSignal | undefined;
 	const queriedStrings: string[] = [];
@@ -370,7 +370,7 @@ it("debounces workspace file typeahead, caches LRU queries, opens selected files
 								readFile: async ({ path }) => ({
 									machine: testMachine,
 									path,
-									content: "all:\n\t@echo ready\n",
+									content: path.endsWith(".md") ? "# Heading\n\nPlain paragraph\n" : "all:\n\t@echo ready\n",
 									size: 18,
 									mtimeMs: 1000,
 									sha256: "sha256_makefile_0001",
@@ -502,6 +502,21 @@ it("debounces workspace file typeahead, caches LRU queries, opens selected files
 	await waitFor(() => assert.ok(document.querySelector('[data-editor-status="clean"]')));
 	emit?.({ id: 2 });
 	await waitFor(() => assert.deepEqual(closed, [[another], [bare, another]]));
+
+	const picker = document.querySelector<HTMLInputElement>("[data-workspace-finder-input]")!;
+	fireEvent.change(picker, { target: { value: "/workspace/notes.md" } });
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-workspace-finder-open] button")!);
+	const note = await waitFor(() => {
+		assert.equal(page.screen.getByRole("button", { name: "Live preview" }).getAttribute("aria-pressed"), "true");
+		const content = document.querySelector("[data-editor-cm]")?.shadowRoot?.querySelector<HTMLElement>(".cm-content");
+		const view = content && EditorView.findFromDOM(content);
+		assert.ok(view?.state.doc.toString().includes("Plain paragraph"));
+		return view!;
+	});
+	const line = note.state.doc.line(3);
+	note.dispatch({ selection: { anchor: line.from, head: line.to } });
+	await page.user.click(page.screen.getByRole("button", { name: "Send to Agent" }));
+	await waitFor(() => assert.equal(preview(), "File: /workspace/notes.md\nSelected text on line 3:\nPlain paragraph"));
 
 	assert.deepEqual(page.errors, []);
 });

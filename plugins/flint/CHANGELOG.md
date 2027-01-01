@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.2] - 2027-01-01
+
+- Add agent tools for saved-note search, backlinks, template creation and reviewed Markdown renames in the active working folder.
+
 ## [0.1.1] - 2026-12-31
 
 - Open Flint preferences from the gear. Choose the exact vault folder and machine for new panes and daily notes.

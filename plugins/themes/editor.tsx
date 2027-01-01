@@ -663,7 +663,7 @@ export function ThemeEditor({ held, workspace, thing }: ThingViewProps<typeof Th
 						{t("importApply")}…
 					</Button>
 					<input
-						accept="application/json,.json"
+						accept="application/json,.json,.jsonc"
 						aria-label={t("importLabel")}
 						hidden
 						onChange={(event) => {

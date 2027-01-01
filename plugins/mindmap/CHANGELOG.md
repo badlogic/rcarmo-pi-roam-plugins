@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.2] - 2027-01-01
+
+- Create a starter map in Code Mode using the existing File editor grant. Ship a portable skill for editing and exporting saved maps.
+
 ## [0.6.1] - 2026-12-31
 
 - Open a centred **Keyboard shortcuts** reference from the toolbar or with `?` while the map or a node has focus. It lists the first active binding and labels other built-in keys separately. Read-only maps omit editing shortcuts. Holding Escape to close the reference cannot run a shortcut in another pane before release.

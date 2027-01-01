@@ -19,6 +19,8 @@ Changing the account on a paired Linux machine is root maintenance on that host.
 
 A person can make a **Hydra dashboard** Thing in a folder and open it to see readable machines that live there or below it. This includes machines in descendant sessions that the person can read. The dashboard does not grant machine access. The dashboard follows its home folder when moved. Agents cannot make or open it for the person. The pane shows link status and Iroh history for machines the viewer can read. A person can refresh a card’s current window or open its native machine settings with edit access. Hydra paces repeat requests for the same pane action in the session. If a repeat request is refused, wait before retrying. The pane tools do not return chart data, grant access, navigate to settings, or start or stop a remote process.
 
+Use `rcarmo__hydra__link__read({ machine, scale: "hour" })` for the current link category and bounded interval samples. `scale` is `hour`, `day` or `week`. It needs Work on the exact Hydra machine and checks access in this session. It releases the subscription when done, starts no command, and returns no peer identifiers, credentials or host CPU/RAM statistics.
+
 ## Request owner-approved provisioning
 
 1. Read `rcarmo.hydra:hydra-provision` in Pi Docs. Find the intended unpaired Hydra Machine or use the normal workspace request to make it. The agent needs **Work** on the slot; the owner needs **Pair**.

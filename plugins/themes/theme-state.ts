@@ -16,6 +16,8 @@ import {
 } from "./catalogue.ts";
 import { completeSyntaxPalette, deriveSemanticVariables, mixHex, SYNTAX_ROLES, themeContrast } from "./derive.ts";
 
+import { convertVSCodeTheme, parseThemeJsonc } from "./vscode-theme.ts";
+
 export { SYNTAX_ROLES };
 export type { SyntaxRole } from "./derive.ts";
 
@@ -637,18 +639,47 @@ export type ImportResult =
 /**
  * Import plain JSON (an export envelope, or a bare theme object). Size-capped,
  * strictly `#rrggbb`, fixed vocabularies, unknown fields dropped with a
- * report. The result is always inactive.
+ * report. Also maps a self-contained VS Code JSON/JSONC colour theme. The result is always inactive.
  */
 export function importTheme(text: string): ImportResult {
 	if (text.length > MAX_THEME_IMPORT_CHARS) {
 		return { ok: false, error: `import is over ${MAX_THEME_IMPORT_CHARS} characters`, dropped: [] };
 	}
 	let parsed: unknown;
+	let jsonc = false;
 	try {
 		parsed = JSON.parse(text);
 	} catch {
-		return { ok: false, error: "import is not valid JSON", dropped: [] };
+		parsed = parseThemeJsonc(text);
+		jsonc = true;
 	}
+	if (
+		isRecord(parsed) &&
+		!("kind" in parsed || "theme" in parsed || "mode" in parsed) &&
+		("colors" in parsed || "tokenColors" in parsed || "include" in parsed)
+	) {
+		const converted = convertVSCodeTheme(parsed);
+		if ("error" in converted) return { ok: false, error: converted.error, dropped: [] };
+		const { mode, palette, name, dropped } = converted;
+		const normalized = materialisePalette(palette, mode);
+		return {
+			ok: true,
+			name: name.slice(0, MAX_THEME_NAME_CHARS),
+			dropped,
+			state: {
+				base: "",
+				mode,
+				light: mode === "light" ? normalized : null,
+				dark: mode === "dark" ? normalized : null,
+				glow: false,
+				stripedTables: null,
+				active: false,
+				revision: 0,
+				updatedAt: 0,
+			},
+		};
+	}
+	if (jsonc) return { ok: false, error: "import is not valid JSON or a VS Code theme", dropped: [] };
 	if (!isRecord(parsed)) return { ok: false, error: "import must be a JSON object", dropped: [] };
 	const dropped: string[] = [];
 	let name = "";

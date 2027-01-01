@@ -199,33 +199,19 @@ it("index serves backlinks, aliases, tags and completions without rescanning", (
 	assert.equal(index.backlinks("/vault/Target.md").hits.length, 0);
 });
 
-it("index queries are far cheaper than rescanning a large vault", () => {
+it("serves repeated queries from a large index without reparsing notes", () => {
 	const index = new VaultIndex("/vault");
-	const files: { path: string; content: string }[] = [];
 	for (let i = 0; i < 2000; i++) {
 		const content = `---\naliases: [Alias ${i}]\ntags: [t${i % 50}]\n---\n# Note ${i}\nLinks [[Note ${(i + 1) % 2000}]] #tag${i % 20}\n${"body ".repeat(40)}\n`;
-		files.push({ path: `/vault/folder${i % 40}/Note ${i}.md`, content });
-		index.upsert(files[i]!.path, content, content.length, 1);
+		index.upsert(`/vault/folder${i % 40}/Note ${i}.md`, content, content.length, 1);
 	}
-	const queries = 100;
-	const indexStart = performance.now();
-	for (let q = 0; q < queries; q++) {
-		index.backlinks(`/vault/folder${q % 40}/Note ${q}.md`);
-		index.completions(`note ${q}`, 20);
-		index.tags();
+	assert.equal(index.parseCount, 2000);
+	for (let q = 0; q < 100; q++) {
+		assert.equal(index.backlinks(`/vault/folder${q % 40}/Note ${q}.md`).hits.length, 1);
+		assert.ok(index.completions(`note ${q}`, 20).length > 0);
+		assert.ok(index.tags().includes("tag0"));
 	}
-	const indexMs = performance.now() - indexStart;
-	// Naive baseline: reparse every note per query, like the old scan.
-	const scanStart = performance.now();
-	for (let q = 0; q < 10; q++) {
-		for (const file of files) indexNote(file.path, file.content);
-	}
-	const scanMsPerQuery = (performance.now() - scanStart) / 10;
-	console.log(
-		`vault index: ${queries} backlink+completion+tag queries over 2000 notes in ${indexMs.toFixed(1)}ms; ` +
-			`naive reparse ${(scanMsPerQuery).toFixed(1)}ms/query`,
-	);
-	assert.ok(indexMs / queries < scanMsPerQuery / 5, "index queries should be at least 5x cheaper than rescanning");
+	assert.equal(index.parseCount, 2000);
 });
 
 it("table serialisation preserves untouched formatting byte for byte", () => {
