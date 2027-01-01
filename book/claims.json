@@ -37,7 +37,7 @@
  {
   "id": "C3",
   "status": "observed",
-  "text": "Pi Roam 1.12.0 ships 44 built-in plugin directories alongside Chord 1.12.0, pi-durable 1.12.0, pi-codemode 1.12.0, pi-env 1.12.0 and Elanor React 0.3.3.",
+  "text": "Pi Roam 1.12.0 ships 44 built-in plugin directories over matching Chord, Durable, Code Mode and pi-env packages plus Elanor React.",
   "sources": [
    {
     "id": "install",
@@ -184,7 +184,7 @@
  {
   "id": "C11",
   "status": "source-stated",
-  "text": "A session's agents form a party holding Editor in their own session and capped at Participant on ancestor things unless a tick opts into child-workspace evaluation.",
+  "text": "A session's agents form a party holding Editor in their own session, and any role inherited through a child workspace contributes at most Participant on an ancestor's thing. A higher grant on the thing or at or above its home workspace still applies, and a kind may evaluate specific here ticks against the caller's full child role.",
   "sources": [
    {
     "id": "overview",
@@ -201,6 +201,13 @@
     ]
    },
    {
+    "id": "target",
+    "lines": [
+     5017,
+     5050
+    ]
+   },
+   {
     "id": "machines",
     "lines": [
      15,
@@ -212,7 +219,7 @@
  {
   "id": "C12",
   "status": "source-stated",
-  "text": "Agents receive no automatic owner role on things they create; calls failing for lack of a role name the missing capability and point to temporary elevation.",
+  "text": "Agents receive no automatic owner role on things they create; calls failing for lack of a role name the missing capability and point to temporary elevation when elevation could supply it.",
   "sources": [
    {
     "id": "plugins",
@@ -233,13 +240,34 @@
  {
   "id": "C13",
   "status": "source-stated",
-  "text": "Stored secret plaintexts, ciphertexts and vault keys never enter workers, browser tabs, tool outputs, prompts or transcripts; plugins encrypt per-thing AES-256-GCM values through the server-only Secrets contract.",
+  "text": "Server plugins resolve stored credentials for individual requests; workers and browser tabs cannot read the secrets store or obtain its vault key, and a session worker receives only the in-memory authorisation needed for its request.",
   "sources": [
    {
     "id": "secrets",
     "lines": [
      20,
      27
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6122,
+     6129
+    ]
+   },
+   {
+    "id": "providers",
+    "lines": [
+     93,
+     95
+    ]
+   },
+   {
+    "id": "providers",
+    "lines": [
+     142,
+     144
     ]
    },
    {
@@ -254,13 +282,27 @@
  {
   "id": "C14",
   "status": "source-stated",
-  "text": "Execution backends implement the Machine interface under one access rule: people require See or Use, and agents require Work.",
+  "text": "Execution backends implement the Machine interface: See permits people to observe a machine, Use permits hands-on access through the current workspace, session agents require Work, and trusted server code can use the machine directly.",
   "sources": [
    {
     "id": "machines",
     "lines": [
      10,
      32
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2592,
+     2615
+    ]
+   },
+   {
+    "id": "radius",
+    "lines": [
+     55,
+     56
     ]
    }
   ]
@@ -338,13 +380,13 @@
  {
   "id": "C19",
   "status": "source-stated",
-  "text": "ThingsStore validates permissions and tree invariants inside one atomic SQLite commit step, returns uniform denied errors, flushes reactive World frames before resolving, and persists post-commit jobs in the same transaction.",
+  "text": "ThingsStore checks permissions and tree rules over current commit state in one SQLite transaction, returns a uniform denied error for refused callers (and structural refusals for tree violations), sends updated state before resolving on the server and caller link, and persists retryable lifecycle jobs in the same transaction.",
   "sources": [
    {
     "id": "things",
     "lines": [
      20,
-     35
+     42
     ]
    },
    {
@@ -352,6 +394,27 @@
     "lines": [
      232,
      246
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     1735,
+     1742
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     540,
+     548
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     665,
+     670
     ]
    }
   ]
@@ -576,13 +639,41 @@
  {
   "id": "C31",
   "status": "source-stated",
-  "text": "File-backed policy in /etc/pi/pi.json outranks instance pi.json and UI writes; ThingsStore enforces field locks at commit time and withholds answers for policy-blocked kinds or MCP addresses.",
+  "text": "Device policy wins over the Pi's configuration file field by field; unlocked values apply when the corresponding field changes in the file, while ThingsStore checks locks at commit and withholds answers for policy-blocked things or disallowed MCP addresses.",
   "sources": [
+   {
+    "id": "target",
+    "lines": [
+     1180,
+     1192
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     1214,
+     1219
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     1229,
+     1244
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     10695,
+     10713
+    ]
+   },
    {
     "id": "things",
     "lines": [
      249,
-     261
+     263
     ]
    },
    {
@@ -667,13 +758,13 @@
  {
   "id": "C35",
   "status": "source-stated",
-  "text": "Creating a session atomically inserts the leaf workspace, its agent:S party at Editor and its pi.sessions.agent thing, resolving omitted model or folder defaults from the nearest visible ancestor.",
+  "text": "Creating a session writes the leaf workspace, its agent:S party at Editor and its pi.sessions.agent record in one commit after creating any required scratch folder; an omitted location uses the nearest usable session preset or falls back to scratch on This device when available, explicit null requests scratch, and a session can also start without a location.",
   "sources": [
    {
     "id": "sessions",
     "lines": [
      29,
-     48
+     51
     ]
    }
   ]
@@ -681,13 +772,20 @@
  {
   "id": "C36",
   "status": "source-stated",
-  "text": "The server-hosted agent thing separates human-only Send and Stop ticks from agent Spawn, and stores desired configuration in separate columns from sequence-fenced worker activity so sidebar listings never wake idle workers.",
+  "text": "The server-hosted agent thing separates human-only Send and Stop ticks from agent Spawn, and stores desired configuration in separate columns from incarnation- and sequence-checked worker reports so sidebar listings never start idle workers.",
   "sources": [
    {
     "id": "sessions",
     "lines": [
      54,
      90
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     230,
+     235
     ]
    }
   ]
@@ -1122,6 +1220,391 @@
     "lines": [
      3,
      6
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C51",
+  "status": "source-stated",
+  "text": "Pi Roam rejects HTTP requests whose Host header is neither loopback nor an allowed hostname, and authenticates browsers without HTTP cookies by storing hashed sign-in tokens across owner links, direct-host device links, invites and verified relay identities.",
+  "sources": [
+   {
+    "id": "pubaddr",
+    "lines": [
+     3,
+     22
+    ]
+   },
+   {
+    "id": "signin",
+    "lines": [
+     3,
+     25
+    ]
+   },
+   {
+    "id": "signin",
+    "lines": [
+     54,
+     79
+    ]
+   },
+   {
+    "id": "radius",
+    "lines": [
+     27,
+     30
+    ]
+   },
+   {
+    "id": "radius",
+    "lines": [
+     104,
+     107
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     1776,
+     1788
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     4836,
+     4850
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     4926,
+     4953
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6531,
+     6531
+    ]
+   },
+   {
+    "id": "hostbridge",
+    "lines": [
+     8,
+     28
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C52",
+  "status": "source-stated",
+  "text": "External service sign-in runs one in-memory attempt per person, verifies public OAuth callbacks by state, origin and path or pasted loopback URLs by state, checks the person, flow and expected destination binding on adoption, and encrypts saved credentials in Secrets' own store with the active vault key.",
+  "sources": [
+   {
+    "id": "auth",
+    "lines": [
+     7,
+     23
+    ]
+   },
+   {
+    "id": "auth",
+    "lines": [
+     28,
+     39
+    ]
+   },
+   {
+    "id": "auth",
+    "lines": [
+     48,
+     68
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     3188,
+     3241
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6122,
+     6129
+    ]
+   },
+   {
+    "id": "secrets",
+    "lines": [
+     20,
+     21
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C53",
+  "status": "source-stated",
+  "text": "World resolves direct and group role rows along upward walks where nearer group rows only raise direct rows, locks a session Private when its agents hold outside authority without reopening it on withdrawal, deletes expired elevations in store transactions, and returns uniform denied answers.",
+  "sources": [
+   {
+    "id": "target",
+    "lines": [
+     4979,
+     5050
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     5096,
+     5140
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     5169,
+     5174
+    ]
+   },
+   {
+    "id": "things",
+    "lines": [
+     235,
+     263
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C54",
+  "status": "source-stated",
+  "text": "Pi Roam merges plugin sources by key with device policy taking precedence over instance configuration and the app list, checks package compatibility before installation, and rolls out changes to the server, running workers and connected pages in order while requiring a restart for base-file edits.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     40,
+     44
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     698,
+     716
+    ]
+   },
+   {
+    "id": "control",
+    "lines": [
+     10,
+     58
+    ]
+   },
+   {
+    "id": "control",
+    "lines": [
+     99,
+     108
+    ]
+   },
+   {
+    "id": "runner",
+    "lines": [
+     19,
+     22
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     9543,
+     9615
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     9686,
+     9787
+    ]
+   },
+   {
+    "id": "page",
+    "lines": [
+     443,
+     456
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4038,
+     4088
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4112,
+     4119
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C55",
+  "status": "source-stated",
+  "text": "Facet builds refuse duplicate host packages while external catalogue rules forbid listing host packages in dependencies or including .npmrc files and symlinks, and compatibility-preserving cross-host contract changes deploy the dual-version provider before updating consumers.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     150,
+     163
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     186,
+     198
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4048,
+     4055
+    ]
+   },
+   {
+    "id": "catrules",
+    "lines": [
+     28,
+     31
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C56",
+  "status": "source-stated",
+  "text": "Chord routes client holds to session workers through the server by typed host address without interpreting payload parts (while Pi Roam's session route refuses worker-to-worker holds); relays preserve per-origin call ordering and fence re-admission with a ping and matching pong, eligible references on one consuming host share a wire hold, and providers can expose principal-specific views over a shared local store.",
+  "sources": [
+   {
+    "id": "chord",
+    "lines": [
+     83,
+     162
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     598,
+     656
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     1368,
+     1418
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     1548,
+     1566
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     170,
+     171
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C57",
+  "status": "source-stated",
+  "text": "When telemetry is enabled, Durable records submission and task-phase spans with control metadata while failed-phase diagnostics are capped at 500 characters and may hold caller content; optional trace propagation stores opaque carriers in submission and task JSON so reopened tasks can continue the original trace, and Session Info displays timings, cached-input counts and recorded system prompts.",
+  "sources": [
+   {
+    "id": "durable",
+    "lines": [
+     68,
+     93
+    ]
+   },
+   {
+    "id": "debug",
+    "lines": [
+     7,
+     50
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C58",
+  "status": "source-stated",
+  "text": "JSON watches report values, change operations and recoverable failures while derives publish one consistent update per commit, watched list readers pause when their last follower leaves, events deliver lossy messages without replay, and large byte transfers use an explicit chunk protocol with offset-based recovery.",
+  "sources": [
+   {
+    "id": "chord",
+    "lines": [
+     2958,
+     2972
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     3055,
+     3106
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     3180,
+     3193
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4979,
+     4996
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     669,
+     673
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     698,
+     699
     ]
    }
   ]

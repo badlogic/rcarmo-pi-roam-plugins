@@ -1,7 +1,7 @@
 {
   "id": "fig-commit-scene",
   "title": "Atomic commit pipelines on server and worker",
-  "description": "Side-by-side comparison of ThingsStore commit-time checks and World frame publication on the server with pi-durable's single-line transcript commits, journaled QuickJS replay and five-strike task fault limit on the session worker.",
+  "description": "Side-by-side comparison of ThingsStore commit-time checks and World frame publication on the server with Durable's atomic commits of transcript entries, documents and task checkpoints on the session worker.",
   "width": 960,
   "height": 644,
   "panels": [
@@ -17,7 +17,7 @@
       "y": 34,
       "w": 440,
       "h": 566,
-      "title": "Worker · pi-durable and Code Mode"
+      "title": "Worker · Durable conversation store"
     }
   ],
   "nodes": [
@@ -25,7 +25,7 @@
       "id": "wr-t-in",
       "x": 44,
       "y": 86,
-      "w": 276,
+      "w": 260,
       "h": 81,
       "title": "1 · Guarded write RPC",
       "lines": [
@@ -37,25 +37,25 @@
       "id": "wr-t-chk",
       "x": 44,
       "y": 202,
-      "w": 276,
+      "w": 260,
       "h": 105,
       "title": "2 · Commit step check",
       "lines": [
         "permission, then tree",
-        "over World caches"
+        "current stored state"
       ],
       "role": "control"
     },
     {
       "id": "wr-t-den",
-      "x": 344,
+      "x": 328,
       "y": 202,
-      "w": 120,
+      "w": 136,
       "h": 105,
-      "title": "Denied",
+      "title": "Refused",
       "lines": [
-        "uniform",
-        "refusal"
+        "denied or",
+        "tree error"
       ],
       "role": "error"
     },
@@ -63,25 +63,25 @@
       "id": "wr-t-tx",
       "x": 44,
       "y": 342,
-      "w": 276,
+      "w": 260,
       "h": 105,
       "title": "3 · SQLite commit",
       "lines": [
-        "stage rows + enqueue",
-        "durable jobs"
+        "write changed rows",
+        "persist lifecycle jobs"
       ],
       "role": "storage"
     },
     {
       "id": "wr-t-job",
-      "x": 344,
+      "x": 328,
       "y": 342,
-      "w": 120,
+      "w": 136,
       "h": 105,
       "title": "Jobs",
       "lines": [
-        "made",
-        "deleted"
+        "lifecycle",
+        "retry jobs"
       ],
       "role": "effect"
     },
@@ -89,12 +89,12 @@
       "id": "wr-t-pub",
       "x": 44,
       "y": 482,
-      "w": 276,
+      "w": 260,
       "h": 105,
-      "title": "4 · World.apply",
+      "title": "4 · Publish frames",
       "lines": [
-        "frames pushed to holds",
-        "before RPC resolves"
+        "notify server holds",
+        "state before reply"
       ],
       "role": "code"
     },
@@ -104,9 +104,9 @@
       "y": 86,
       "w": 400,
       "h": 81,
-      "title": "1 · Submission or tool turn",
+      "title": "1 · Input or task step",
       "lines": [
-        "requestId deduplicated on retry"
+        "validate submission or phase"
       ],
       "role": "code"
     },
@@ -116,10 +116,10 @@
       "y": 202,
       "w": 400,
       "h": 105,
-      "title": "2 · Single-line commit",
+      "title": "2 · Commit atomically",
       "lines": [
-        "append entries + update pi.live",
-        "nothing visible before commit"
+        "entries, docs & checkpoints",
+        "visible only after commit"
       ],
       "role": "storage"
     },
@@ -129,10 +129,10 @@
       "y": 342,
       "w": 400,
       "h": 105,
-      "title": "3 · Tasks & QuickJS journal",
+      "title": "3 · Publish state",
       "lines": [
-        "pi.generation + pi.tool checkpoint",
-        "nested results journaled in order"
+        "update active watchers",
+        "schedule eligible tasks"
       ],
       "role": "control"
     },
@@ -142,10 +142,10 @@
       "y": 482,
       "w": 400,
       "h": 105,
-      "title": "4 · Resume, park or fault",
+      "title": "4 · Continue or wait",
       "lines": [
-        "parked gate stops VM; wake replays",
-        "5 crashes fault the task"
+        "resume from checkpoint",
+        "after sleep or restart"
       ],
       "role": "effect"
     }
@@ -155,11 +155,11 @@
       "id": "wr-tl1",
       "points": [
         [
-          182,
+          174,
           167
         ],
         [
-          182,
+          174,
           202
         ]
       ],
@@ -171,11 +171,11 @@
       "id": "wr-tl2",
       "points": [
         [
-          182,
+          174,
           307
         ],
         [
-          182,
+          174,
           342
         ]
       ],
@@ -187,11 +187,11 @@
       "id": "wr-tl3",
       "points": [
         [
-          320,
+          304,
           254
         ],
         [
-          344,
+          328,
           254
         ]
       ],
@@ -203,15 +203,15 @@
       "id": "wr-tl4",
       "points": [
         [
-          320,
+          304,
           394
         ],
         [
-          344,
+          328,
           394
         ]
       ],
-      "kind": "optional",
+      "kind": "flow",
       "from": "wr-t-tx",
       "to": "wr-t-job"
     },
@@ -219,11 +219,11 @@
       "id": "wr-tl5",
       "points": [
         [
-          182,
+          174,
           447
         ],
         [
-          182,
+          174,
           482
         ]
       ],
@@ -281,6 +281,6 @@
     }
   ],
   "notes": [
-    "Chord and Durable align commit-line, reactive watch and crash-recovery semantics across server and worker."
+    "Server and worker stores commit along separate write lines; neither exposes uncommitted state."
   ]
 }

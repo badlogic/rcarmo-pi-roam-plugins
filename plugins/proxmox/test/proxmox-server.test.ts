@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
@@ -669,6 +669,28 @@ it("does not escalate a curated QEMU restart to a hard stop without destructive 
 		/Graceful shutdown task failed/,
 	);
 	assert.deepEqual(writes, ["/proxy/api2/json/nodes/pve1/qemu/117/status/shutdown"]);
+});
+
+it("builds the production Proxmox web facet with both console dependencies", async () => {
+	const isolated = await mkdtemp(join(tmpdir(), "proxmox-web-build-"));
+	try {
+		const plugin = await stagePlugin(isolated, "proxmox", ["@xterm/xterm", "@xterm/addon-fit"]);
+		const server = await testServer({ plugins: [isolated] }, context);
+		try {
+			// Force `apply` to run the production web bundler instead of relying on the component-test bundle.
+			await appendFile(join(plugin, "web.tsx"), "\n// Test web rebuild.\n");
+			const applied = await server.apply(context);
+			const web = applied.steps.find((step) => step.name === "web")?.hosts[0];
+			assert.deepEqual(server.errors, []);
+			assert.ok(!applied.stopped);
+			assert.ok(web?.kind === "reloaded");
+			assert.deepEqual(web.report.failed, []);
+		} finally {
+			await server.close(context);
+		}
+	} finally {
+		await rm(isolated, { recursive: true, force: true });
+	}
 });
 
 it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change protection on ClusterKind", async () => {

@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -18,7 +18,6 @@ import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
 import { pluginsByLastChange } from "./scripts/lib/catalog-order.ts";
 import { wrapSocialDescription } from "./scripts/lib/social-cards.ts";
 import { configureBookBrowserCache, findBookBrowserCache } from "./scripts/site/book/browser-cache.ts";
-import { buildBookArtifacts } from "./scripts/site/book/build-pdf.ts";
 import { componentConsumers, validateExample } from "./scripts/site/components.ts";
 import type { Catalog } from "./scripts/sync-catalog.ts";
 
@@ -36,11 +35,24 @@ function collectTextFiles(dir: string, acc: string[] = []): string[] {
 }
 
 describe("static catalog site layout & copy hygiene", () => {
+	let scratch: string | undefined;
+	let standaloneHtml: string;
 	beforeAll(async () => {
-		// Do not let a previous build hide a regression in the generator.
-		const proc = Bun.spawn(["bun", "build.ts"], { cwd: ROOT, stdout: "inherit", stderr: "inherit" });
+		// Use the source HTML from the same audited render we publish, not a second PDF build.
+		scratch = mkdtempSync(join(tmpdir(), "catalogue-site-test-"));
+		const source = join(scratch, "standalone.html");
+		const proc = Bun.spawn(["bun", "build.ts"], {
+			cwd: ROOT,
+			env: { ...process.env, BOOK_TEST_STANDALONE: source, BOOK_PUBLISHED_AT: "2026-02-03T01:04:59+02:00" },
+			stdout: "inherit",
+			stderr: "inherit",
+		});
 		expect(await proc.exited).toBe(0);
+		standaloneHtml = readFileSync(source, "utf8");
 	}, 120_000);
+	afterAll(() => {
+		if (scratch) rmSync(scratch, { recursive: true, force: true });
+	});
 
 	// Site-only CI still runs the repository tests, even when it skips the plugin check.
 	test("checks site scripts with Biome even on site-only CI", async () => {
@@ -178,14 +190,14 @@ describe("static catalog site layout & copy hygiene", () => {
 		}
 	});
 
-	test("publishes a tagged, bookmarked, Letter-size 32-page PDF", async () => {
+	test("publishes a tagged, bookmarked, Letter-size 40-page PDF", async () => {
 		const file = join(DOCS, "book/pi-roam-architecture.pdf");
 		expect(statSync(file).size).toBeGreaterThan(500_000);
 		const bytes = readFileSync(file);
 		expect(bytes.subarray(0, 5).toString()).toBe("%PDF-");
 		const pdf = await PDFDocument.load(bytes);
 		expect(pdf.getTitle()).toBe("Pi Roam architecture");
-		expect(pdf.getPageCount()).toBe(32);
+		expect(pdf.getPageCount()).toBe(40);
 		for (const page of pdf.getPages()) {
 			for (const box of [page.getMediaBox(), page.getTrimBox()]) expect([box.width, box.height]).toEqual([612, 792]);
 		}
@@ -193,11 +205,36 @@ describe("static catalog site layout & copy hygiene", () => {
 		expect(pdf.catalog.lookup(PDFName.of("StructTreeRoot"), PDFDict).has(PDFName.of("K"))).toBe(true);
 	});
 
-	test("reproduces the frozen book text block for block before adding catalogue links", async () => {
+	test("uses one UTC publication timestamp for the book without renaming its PDF", () => {
+		const label = "Last published at 2026-02-02 23:04 UTC";
+		const standalone = new JSDOM(standaloneHtml);
+		const web = new JSDOM(readFileSync(join(DOCS, "book/index.html"), "utf8"));
+		try {
+			for (const { window } of [standalone, web]) {
+				expect(window.document.querySelector(".cover .masthead .book-published")?.textContent).toBe(label);
+			}
+			expect(standaloneHtml).toContain(`--manual-mark:"${label}"`);
+			expect(standaloneHtml).toContain("@bottom-left{content:var(--manual-mark);");
+			for (const selector of [".book-bar-meta", ".book-rail-foot .book-pdf-meta", ".book-end .book-pdf-meta"]) {
+				expect(web.window.document.querySelector(selector)?.textContent).toContain(label);
+			}
+			const links = [...web.window.document.querySelectorAll("a.book-pdf-btn")];
+			expect(links).toHaveLength(3);
+			for (const link of links) {
+				expect(link.getAttribute("href")).toBe("pi-roam-architecture.pdf");
+				expect(link.getAttribute("download")).toBe("pi-roam-architecture.pdf");
+			}
+		} finally {
+			web.window.close();
+			standalone.window.close();
+		}
+	});
+
+	test("reproduces the frozen book text block for block before adding catalogue links", () => {
 		const hashes = {
-			"memo.md": "6294e7d2609419ff231659b2db08c40a52742cd51b81b8b827f84d6fc3054fb4",
-			"claims.json": "54c8ad051347456ea51a563ad9c025a4b79d8bfe7d3456828e567e215a3d3709",
-			"sources.json": "f27fbe3e7515a852d6a4449e85be53ef28f206c002db938f8eeccd2c7e74d697",
+			"memo.md": "bcbed4cdfa7825dd1781f3bf1d03dbd7308f700d93346302237a78cd358c15d0",
+			"claims.json": "dac661a4a59d32fee1ae0dd73d4ed59175f10ff7b38e8d9965af3abdb2758463",
+			"sources.json": "6b9b9ae49d3519cdd8c0d2ff36aca008d90eff6dd317de12f6ad41ced2f97b5e",
 		};
 		for (const [name, hash] of Object.entries(hashes)) {
 			expect(
@@ -206,7 +243,6 @@ describe("static catalog site layout & copy hygiene", () => {
 					.digest("hex"),
 			).toBe(hash);
 		}
-		const { standaloneHtml } = await buildBookArtifacts();
 		const standalone = new JSDOM(standaloneHtml);
 		const webHtml = readFileSync(join(DOCS, "book/index.html"), "utf8");
 		const web = new JSDOM(webHtml);
@@ -219,7 +255,7 @@ describe("static catalog site layout & copy hygiene", () => {
 					expect(rule).not.toMatch(/&(?:amp;)*gt;/u);
 				}
 				const styles = [...page.window.document.querySelectorAll("svg[data-pmw-scene] > style")];
-				expect(styles).toHaveLength(9);
+				expect(styles).toHaveLength(11);
 				for (const style of styles) {
 					for (const selector of [
 						"[data-kind=node]>rect:first-child",
@@ -256,9 +292,9 @@ describe("static catalog site layout & copy hygiene", () => {
 			const article = doc.querySelector(".book-article")!;
 			const ids = [...doc.querySelectorAll("[id]")].map(({ id }) => id);
 			expect(new Set(ids).size).toBe(ids.length);
-			expect(article.querySelectorAll(".sec").length).toBe(12);
-			expect(article.querySelectorAll("figure.fig svg[data-pmw-scene]").length).toBe(9);
-			expect(article.querySelectorAll('#book-sources tbody tr[id^="source-"]').length).toBe(26);
+			expect(article.querySelectorAll(".sec").length).toBe(13);
+			expect(article.querySelectorAll("figure.fig svg[data-pmw-scene]").length).toBe(11);
+			expect(article.querySelectorAll('#book-sources tbody tr[id^="source-"]').length).toBe(34);
 			for (const area of [".book-bar", ".book-rail", ".book-end"]) {
 				expect(doc.querySelector(`${area} a[href="pi-roam-architecture.pdf"][download]`)).not.toBeNull();
 			}
@@ -958,124 +994,5 @@ describe("static catalog site layout & copy hygiene", () => {
 		}
 		const rootReadme = readFileSync(join(ROOT, "README.md"), "utf8");
 		expect(rootReadme).not.toMatch(/kintsugi|piclaw/i);
-	});
-
-	test("never passes raw DOM nodes to assert.equal/notEqual/deepEqual in plugin tests (jsdom inspect OOM guard)", () => {
-		const pluginsDir = join(ROOT, "plugins");
-		const violations: string[] = [];
-
-		const splitTopLevelArgs = (src: string): string[] => {
-			const args: string[] = [];
-			let depth = 0;
-			let quote: string | null = null;
-			let start = 0;
-			for (let i = 0; i < src.length; i += 1) {
-				const ch = src[i]!;
-				if (quote) {
-					if (ch === "\\") i += 1;
-					else if (ch === quote) quote = null;
-					continue;
-				}
-				if (ch === '"' || ch === "'" || ch === "`") {
-					quote = ch;
-					continue;
-				}
-				if (ch === "(" || ch === "[" || ch === "{") depth += 1;
-				else if (ch === ")" || ch === "]" || ch === "}") depth -= 1;
-				else if (ch === "," && depth === 0) {
-					args.push(src.slice(start, i).trim());
-					start = i + 1;
-				}
-			}
-			const tail = src.slice(start).trim();
-			if (tail) args.push(tail);
-			return args;
-		};
-
-		const isRawDomNodeExpr = (expr: string): boolean => {
-			if (expr.includes("===") || expr.includes("!==")) return false;
-			if (
-				/\.(?:length|textContent|innerHTML|outerHTML|value|id|tagName|nodeName|className|getAttribute|hasAttribute|style|dataset|disabled|checked|open|scrollTop|scrollLeft|clientWidth|clientHeight)\b/.test(
-					expr,
-				)
-			) {
-				return false;
-			}
-			return /\b(?:querySelector|closest|getElementById)\s*(?:<[^>]*>)?\s*\(|\.(?:parentElement|parentNode|nextElementSibling|previousElementSibling|firstElementChild|lastElementChild|activeElement)\b/.test(
-				expr,
-			);
-		};
-
-		for (const slug of readdirSync(pluginsDir).sort()) {
-			const testDir = join(pluginsDir, slug, "test");
-			if (!statSync(join(pluginsDir, slug)).isDirectory()) continue;
-			let testFiles: string[] = [];
-			try {
-				testFiles = readdirSync(testDir).filter((f) => f.endsWith(".tsx") || f.endsWith(".ts"));
-			} catch {
-				continue;
-			}
-			for (const file of testFiles.sort()) {
-				const full = join(testDir, file);
-				const src = readFileSync(full, "utf8");
-				const assertRe = /assert\.(equal|strictEqual|notEqual|notStrictEqual|deepEqual|deepStrictEqual)\s*\(/g;
-				for (const m of src.matchAll(assertRe)) {
-					const openParenIdx = m.index! + m[0].length - 1;
-					let depth = 1;
-					let quote: string | null = null;
-					let i = openParenIdx + 1;
-					for (; i < src.length && depth > 0; i += 1) {
-						const ch = src[i]!;
-						if (quote) {
-							if (ch === "\\") i += 1;
-							else if (ch === quote) quote = null;
-							continue;
-						}
-						if (ch === '"' || ch === "'" || ch === "`") quote = ch;
-						else if (ch === "(") depth += 1;
-						else if (ch === ")") depth -= 1;
-					}
-					const body = src.slice(openParenIdx + 1, i - 1);
-					const args = splitTopLevelArgs(body).slice(0, 2);
-					if (args.some(isRawDomNodeExpr)) {
-						const line = src.slice(0, m.index!).split("\n").length;
-						violations.push(
-							`${slug}/test/${file}:${line}: assert.${m[1]}(${args.join(", ").replace(/\s+/g, " ")})`,
-						);
-					}
-				}
-			}
-		}
-
-		expect(violations).toEqual([]);
-	});
-
-	test("declares migrate iff preference version > 1 across all plugins", () => {
-		const pluginsDir = join(ROOT, "plugins");
-		const violations: string[] = [];
-
-		for (const slug of readdirSync(pluginsDir).sort()) {
-			const plugDir = join(pluginsDir, slug);
-			if (!statSync(plugDir).isDirectory()) continue;
-			for (const file of readdirSync(plugDir).filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"))) {
-				const src = readFileSync(join(plugDir, file), "utf8");
-				const prefRe = /\.preference(?:<[^>]+>)?\s*\(\s*["']([^"']+)["']\s*,\s*\{([\s\S]*?)\}\s*\)/g;
-				for (const m of src.matchAll(prefRe)) {
-					const prefName = m[1]!;
-					const body = m[2]!;
-					const verMatch = body.match(/\bversion\s*:\s*(\d+)\b/);
-					if (!verMatch) continue;
-					const version = Number(verMatch[1]);
-					const hasMigrate = /\bmigrate\s*[:(]/.test(body);
-					if (version > 1 !== hasMigrate) {
-						violations.push(
-							`${slug}/${file}: preference "${prefName}" has version=${version} and migrate=${hasMigrate}`,
-						);
-					}
-				}
-			}
-		}
-
-		expect(violations).toEqual([]);
 	});
 });

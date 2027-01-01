@@ -11,10 +11,24 @@ import { verifyBookCopy } from "./verify.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 export const BOOK_PDF = "pi-roam-architecture.pdf";
-export const BOOK_PAGES = 32;
+export const BOOK_PAGES = 40;
+
+/** BOOK_PUBLISHED_AT accepts an ISO 8601 date-time with Z or a numeric UTC offset. */
+function bookPublicationLabel(value = process.env.BOOK_PUBLISHED_AT) {
+	const time = value === undefined ? new Date() : new Date(value);
+	if (
+		value !== undefined &&
+		(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value) ||
+			!Number.isFinite(time.getTime()))
+	) {
+		throw new Error("BOOK_PUBLISHED_AT must be an ISO 8601 date-time with a UTC offset, e.g. 2026-01-02T03:04:00Z");
+	}
+	return `Last published at ${time.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
 
 /** All transient inputs and PDF checks run outside the canonical source tree. */
 export async function buildBookArtifacts() {
+	const publicationLabel = bookPublicationLabel();
 	const browserOptions = configureBookBrowserCache();
 	const stage = mkdtempSync(join(tmpdir(), "pi-roam-book-"));
 	try {
@@ -22,7 +36,7 @@ export async function buildBookArtifacts() {
 		const memo = await Bun.file(join(stage, "memo.md")).text();
 		const structure = readStructure(memo);
 		const decorations = await stageBookGraphics(stage, structure);
-		await stageBookMarkup(stage);
+		await stageBookMarkup(stage, publicationLabel);
 		const result = await buildBook(join(stage, "manual.json"), browserOptions);
 		const { audit, pdfBytes, standaloneHtml, sourcesManifest } = result;
 		verifyBookCopy(memo, sourcesManifest.claims, sourcesManifest.sources, standaloneHtml);
@@ -57,13 +71,14 @@ export async function buildBookArtifacts() {
 			if (text.status !== 0) throw new Error(`Book text extraction failed: ${text.stderr}`);
 			for (const phrase of [
 				structure.meta.title,
+				publicationLabel,
 				...structure.parts.map((part) => part.title),
 				"Sources and versions",
 			]) {
 				if (!phrase || !text.stdout.includes(phrase)) throw new Error(`Searchable PDF text missing: ${phrase}`);
 			}
 		}
-		return { ...result, structure, decorations };
+		return { ...result, structure, decorations, publicationLabel };
 	} finally {
 		rmSync(stage, { recursive: true, force: true });
 	}

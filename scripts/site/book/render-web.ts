@@ -120,8 +120,9 @@ function linkedArticle(book: BookArtifacts, catalog: Catalog, gallery: Gallery) 
 }
 
 export function renderBookWeb(book: BookArtifacts, catalog: Catalog, gallery: Gallery) {
-	const { structure, audit, pdfBytes, citedSources } = book;
-	const { edition, kind } = structure.meta;
+	const { structure, audit, pdfBytes, citedSources, publicationLabel } = book;
+	const { kind } = structure.meta;
+	const published = esc(publicationLabel);
 	const size = `${(pdfBytes.byteLength / 1_000_000).toFixed(1)} MB`;
 	const pageCount = audit.pages;
 	const sources = citedSources.length;
@@ -133,8 +134,8 @@ export function renderBookWeb(book: BookArtifacts, catalog: Catalog, gallery: Ga
 		${structure.parts.map((part) => `<li>${navLink(part.id, `${part.index}. ${part.title}`)}<ul>${part.sections.map((section, i) => `<li>${navLink(section.id, `${part.index}.${i + 1} ${section.title}`)}</li>`).join("")}</ul></li>`).join("")}
 		<li>${navLink("book-sources", "Sources and versions")}</li><li>${navLink("book-figures", "Figures")}</li>
 	</ul>`;
-	return `<div class="book-bar col-wide" role="region" aria-label="Book edition and download">
-		<div class="book-bar-meta">${mosaicPips}<span>${esc(kind ?? "")} · ${esc(edition ?? "")} · ${pageCount} pages · ${sources} verified sources</span></div>
+	return `<div class="book-bar col-wide" role="region" aria-label="Book publication and download">
+		<div class="book-bar-meta">${mosaicPips}<span>${esc(kind ?? "")} · ${published} · ${pageCount} pages · ${sources} verified sources</span></div>
 		<div class="book-bar-actions">
 			<a class="book-bar-jump" href="#book-contents">Contents</a>
 			<a class="book-bar-jump" href="#book-figures">Figures (${figures})</a>
@@ -148,13 +149,13 @@ export function renderBookWeb(book: BookArtifacts, catalog: Catalog, gallery: Ga
 	<div class="book-layout">
 		<aside class="book-rail" aria-label="Table of contents">
 			<nav class="book-rail-nav" aria-label="On this page"><div class="book-rail-head">On this page</div>${nav}
-				<div class="book-rail-foot">${pdfLink(BOOK_PDF, "Download PDF", `v${esc((edition ?? "").replace(/^Version /u, ""))}`)}</div>
+				<div class="book-rail-foot">${pdfLink(BOOK_PDF, "Download PDF", published)}</div>
 			</nav>
 		</aside>
 		<article class="book-article" id="book-top">${linkedArticle(book, catalog, gallery)}</article>
 	</div>
 	<aside class="book-end col-prose" aria-label="Download and back to top">
-		${pdfLink(BOOK_PDF, "Download PDF", `${esc(edition ?? "")} (${pageCount} pages · ${size})`)}
+		${pdfLink(BOOK_PDF, "Download PDF", `${published} (${pageCount} pages · ${size})`)}
 		<a class="guide-link" href="#book-top">Back to top ↑</a>
 	</aside>
 	<p class="book-diagram-hint col-prose" id="book-diagram-hint">Select a diagram to enlarge it. Use + or − to resize it, or Escape to close it.</p>

@@ -21,7 +21,7 @@ type Manifest = {
 	short?: string;
 	kind?: string;
 	subtitle: string;
-	edition: string;
+	publicationLabel: string;
 	author: string;
 	theme: "cool" | "warm";
 	stylesheet?: string;
@@ -139,9 +139,9 @@ export async function buildBook(input: string, browserOptions: BookBrowserOption
 		const manifestPath = await realpath(resolve(input)),
 			root = dirname(manifestPath);
 		const m: Manifest = JSON.parse(await Bun.file(manifestPath).text());
-		for (const key of ["title", "subtitle", "edition", "author"] as const)
+		for (const key of ["title", "subtitle", "publicationLabel", "author"] as const)
 			if (typeof m[key] !== "string") fail(`Missing manifest ${key}`);
-		// Document kind names the work in the footer mark and generated reference matter.
+		// Document kind names the work in the generated reference matter.
 		if (m.kind !== undefined && (typeof m.kind !== "string" || !/^[\p{L}\p{N}][\p{L}\p{N} -]{0,39}$/u.test(m.kind)))
 			fail("Manifest kind must be 1–40 letters, digits, spaces or hyphens");
 		if (
@@ -376,7 +376,7 @@ export async function buildBook(input: string, browserOptions: BookBrowserOption
 		const short = m.short || m.title;
 		// Paged.js merges same-named margin boxes and keeps only the last rule's declarations, so the
 		// stylesheet owns the boxes and the build supplies their text through custom properties.
-		style.textContent += `\n:root{--manual-short:${cssText(short)};--manual-mark:${cssText(`${short.toUpperCase()} / ${(m.kind || "Technical manual").toUpperCase()}`)}}`;
+		style.textContent += `\n:root{--manual-short:${cssText(short)};--manual-mark:${cssText(m.publicationLabel)}}`;
 		doc.head.appendChild(style);
 		const append = (box: Element) => {
 			while (box.firstChild) doc.body.appendChild(box.firstChild);
@@ -390,7 +390,7 @@ export async function buildBook(input: string, browserOptions: BookBrowserOption
 		} else
 			doc.body.insertAdjacentHTML(
 				"beforeend",
-				`<header class="cover" id="book-cover"><h1>${escapeHtml(m.title)}</h1><p>${escapeHtml(m.subtitle)}</p><p>${escapeHtml(m.author)} · ${escapeHtml(m.edition)}</p></header>`,
+				`<header class="cover" id="book-cover"><h1>${escapeHtml(m.title)}</h1><p>${escapeHtml(m.subtitle)}</p><p>${escapeHtml(m.author)} · ${escapeHtml(m.publicationLabel)}</p></header>`,
 			);
 		// Summary: the findings a reader needs first, on one page directly after the cover.
 		if (m.summary !== undefined) {
