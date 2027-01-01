@@ -15,7 +15,7 @@ import { LOGO, PLATE, PMW, partTheme, renderBrandTileSvg, THEME } from "./theme.
 type Source = { id: string; path: string; label?: string; origin: string; revision: string };
 type Claim = { id: string; status: string; text: string; sources: { id: string; lines: [number, number] }[] };
 
-export async function stageBookMarkup(root: string) {
+export async function stageBookMarkup(root: string, publicationLabel: string) {
 	const read = (name: string) => Bun.file(join(root, name));
 	const write = (name: string, bytes: string) => Bun.write(join(root, name), bytes);
 	const raw = await read("memo.md").text();
@@ -381,7 +381,7 @@ cite.source-cite>span{white-space:nowrap}
   background:${PMW.surface.bg};
   @top-left{content:string(section);font:400 7.1pt 'Niphra Sans','Helvetica Neue',Arial,sans-serif;color:${PMW.surface.muted};vertical-align:bottom;padding-bottom:12pt}
   @top-right{content:var(--manual-short);font:400 7.1pt 'Niphra Sans','Helvetica Neue',Arial,sans-serif;color:${PMW.surface.subtle};vertical-align:bottom;padding-bottom:12pt}
-  @bottom-left{content:var(--manual-mark);font:600 6pt 'Niphra Sans','Helvetica Neue',Arial,sans-serif;letter-spacing:.08em;color:${PMW.surface.subtle};vertical-align:top;padding-top:15pt}
+  @bottom-left{content:var(--manual-mark);font:600 6pt 'Niphra Sans','Helvetica Neue',Arial,sans-serif;color:${PMW.surface.subtle};vertical-align:top;padding-top:15pt}
   @bottom-right{content:counter(page);font:400 7.2pt 'Niphra Mono','SFMono-Regular',ui-monospace,monospace;font-variant-numeric:lining-nums tabular-nums;font-variant-ligatures:none;color:${PMW.surface.fg};vertical-align:top;padding-top:14pt}
 }
 @page cover{margin:0;background:${ink.bg};@top-left{content:none}@top-right{content:none}@bottom-left{content:none}@bottom-right{content:none}}
@@ -430,14 +430,15 @@ cite.source-cite>span{white-space:nowrap}
   text-align:right;
   font:600 6.6pt/1.62 var(--font-sans);
   letter-spacing:.08em;
-  text-transform:uppercase;
   font-variant-numeric:lining-nums tabular-nums;
   color:${ink.subtle};
 }
+.cover .book-published{letter-spacing:normal}
 .cover .meta-topical{
   display:inline-flex;
   align-items:center;
   gap:6pt;
+  text-transform:uppercase;
   color:${ink.fg};
 }
 .cover .mosaic-pips{display:inline-flex;gap:1pt;vertical-align:middle}
@@ -775,13 +776,13 @@ ${perPart((c, t) => `  section.sec[data-part="${c.index}"]{--tier:${t.darkPrimar
 		})
 		.join("");
 
-	// All cover text comes from memo.md front matter; the full-bleed plate is a CSS backdrop on `.cover` (text-free SVG).
+	// The cover pairs memo.md front matter with the publication label. The full-bleed plate is a text-free CSS backdrop.
 	await write(
 		"book/cover.html",
 		`<header id="memo-cover">
   <div class="masthead">
     <span class="brand">${renderBrandTileSvg(34, "plate")}<span>${esc(brand)}</span></span>
-    <span class="meta-right"><span class="meta-topical"><span class="mosaic-pips" aria-hidden="true"><i style="background:${PLATE.logo.coral}"></i><i style="background:${PLATE.logo.blue}"></i><i style="background:${PLATE.logo.yellow}"></i><i style="background:${PLATE.hues.cyan}"></i></span>${esc(meta.kind!)}</span><br>${esc(meta.edition!)}</span>
+    <span class="meta-right"><span class="meta-topical"><span class="mosaic-pips" aria-hidden="true"><i style="background:${PLATE.logo.coral}"></i><i style="background:${PLATE.logo.blue}"></i><i style="background:${PLATE.logo.yellow}"></i><i style="background:${PLATE.hues.cyan}"></i></span>${esc(meta.kind!)}</span><br><span class="book-published">${esc(publicationLabel)}</span></span>
   </div>
   <div class="cover-block-sep" aria-hidden="true"></div>
   <h1>${esc(meta.title!)}</h1>
@@ -796,7 +797,8 @@ ${perPart((c, t) => `  section.sec[data-part="${c.index}"]{--tier:${t.darkPrimar
 		title: meta.title,
 		short: meta.short ?? brand,
 		subtitle: meta.subtitle,
-		edition: meta.edition,
+		edition: publicationLabel,
+		publicationLabel,
 		author: meta.author ?? `${brand} ${meta.kind ?? "manual"}`,
 		kind: meta.kind,
 		theme: "cool",

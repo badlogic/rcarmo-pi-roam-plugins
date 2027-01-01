@@ -325,10 +325,13 @@
 	text-align: end;
 	font: 600 0.69rem / 1.55 var(--font-sans);
 	letter-spacing: 0.06em;
-	text-transform: uppercase;
 	color: var(--plate-muted);
 }
+.book-article .cover .book-published {
+	letter-spacing: normal;
+}
 .book-article .cover .meta-topical {
+	text-transform: uppercase;
 	color: var(--plate-fg);
 }
 .book-article .cover .meta-topical .mosaic-pips {

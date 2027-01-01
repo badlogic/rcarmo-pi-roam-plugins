@@ -1298,8 +1298,8 @@ const bookDescription = "Core abstractions, runtime components and plugin extens
 const bookImage = social("book", {
 	title: bookTitle,
 	description: bookDescription,
-	kicker: "ARCHITECTURE REFERENCE",
-	identifier: `${book.structure.meta.edition} · ${book.audit.pages} pages · PDF + Web`,
+	kicker: "ARCHITECTURE REFERENCE · PDF + WEB",
+	identifier: `${book.publicationLabel} · ${book.audit.pages} pp`,
 	icon: "brand",
 });
 publishBookPdf(OUT, book.pdfBytes);

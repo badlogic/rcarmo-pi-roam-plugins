@@ -222,5 +222,47 @@
   "label": "plugins/providers/README.md",
   "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/providers/README.md",
   "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "control",
+  "path": "sources/control-readme.md",
+  "label": "plugins/control/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/control/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "debug",
+  "path": "sources/debug-readme.md",
+  "label": "plugins/debug/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/debug/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "ssh",
+  "path": "sources/ssh-readme.md",
+  "label": "plugins/ssh/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/ssh/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "files",
+  "path": "sources/files-readme.md",
+  "label": "plugins/files/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/files/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "git",
+  "path": "sources/git-readme.md",
+  "label": "plugins/git/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/git/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "ports",
+  "path": "sources/ports-readme.md",
+  "label": "plugins/ports/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/ports/README.md",
+  "revision": "pi-roam 1.12.0"
  }
 ]

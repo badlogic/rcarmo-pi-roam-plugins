@@ -250,6 +250,13 @@
     ]
    },
    {
+    "id": "target",
+    "lines": [
+     6122,
+     6129
+    ]
+   },
+   {
     "id": "providers",
     "lines": [
      93,
@@ -275,13 +282,27 @@
  {
   "id": "C14",
   "status": "source-stated",
-  "text": "Execution backends implement the Machine interface under one access rule: people require See or Use, and agents require Work.",
+  "text": "Execution backends implement the Machine interface: See permits people to observe a machine, Use permits hands-on access through the current workspace, session agents require Work, and trusted server code can use the machine directly.",
   "sources": [
    {
     "id": "machines",
     "lines": [
      10,
      32
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2592,
+     2615
+    ]
+   },
+   {
+    "id": "radius",
+    "lines": [
+     55,
+     56
     ]
    }
   ]
@@ -324,7 +345,7 @@
  {
   "id": "C17",
   "status": "source-stated",
-  "text": "The runner forks one OS worker per active session, stops idle workers after five minutes, serialises transitions so two workers never overlap, and backs off crashes from one second to ten minutes.",
+  "text": "The runner forks one OS worker per active session in its own process group (killing starts over 60 seconds), stops idle workers after five minutes without references, calls, jobs or lingering objects, serialises transitions so two workers never overlap, backs off crashes and a second link loss within 60 seconds of recovery from one second to ten minutes, and suspends explicitly stopped sessions until retry.",
   "sources": [
    {
     "id": "runner",
@@ -359,13 +380,13 @@
  {
   "id": "C19",
   "status": "source-stated",
-  "text": "ThingsStore validates permissions and tree invariants inside one atomic SQLite commit step, returns uniform denied errors, flushes reactive World frames before resolving, and persists post-commit jobs in the same transaction.",
+  "text": "ThingsStore checks permissions and tree rules over current commit state in one SQLite transaction, returns a uniform denied error for refused callers (and structural refusals for tree violations), sends updated state before resolving on the server and caller link, and persists retryable lifecycle jobs in the same transaction.",
   "sources": [
    {
     "id": "things",
     "lines": [
      20,
-     35
+     42
     ]
    },
    {
@@ -373,6 +394,27 @@
     "lines": [
      232,
      246
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     1735,
+     1742
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     540,
+     548
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     665,
+     670
     ]
    }
   ]
@@ -422,7 +464,7 @@
  {
   "id": "C23",
   "status": "source-stated",
-  "text": "Durable records tool intent before execution, retries interrupted calls only when marked replay-safe, parks sleeping calls without holding a process, and faults tasks after five consecutive crash restarts.",
+  "text": "Durable commits tool intent before execution; an interrupted call reruns only when replay-safe while a committed park survives restart without running tool code, replay-safe callers reuse nested calls by key, and by default five interruptions without a new committed task state exhaust the restart limit with an error result or custom-task fault.",
   "sources": [
    {
     "id": "durable",
@@ -441,7 +483,14 @@
    {
     "id": "durable",
     "lines": [
-     400,
+     391,
+     396
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     398,
      436
     ]
    }
@@ -1339,6 +1388,321 @@
     "lines": [
      235,
      263
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C54",
+  "status": "source-stated",
+  "text": "Pi Roam merges plugin sources by key with device policy taking precedence over instance configuration and the app list, checks package compatibility before installation, and rolls out changes to the server, running workers and connected pages in order while requiring a restart for base-file edits.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     40,
+     44
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     698,
+     716
+    ]
+   },
+   {
+    "id": "control",
+    "lines": [
+     10,
+     58
+    ]
+   },
+   {
+    "id": "control",
+    "lines": [
+     99,
+     108
+    ]
+   },
+   {
+    "id": "runner",
+    "lines": [
+     19,
+     22
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     9543,
+     9615
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     9686,
+     9787
+    ]
+   },
+   {
+    "id": "page",
+    "lines": [
+     443,
+     456
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4038,
+     4088
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4112,
+     4119
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C55",
+  "status": "source-stated",
+  "text": "Facet builds refuse duplicate host packages while external catalogue rules forbid listing host packages in dependencies or including .npmrc files and symlinks, and compatibility-preserving cross-host contract changes deploy the dual-version provider before updating consumers.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     150,
+     163
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     186,
+     198
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4048,
+     4055
+    ]
+   },
+   {
+    "id": "catrules",
+    "lines": [
+     28,
+     31
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C56",
+  "status": "source-stated",
+  "text": "Chord routes client holds to session workers through the server by typed host address without interpreting payload parts (while Pi Roam's session route refuses worker-to-worker holds); relays preserve per-origin call ordering and fence re-admission with a ping and matching pong, eligible references on one consuming host share a wire hold, and providers can expose principal-specific views over a shared local store.",
+  "sources": [
+   {
+    "id": "chord",
+    "lines": [
+     83,
+     162
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     598,
+     656
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     1368,
+     1418
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     1548,
+     1566
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     170,
+     171
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C57",
+  "status": "source-stated",
+  "text": "When telemetry is enabled, Durable records submission and task-phase spans with control metadata while failed-phase diagnostics are capped at 500 characters and may hold caller content; optional trace propagation stores opaque carriers in submission and task JSON so reopened tasks can continue the original trace, and Session Info displays timings, cached-input counts and recorded system prompts.",
+  "sources": [
+   {
+    "id": "durable",
+    "lines": [
+     68,
+     93
+    ]
+   },
+   {
+    "id": "debug",
+    "lines": [
+     7,
+     50
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C58",
+  "status": "source-stated",
+  "text": "JSON watches report values, change operations and recoverable failures while derives publish one consistent update per commit, watched list readers pause when their last follower leaves, events deliver lossy messages without replay, and large byte transfers use an explicit chunk protocol with offset-based recovery.",
+  "sources": [
+   {
+    "id": "chord",
+    "lines": [
+     2958,
+     2972
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     3055,
+     3106
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     3180,
+     3193
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4979,
+     4996
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     669,
+     673
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     698,
+     699
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C59",
+  "status": "source-stated",
+  "text": "On This device, Node handles ordinary file access by default and uses the local daemon where available while a Unix watchdog cleans up tracked child process groups without a daemon; SSH workers connect through server-prepared targets without receiving Pi-managed keys or passwords (sharing the server's OS user), Radius traffic passes through the server relay, and machine and project MCP files originate HTTPS requests and token exchanges on the location machine.",
+  "sources": [
+   {
+    "id": "target",
+    "lines": [
+     2591,
+     2615
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2630,
+     2708
+    ]
+   },
+   {
+    "id": "machines",
+    "lines": [
+     93,
+     96
+    ]
+   },
+   {
+    "id": "ssh",
+    "lines": [
+     7,
+     78
+    ]
+   },
+   {
+    "id": "radius",
+    "lines": [
+     17,
+     57
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     638,
+     657
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C60",
+  "status": "source-stated",
+  "text": "Files checks resolved paths against the caller's current machine access so Read permits workspace-contributed folders and uploads while Use permits every folder the connection can reach; Git inspection runs without a shell or optional locks under a 15-second limit, and port forwarding requires a carrier supplied for the machine kind.",
+  "sources": [
+   {
+    "id": "files",
+    "lines": [
+     24,
+     30
+    ]
+   },
+   {
+    "id": "files",
+    "lines": [
+     86,
+     101
+    ]
+   },
+   {
+    "id": "git",
+    "lines": [
+     25,
+     41
+    ]
+   },
+   {
+    "id": "ports",
+    "lines": [
+     8,
+     28
+    ]
+   },
+   {
+    "id": "ports",
+    "lines": [
+     56,
+     79
     ]
    }
   ]
