@@ -2,7 +2,8 @@ import "@xterm/xterm/css/xterm.css";
 import { Button, SegmentedControl, Stack } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { type Access, ErrorLine, RowNote, useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
-import type { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal } from "@xterm/xterm";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ClusterKind, type GuestConsoleSerial, type GuestMachineSelection, messages } from "./contract.ts";
 import styles from "./proxmox.module.css";
@@ -41,8 +42,8 @@ function ConsoleTerminal({ access, id, label, ended }: { access: Edit; id: strin
 				})
 				.catch(fail);
 		};
-		void Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit")])
-			.then(([{ Terminal }, { FitAddon }]) => {
+		void Promise.resolve()
+			.then(() => {
 				if (life.signal.aborted) return;
 				const terminal = new Terminal({ scrollback: 1000, screenReaderMode: true, fontSize: 13 });
 				term = terminal;
@@ -106,7 +107,7 @@ function ConsoleTerminal({ access, id, label, ended }: { access: Edit; id: strin
 						);
 				};
 				void read().catch(fail);
-			}, fail)
+			})
 			.catch(fail);
 		return () => {
 			life.abort();
