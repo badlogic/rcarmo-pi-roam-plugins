@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.0] - 2027-01-01
+
+- Choose a personal activity window from one hour to seven days. The default remains 24 hours. Changing it uses cached activity and leaves the shared schedule and 30-day charts unchanged.
+
 ## [1.0.0] - 2026-12-29
 
 - Mark the repository activity, issue and pull request dashboard as the 1.0 release.
