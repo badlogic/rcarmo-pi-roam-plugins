@@ -36,6 +36,8 @@ import { type SendTarget, usePaneSend } from "../../shared/send-to-agent/send-to
 import { usePaneSendDeadline } from "../../shared/send-to-agent/use-deadline.ts";
 import { TransferPicker } from "../../shared/transfer-picker/transfer-picker.tsx";
 import {
+	DAY,
+	DEFAULT_FRESHNESS,
 	type Freshness,
 	FreshnessPreference,
 	freshness,
@@ -133,8 +135,6 @@ const itemUrl = (repo: string, item: Item) =>
 export function Dashboard({ client, state, target }: Props & { target?: SendTarget | undefined }) {
 	const { t } = useMessages(messages);
 	const [window] = usePreference(FreshnessPreference);
-	const duration = freshness[window];
-	const label = t(freshnessLabels[window]);
 	const longer = window === "3d" || window === "7d";
 	const history = useHeld(
 		TrackerHistory,
@@ -142,6 +142,9 @@ export function Dashboard({ client, state, target }: Props & { target?: SendTarg
 		historyMembers,
 	);
 	const extended = longer && history.kind === "ready";
+	const displayedWindow = longer && !extended ? DEFAULT_FRESHNESS : window;
+	const duration = freshness[displayedWindow];
+	const label = t(freshnessLabels[displayedWindow]);
 	const rows = extended ? history.held.data.rows : state.rows;
 	const loadingHistory = longer && state.settings.repos.length > 0 && history.kind === "loading";
 	const missingHistory = longer && (history.kind === "failed" || history.kind === "unavailable");
@@ -164,6 +167,19 @@ export function Dashboard({ client, state, target }: Props & { target?: SendTarg
 		});
 	}, []);
 	const send = usePaneSend(target);
+	// History can lag a refresh. Only the live 24-hour snapshot can establish sharing eligibility.
+	const verifiedRows = useMemo(
+		() =>
+			new Map(
+				state.rows
+					.filter(
+						(row) =>
+							row.public === true && state.settings.repos.includes(row.name) && !state.failed.includes(row.name),
+					)
+					.map((row) => [row.name, row]),
+			),
+		[state.rows, state.settings.repos, state.failed],
+	);
 	useEffect(() => {
 		if (loadingHistory) return;
 		setExpanded((current) => {
@@ -216,7 +232,8 @@ export function Dashboard({ client, state, target }: Props & { target?: SendTarg
 						duration={duration}
 						label={label}
 						stale={state.failed.includes(row.name)}
-						send={target && row.public === true && state.settings.repos.includes(row.name) ? send : undefined}
+						verified={target ? verifiedRows.get(row.name) : undefined}
+						send={send}
 						expanded={expanded.has(row.name)}
 						onToggle={toggle}
 					/>
@@ -231,6 +248,7 @@ const Repository = memo(function Repository({
 	duration,
 	label,
 	stale,
+	verified,
 	send,
 	expanded,
 	onToggle,
@@ -240,20 +258,33 @@ const Repository = memo(function Repository({
 	duration: number;
 	label: string;
 	stale: boolean;
-	send: ReturnType<typeof usePaneSend> | undefined;
+	verified: Repo | undefined;
+	send: ReturnType<typeof usePaneSend>;
 	expanded: boolean;
 	onToggle: (name: string) => void;
 }) {
 	const { t } = useMessages(messages);
-	const items = visibleItems(row, expanded);
 	const checkedAt = Date.now();
-	const repoExpiry = send && !stale ? Math.min(row.at + VISIBILITY_MAX_AGE, row.active + duration) : 0;
+	const shareDuration = Math.min(duration, DAY);
+	const shareRepo =
+		verified && row.at === verified.at && row.active === verified.active && row.public === verified.public
+			? verified
+			: undefined;
+	const shareItems = useMemo(
+		() => shareRepo && new Map(shareRepo.items.map((item) => [item.number, item])),
+		[shareRepo],
+	);
+	const repoExpiry = shareRepo ? Math.min(shareRepo.at + VISIBILITY_MAX_AGE, shareRepo.active + shareDuration) : 0;
 	let nextExpiry = Infinity;
-	const expiry = (item: Item) => Math.min(repoExpiry, item.updated + duration);
-	for (const item of items) {
-		const end = expiry(item);
-		if (end > checkedAt) nextExpiry = Math.min(nextExpiry, end);
-	}
+	const items = visibleItems(row, expanded).map((item) => {
+		const proof = shareItems?.get(item.number);
+		const expiresAt =
+			proof && proof.pr === item.pr && proof.created === item.created && proof.updated === item.updated
+				? Math.min(repoExpiry, proof.updated + shareDuration)
+				: 0;
+		if (expiresAt > checkedAt) nextExpiry = Math.min(nextExpiry, expiresAt);
+		return { item, expiresAt };
+	});
 	usePaneSendDeadline(nextExpiry);
 	const age = (at: number) => {
 		const minutes = Math.max(0, Math.floor((now - at) / 60_000));
@@ -280,9 +311,8 @@ const Repository = memo(function Repository({
 			{row.items.length > 0 && (
 				<table className={styles.work} aria-label={t("table", row.name, label)}>
 					<tbody>
-						{items.map((item) => {
+						{items.map(({ item, expiresAt }) => {
 							const url = itemUrl(row.name, item);
-							const expiresAt = expiry(item);
 							const kind = t(item.pr ? "pr" : "issue");
 							return (
 								<tr key={url}>
@@ -300,7 +330,7 @@ const Repository = memo(function Repository({
 									</td>
 									<td className={styles.shareSlot}>
 										{expiresAt > checkedAt &&
-											send?.({
+											send({
 												t,
 												source: t("title"),
 												context: url,

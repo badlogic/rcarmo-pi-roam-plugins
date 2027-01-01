@@ -76,8 +76,8 @@ export const Tracker = githubPlugin.remote("tracker", {
 	},
 });
 
-// Only panes that request a longer window receive older open titles. Tracking
-// settings and refresh still use the existing owner-only Tracker remote.
+// Only panes that request a longer window receive older open titles. These
+// rows are for display. Settings, refresh and share verification use Tracker.
 export const TrackerHistory = githubPlugin.remote("tracker-history", {
 	version: 1,
 	params: { window: oneOf("3d", "7d") },

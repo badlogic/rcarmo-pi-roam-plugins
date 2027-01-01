@@ -25,9 +25,10 @@ async function mount(
 	repos = ["team/one", "team/quiet", "team/second"],
 	beforeSave?: () => Promise<void>,
 	calls?: string[],
-	both = false,
+	{ both = false, fallback }: { both?: boolean; fallback?: Promise<void> | "unavailable" } = {},
 ) {
 	const now = Date.now();
+	const quietAt = now - DAY + (fallback ? 60_000 : -5_000);
 	const row = {
 		name: "team/one",
 		active: now,
@@ -42,7 +43,7 @@ async function mount(
 		})),
 		items: [
 			{ pr: true, title: "Fresh work", number: 3, created: now, updated: now },
-			{ pr: false, title: "Old work", number: 2, created: now - 2 * DAY, updated: now - DAY - 5000 },
+			{ pr: false, title: "Old work", number: 2, created: now - 2 * DAY, updated: quietAt },
 			...Array.from({ length: 6 }, (_, i) => ({
 				pr: false,
 				title: `Other work ${i}`,
@@ -54,7 +55,7 @@ async function mount(
 	};
 	const snapshot: Snapshot = {
 		zone: "UTC",
-		settings: { repos, start: 0, end: 0, enabled: true },
+		settings: { repos, start: 0, end: 0, enabled: !fallback },
 		busy: false,
 		last: now,
 		failed: [],
@@ -75,7 +76,7 @@ async function mount(
 				],
 			},
 			row,
-			{ ...row, active: now - DAY - 5000, name: "team/quiet", items: [row.items[1]!] },
+			{ ...row, active: quietAt, name: "team/quiet", items: [row.items[1]!] },
 		],
 	};
 	let saved = snapshot.settings;
@@ -121,10 +122,15 @@ async function mount(
 							TrackerHistory,
 							({ window }, _principal, _admitted, self) => {
 								requested.push(window);
+								if (fallback && fallback !== "unavailable")
+									self.open(
+										() => fallback,
+										() => {},
+									);
 								const cell = self.writable(recent(snapshot.rows, now, freshness[window]));
 								return { rows: self.derive([cell], ([rows]) => rows) };
 							},
-							{ admit: () => constant(allow({})) },
+							{ admit: () => constant(fallback === "unavailable" ? deny("History unavailable") : allow({})) },
 						),
 				},
 			],
@@ -146,7 +152,7 @@ async function mount(
 			<TrackerPane preferences={preferences} />
 		),
 	);
-	return { page, settings: () => saved, requested };
+	return { page, settings: () => saved, requested, sampledAt: now };
 }
 const button = (name: string) => getByRole(document.body, "button", { name });
 it("links recent open work, hides inactive rows, provides exact daily values and clears on refresh", async (test) => {
@@ -301,7 +307,9 @@ it("opens dashboards without requests and lists repositories only on preferences
 for (const viewport of [DESKTOP, PHONE]) {
 	it(`chooses and saves a personal activity window at ${viewport.width}px`, async (test) => {
 		const calls: string[] = [];
-		const { page, requested, settings } = await mount(test, false, false, undefined, undefined, calls, true);
+		const { page, requested, settings } = await mount(test, false, false, undefined, undefined, calls, {
+			both: true,
+		});
 		await page.behavior.setViewport(viewport, "light");
 		const { screen, user } = page;
 		await screen.findByRole("table", { name: "Open changes in team/one · Last 24 hours" });
@@ -332,5 +340,47 @@ for (const viewport of [DESKTOP, PHONE]) {
 			end: 0,
 			enabled: true,
 		});
+	});
+}
+
+for (const status of ["loading", "unavailable"] as const) {
+	it(`ages paused activity out of the 24-hour fallback while wide history is ${status}`, async (test) => {
+		const gate = Promise.withResolvers<void>();
+		const calls: string[] = [];
+		const browserWindow: Window = window;
+		const realInterval = browserWindow.setInterval;
+		const ticks = new Set<() => void>();
+		browserWindow.setInterval = (handler, delay, ...args) => {
+			if (delay === 30_000 && typeof handler === "function") ticks.add(() => handler(...args));
+			return realInterval.call(browserWindow, handler, delay, ...args);
+		};
+		try {
+			const { page, sampledAt } = await mount(test, false, false, undefined, undefined, calls, {
+				fallback: status === "loading" ? gate.promise : "unavailable",
+			});
+			const { screen } = page;
+			await screen.findByText(/Schedule paused/);
+			await page.behavior.setPreference(FreshnessPreference, "7d");
+			await screen.findByText(
+				status === "loading" ? /Loading activity for the selected window/ : /Could not load the selected window/,
+			);
+			const quiet = within(await screen.findByRole("region", { name: "team/quiet" }));
+			assert.ok(quiet.getByRole("link", { name: /Old work/ }));
+			assert.ok(ticks.size > 0, "a pane age tick is registered");
+			const clock = test.mock.method(Date, "now", () => sampledAt + 60_001);
+			try {
+				for (const tick of [...ticks]) tick();
+			} finally {
+				clock.mock.restore();
+			}
+			await waitFor(() => assert.equal(screen.queryByRole("region", { name: "team/quiet" }) === null, true), {
+				onTimeout: (error) => error,
+			});
+			assert.ok(screen.getByRole("table", { name: "Open changes in team/one · Last 24 hours" }));
+			assert.deepEqual(calls, []);
+		} finally {
+			browserWindow.setInterval = realInterval;
+			gate.resolve();
+		}
 	});
 }
