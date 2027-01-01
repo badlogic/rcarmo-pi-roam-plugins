@@ -179,7 +179,7 @@
       "pluginName": "rcarmo.dream",
       "packageName": "@rcarmo/pi-roam-plugin-dream",
       "title": "Dream",
-      "version": "0.2.11",
+      "version": "0.2.12",
       "description": "Nightly 4-phase memory consolidation with optional model synthesis, derived SQLite FTS5 Markdown chunk index, and fail-closed revision-cited note recall.",
       "icon": "neurology",
       "iconSvg": "plugins/dream/icon.svg",
@@ -215,7 +215,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.dream"
       },
-      "updatedAt": "2026-12-28",
+      "updatedAt": "2027-01-01",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
