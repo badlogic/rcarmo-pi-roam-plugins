@@ -55,7 +55,7 @@ function siteFile(file: string): boolean {
 	return (
 		siteFiles.has(file) ||
 		/^plugins\/[a-z][a-z0-9]*\/(?:(?:README|CHANGELOG)\.md|docs\/[^/]+\.md)$/.test(file) ||
-		/^(docs|assets\/screenshots|scripts\/site)\//.test(file) ||
+		/^(book|docs|assets\/screenshots|scripts\/site)\//.test(file) ||
 		/^shared\/[a-z][a-z0-9-]*\/(?:README\.md|preview\/(?:index\.ts|client\.ts|style\.css))$/.test(file)
 	);
 }
