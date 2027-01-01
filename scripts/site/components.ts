@@ -4,6 +4,7 @@ import { marked, type Tokens } from "marked";
 import { isExportDeclaration, isImportDeclaration, isStringLiteral } from "typescript/ast/is";
 import { API } from "typescript/async";
 import type { Catalog } from "../sync-catalog.ts";
+import { isComponentDirectory } from "./component-directories.ts";
 
 const root = resolve(import.meta.dir, "../..");
 const shared = join(root, "shared");
@@ -134,10 +135,7 @@ export function validateExample(name: string, example: Example) {
 export async function collectComponents(plugins: Catalog["plugins"]) {
 	const usage = await componentConsumers(root, plugins);
 	const names = readdirSync(shared, { withFileTypes: true })
-		.filter(
-			(item) =>
-				item.isDirectory() && !item.name.startsWith(".") && item.name !== "node_modules" && item.name !== "test",
-		)
+		.filter((item) => item.isDirectory() && isComponentDirectory(item.name))
 		.map((item) => item.name)
 		.sort();
 	const entries = await Promise.all(

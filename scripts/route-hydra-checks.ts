@@ -58,6 +58,7 @@ export function planHydraChecks(files: readonly string[], nativeDependencyChange
 				file === ".github/workflows/hydra.yml" ||
 				file === "scripts/route-hydra-checks.ts" ||
 				file === "scripts/lib/hydra-lock-impact.ts" ||
+				file === "scripts/lib/bun-lock-closure.ts" ||
 				file === "scripts/lib/main-push-baseline.ts" ||
 				file.startsWith(".github/actions/setup-pinned-bun/") ||
 				file.startsWith(".github/actions/install-frozen-bun/"),

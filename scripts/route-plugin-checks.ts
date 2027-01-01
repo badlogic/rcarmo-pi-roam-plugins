@@ -1,8 +1,10 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { join, posix, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { catalogueDependencyImpact, catalogueInputsAt } from "./lib/catalog-site-impact.ts";
 import { isCommitSha, lastValidatedMainPush, type ReadActions, readActions } from "./lib/main-push-baseline.ts";
+import { isComponentDirectory } from "./site/component-directories.ts";
 
 const slugPattern = /^[a-z][a-z0-9]*$/u;
 
@@ -35,13 +37,16 @@ const siteInputs = new Set([
 	"scripts/lib/social-cards.ts",
 	"scripts/lib/markdown-comments.ts",
 	"shared/kurowire-MIT.txt",
+	"shared/README.md",
 ]);
 export function affectsSite(file: string, shipped: ReadonlySet<string>) {
 	if (siteInputs.has(file)) return true;
 	if (file.startsWith("book/") || /^assets\/(?:icons|screenshots)\//u.test(file)) return true;
 	if (/^scripts\/site\//u.test(file) && !/\.test\.[cm]?[jt]sx?$/u.test(file)) return true;
-	if (/^shared\/[a-z][a-z0-9-]*\/(?:README\.md|preview\/(?:index\.ts|client\.ts|style\.css))$/u.test(file))
-		return true;
+	const component = /^shared\/([a-z][a-z0-9-]*)\/(?:README\.md|preview\/(?:index\.ts|client\.ts|style\.css))$/u.exec(
+		file,
+	)?.[1];
+	if (component && isComponentDirectory(component)) return true;
 	const plugin = /^plugins\/([a-z][a-z0-9]*)\/(?:README\.md|CHANGELOG\.md|icon\.svg)$/u.exec(file)?.[1];
 	return plugin !== undefined && shipped.has(plugin);
 }
@@ -52,10 +57,12 @@ export function planChecks(
 	publishedFiles: readonly string[],
 	slugs: readonly string[],
 	previewInputs: ReadonlySet<string> = new Set(),
+	dependencies = { published: false, validation: false },
 ) {
 	const selected = selectPluginsForChangedFiles(files, slugs);
 	const shipped = new Set(slugs);
-	const siteChanged = publishedFiles.some((file) => affectsSite(file, shipped) || previewInputs.has(file));
+	const siteChanged =
+		dependencies.published || publishedFiles.some((file) => affectsSite(file, shipped) || previewInputs.has(file));
 	return {
 		plugins: selected.join(","),
 		matrix: { include: selected.map((plugin) => ({ plugin })) },
@@ -65,7 +72,7 @@ export function planChecks(
 				file === "scripts/test-shared-components.ts" ||
 				["BUN_VERSION", "NODE_VERSION", "bunfig.toml", "bun.lock", "package.json"].includes(file),
 		),
-		siteCheck: siteChanged || files.includes("site-layout.test.ts"),
+		siteCheck: siteChanged || dependencies.validation || files.includes("site-layout.test.ts"),
 		publish: event !== "pull_request" && siteChanged,
 	};
 }
@@ -80,40 +87,6 @@ function gitReader(cwd: string) {
 function changedPaths(git: ReturnType<typeof gitReader>, base: string, head: string) {
 	// Don't coalesce renames: both the removed and added paths affect surviving plugins.
 	return git("diff", "--no-renames", "--name-only", "-z", base, head, "--")?.split("\0").filter(Boolean);
-}
-
-/** Collect literal local imports reachable from real preview entries at either
- * committed endpoint. Do not scan plugin consumers: usage and rank are snapshots
- * of a genuine site publish, not reasons to publish on their own. */
-function sharedPreviewInputs(git: ReturnType<typeof gitReader>, commit: string) {
-	const tree = git("ls-tree", "-r", "--name-only", "-z", commit, "--", "shared", "scripts/site");
-	if (tree === undefined) throw new Error("Cannot read the preview input tree");
-	const files = new Set(tree.split("\0").filter(Boolean));
-	const visited = new Set<string>();
-	const scanner = new Bun.Transpiler({ loader: "tsx" });
-	const visit = (file: string) => {
-		if (visited.has(file)) return;
-		visited.add(file);
-		if (!/\.(?:css|[cm]?[jt]sx?)$/u.test(file)) return;
-		const text = git("show", `${commit}:${file}`);
-		if (text === undefined) throw new Error(`Cannot read preview input ${file}`);
-		const imports = file.endsWith(".css")
-			? [...text.matchAll(/(?:@import\s+(?:url\(\s*)?|url\(\s*)["']?([^"'\s);]+)/gu)].map((m) => m[1]!)
-			: scanner.scanImports(text).map(({ path }) => path);
-		for (const name of imports) {
-			if (!/^\.\.?\//u.test(name)) continue;
-			const path = posix.join(posix.dirname(file), name.split(/[?#]/u)[0]!);
-			const stem = path.replace(/\.jsx?$/u, "");
-			const candidates = [path, `${stem}.ts`, `${stem}.tsx`, `${path}/index.ts`];
-			const local = candidates.find((item) => files.has(item));
-			if (local) visit(local);
-			// A preview path that leaves these trees (or was removed) is surfaced by
-			// the site build whenever its importing entry changes.
-		}
-	};
-	for (const file of files)
-		if (/^shared\/[a-z][a-z0-9-]*\/preview\/(?:index\.ts|client\.ts|style\.css)$/u.test(file)) visit(file);
-	return visited;
 }
 
 export function deployedSource(cwd: string, head: string) {
@@ -157,10 +130,29 @@ export async function changedFilesForEvent(
 	const publishedBase = event === "pull_request" ? base : deployedSource(cwd, head);
 	const publishedFiles = publishedBase === base ? files : changedPaths(git, publishedBase, head);
 	if (!files || !publishedFiles) throw new Error("Cannot verify both source diffs; refusing routing.");
+	const inputCache = new Map<string, ReturnType<typeof catalogueInputsAt>>();
+	const inputs = (commit: string) => {
+		const cached = inputCache.get(commit) ?? catalogueInputsAt(git, commit);
+		inputCache.set(commit, cached);
+		return cached;
+	};
 	const previewInputs = publishedFiles.some((file) => file.startsWith("shared/"))
-		? new Set([...sharedPreviewInputs(git, publishedBase), ...sharedPreviewInputs(git, head)])
+		? new Set([...inputs(publishedBase).output.visited, ...inputs(head).output.visited])
 		: new Set<string>();
-	return { base, publishedBase, files, publishedFiles, previewInputs };
+	const impact = (from: string, paths: readonly string[]) => {
+		if (!paths.some((path) => path === "bun.lock" || path === "package.json")) return { output: false, test: false };
+		return catalogueDependencyImpact(git, from, head, inputs(from), inputs(head));
+	};
+	const validation = impact(base, files);
+	const published = publishedBase === base ? validation : impact(publishedBase, publishedFiles);
+	return {
+		base,
+		publishedBase,
+		files,
+		publishedFiles,
+		previewInputs,
+		dependencies: { validation: validation.output || validation.test, published: published.output },
+	};
 }
 
 if (import.meta.main) {
@@ -186,7 +178,7 @@ if (import.meta.main) {
 		GITHUB_STEP_SUMMARY,
 	} = process.env;
 	delete process.env.GITHUB_ACTIONS_READ_TOKEN;
-	const { base, publishedBase, files, publishedFiles, previewInputs } = await changedFilesForEvent(
+	const { base, publishedBase, files, publishedFiles, previewInputs, dependencies } = await changedFilesForEvent(
 		root,
 		{ event: EVENT_NAME, ref: GITHUB_REF, repository: GITHUB_REPOSITORY, prBase: PR_BASE_SHA, head: HEAD_SHA },
 		readActions(GITHUB_API_URL, GITHUB_ACTIONS_READ_TOKEN),
@@ -197,6 +189,7 @@ if (import.meta.main) {
 		publishedFiles,
 		slugs,
 		previewInputs,
+		dependencies,
 	);
 	if (GITHUB_OUTPUT)
 		await Bun.write(

@@ -340,6 +340,11 @@ test("site, publication, and exact one-plugin entries have separate triggers", (
 		"package.json",
 		"BUN_VERSION",
 		"README.md",
+		"shared/test/README.md",
+		"shared/test/preview/index.ts",
+		"shared/test/preview/client.ts",
+		"shared/node_modules/README.md",
+		"shared/.fixtures/README.md",
 		"AGENTS.md",
 		".github/workflows/build.yml",
 		"shared/markdown-source/view.ts",
@@ -361,6 +366,8 @@ test("site, publication, and exact one-plugin entries have separate triggers", (
 		"assets/icons/brand.svg",
 		"plugins/flint/README.md",
 		"plugins/flint/CHANGELOG.md",
+		"shared/README.md",
+		"shared/testing/README.md",
 		"shared/viewport/README.md",
 		"shared/viewport/preview/client.ts",
 	]) {
@@ -411,6 +418,7 @@ test("uses NUL diff names, both sides of renames, PR merge base and separate dep
 			files: paths,
 			publishedFiles: paths,
 			previewInputs: new Set(),
+			dependencies: { validation: false, published: false },
 		});
 		for (const event of ["push", "workflow_dispatch"]) {
 			const result = await changedFilesForEvent(dir, { ...context, event }, checkedHead(validated));
@@ -638,4 +646,68 @@ test("caches only downloads, and Hydra prepares SBOMs and artifacts only for an 
 	expect(release?.needs).toEqual(["gate", "build", "installer"]);
 	for (const step of release?.steps.filter((step) => step.uses?.startsWith("actions/download-artifact")) ?? [])
 		expect(step.with?.name).toContain(`\${{ github.run_attempt }}`);
+});
+
+test("routes exact catalogue lock closures, keeping test-only inputs and the Pages baseline separate", async () => {
+	await withHistory(async ({ dir, git, commit }) => {
+		const root = { name: "demo", devDependencies: { pagedjs: "0.4.3", jsdom: "31.0.1" } };
+		const row = (id: string, dependencies = {}) => [id, "", { dependencies }, "fixture-integrity"];
+		const original = {
+			lockfileVersion: 2,
+			configVersion: 1,
+			workspaces: { "": root },
+			packages: {
+				pagedjs: row("pagedjs@0.4.3", { parser: "^1.0.0" }),
+				parser: row("parser@1.0.0"),
+				jsdom: row("jsdom@31.0.1"),
+				"@biomejs/biome": row("@biomejs/biome@2.3.5"),
+				unrelated: row("unrelated@1.0.0"),
+			},
+		};
+		await writeFixture(dir, {
+			"build.ts": 'import "pagedjs";',
+			"site-layout.test.ts": 'import "jsdom";',
+			"shared/test/preview/index.ts": 'import "unrelated";',
+			"shared/test/README.md": "This directory is not a gallery component.",
+			"package.json": JSON.stringify(root),
+			"bun.lock": JSON.stringify(original),
+		});
+		const base = commit("published book runtime");
+		git("update-ref", "refs/remotes/origin/gh-pages", commit(`deploy: ${base}`));
+		const route = async (head: string, event = "push", checked = base) => {
+			const diff = await changedFilesForEvent(
+				dir,
+				{ event, ref: "refs/heads/main", repository, prBase: base, head },
+				checkedHead(checked),
+			);
+			return planChecks(event, diff.files, diff.publishedFiles, [], diff.previewInputs, diff.dependencies);
+		};
+		const writeLock = async (patch: Record<string, ReturnType<typeof row>>) => {
+			git("reset", "--hard", base);
+			await writeFixture(dir, {
+				"bun.lock": JSON.stringify({ ...original, packages: { ...original.packages, ...patch } }),
+			});
+			return commit("lock change");
+		};
+		const unrelated = await writeLock({ unrelated: row("unrelated@2.0.0") });
+		expect(await route(unrelated)).toMatchObject({ plugins: "", siteCheck: false, publish: false });
+		const relocated = await writeLock({ parser: row("parser@2.0.0"), "pagedjs/parser": original.packages.parser });
+		expect(await route(relocated)).toMatchObject({ siteCheck: false, publish: false });
+		const siteTool = await writeLock({ jsdom: row("jsdom@31.0.1+new") });
+		expect(await route(siteTool)).toMatchObject({ siteCheck: true, publish: false });
+		const output = await writeLock({ parser: row("parser@1.1.0") });
+		expect(await route(output)).toMatchObject({ siteCheck: true, publish: true });
+		expect(await route(output, "pull_request")).toMatchObject({ siteCheck: true, publish: false });
+		const direct = await writeLock({ pagedjs: row("pagedjs@0.4.3+new", { parser: "^1.0.0" }) });
+		expect(await route(direct)).toMatchObject({ siteCheck: true, publish: true });
+		await writeFixture(dir, { ".github/workflows/build.yml": "# no site input" });
+		expect(await route(commit("checked output still waiting to publish"), "push", direct)).toMatchObject({
+			siteCheck: true,
+			publish: true,
+		});
+		await writeFixture(dir, { "bun.lock": "{ corrupt lock" });
+		await expect(route(commit("malformed lock"))).rejects.toThrow(
+			"Check the committed package.json and frozen bun.lock endpoints",
+		);
+	});
 });

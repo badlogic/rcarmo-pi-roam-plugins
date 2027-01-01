@@ -10,6 +10,7 @@ on:
       - '.github/actions/setup-pinned-bun/**'
       - 'scripts/route-hydra-checks.ts'
       - 'scripts/lib/hydra-lock-impact.ts'
+      - 'scripts/lib/bun-lock-closure.ts'
       - '.github/actions/install-frozen-bun/**'
       - 'bunfig.toml'
       - 'scripts/lib/main-push-baseline.ts'
