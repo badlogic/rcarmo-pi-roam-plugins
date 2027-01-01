@@ -1,7 +1,22 @@
 // Restic v3: scheduling and run attribution. Earlier wire schemas are intentionally frozen.
-import { arr, bool, int, nul, obj, oneOf, opt, PersonId, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import {
+	admin,
+	arr,
+	bool,
+	int,
+	nul,
+	obj,
+	oneOf,
+	opt,
+	PersonId,
+	type Static,
+	str,
+	union,
+} from "@earendil-works/pi-roam/v1";
 import { RunKindSchema as BaseRunKindSchema, summaryFieldsV1 } from "./contract-v1.ts";
 import { RepositoryKind as KindV2, RunKindSchema } from "./contract-v2.ts";
+import { messages } from "./messages.ts";
+import { resticPlugin } from "./plugin.ts";
 import { MAX_BACKUP_OPTIONS } from "./validate.ts";
 
 export * from "./contract-v2.ts";
@@ -11,9 +26,23 @@ const ConfigRevision = int({ min: 0 });
 
 const ScheduleRevision = str({ min: 36, max: 36 });
 const ScheduleTimestamp = int({ min: 0 });
-const ScheduleOutcomeSchema = oneOf("missed", "interrupted", "busy", "blocked", "succeeded", "failed");
+const ScheduleOutcomeSchema = oneOf(
+	"missed",
+	"interrupted",
+	"busy",
+	"blocked",
+	"succeeded",
+	"failed",
+	"rotated",
+	"rotation-failed",
+);
 const ScheduleAuditSchema = arr(
-	obj({ at: ScheduleTimestamp, outcome: ScheduleOutcomeSchema, authorizer: union([PersonId, nul()]) }),
+	obj({
+		at: ScheduleTimestamp,
+		outcome: ScheduleOutcomeSchema,
+		authorizer: union([PersonId, nul()]),
+		detail: opt(str({ max: 66_000 })),
+	}),
 	{ max: 20 },
 );
 export type ScheduleAudit = Static<typeof ScheduleAuditSchema>;
@@ -24,6 +53,8 @@ export const ScheduleStatusSchema = obj({
 	configRevision: ConfigRevision,
 	nextAt: union([ScheduleTimestamp, nul()]),
 	running: bool(),
+	// Optional so a pre-rotation client can still read schedule state; absent means off.
+	autoRotate: opt(bool()),
 	last: union([obj({ at: ScheduleTimestamp, outcome: ScheduleOutcomeSchema }), nul()]),
 });
 export type ScheduleStatus = Static<typeof ScheduleStatusSchema>;
@@ -50,43 +81,55 @@ export const RepositorySummarySchema = obj({
 });
 export type RepositorySummary = Static<typeof RepositorySummarySchema>;
 
-export const RepositoryKind = KindV2.evolve((e) =>
-	e
-		.state("summary", RepositorySummarySchema)
-		.result("setRepository", RepositorySummarySchema)
-		.result("setCredential", RepositorySummarySchema)
-		.result("clearCredential", RepositorySummarySchema)
-		.addState("schedule", union([ScheduleStatusSchema, nul()]))
-		.addState("scheduleAudit", ScheduleAuditSchema)
-		.addMethod(
-			"setSchedule",
-			obj({
-				expectedRevision: ConfigRevision,
-				expectedSchedule: union([ScheduleRevision, nul()]),
-				cron: str({ min: 1, max: 128 }),
-				timezone: str({ min: 1, max: 100 }),
-			}),
-			ScheduleRevision,
-		)
-		.addMethod("pauseSchedule", obj({ expectedSchedule: ScheduleRevision }), ScheduleRevision)
-		// The implementation requires the server principal and a durable claim.
-		.addMethod(
-			"fireScheduledBackup",
-			obj({ token: ScheduleRevision }),
-			oneOf("busy", "blocked", "succeeded", "failed", "interrupted"),
-		)
-		.changeTick("read", { gives: ["summary", "schedule"] })
-		.changeTick("edit", {
-			gives: [
-				"destructive",
-				"init",
-				"setRepository",
-				"setCredential",
-				"clearCredential",
+export const SnapshotInspectorRole = resticPlugin.role("snapshotinspector", {
+	label: messages.message("roleSnapshotInspector"),
+});
+
+export const RepositoryKind = KindV2.evolve(
+	(e) =>
+		e
+			.state("summary", RepositorySummarySchema)
+			.result("setRepository", RepositorySummarySchema)
+			.result("setCredential", RepositorySummarySchema)
+			.result("clearCredential", RepositorySummarySchema)
+			.addState("schedule", union([ScheduleStatusSchema, nul()]))
+			.addState("scheduleAudit", ScheduleAuditSchema)
+			.addMethod(
 				"setSchedule",
-				"pauseSchedule",
+				obj({
+					expectedRevision: ConfigRevision,
+					expectedSchedule: union([ScheduleRevision, nul()]),
+					cron: str({ min: 1, max: 128 }),
+					timezone: str({ min: 1, max: 100 }),
+					// Separate opt-in for automated rotation; absent (older clients) means off.
+					autoRotate: opt(bool()),
+				}),
+				ScheduleRevision,
+			)
+			.addMethod("pauseSchedule", obj({ expectedSchedule: ScheduleRevision }), ScheduleRevision)
+			// The implementation requires the server principal and a durable claim.
+			.addMethod(
 				"fireScheduledBackup",
-				"scheduleAudit",
-			],
-		}),
+				obj({ token: ScheduleRevision }),
+				oneOf("busy", "blocked", "succeeded", "failed", "interrupted"),
+			)
+			.changeTick("read", { gives: ["summary", "schedule"] })
+			.addTick("agentInspect", {
+				label: messages.message("tickAgentInspect"),
+				gives: ["read", "browseSnapshot", "diffSnapshots"],
+			})
+			.changeTick("edit", {
+				gives: [
+					"destructive",
+					"init",
+					"setRepository",
+					"setCredential",
+					"clearCredential",
+					"setSchedule",
+					"pauseSchedule",
+					"fireScheduledBackup",
+					"scheduleAudit",
+				],
+			}),
+	{ for: { agentInspect: "agents" }, atLeast: { agentInspect: [admin, SnapshotInspectorRole] } },
 );
