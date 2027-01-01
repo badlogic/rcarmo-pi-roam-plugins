@@ -1,0 +1,1129 @@
+[
+ {
+  "id": "C1",
+  "status": "source-stated",
+  "text": "Pi Roam runs one server per installation, one worker process per active session, and all higher-level features as plugins over Chord and Durable, importing Pi Roam exclusively through its public /v1 API.",
+  "sources": [
+   {
+    "id": "readme",
+    "lines": [
+     3,
+     11
+    ]
+   },
+   {
+    "id": "pkg",
+    "lines": [
+     14,
+     40
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C2",
+  "status": "source-stated",
+  "text": "Beyond the base server, apps, kinds of things, agent tools, prompt sections, execution machines and model providers are implemented as plugins.",
+  "sources": [
+   {
+    "id": "overview",
+    "lines": [
+     14,
+     18
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C3",
+  "status": "observed",
+  "text": "Pi Roam 1.12.0 ships 44 built-in plugin directories alongside Chord 1.12.0, pi-durable 1.12.0, pi-codemode 1.12.0, pi-env 1.12.0 and Elanor React 0.3.3.",
+  "sources": [
+   {
+    "id": "install",
+    "lines": [
+     1,
+     7
+    ]
+   },
+   {
+    "id": "pkg",
+    "lines": [
+     145,
+     152
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C4",
+  "status": "source-stated",
+  "text": "Optional plugins fail open: a broken plugin is excluded without stopping startup unless required, disabled plugins are neither built nor loaded, and optional plugins toggle live without a daemon restart.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     28,
+     38
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C5",
+  "status": "source-stated",
+  "text": "Plugins share no live module instances outside host packages; cross-plugin coordination occurs solely through versioned Chord contracts, component tokens, place registries and JSON-defaulted named contexts.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     169,
+     175
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     210,
+     212
+    ]
+   },
+   {
+    "id": "page",
+    "lines": [
+     20,
+     26
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C6",
+  "status": "source-stated",
+  "text": "Workspaces form a single rooted tree from Global down to leaf sessions, and every thing belongs to a single home workspace whose descendants inherit visibility unless hidden.",
+  "sources": [
+   {
+    "id": "target",
+    "lines": [
+     64,
+     73
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C7",
+  "status": "source-stated",
+  "text": "Content kinds stay at their home workspace, whereas configuration kinds govern their workspace and descendants through additive accumulation or nearest-visible override, with per-place suppression.",
+  "sources": [
+   {
+    "id": "overview",
+    "lines": [
+     20,
+     28
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     279,
+     290
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C8",
+  "status": "source-stated",
+  "text": "People assign four role rungs (Viewer, Participant, Editor, Admin) or None; each kind maps its ticks to minimum rungs by party kind, and Chord omits ungranted members from the returned reference.",
+  "sources": [
+   {
+    "id": "target",
+    "lines": [
+     70,
+     72
+    ]
+   },
+   {
+    "id": "overview",
+    "lines": [
+     30,
+     35
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C9",
+  "status": "source-stated",
+  "text": "Server implementations of kinds contain no permission conditionals because ungranted operations are absent from admitted object references.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     482,
+     485
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C10",
+  "status": "source-stated",
+  "text": "Browser views, full-page apps and worker tools act through admitted references or workspace calls, traversing identical World and ThingsStore checks.",
+  "sources": [
+   {
+    "id": "target",
+    "lines": [
+     75,
+     92
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C11",
+  "status": "source-stated",
+  "text": "A session's agents form a party holding Editor in their own session and capped at Participant on ancestor things unless a tick opts into child-workspace evaluation.",
+  "sources": [
+   {
+    "id": "overview",
+    "lines": [
+     39,
+     41
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     86,
+     90
+    ]
+   },
+   {
+    "id": "machines",
+    "lines": [
+     15,
+     21
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C12",
+  "status": "source-stated",
+  "text": "Agents receive no automatic owner role on things they create; calls failing for lack of a role name the missing capability and point to temporary elevation.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     536,
+     539
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     148,
+     152
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C13",
+  "status": "source-stated",
+  "text": "Stored secret plaintexts, ciphertexts and vault keys never enter workers, browser tabs, tool outputs, prompts or transcripts; plugins encrypt per-thing AES-256-GCM values through the server-only Secrets contract.",
+  "sources": [
+   {
+    "id": "secrets",
+    "lines": [
+     20,
+     27
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     625,
+     638
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C14",
+  "status": "source-stated",
+  "text": "Execution backends implement the Machine interface under one access rule: people require See or Use, and agents require Work.",
+  "sources": [
+   {
+    "id": "machines",
+    "lines": [
+     10,
+     32
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C15",
+  "status": "source-stated",
+  "text": "The base installs no default approval gates on tool calls; plugins requiring human confirmation register beforeTool hooks and park execution until settled.",
+  "sources": [
+   {
+    "id": "target",
+    "lines": [
+     10581,
+     10582
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     423,
+     436
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C16",
+  "status": "source-stated",
+  "text": "Each plugin compiles up to three facets: server.ts once per Pi as trusted code, web.tsx per browser tab as the signed-in person, and worker.ts per active session as that session's agents.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     5,
+     28
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C17",
+  "status": "source-stated",
+  "text": "The runner forks one OS worker per active session, stops idle workers after five minutes, serialises transitions so two workers never overlap, and backs off crashes from one second to ten minutes.",
+  "sources": [
+   {
+    "id": "runner",
+    "lines": [
+     9,
+     30
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C18",
+  "status": "source-stated",
+  "text": "Each terminal is held by its machine's pi-env daemon, surviving browser disconnects, plugin hot-applies and server restarts while live access changes reattach read-only or close the view immediately.",
+  "sources": [
+   {
+    "id": "terminals",
+    "lines": [
+     3,
+     6
+    ]
+   },
+   {
+    "id": "terminals",
+    "lines": [
+     76,
+     91
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C19",
+  "status": "source-stated",
+  "text": "ThingsStore validates permissions and tree invariants inside one atomic SQLite commit step, returns uniform denied errors, flushes reactive World frames before resolving, and persists post-commit jobs in the same transaction.",
+  "sources": [
+   {
+    "id": "things",
+    "lines": [
+     20,
+     35
+    ]
+   },
+   {
+    "id": "things",
+    "lines": [
+     232,
+     246
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C20",
+  "status": "source-stated",
+  "text": "ThingsStore serialises every workspace, thing, role and read-mark write along one SQLite write line, holding concurrent writes behind long operations such as subtree archives.",
+  "sources": [
+   {
+    "id": "things",
+    "lines": [
+     303,
+     305
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C21",
+  "status": "source-stated",
+  "text": "Chord provides synchronous object factories, principal-keyed activation, automatic reference re-holding across disconnects, tagged unions and commit semantics aligned with Durable.",
+  "sources": [
+   {
+    "id": "chord",
+    "lines": [
+     20,
+     42
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C22",
+  "status": "source-stated",
+  "text": "Durable appends transcript entries, typed JSON documents and task checkpoints along one atomic commit line, exposing nothing before storage.",
+  "sources": [
+   {
+    "id": "durable",
+    "lines": [
+     94,
+     114
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C23",
+  "status": "source-stated",
+  "text": "Durable records tool intent before execution, retries interrupted calls only when marked replay-safe, parks sleeping calls without holding a process, and faults tasks after five consecutive crash restarts.",
+  "sources": [
+   {
+    "id": "durable",
+    "lines": [
+     265,
+     265
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     341,
+     341
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     400,
+     436
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C24",
+  "status": "source-stated",
+  "text": "Code Mode runs each script in a 64 MiB QuickJS worker thread, journals nested tool results for deterministic replay across restarts, and stops its VM when all pending calls are parked.",
+  "sources": [
+   {
+    "id": "harness",
+    "lines": [
+     564,
+     570
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     477,
+     479
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C25",
+  "status": "source-stated",
+  "text": "Each datum has one authoritative owner; mutations update only named fields inside store transactions so concurrent tabs and parallel tool calls do not overwrite unrelated state.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     306,
+     312
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     626,
+     626
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C26",
+  "status": "source-stated",
+  "text": "A held reference can disappear between any two steps: synchronous reads keep the last snapshot, new calls reject for that target, and event streams stop.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     733,
+     745
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C27",
+  "status": "source-stated",
+  "text": "Reactive lists execute only while watched and page through explicit index orders without silent row caps.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     627,
+     628
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     669,
+     673
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C28",
+  "status": "source-stated",
+  "text": "Code Mode defers plugin and MCP tool schemas behind one-line namespace summaries, returning full TypeScript signatures on demand via api() while direct tools consume prompt tokens on every turn.",
+  "sources": [
+   {
+    "id": "harness",
+    "lines": [
+     45,
+     59
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     557,
+     562
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     473,
+     475
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C29",
+  "status": "source-stated",
+  "text": "Live Apply rebuilds changed plugin facets while server stores, active workers and browser tabs continue running, requiring superseded closures to release within one code generation.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     206,
+     208
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     698,
+     716
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C30",
+  "status": "source-stated",
+  "text": "Persisted tables, JSON documents and kind contracts never change in place: every schema change bumps its version, supplies a migration and tests opening prior stores.",
+  "sources": [
+   {
+    "id": "plugins",
+    "lines": [
+     617,
+     621
+    ]
+   },
+   {
+    "id": "data",
+    "lines": [
+     3,
+     8
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C31",
+  "status": "source-stated",
+  "text": "File-backed policy in /etc/pi/pi.json outranks instance pi.json and UI writes; ThingsStore enforces field locks at commit time and withholds answers for policy-blocked kinds or MCP addresses.",
+  "sources": [
+   {
+    "id": "things",
+    "lines": [
+     249,
+     261
+    ]
+   },
+   {
+    "id": "mcp",
+    "lines": [
+     126,
+     140
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C32",
+  "status": "source-stated",
+  "text": "The file vault stores its encryption key outside the backed-up data directory; backups hold ciphertexts and key fingerprints, requiring original keys (or both keys across an interrupted migration) on restore.",
+  "sources": [
+   {
+    "id": "secrets",
+    "lines": [
+     10,
+     21
+    ]
+   },
+   {
+    "id": "secrets",
+    "lines": [
+     48,
+     55
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C33",
+  "status": "source-stated",
+  "text": "Built-in pi.mcp connects to Streamable HTTP servers with OAuth stored in Secrets or local stdio programs on This device, plus machine and project mcp.json files gated by override switches.",
+  "sources": [
+   {
+    "id": "mcp",
+    "lines": [
+     9,
+     25
+    ]
+   },
+   {
+    "id": "mcp",
+    "lines": [
+     103,
+     125
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C34",
+  "status": "source-stated",
+  "text": "A workspace is a place stored apart from things; a session is a leaf workspace paired with one fixed agent thing and a conversation location naming a machine and folder.",
+  "sources": [
+   {
+    "id": "names",
+    "lines": [
+     17,
+     20
+    ]
+   },
+   {
+    "id": "names",
+    "lines": [
+     51,
+     62
+    ]
+   },
+   {
+    "id": "names",
+    "lines": [
+     86,
+     86
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C35",
+  "status": "source-stated",
+  "text": "Creating a session atomically inserts the leaf workspace, its agent:S party at Editor and its pi.sessions.agent thing, resolving omitted model or folder defaults from the nearest visible ancestor.",
+  "sources": [
+   {
+    "id": "sessions",
+    "lines": [
+     29,
+     48
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C36",
+  "status": "source-stated",
+  "text": "The server-hosted agent thing separates human-only Send and Stop ticks from agent Spawn, and stores desired configuration in separate columns from sequence-fenced worker activity so sidebar listings never wake idle workers.",
+  "sources": [
+   {
+    "id": "sessions",
+    "lines": [
+     54,
+     90
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C37",
+  "status": "source-stated",
+  "text": "Acting kinds register thingTools that open targets per call, whereas shaping kinds register thingHarness parts; every built-in tool set implements the override AgentTools interface.",
+  "sources": [
+   {
+    "id": "harness",
+    "lines": [
+     45,
+     59
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     448,
+     456
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C38",
+  "status": "source-stated",
+  "text": "Keyed prompt sections render before every model request and record a pi.system entry only when output changes, covering sender attribution, peer rules, identity, mentions, machine location, instructions and on-disk skill indexes.",
+  "sources": [
+   {
+    "id": "harness",
+    "lines": [
+     381,
+     414
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C39",
+  "status": "source-stated",
+  "text": "Subagents map to rows on the agent thing with child Durable conversations; main-only tools are stripped unconditionally, non-empty tool allowlists include sibling coordination and codemode, and an empty allowlist withholds codemode.",
+  "sources": [
+   {
+    "id": "sessions",
+    "lines": [
+     134,
+     148
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     676,
+     693
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C40",
+  "status": "source-stated",
+  "text": "Cross-session peer messages route through pi.agent-to-agent on the server outside the human Send tick and arrive stamped with sender kind agent.",
+  "sources": [
+   {
+    "id": "sessions",
+    "lines": [
+     54,
+     75
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C41",
+  "status": "source-stated",
+  "text": "Compaction summarises older turns in place and handoff appends a pi.reset marker with a continuation note, while pi.context search and read tools still query the full SQLite transcript.",
+  "sources": [
+   {
+    "id": "durable",
+    "lines": [
+     96,
+     96
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     538,
+     547
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     593,
+     611
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C42",
+  "status": "source-stated",
+  "text": "Apps and views own no authoritative server state: apps are page-level frames selected by address or workspace opensWith, and thingPage mounts target-keyed views only after their reference hold is ready.",
+  "sources": [
+   {
+    "id": "names",
+    "lines": [
+     89,
+     90
+    ]
+   },
+   {
+    "id": "apps",
+    "lines": [
+     5,
+     40
+    ]
+   },
+   {
+    "id": "page",
+    "lines": [
+     67,
+     76
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C43",
+  "status": "source-stated",
+  "text": "Plugins extend the browser UI by replacing component tokens in Components, contributing entries to place and kind registries, and rendering in-place chrome declarations while mounted.",
+  "sources": [
+   {
+    "id": "uiext",
+    "lines": [
+     7,
+     42
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C44",
+  "status": "source-stated",
+  "text": "The base page supplies shared lazy KaTeX, Pele and Shiki engines and highlights code in 64-line viewport blocks so large files avoid full-document DOM spans.",
+  "sources": [
+   {
+    "id": "page",
+    "lines": [
+     39,
+     61
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C45",
+  "status": "source-stated",
+  "text": "The rcarmo/pi-roam-plugins repository packages 34 opt-in plugins as raw TypeScript workspaces with default off, single-word rcarmo.<slug> namespaces, no bundled host packages and on-demand agent guides.",
+  "sources": [
+   {
+    "id": "catreadme",
+    "lines": [
+     3,
+     6
+    ]
+   },
+   {
+    "id": "catreadme",
+    "lines": [
+     42,
+     77
+    ]
+   },
+   {
+    "id": "catrules",
+    "lines": [
+     5,
+     32
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C46",
+  "status": "source-stated",
+  "text": "Catalogue plugins implement host interfaces polymorphically and share typed contracts across plugins: Hydra implements Machine, Steward wraps upstream ModelProvider instances with model whitelists and Auto routing, and Plan, Usage, Steward and Webterm publish shared contracts.",
+  "sources": [
+   {
+    "id": "catreadme",
+    "lines": [
+     56,
+     56
+    ]
+   },
+   {
+    "id": "catreadme",
+    "lines": [
+     63,
+     63
+    ]
+   },
+   {
+    "id": "panes",
+    "lines": [
+     45,
+     45
+    ]
+   },
+   {
+    "id": "shared",
+    "lines": [
+     104,
+     109
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C47",
+  "status": "source-stated",
+  "text": "Catalogue plugins keep system prompt sections and tool schemas static across turns to preserve provider prompt caches, recording mutable state such as Plan updates as conversation entries.",
+  "sources": [
+   {
+    "id": "catrules",
+    "lines": [
+     76,
+     80
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C48",
+  "status": "source-stated",
+  "text": "Across rcarmo/pi-roam-plugins, 25 session side panes, workspace Things, file viewers and native Inbox requests separate live shared state, SHA-256 revision-checked file saves and private local drafts.",
+  "sources": [
+   {
+    "id": "panes",
+    "lines": [
+     3,
+     8
+    ]
+   },
+   {
+    "id": "panes",
+    "lines": [
+     59,
+     80
+    ]
+   },
+   {
+    "id": "shared",
+    "lines": [
+     57,
+     57
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C49",
+  "status": "source-stated",
+  "text": "Opening a pane grants no data access, close tools emit advisory requests (requested: true) that skip dirty or saving tabs, and Send to Agent previews bounded snapshots under independent source Read and conversation Send checks.",
+  "sources": [
+   {
+    "id": "catrules",
+    "lines": [
+     64,
+     68
+    ]
+   },
+   {
+    "id": "panes",
+    "lines": [
+     11,
+     20
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C50",
+  "status": "source-stated",
+  "text": "Catalogue UI surfaces consume host Pi Roam and Elanor controls, semantic tokens and WorkingMark directly, preserve drafts and focus across live theme switches, and gate external writes behind time-limited human review.",
+  "sources": [
+   {
+    "id": "catrules",
+    "lines": [
+     48,
+     58
+    ]
+   },
+   {
+    "id": "design",
+    "lines": [
+     29,
+     45
+    ]
+   },
+   {
+    "id": "panes",
+    "lines": [
+     29,
+     29
+    ]
+   },
+   {
+    "id": "panes",
+    "lines": [
+     47,
+     47
+    ]
+   }
+  ]
+ },
+ {
+  "id": "I1",
+  "status": "inferred",
+  "text": "Serialising ThingsStore writes on a single SQLite commit line guarantees atomic permission and tree invariants at the cost of write concurrency, requiring high-rate metrics, token ledgers and search indexes to live in separate stores.",
+  "sources": [
+   {
+    "id": "things",
+    "lines": [
+     232,
+     235
+    ]
+   },
+   {
+    "id": "things",
+    "lines": [
+     303,
+     305
+    ]
+   },
+   {
+    "id": "panes",
+    "lines": [
+     62,
+     69
+    ]
+   }
+  ]
+ },
+ {
+  "id": "I2",
+  "status": "inferred",
+  "text": "Expressing authority as four workspace rungs without base per-call or per-model policy hooks eliminates handler ACL bugs while pushing human-approval queues and subagent model allowlists into plugin-layer wrappers.",
+  "sources": [
+   {
+    "id": "target",
+    "lines": [
+     70,
+     72
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     10581,
+     10582
+    ]
+   },
+   {
+    "id": "panes",
+    "lines": [
+     29,
+     29
+    ]
+   },
+   {
+    "id": "panes",
+    "lines": [
+     45,
+     45
+    ]
+   }
+  ]
+ },
+ {
+  "id": "I3",
+  "status": "inferred",
+  "text": "Identity, World caches and Vault keys terminate at a single Pi server, and built-in HTTP MCP requires OAuth 2.1 without custom static headers, requiring explicit bridging or peer-delegation layers across trust boundaries.",
+  "sources": [
+   {
+    "id": "overview",
+    "lines": [
+     14,
+     16
+    ]
+   },
+   {
+    "id": "secrets",
+    "lines": [
+     20,
+     27
+    ]
+   },
+   {
+    "id": "mcp",
+    "lines": [
+     9,
+     13
+    ]
+   }
+  ]
+ },
+ {
+  "id": "I4",
+  "status": "inferred",
+  "text": "Splitting execution across a central server, per-session V8 workers, QuickJS isolates and pi-env daemons buys secret isolation, crash recovery, live plugin reload and persistent shells in exchange for multi-process memory and IPC overhead.",
+  "sources": [
+   {
+    "id": "readme",
+    "lines": [
+     3,
+     11
+    ]
+   },
+   {
+    "id": "runner",
+    "lines": [
+     9,
+     30
+    ]
+   },
+   {
+    "id": "terminals",
+    "lines": [
+     3,
+     6
+    ]
+   }
+  ]
+ }
+]

@@ -36,6 +36,9 @@ describe("route-plugin-checks", () => {
 			"plugins/beta/docs/help.md",
 			"tools/hydra/README.md",
 			"docs/pages.md",
+			"book/memo.md",
+			"book/figures/ia.json",
+			"scripts/site/book/render-web.ts",
 			"build.ts",
 			"site-layout.test.ts",
 			"scripts/site/previews.ts",
@@ -52,6 +55,16 @@ describe("route-plugin-checks", () => {
 			"assets/screenshots/demo.png",
 		];
 		expect(selectPluginsForChangedFiles(site, slugs)).toEqual([]);
+		for (const event of ["pull_request", "push"]) {
+			const plan = planPluginChecks(
+				event,
+				["book/memo.md", "book/figures/ia.json", "scripts/site/book/render-web.ts"],
+				slugs,
+			);
+			expect(plan.siteOnly).toBe(true);
+			expect(plan.plugins).toBe("");
+		}
+
 		expect(selectPluginsForChangedFiles([...site, "catalog.json"], slugs)).toEqual([]);
 		expect(selectPluginsForChangedFiles([...site, "catalog.json", "plugins/alpha/web.tsx"], slugs)).toEqual([
 			"alpha",

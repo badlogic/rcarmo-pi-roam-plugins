@@ -89,6 +89,7 @@ if (Array.isArray(repoFindings) && repoFindings.length > 0) {
 	process.exit(1);
 }
 
+await runChecked([process.execPath, "run", "check:site"], "biome site sources");
 await runChecked([biomeBin, "check", "--error-on-warnings", join(repoRoot, "shared")], "biome shared sources");
 await runChecked([tscBin, "-p", join(repoRoot, "shared/kurowire.tsconfig.json")], "tsc shared components");
 

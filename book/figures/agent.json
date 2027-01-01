@@ -1,0 +1,246 @@
+{
+  "id": "fig-agent-scene",
+  "title": "Session harness pipeline and Code Mode execution",
+  "description": "How a session worker projects inherited things and local agent state into differential prompt sections and a 64 MiB QuickJS Code Mode sandbox, paired with a prompt-budget breakdown.",
+  "width": 960,
+  "height": 676,
+  "panels": [
+    {
+      "x": 24,
+      "y": 34,
+      "w": 912,
+      "h": 316,
+      "title": "Held workspace path → harness extensions → QuickJS sandbox"
+    }
+  ],
+  "labels": [
+    {
+      "x": 24,
+      "y": 378,
+      "text": "Context budget discipline · keeping steady-state prompt prefixes cache-stable",
+      "caps": true
+    }
+  ],
+  "tables": [
+    {
+      "x": 24,
+      "y": 394,
+      "width": 912,
+      "columns": [
+        {
+          "title": "Context surface",
+          "width": 236,
+          "mono": true
+        },
+        {
+          "title": "Token cost",
+          "width": 168
+        },
+        {
+          "title": "Update & caching mechanism",
+          "width": 508
+        }
+      ],
+      "rows": [
+        [
+          "Direct model tools",
+          "Every request",
+          "Core file/shell I/O, codemode & handoff"
+        ],
+        [
+          "Code Mode namespaces",
+          "1 line / group",
+          "TypeScript signatures fetched via api()"
+        ],
+        [
+          "Keyed prompt sections",
+          "On change only",
+          "Writes pi.system only when text changes"
+        ],
+        [
+          "Skills (SKILL.md)",
+          "Name + path",
+          "Skill bodies stay on disk until read"
+        ],
+        [
+          "Mutable plugin state",
+          "Per-edit entry",
+          "Appended as entries; prompt prefix holds"
+        ]
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "ag-path",
+      "x": 44,
+      "y": 82,
+      "w": 272,
+      "h": 105,
+      "title": "Ancestor places",
+      "lines": [
+        "inert: true breadcrumbs",
+        "inherited things in effect"
+      ],
+      "role": "storage"
+    },
+    {
+      "id": "ag-leaf",
+      "x": 344,
+      "y": 82,
+      "w": 272,
+      "h": 105,
+      "title": "Session leaf",
+      "lines": [
+        "agent:S holds Editor",
+        "local pi.sessions.agent"
+      ],
+      "role": "storage"
+    },
+    {
+      "id": "ag-withheld",
+      "x": 644,
+      "y": 82,
+      "w": 272,
+      "h": 105,
+      "title": "Withheld boundary",
+      "lines": [
+        "Vault keys · ancestor Admin",
+        "unshared sibling sessions"
+      ],
+      "role": "error"
+    },
+    {
+      "id": "ag-shape",
+      "x": 44,
+      "y": 224,
+      "w": 272,
+      "h": 105,
+      "title": "thingHarness & thingTools",
+      "lines": [
+        "AgentTools · ModelProvider",
+        "Machine · per-call holds"
+      ],
+      "role": "value"
+    },
+    {
+      "id": "ag-prompt",
+      "x": 344,
+      "y": 224,
+      "w": 272,
+      "h": 105,
+      "title": "Differential prompt",
+      "lines": [
+        "pi.system logged on change",
+        "1 line per namespace"
+      ],
+      "role": "control"
+    },
+    {
+      "id": "ag-qjs",
+      "x": 644,
+      "y": 224,
+      "w": 272,
+      "h": 105,
+      "title": "QuickJS 64 MiB isolate",
+      "lines": [
+        "api() schema lookup",
+        "journaled deterministic replay"
+      ],
+      "role": "code"
+    }
+  ],
+  "edges": [
+    {
+      "id": "ag-e1",
+      "points": [
+        [
+          316,
+          134
+        ],
+        [
+          344,
+          134
+        ]
+      ],
+      "kind": "flow",
+      "from": "ag-path",
+      "to": "ag-leaf"
+    },
+    {
+      "id": "ag-e2",
+      "points": [
+        [
+          616,
+          134
+        ],
+        [
+          644,
+          134
+        ]
+      ],
+      "kind": "error",
+      "from": "ag-leaf",
+      "to": "ag-withheld"
+    },
+    {
+      "id": "ag-e3",
+      "points": [
+        [
+          480,
+          187
+        ],
+        [
+          480,
+          205
+        ],
+        [
+          180,
+          205
+        ],
+        [
+          180,
+          224
+        ]
+      ],
+      "kind": "flow",
+      "from": "ag-leaf",
+      "to": "ag-shape"
+    },
+    {
+      "id": "ag-e4",
+      "points": [
+        [
+          316,
+          276
+        ],
+        [
+          344,
+          276
+        ]
+      ],
+      "kind": "flow",
+      "from": "ag-shape",
+      "to": "ag-prompt"
+    },
+    {
+      "id": "ag-e5",
+      "points": [
+        [
+          616,
+          276
+        ],
+        [
+          644,
+          276
+        ]
+      ],
+      "kind": "flow",
+      "from": "ag-prompt",
+      "to": "ag-qjs"
+    }
+  ],
+  "notes": [
+    "Derived from docs/harness.md, pi-durable/README.md and pi-roam-plugins/AGENTS.md."
+  ]
+}
