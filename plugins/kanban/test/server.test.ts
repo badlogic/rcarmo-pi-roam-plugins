@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs, { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -680,6 +680,26 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 				await assert.rejects(
 					service.createBoard({ ...starter, path: outsideBoard }, call),
 					/outside this place's folders/,
+				);
+				const outsideChild = join(outsideDir, "child");
+				const createAlias = join(teamDir, "create-alias");
+				await mkdir(outsideChild);
+				await symlink(outsideChild, createAlias, "dir");
+				// Use the original spelling, not join(), which would remove the parent step.
+				const name = "refused.kanban.md";
+				await assert.rejects(
+					service.createBoard({ ...starter, path: `${createAlias}${sep}..${sep}${name}` }, call),
+					/normalized board path/,
+				);
+				await assert.rejects(readFile(join(outsideDir, name)), { code: "ENOENT" });
+				await assert.rejects(readFile(join(teamDir, name)), { code: "ENOENT" });
+				await assert.rejects(
+					service.createBoard({ ...starter, path: join(teamDir, "nul\0.kanban.md") }, call),
+					/normalized board path/,
+				);
+				await assert.rejects(
+					service.createBoard({ ...starter, path: join(boardPath, name) }, call),
+					/existing parent folder/,
 				);
 				const created = await service.createBoard(starter, call);
 				const seeded = await service.readBoard({ machine: starter.machine, path: starter.path }, call);

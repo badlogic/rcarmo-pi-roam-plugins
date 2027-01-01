@@ -31,7 +31,7 @@ import { MachineHosts, machineGone, machineStatus } from "@earendil-works/pi-roa
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { owner, person, testServer, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
-import { type RepositoryId, RepositoryKind, ResticDraft } from "../contract.ts";
+import { type RepositoryId, RepositoryKind, RepositoryKindV3, ResticDraft } from "../contract.ts";
 import { scheduleLockName } from "../scheduled-delivery.ts";
 
 const policy = { keepLast: 1, keepDaily: 0, keepWeekly: 0, keepMonthly: 0 };
@@ -878,6 +878,7 @@ test("automated rotation prunes only this Thing's group after a scheduled backup
 	];
 	await byOwner.root(async (ctx) => {
 		const repo = await ctx.get(RepositoryKind.contract, params);
+		const legacy = await ctx.get(RepositoryKindV3.contract, params);
 		const configured = await repo.setRepository!({ expectedRevision: 0, tags: ["daily"] }, ctx);
 		const revision = await repo.setSchedule!(
 			{ ...scheduleInput, expectedRevision: configured.configRevision, autoRotate: true },
@@ -890,6 +891,10 @@ test("automated rotation prunes only this Thing's group after a scheduled backup
 			within("scheduled backup with rotation settles", ctx),
 		);
 		assert.equal(status?.autoRotate, true);
+		const oldStatus = await until(legacy.schedule!, (value) => value?.last?.outcome === "succeeded", ctx);
+		assert.ok(oldStatus);
+		assert.equal("autoRotate" in oldStatus, false);
+		assert.deepEqual(oldStatus.last, status.last);
 		// Keep-last 1 within the group: both older in-scope snapshots go, the new
 		// one and every out-of-scope snapshot stay.
 		assert.deepEqual(script.rows.map((entry) => entry.id[0]).sort(), ["3", "4", "5", "6"]);
@@ -904,6 +909,17 @@ test("automated rotation prunes only this Thing's group after a scheduled backup
 		assert.equal(rotated.authorizer, as.person);
 		assert.match(rotated.detail ?? "", new RegExp(`removed ${"1".repeat(64)}, ${"2".repeat(64)}`));
 		assert.match(rotated.detail ?? "", /opt-in by/);
+		const oldAudit = await until(
+			legacy.scheduleAudit!,
+			(value) => value.some((entry) => entry.outcome === "succeeded"),
+			ctx,
+		);
+		assert.deepEqual(
+			oldAudit,
+			audit.flatMap(({ at, outcome, authorizer }) =>
+				outcome === "rotated" || outcome === "rotation-failed" ? [] : [{ at, outcome, authorizer }],
+			),
+		);
 		const summary = await until(
 			repo.summary!,
 			(value) => value.history.some((entry) => entry.kind === "forget"),
@@ -929,16 +945,11 @@ test("automated rotation prunes only this Thing's group after a scheduled backup
 		);
 		assert.deepEqual(script.rows.map((entry) => entry.id[0]).sort(), ["3", "4", "5", "6"]);
 
-		// With the opt-in off, a successful scheduled backup removes nothing.
+		// A v3 schedule edit cannot opt in; the next backup removes nothing.
 		script.failBackup = false;
 		script.calls = [];
-		await repo.setSchedule!(
-			{
-				...scheduleInput,
-				expectedRevision: configured.configRevision,
-				expectedSchedule: revision,
-				autoRotate: false,
-			},
+		await legacy.setSchedule!(
+			{ ...scheduleInput, expectedRevision: configured.configRevision, expectedSchedule: revision },
 			ctx,
 		);
 		dueOnNextTick(server.dataDir, params.thing);

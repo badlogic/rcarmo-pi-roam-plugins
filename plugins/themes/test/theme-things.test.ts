@@ -21,7 +21,7 @@ import {
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
 import { type KindServer, kindServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { WEB_THEME_PRESETS } from "../catalogue.ts";
-import { ThemeKind, ThemeKindV1, ThemeStateSchema } from "../contract.ts";
+import { ThemeKind, ThemeKindV1, ThemeKindV2, ThemeStateSchema } from "../contract.ts";
 import { deriveSemanticVariables, themeContrast } from "../derive.ts";
 import { themesPlugin } from "../plugin.ts";
 import {
@@ -381,6 +381,31 @@ it("accepts legacy local activation but requires an explicit home for inherited 
 			const cleared = await current.setActive({ ...stop, expectedHome: k.pi }, ctx);
 			assert.equal(cleared.active, false);
 			assert.deepEqual(await until(local.theme!, () => true, ctx), cleared);
+		},
+		context,
+		{ principal: ann },
+	);
+});
+
+it("keeps the v2 theme wire usable against the v3 server", async () => {
+	assert.equal(ThemeKindV2.contract.version, 2);
+	assert.equal(ThemeKindV2.contract.fingerprint, "4e9ad2f66ed68067");
+	const ann = await k.person("Ann");
+	const thing = await k.thingIn(k.pi, "Version two theme");
+	await k.host.root(
+		async (ctx) => {
+			const params = { workspace: k.pi, thing };
+			const legacy = await ctx.get(ThemeKindV2.contract, params);
+			const current = await ctx.get(ThemeKind.contract, params);
+			assert.ok(legacy.theme && legacy.setActive && current.theme);
+			const before = await until(legacy.theme, () => true, ctx);
+			const active = await legacy.setActive(
+				{ active: true, expectedHome: k.pi, expectedRevision: before.revision },
+				ctx,
+			);
+			assert.equal(active.active, true);
+			assert.deepEqual(await until(legacy.theme, (theme) => theme.active, ctx), active);
+			assert.deepEqual(await until(current.theme, (theme) => theme.active, ctx), active);
 		},
 		context,
 		{ principal: ann },

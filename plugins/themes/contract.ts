@@ -169,7 +169,7 @@ export const ThemeKindV1 = themesPlugin.thing("theme", {
 
 // Even an optional argument changes Chord's fingerprint. Keep the v1 wire
 // declaration above; old requests can only act in the reference's workspace.
-const ThemeKindV2 = ThemeKindV1.evolve((e) =>
+export const ThemeKindV2 = ThemeKindV1.evolve((e) =>
 	e.args("setActive", obj({ active: bool(), expectedRevision: int({ min: 0 }), expectedHome: opt(WorkspaceId) })),
 );
 

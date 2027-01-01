@@ -1,13 +1,16 @@
 import {
+	appendedPath,
 	type Ctx,
 	callerKeyOf,
 	forbidden,
 	idOf,
 	invalid,
 	isFullPath,
+	lastName,
 	type PiRoamPrincipal,
 	parentPath,
 	type Reference,
+	resolvedPath,
 	type SessionId,
 	ThingsList,
 	withTicks,
@@ -76,10 +79,13 @@ export async function authorizeAgent<T = undefined>(
 				const { machine, path } = spot;
 				if (!isFullPath(path) || !isKanbanBoardPath(path))
 					throw invalid("args", "Expected a full .kanban.md path.");
+				if (forCreate && (path.includes("\0") || resolvedPath(path, "") !== path))
+					throw invalid("args", "Use a normalized board path.");
 				const reach = await placeReachNow(things, { workspace, machine }, caller, ctx);
 				if (reach.kind !== "use") throw forbidden("Kanban requires Work on this machine.");
 				check();
-				const folders = await foldersNow(await ctx.get(PlaceFoldersOf, { workspace, machine }), ctx);
+				const place = await ctx.get(PlaceFoldersOf, { workspace, machine });
+				const folders = await foldersNow(place, ctx).finally(() => place.release());
 				if (!inFolders(folders, path)) throw outsideFolders(path);
 				const host = await reachMachine(things, keep, workspace, machine, ctx);
 				if (!host) throw forbidden("Cannot reach board machine.");
@@ -88,13 +94,17 @@ export async function authorizeAgent<T = undefined>(
 				const resolved = await reachablePath(host, { kind: "read", folders }, workspace, lookup, ctx);
 				if (forCreate && resolved !== lookup)
 					throw invalid("args", "Choose the canonical parent folder, not a symbolic link.");
-				const canonical = forCreate ? path : resolved;
-				if (!inFolders(folders, canonical)) throw outsideFolders(path);
+				const canonical = forCreate ? appendedPath(resolved, lastName(path)) : resolved;
+				if (!canonical || !inFolders(folders, canonical)) throw outsideFolders(path);
+				if (forCreate) {
+					const parent = await host.env.fileInfo(resolved, ctx);
+					if (!parent.ok || parent.value.kind !== "directory")
+						throw invalid("args", "The board needs an existing parent folder.");
+				}
 				if (!isKanbanBoardPath(canonical) || ((tool === "change" || tool === "guide") && canonical !== path))
 					throw invalid("args", "Board canonical target changed through a symbolic link.");
-				const place = await ctx.get(PlaceFoldersOf, { workspace, machine });
-				const confined = inFolders(await foldersNow(place, ctx), canonical);
-				place.release();
+				const livePlace = await ctx.get(PlaceFoldersOf, { workspace, machine });
+				const confined = inFolders(await foldersNow(livePlace, ctx).finally(() => livePlace.release()), canonical);
 				if (!confined) throw outsideFolders(path);
 				if ((await placeReachNow(things, { workspace, machine }, caller, ctx)).kind !== "use")
 					throw forbidden("Kanban requires Work on this machine.");

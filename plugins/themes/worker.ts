@@ -262,7 +262,7 @@ function makeTheme(here: SessionObjects["here"]) {
 		description:
 			`Make a theme Thing in your session's folder, or in a folder you may make one in (${WORKSPACE_FROM}; needs Editor there). ` +
 			"Give `base` (a built-in palette id to duplicate) or `theme` (a full theme state to copy, e.g. one you composed from a brief); " +
-			"it is forced inactive, so making one never changes anyone's appearance. Activate it with rcarmo__themes__theme__set-active. " +
+			"it is forced inactive, so making one never changes anyone's appearance. Activate it with rcarmo__themes__theme__set_active. " +
 			`Answers { theme }. ${MAKER_NOTE}`,
 		parameters: obj({
 			workspace: opt(WorkspaceId),
@@ -315,7 +315,7 @@ function saveTheme() {
 	});
 }
 
-/** rcarmo__themes__theme__set-active */
+/** rcarmo__themes__theme__set_active */
 function setActiveTheme() {
 	return defineTool({
 		name: "set-active",

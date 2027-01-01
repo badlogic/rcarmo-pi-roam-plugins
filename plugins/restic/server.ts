@@ -65,6 +65,7 @@ import {
 	type ScheduleStatus,
 	SnapshotRowSchema,
 } from "./contract.ts";
+import type { ScheduleAudit as ScheduleAuditV3, ScheduleStatus as ScheduleStatusV3 } from "./contract-v3.ts";
 import { RepositoryGate } from "./gate.ts";
 import { resticPlugin } from "./plugin.ts";
 import { PruneReviews } from "./prune-reviews.ts";
@@ -183,6 +184,21 @@ function toV1Summary(current: RepositorySummary): RepositorySummaryV1 {
 	return running === "browse" || running === "diff"
 		? { ...summary, running: null, progress: null }
 		: { ...summary, running, progress };
+}
+
+// Rotation events did not exist in v3. Do not report them as backup outcomes.
+function toV3Schedule(current: ScheduleStatus | null): ScheduleStatusV3 | null {
+	if (!current) return null;
+	const { autoRotate: _autoRotate, last, ...status } = current;
+	if (!last) return { ...status, last: null };
+	const { at, outcome } = last;
+	return { ...status, last: outcome === "rotated" || outcome === "rotation-failed" ? null : { at, outcome } };
+}
+
+function toV3ScheduleAudit(current: ScheduleAudit): ScheduleAuditV3 {
+	return current.flatMap(({ at, outcome, authorizer }) =>
+		outcome === "rotated" || outcome === "rotation-failed" ? [] : [{ at, outcome, authorizer }],
+	);
 }
 
 async function putSecretWithRetry(
@@ -466,6 +482,10 @@ export default defineFacet((host, self) => {
 					setCredential: { result: toV2Summary },
 					clearCredential: { result: toV2Summary },
 				},
+			},
+			3: {
+				state: { schedule: toV3Schedule, scheduleAudit: toV3ScheduleAudit },
+				methods: { setSchedule: { args: (old) => ({ ...old, autoRotate: false }) } },
 			},
 		},
 		making: async ({ thing, workspace, input, by }, ctx) => {

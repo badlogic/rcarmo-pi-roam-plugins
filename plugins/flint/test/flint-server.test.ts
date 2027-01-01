@@ -339,6 +339,55 @@ it("builds the web facet and runs vault operations through the native machine", 
 				await writeFile(join(server.home, "OutsideAgent.md"), "flint-agent-marker");
 				await writeFile(join(root, "AgentTemplate.md"), "# {{title}}\nflint-agent-marker\n");
 				await writeFile(join(root, "AgentLink.md"), "[[AgentDraft]]");
+				if (process.platform !== "win32")
+					await symlink(join(root, "AgentTemplate.md"), join(root, "AgentAlias.md"));
+				await server.host.root(
+					async (call) => {
+						const flint = await call.get(FlintService, {});
+						const at = { workspace: harness.workspace, machine, folder: root };
+						const selected = { ...at, exactFolder: true };
+						const path = join(root, "AgentTemplate.md");
+						const target = { ...at, path };
+						const denied = { code: "forbidden", message: /requires a signed-in person/ };
+						await assert.rejects(flint.findFiles({ ...at, query: "AgentTemplate" }, call), denied);
+						await assert.rejects(flint.resolveTarget(target, call), denied);
+						await assert.rejects(flint.readAsset({ ...at, path: "diagram.png" }, call), denied);
+						await assert.rejects(
+							flint.saveNote(
+								{ workspace: at.workspace, machine, path, content: "No", expectedSha256: "1".repeat(64) },
+								call,
+							),
+							denied,
+						);
+						await assert.rejects(flint.resolveWikilink({ ...selected, note: "AgentTemplate" }, call), denied);
+						await assert.rejects(
+							flint.writeAsset({ ...selected, path: "diagram.png", base64: "AQID" }, call),
+							denied,
+						);
+						await assert.rejects(flint.listFolder({ ...selected, path: "." }, call), denied);
+						await assert.rejects(flint.vaultIndex(selected, call), denied);
+						await assert.rejects(
+							flint.setPropertyType({ ...selected, key: "title", type: "text" }, call),
+							denied,
+						);
+						await assert.rejects(
+							flint.deleteEntry({ ...selected, path, mode: "trash", recursive: false }, call),
+							denied,
+						);
+						await assert.rejects(flint.createFolder({ ...selected, path: "No" }, call), denied);
+						await assert.rejects(flint.readNote(target, call), { code: "forbidden" });
+						await assert.rejects(flint.backlinks({ ...at, path }, call), { code: "forbidden" });
+						for (const path of [join(server.home, "OutsideAgent.md"), "sub/../AgentTemplate.md"])
+							await assert.rejects(flint.backlinks({ ...selected, path }, call), /inside the vault/);
+						if (process.platform !== "win32")
+							await assert.rejects(
+								flint.backlinks({ ...selected, path: "AgentAlias.md" }, call),
+								/symbolic links/,
+							);
+					},
+					ctx,
+					{ principal: { kind: "worker", session: harness.session } },
+				);
 				harness.respond([
 					fauxAssistantMessage(
 						fauxToolCall(CODEMODE_TOOL_NAME, {

@@ -34,7 +34,7 @@
     },
     "plugins/crm": {
       "name": "@rcarmo/pi-roam-plugin-crm",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "dependencies": {
         "postal-mime": "4.3.1",
       },
@@ -68,7 +68,7 @@
     },
     "plugins/drawio": {
       "name": "@rcarmo/pi-roam-plugin-drawio",
-      "version": "0.1.12",
+      "version": "0.1.14",
       "dependencies": {
         "saxes": "6.0.0",
         "yauzl": "3.4.0",
@@ -83,7 +83,7 @@
     },
     "plugins/dream": {
       "name": "@rcarmo/pi-roam-plugin-dream",
-      "version": "0.2.11",
+      "version": "0.2.12",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -93,7 +93,7 @@
     },
     "plugins/editor": {
       "name": "@rcarmo/pi-roam-plugin-editor",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "dependencies": {
         "@codemirror/commands": "^6.11.2",
         "@codemirror/lang-markdown": "^6.5.3",
@@ -114,7 +114,7 @@
     },
     "plugins/flint": {
       "name": "@rcarmo/pi-roam-plugin-flint",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "dependencies": {
         "@codemirror/autocomplete": "^6.20.4",
         "@codemirror/commands": "^6.11.2",
@@ -158,7 +158,7 @@
     },
     "plugins/goals": {
       "name": "@rcarmo/pi-roam-plugin-goals",
-      "version": "0.2.9",
+      "version": "0.2.10",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -168,7 +168,7 @@
     },
     "plugins/hydra": {
       "name": "pi-roam-hydra",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -195,7 +195,7 @@
     },
     "plugins/kanban": {
       "name": "@rcarmo/pi-roam-plugin-kanban",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -205,7 +205,7 @@
     },
     "plugins/mindmap": {
       "name": "@rcarmo/pi-roam-plugin-mindmap",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "dependencies": {
         "yaml": "2.9.1",
       },
@@ -228,7 +228,7 @@
     },
     "plugins/office": {
       "name": "@rcarmo/pi-roam-plugin-office",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "dependencies": {
         "@e965/xlsx": "0.20.3",
         "chart.js": "4.6.4",
@@ -266,7 +266,7 @@
     },
     "plugins/portainer": {
       "name": "@rcarmo/pi-roam-plugin-portainer",
-      "version": "1.0.0",
+      "version": "1.2.2",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -276,7 +276,7 @@
     },
     "plugins/powertoys": {
       "name": "@rcarmo/pi-roam-plugin-powertoys",
-      "version": "1.2.1",
+      "version": "1.3.0",
       "dependencies": {
         "@earendil-works/pi-images": "0.1.1",
         "htmlparser2": "12.0.0",
@@ -292,7 +292,7 @@
     },
     "plugins/proxmox": {
       "name": "@rcarmo/pi-roam-plugin-proxmox",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "dependencies": {
         "@xterm/addon-fit": "0.11.0",
         "@xterm/xterm": "6.0.0",
@@ -306,7 +306,7 @@
     },
     "plugins/restic": {
       "name": "@rcarmo/pi-roam-plugin-restic",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -316,7 +316,7 @@
     },
     "plugins/sample": {
       "name": "@rcarmo/pi-roam-plugin-sample",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -346,7 +346,7 @@
     },
     "plugins/subscriptions": {
       "name": "@rcarmo/pi-roam-plugin-subscriptions",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -396,7 +396,7 @@
     },
     "plugins/turnstile": {
       "name": "@rcarmo/pi-roam-plugin-turnstile",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "dependencies": {
         "@simplewebauthn/browser": "14.2.0",
         "@simplewebauthn/server": "14.2.1",
@@ -412,7 +412,7 @@
     },
     "plugins/usage": {
       "name": "@rcarmo/pi-roam-plugin-usage",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -435,7 +435,7 @@
     },
     "plugins/webhooks": {
       "name": "@rcarmo/pi-roam-plugin-webhooks",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@codemirror/commands": "^6.11.2",
         "@codemirror/lang-javascript": "^6.2.5",

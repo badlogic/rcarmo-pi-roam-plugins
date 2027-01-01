@@ -158,9 +158,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				answered(
 					await chord(async (ctx) => {
 						const at = await scope(api.conversationId, ctx);
-						const target = resolvedPath(at.folder, path);
-						if (!target) throw invalid("args", "Invalid note path.");
-						return (await ctx.get(FlintService, {})).backlinks({ ...at, path: target, limit }, ctx);
+						return (await ctx.get(FlintService, {})).backlinks({ ...at, path, limit }, ctx);
 					}, context),
 				),
 		});

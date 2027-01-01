@@ -157,7 +157,7 @@ export default defineFacet((host, self) => {
 	// Share the revision fence between the palette and selection writers.
 	const pending = new Map<WorkspaceId, Promise<unknown>>();
 	thingServer(host, ThemeKind, {
-		accepts: { 1: { methods: { setActive: { args: (old) => old } } } },
+		accepts: { 1: { methods: { setActive: { args: (old) => old } } }, 2: {} },
 		values: [ThemeValue],
 		making: async ({ thing, input }, ctx) => {
 			// Copy-on-duplicate: from a built-in, from a copied theme (forced

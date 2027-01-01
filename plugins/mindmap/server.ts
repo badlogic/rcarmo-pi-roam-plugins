@@ -13,9 +13,11 @@ import {
 	invalid,
 	isChordError,
 	isFullPath,
+	lastName,
 	type PiRoamPrincipal,
 	parentPath,
 	type Reference,
+	resolvedPath,
 	type Watchable,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -309,6 +311,8 @@ export default defineFacet((host, self) => {
 						throw forbidden("Starter map creation uses the session agent tool.");
 					if (!isFullPath(path) || !isMindmapPath(path))
 						throw invalid("args", "Expected a full Mindmap file path.");
+					if (path.includes("\0") || resolvedPath(path, "") !== path)
+						throw invalid("args", "Use a normalized Mindmap path.");
 					const parent = parentPath(path);
 					if (!parent || !title.trim()) throw invalid("args", "Give a title and an existing parent folder.");
 					const yaml = `id: root\ntitle: ${JSON.stringify(title.trim())}\n`;
@@ -317,20 +321,25 @@ export default defineFacet((host, self) => {
 						requireWrite: true,
 					});
 					const { env } = auth.host;
-					if ((await resolveBoardPath(auth.host, auth.reach, workspace, machine, parent, ctx)) !== parent)
+					const resolvedParent = await resolveBoardPath(auth.host, auth.reach, workspace, machine, parent, ctx);
+					if (resolvedParent !== parent)
 						throw invalid("args", "Use a canonical parent folder, not a symbolic link.");
-					const key = `${env.id}\0${path}`;
+					const parentInfo = await env.fileInfo(resolvedParent, ctx);
+					const target = appendedPath(resolvedParent, lastName(path));
+					if (!target || !parentInfo.ok || parentInfo.value.kind !== "directory")
+						throw invalid("args", "The map needs an existing parent folder.");
+					const key = `${env.id}\0${target}`;
 					if (creating.has(key)) throw invalid("args", "This map is already being created.");
 					creating.add(key);
 					try {
-						await recheckWrite(things, workspace, machine, auth.caller, path, ctx);
-						const found = await env.fileInfo(path, ctx);
+						await recheckWrite(things, workspace, machine, auth.caller, target, ctx);
+						const found = await env.fileInfo(target, ctx);
 						if (found.ok || found.error.code !== "not_found")
 							throw invalid("args", "The map already exists or cannot be inspected.");
 						const bytes = new TextEncoder().encode(yaml);
-						const wrote = await env.writeFile(path, bytes, ctx);
+						const wrote = await env.writeFile(target, bytes, ctx);
 						if (!wrote.ok) throw invalid("args", wrote.error.message);
-						return { machine, path, revision: fileRevision(path, bytes) };
+						return { machine, path: target, revision: fileRevision(target, bytes) };
 					} finally {
 						creating.delete(key);
 					}
