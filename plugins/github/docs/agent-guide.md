@@ -4,9 +4,9 @@ When a Pi owner asks to see recent issues or pull requests, open the cached trac
 
 ## Show recent activity
 
-Inspect `api("rcarmo__github")` in Code Mode. Call `rcarmo__github__pane__open({})`. Only Pi owners can see tracker data. Opening the pane does not refresh GitHub. It shows open work updated in the past 24 hours; missing rows do not establish that the backlog is empty.
+Inspect `api("rcarmo__github")` in Code Mode. Call `rcarmo__github__pane__open({})`. Only Pi owners can see tracker data. Opening the pane does not refresh GitHub. It shows open work updated in the owner’s selected activity window (24 hours by default); missing rows do not establish that the backlog is empty.
 
-Owners share the server’s GitHub CLI account, tracked repositories and schedule. Ask the owner to check **Your preferences → GitHub Tracker** for stale data. Removing a repository deletes its cached history for everyone.
+Owners share the server’s GitHub CLI account, tracked repositories and schedule. Ask the owner to check **Your preferences → GitHub Tracker** to change **Show activity from** or troubleshoot stale data. Only the person can change their activity window; it does not change polling. Removing a repository deletes its cached history for everyone.
 
 ## Discuss one item
 

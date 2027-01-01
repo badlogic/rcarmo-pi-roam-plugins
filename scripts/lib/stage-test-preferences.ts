@@ -47,6 +47,7 @@ const exportsByPlugin: Readonly<Record<string, readonly string[]>> = {
 		"GiteaCommitChartPreference",
 		"GiteaCommitsPreference",
 	],
+	github: ["FreshnessPreference"],
 	goals: ["GoalsPanePreference"],
 	hydra: ["HydraPanePreference", "HydraTimeframePreference"],
 	notify: [

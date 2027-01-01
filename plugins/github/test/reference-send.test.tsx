@@ -1,3 +1,4 @@
+// catalogue-test: preferences
 // roam-test: server shared/test/scheme.node.ts
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
@@ -9,7 +10,7 @@ import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { type FixturePage, fixturePage } from "../../../shared/test/component.ts";
-import { DAY, type Repo, type Snapshot, Tracker } from "../contract.ts";
+import { DAY, FreshnessPreference, type Repo, type Snapshot, Tracker } from "../contract.ts";
 import { GithubPane } from "../contract.web.ts";
 import web, { TrackerPane } from "../web.tsx";
 
@@ -211,6 +212,26 @@ it("drops row actions and previews on failure, removal, or loss of public visibi
 	}
 	await screen.findByRole("button", { name });
 	assert.equal(screen.queryByRole("dialog") === null, true);
+	assert.deepEqual(calls, []);
+});
+
+it("withdraws an open share preview when the personal activity window narrows", async (test) => {
+	const { page, calls, snapshot, replace } = await setup(test);
+	const [row, ...rest] = snapshot.rows;
+	page.render(<SessionPane />);
+	const { screen } = page;
+	const name = trigger("PR #1");
+	const triggerButton = await screen.findByRole("button", { name });
+	replace({ ...snapshot, rows: [{ ...row!, items: [{ ...row!.items[0]!, updated: row!.at - 2 * hour }] }, ...rest] });
+	await within(triggerButton.closest("tr")!).findByText("2h");
+	await clickReference(page, await screen.findByRole("button", { name }));
+	await screen.findByRole("dialog", { name: send });
+	await page.behavior.setPreference(FreshnessPreference, "1h");
+	await waitFor(() => {
+		assert.equal(screen.queryByRole("dialog") === null, true);
+		assert.equal(screen.queryByRole("button", { name }) === null, true);
+		assert.equal(screen.queryByRole("link", { name: /Title 0 from public/ }) === null, true);
+	});
 	assert.deepEqual(calls, []);
 });
 

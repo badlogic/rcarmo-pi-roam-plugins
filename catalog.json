@@ -374,8 +374,8 @@
       "pluginName": "rcarmo.github",
       "packageName": "@rcarmo/pi-roam-plugin-github",
       "title": "GitHub Tracker",
-      "version": "1.0.0",
-      "description": "Track open issues and pull requests updated in the last 24 hours and compare 30 days of GitHub repository activity.",
+      "version": "1.1.0",
+      "description": "Track open issues and pull requests updated within a chosen window and compare 30 days of GitHub repository activity.",
       "icon": "published_with_changes",
       "iconSvg": "plugins/github/icon.svg",
       "default": "off",
@@ -407,7 +407,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.github"
       },
-      "updatedAt": "2026-12-29",
+      "updatedAt": "2027-01-01",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"
