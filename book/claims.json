@@ -499,7 +499,7 @@
  {
   "id": "C24",
   "status": "source-stated",
-  "text": "Code Mode runs each script in a 64 MiB QuickJS worker thread, journals nested tool results for deterministic replay across restarts, and stops its VM when all pending calls are parked.",
+  "text": "Code Mode runs each script in a separate worker thread with a 64 MiB QuickJS VM (no separate CPU limit beyond timeout_ms), using a virtual clock, UTC time zone and seeded randomness while recording discovery answers and nested-call results for replay; replay fails on execution-path divergence, a changed sandbox fingerprint or Code Mode version, or expiry of the script's deadline.",
   "sources": [
    {
     "id": "harness",
@@ -511,8 +511,15 @@
    {
     "id": "durable",
     "lines": [
-     477,
-     479
+     391,
+     394
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     473,
+     488
     ]
    }
   ]
@@ -576,7 +583,7 @@
  {
   "id": "C28",
   "status": "source-stated",
-  "text": "Code Mode defers plugin and MCP tool schemas behind one-line namespace summaries, returning full TypeScript signatures on demand via api() while direct tools consume prompt tokens on every turn.",
+  "text": "Code Mode lists deferred tools by namespace and provides signatures through api(), withholds model-only tools such as handoff from scripts, keeps JSON values per conversation, waits up to a minute for a pending namespace's tools, and retains at least 1 MiB of bash command output before truncation independently of the script's return budget.",
   "sources": [
    {
     "id": "harness",
@@ -588,15 +595,43 @@
    {
     "id": "harness",
     "lines": [
-     557,
-     562
+     545,
+     588
+    ]
+   },
+   {
+    "id": "harnessreadme",
+    "lines": [
+     16,
+     20
     ]
    },
    {
     "id": "durable",
     "lines": [
-     473,
-     475
+     343,
+     343
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     395,
+     395
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     462,
+     476
+    ]
+   },
+   {
+    "id": "codingtools",
+    "lines": [
+     14,
+     48
     ]
    }
   ]
@@ -807,7 +842,7 @@
  {
   "id": "C37",
   "status": "source-stated",
-  "text": "Acting kinds register thingTools that open targets per call, whereas shaping kinds register thingHarness parts; every built-in tool set implements the override AgentTools interface.",
+  "text": "Acting kinds install tools that open their targets at call time while shaping kinds contribute runtime parts based on held things and grants (a kind can provide both), and built-in switchable tool sets implement the AgentTools interface using the nearest workspace override held with Use.",
   "sources": [
    {
     "id": "harness",
@@ -819,8 +854,57 @@
    {
     "id": "harness",
     "lines": [
+     133,
+     152
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     220,
+     255
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
      448,
      456
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     502,
+     513
+    ]
+   },
+   {
+    "id": "harnessreadme",
+    "lines": [
+     20,
+     24
+    ]
+   },
+   {
+    "id": "harnessreadme",
+    "lines": [
+     37,
+     44
+    ]
+   },
+   {
+    "id": "codingtools",
+    "lines": [
+     30,
+     44
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     82,
+     90
     ]
    }
   ]
@@ -828,13 +912,41 @@
  {
   "id": "C38",
   "status": "source-stated",
-  "text": "Keyed prompt sections render before every model request and record a pi.system entry only when output changes, covering sender attribution, peer rules, identity, mentions, machine location, instructions and on-disk skill indexes.",
+  "text": "Durable renders keyed sections before each model request, recording a full baseline after compaction or reset and changed section text or tool declarations thereafter; a loading machine can keep its previously shown prompt line, and the worker expands up to 20 message mentions as a send-time snapshot under the session agents' authority.",
   "sources": [
    {
     "id": "harness",
     "lines": [
      381,
-     414
+     418
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     593,
+     596
+    ]
+   },
+   {
+    "id": "promptreadme",
+    "lines": [
+     28,
+     36
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     489,
+     489
+    ]
+   },
+   {
+    "id": "mentions",
+    "lines": [
+     20,
+     72
     ]
    }
   ]

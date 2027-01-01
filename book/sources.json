@@ -285,5 +285,33 @@
   "label": "plugins/backup/README.md",
   "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/backup/README.md",
   "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "codingtools",
+  "path": "sources/tools-readme.md",
+  "label": "plugins/tools/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/tools/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "mentions",
+  "path": "sources/mentions-readme.md",
+  "label": "plugins/mentions/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/mentions/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "harnessreadme",
+  "path": "sources/harness-readme.md",
+  "label": "plugins/harness/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/harness/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "promptreadme",
+  "path": "sources/prompt-readme.md",
+  "label": "plugins/prompt/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/prompt/README.md",
+  "revision": "pi-roam 1.12.0"
  }
 ]

@@ -1,30 +1,30 @@
 {
   "id": "fig-agent-scene",
   "title": "Session harness pipeline and Code Mode execution",
-  "description": "How a session worker projects inherited things and local agent state into differential prompt sections and a 64 MiB QuickJS Code Mode sandbox, paired with a prompt-budget breakdown.",
+  "description": "How a session worker builds harness contributions and prompt sections from held workspace things and launches a 64 MiB QuickJS isolate when the model calls Code Mode, paired with prompt representation and update frequency.",
   "width": 960,
-  "height": 640,
+  "height": 684,
   "panels": [
     {
       "x": 24,
       "y": 34,
       "w": 912,
-      "h": 316,
-      "title": "Held workspace path → harness extensions → QuickJS sandbox"
+      "h": 358,
+      "title": "Held workspace path → harness contributions → Code Mode isolate"
     }
   ],
   "labels": [
     {
       "x": 24,
-      "y": 378,
-      "text": "Context budget discipline · keeping steady-state prompt prefixes cache-stable",
+      "y": 420,
+      "text": "Prompt content and update frequency",
       "caps": true
     }
   ],
   "tables": [
     {
       "x": 24,
-      "y": 394,
+      "y": 436,
       "width": 912,
       "columns": [
         {
@@ -33,39 +33,39 @@
           "mono": true
         },
         {
-          "title": "Token cost",
-          "width": 168
+          "title": "Inclusion or format",
+          "width": 204
         },
         {
-          "title": "Update & caching mechanism",
-          "width": 508
+          "title": "Prompt representation & update rule",
+          "width": 472
         }
       ],
       "rows": [
         [
-          "Direct model tools",
+          "Enabled direct tools",
           "Every request",
-          "Core file/shell I/O, codemode & handoff"
+          "Full schemas (I/O, codemode, handoff)"
         ],
         [
           "Code Mode namespaces",
-          "1 line / group",
-          "TypeScript signatures fetched via api()"
+          "1 line / ns",
+          "Signatures fetched via api()"
         ],
         [
           "Keyed prompt sections",
-          "On change only",
-          "Writes pi.system only when text changes"
+          "Each request",
+          "Logs changes; tool edits affect cache"
         ],
         [
           "Skills (SKILL.md)",
-          "Name + path",
-          "Skill bodies stay on disk until read"
+          "Name, summary, path",
+          "Read on demand; @skill inline"
         ],
         [
           "Mutable plugin state",
-          "Per-edit entry",
-          "Appended as entries; prompt prefix holds"
+          "Conversation entry",
+          "Catalogue: append entries, not prompt"
         ]
       ]
     }
@@ -74,78 +74,78 @@
     {
       "id": "ag-path",
       "x": 44,
-      "y": 82,
+      "y": 92,
       "w": 272,
-      "h": 105,
+      "h": 106,
       "title": "Ancestor places",
       "lines": [
-        "inert: true breadcrumbs",
-        "inherited things in effect"
+        "inherited things in effect",
+        "inert path without a role"
       ],
       "role": "storage"
     },
     {
       "id": "ag-leaf",
       "x": 344,
-      "y": 82,
+      "y": 92,
       "w": 272,
-      "h": 105,
+      "h": 106,
       "title": "Session leaf",
       "lines": [
         "agent:S holds Editor",
-        "local pi.sessions.agent"
+        "holds agent record"
       ],
       "role": "storage"
     },
     {
       "id": "ag-withheld",
       "x": 644,
-      "y": 82,
+      "y": 92,
       "w": 272,
-      "h": 105,
+      "h": 106,
       "title": "Withheld boundary",
       "lines": [
-        "Vault keys · ancestor Admin",
-        "unshared sibling sessions"
+        "vault keys · unshared peers",
+        "no inherited Configure"
       ],
       "role": "error"
     },
     {
       "id": "ag-shape",
       "x": 44,
-      "y": 224,
+      "y": 242,
       "w": 272,
-      "h": 105,
-      "title": "thingHarness & thingTools",
+      "h": 106,
+      "title": "Harness contributions",
       "lines": [
-        "AgentTools · ModelProvider",
-        "Machine · per-call holds"
+        "held configuration",
+        "targets opened per call"
       ],
       "role": "value"
     },
     {
       "id": "ag-prompt",
       "x": 344,
-      "y": 224,
+      "y": 242,
       "w": 272,
-      "h": 105,
-      "title": "Differential prompt",
+      "h": 106,
+      "title": "Prompt sections",
       "lines": [
-        "pi.system logged on change",
-        "1 line per namespace"
+        "baseline, then changes",
+        "one line per namespace"
       ],
       "role": "control"
     },
     {
       "id": "ag-qjs",
       "x": 644,
-      "y": 224,
+      "y": 242,
       "w": 272,
-      "h": 105,
+      "h": 106,
       "title": "QuickJS 64 MiB isolate",
       "lines": [
-        "api() schema lookup",
-        "journaled deterministic replay"
+        "api() · store/load state",
+        "replay from journal"
       ],
       "role": "code"
     }
@@ -156,11 +156,11 @@
       "points": [
         [
           316,
-          134
+          145
         ],
         [
           344,
-          134
+          145
         ]
       ],
       "kind": "flow",
@@ -172,11 +172,11 @@
       "points": [
         [
           616,
-          134
+          145
         ],
         [
           644,
-          134
+          145
         ]
       ],
       "kind": "error",
@@ -188,35 +188,40 @@
       "points": [
         [
           480,
-          187
+          198
         ],
         [
           480,
-          205
+          220
         ],
         [
           180,
-          205
+          220
         ],
         [
           180,
-          224
+          242
         ]
       ],
       "kind": "flow",
       "from": "ag-leaf",
-      "to": "ag-shape"
+      "to": "ag-shape",
+      "label": {
+        "x": 330,
+        "y": 216,
+        "text": "holds"
+      }
     },
     {
       "id": "ag-e4",
       "points": [
         [
           316,
-          276
+          295
         ],
         [
           344,
-          276
+          295
         ]
       ],
       "kind": "flow",
@@ -227,17 +232,30 @@
       "id": "ag-e5",
       "points": [
         [
-          616,
-          276
+          480,
+          348
         ],
         [
-          644,
-          276
+          480,
+          372
+        ],
+        [
+          780,
+          372
+        ],
+        [
+          780,
+          348
         ]
       ],
       "kind": "flow",
       "from": "ag-prompt",
-      "to": "ag-qjs"
+      "to": "ag-qjs",
+      "label": {
+        "x": 630,
+        "y": 368,
+        "text": "model calls codemode"
+      }
     }
   ],
   "notes": []

@@ -694,21 +694,19 @@ ol>li::marker{color:var(--faint);font-family:var(--font-mono);font-variant-numer
 
 /* Reference back matter */
 .reference{break-before:page}
-.reference table{table-layout:fixed}
+.reference table{table-layout:fixed;font-size:6.9pt;line-height:1.32}
 .reference th:nth-child(1),.reference td:nth-child(1){width:31%}
 .reference th:nth-child(2),.reference td:nth-child(2){width:22%}
 .reference th:nth-child(3),.reference td:nth-child(3){width:9%;text-align:right}
 .reference td:nth-child(3){font-family:var(--font-mono);font-size:.94em;font-variant-numeric:lining-nums tabular-nums}
 .reference th:nth-child(4),.reference td:nth-child(4){width:38%;overflow-wrap:anywhere}
 .reference td code{overflow-wrap:break-word;word-break:normal;background:transparent;padding:0;box-shadow:none}
-.reference td{padding-top:2pt;padding-bottom:2pt}
-.figure-index .figure-entry a{padding-top:3pt}
-.figure-finding{padding-bottom:2pt;font-size:7.4pt}
+.reference td{padding-top:1.7pt;padding-bottom:1.7pt}
 .reference td a{text-decoration:underline;text-decoration-color:var(--link-rule);text-decoration-thickness:.6pt;text-underline-offset:.18em}
 .figure-index{break-before:page;break-after:auto}
 .figure-entry{break-inside:avoid}
-.figure-index .figure-entry a{border-bottom:0;padding:4pt 0 0;font-weight:600;font-variant-numeric:lining-nums tabular-nums}
-.figure-finding{font-size:7.8pt;color:var(--muted);margin:0;padding:0 0 4pt;border-bottom:.5pt solid var(--rule)}
+.figure-index .figure-entry a{border-bottom:0;padding:2.6pt 0 0;font-weight:600;font-variant-numeric:lining-nums tabular-nums}
+.figure-finding{font-size:7.3pt;line-height:1.35;color:var(--muted);margin:0;padding:0 0 2.6pt;border-bottom:.5pt solid var(--rule)}
 
 /* Standalone screen reading & system-adaptive dark scheme (DESIGN.md §1) */
 @media screen{
