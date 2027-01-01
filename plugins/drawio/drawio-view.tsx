@@ -20,7 +20,9 @@ import {
 import { DrawioPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import {
+	assetPort,
 	filesTarget,
+	frameAssetPath,
 	framePage,
 	framePageIndex,
 	framePages,
@@ -34,6 +36,8 @@ import {
 } from "./protocol.ts";
 
 const NO_READ = [] as const;
+const MAX_ASSET_BYTES = 12 * 1024 * 1024;
+const MAX_ASSET_CACHE_BYTES = 32 * 1024 * 1024;
 const IMAGE_EXPORT_TIMEOUT = 15_000;
 const IMAGE_LIMIT = 8 * 1024 * 1024;
 type Client = Held<typeof DrawioService, typeof NO_READ>["plain"];
@@ -306,6 +310,53 @@ export function DrawioFrame({
 		const token = frame && frameToken(frame);
 		if (!frame || !token) return;
 		let port: MessagePort | undefined;
+		let assets: MessagePort | undefined;
+		const assetAbort = new AbortController();
+		const assetCache = new Map<string, Promise<{ type: string; body: ArrayBuffer }>>();
+		let assetCacheBytes = 0;
+		const frameBase = frame.slice(0, frame.indexOf("index.html"));
+		// The sandboxed frame's own requests carry no sign-in cookie, so a sign-in proxy in
+		// front of Pi (Radius) refuses them. Fetch bundled assets here, signed in, and hand
+		// them over the frame's private asset channel instead.
+		function serveAsset(event: MessageEvent) {
+			const data = event.data as { id?: unknown; path?: unknown } | null;
+			if (!data || typeof data !== "object" || !Number.isSafeInteger(data.id)) return;
+			const id = data.id as number;
+			const path = frameAssetPath(data.path);
+			const reply = (message: Record<string, unknown>, transfer: Transferable[] = []) =>
+				assets?.postMessage(message, transfer);
+			if (!path) {
+				reply({ id, ok: false, status: 404 });
+				return;
+			}
+			let pending = assetCache.get(path);
+			if (!pending) {
+				const url = frameBase + path.split("/").map(encodeURIComponent).join("/");
+				pending = (async () => {
+					const response = await fetch(url, { credentials: "same-origin", signal: assetAbort.signal });
+					if (!response.ok) throw new Error(`asset ${response.status}`);
+					const body = await response.arrayBuffer();
+					if (body.byteLength > MAX_ASSET_BYTES) throw new Error("asset too large");
+					return { type: response.headers.get("content-type") ?? "application/octet-stream", body };
+				})();
+				if (assetCacheBytes < MAX_ASSET_CACHE_BYTES) {
+					assetCache.set(path, pending);
+					pending.then(
+						({ body }) => {
+							assetCacheBytes += body.byteLength;
+						},
+						() => assetCache.delete(path),
+					);
+				}
+			}
+			void pending.then(
+				({ type, body }) => {
+					const copy = body.slice(0);
+					reply({ id, ok: true, type, body: copy }, [copy]);
+				},
+				() => reply({ id, ok: false, status: 502 }),
+			);
+		}
 		let revision = snapshot.revision;
 		let closed = false;
 		let initialized = false;
@@ -467,6 +518,13 @@ export function DrawioFrame({
 			}
 		}
 		function bind(event: MessageEvent) {
+			if (!assets) {
+				assets = assetPort(event, ref.current?.contentWindow ?? null, token!);
+				if (assets) {
+					assets.onmessage = serveAsset;
+					return;
+				}
+			}
 			if (port) return;
 			port = framePort(event, ref.current?.contentWindow ?? null, token!);
 			if (port) port.onmessage = received;
@@ -482,6 +540,8 @@ export function DrawioFrame({
 			requestSave.current = undefined;
 			requestImage.current = undefined;
 			selectPage.current = undefined;
+			assetAbort.abort();
+			assets?.close();
 			port?.close();
 		};
 	}, [snapshot, path, t]);

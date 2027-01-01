@@ -59,7 +59,7 @@ flowchart LR
 
 When you first open a diagram, the server checks the size and SHA-256 checksum of the bundled Draw.io 31.4.2 archive. It keeps 39 MB of compressed assets in memory. No separate download, server setting or restart is necessary.
 
-The frame can fetch verified local assets under its own URL for up to two hours. Reopen the diagram if an old tab can no longer load assets. Remote images, bundled web fonts and features that need WebAssembly may be unavailable.
+The signed-in page fetches verified local assets under the frame lease URL, for up to two hours, and hands them to the frame over the private channel. The frame itself requests nothing, so the editor also loads when Pi is reached through Radius or another sign-in proxy. Reopen the diagram if an old tab can no longer load assets. Remote images, bundled web fonts and features that need WebAssembly may be unavailable.
 
 If the archive is missing or damaged, reinstall or update the plugin. The server does not fetch a replacement or use a hosted editor. **Source**, SVG image previews and Code Mode tools still work.
 
