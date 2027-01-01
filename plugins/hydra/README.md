@@ -18,6 +18,8 @@ Installing the plugin adds the machine type and dashboard. **The Pi operator set
 2. Choose who runs the parent. Pi can supervise a locally installed, checksum-pinned executable, including in a container without systemd. Alternatively, run it under your service manager. Use one supervisor, not both. Keep the parent’s private state on persistent storage.
 3. Enable Hydra. For rooted Android, use the separate [Termux and ADB instructions](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/ANDROID.md). On a Linux host, check for x86-64 or ARM64 Linux, systemd 250 or later and the installer prerequisites in `tools/hydra/installation.md` at that tag. You need root for installation, not for daily use.
 
+Agents with machine Work can call `rcarmo__hydra__link__read` to inspect the current link and its bounded hour, day or week history. It does not start a shell or a persistent poll.
+
 ## Choose how the machines connect
 
 The default setup uses public Iroh relays with rendezvous discovery off. Allow outbound DNS and HTTPS. When UDP works, Iroh can move the encrypted connection to a direct QUIC path. A relayed connection also supports the full machine interface. Hydra does not (yet) provide general TCP port forwarding, although it is in the roadmap.

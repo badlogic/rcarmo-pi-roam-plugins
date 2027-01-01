@@ -1,3 +1,7 @@
+## [1.2.2] - 2027-01-01
+
+- Read the current Hydra transport and bounded link history from Code Mode with Work on the machine.
+
 ## [1.2.1] - 2026-12-31
 
 - Show readable machines that live in descendant sessions on the folder dashboard. Existing machine permissions still apply.
