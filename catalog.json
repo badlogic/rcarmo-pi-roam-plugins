@@ -546,7 +546,7 @@
       "pluginName": "rcarmo.kanban",
       "packageName": "@rcarmo/pi-roam-plugin-kanban",
       "title": "Kanban",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "description": "Open .kanban.md boards, edit cards, and move work between lanes while saving directly to Markdown.",
       "icon": "view_column_2",
       "iconSvg": "plugins/kanban/icon.svg",
@@ -581,7 +581,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.kanban"
       },
-      "updatedAt": "2026-12-29",
+      "updatedAt": "2027-01-01",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"

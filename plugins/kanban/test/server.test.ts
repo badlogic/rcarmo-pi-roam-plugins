@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs, { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -670,11 +670,25 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 					expectedRevision: board.revision,
 					operations: [{ op: "add_lane" as const, title: "QA" }],
 				};
+				const starter = { ...spot, path: join(dirname(boardPath), "starter.kanban.md"), lanes: ["Ready", "Done"] };
+				await assert.rejects(service.createBoard(starter, call), /File editor/);
 				await assert.rejects(service.changeBoard(request, call), /File editor/);
 				await grant(true);
 				await editSwitch("change", false);
 				await assert.rejects(service.changeBoard(request, call), /switched off/);
 				await editSwitch("change", true);
+				await assert.rejects(
+					service.createBoard({ ...starter, path: outsideBoard }, call),
+					/outside this place's folders/,
+				);
+				const created = await service.createBoard(starter, call);
+				const seeded = await service.readBoard({ machine: starter.machine, path: starter.path }, call);
+				assert.equal(seeded.revision, created.revision);
+				assert.deepEqual(
+					seeded.lanes.map(({ title }) => title),
+					["Ready", "Done"],
+				);
+				await assert.rejects(service.createBoard(starter, call), /already exists/);
 				const stale = await service.changeBoard(
 					{ ...request, expectedRevision: board.revision.slice(0, 8) + "0".repeat(56) },
 					call,

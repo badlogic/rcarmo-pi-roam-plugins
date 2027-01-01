@@ -6,6 +6,7 @@ import {
 	invalid,
 	isFullPath,
 	type PiRoamPrincipal,
+	parentPath,
 	type Reference,
 	type SessionId,
 	ThingsList,
@@ -33,6 +34,7 @@ export async function authorizeAgent<T = undefined>(
 	keep: MachineKeep,
 	ctx: Ctx<PiRoamPrincipal>,
 	run?: (host: MachineHost, path: string) => Promise<T>,
+	forCreate = false,
 ) {
 	const p = ctx.principal;
 	if (p?.kind !== "worker" || p.session !== session) throw forbidden("Kanban requires this session’s worker.");
@@ -81,7 +83,12 @@ export async function authorizeAgent<T = undefined>(
 				if (!inFolders(folders, path)) throw outsideFolders(path);
 				const host = await reachMachine(things, keep, workspace, machine, ctx);
 				if (!host) throw forbidden("Cannot reach board machine.");
-				const canonical = await reachablePath(host, { kind: "read", folders }, workspace, path, ctx);
+				const lookup = forCreate ? parentPath(path) : path;
+				if (!lookup) throw invalid("args", "The board needs an existing parent folder.");
+				const resolved = await reachablePath(host, { kind: "read", folders }, workspace, lookup, ctx);
+				if (forCreate && resolved !== lookup)
+					throw invalid("args", "Choose the canonical parent folder, not a symbolic link.");
+				const canonical = forCreate ? path : resolved;
 				if (!inFolders(folders, canonical)) throw outsideFolders(path);
 				if (!isKanbanBoardPath(canonical) || ((tool === "change" || tool === "guide") && canonical !== path))
 					throw invalid("args", "Board canonical target changed through a symbolic link.");
