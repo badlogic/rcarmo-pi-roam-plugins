@@ -30,7 +30,7 @@ import {
 } from "../adapters.ts";
 import { estimatedTimeToHitLimitSeconds, RailPanelPreference, usageWindowTiming } from "../contract.ts";
 import { createSubscriptionService } from "../service.ts";
-import { SubscriptionAccessError, selectSummaryWindow } from "../window-math.ts";
+import { isExhaustedWindow, SubscriptionAccessError, selectSummaryWindow } from "../window-math.ts";
 
 const preferencesStub = defineFacet((host) => {
 	host.serve(Preferences, {
@@ -548,6 +548,17 @@ it("reads the MiniMax M Plan windows by region, and refusals MiniMax sends with 
 			},
 			region,
 		);
+	const rounded = await read({ current_interval_used_percent: "100%", current_weekly_used_percent: "100%" });
+	assert.equal(rounded.limitReached, false);
+	assert.deepEqual(
+		rounded.windows.map((window) => [window.usedPercent, window.limitReached]),
+		[
+			[100, false],
+			[100, false],
+		],
+	);
+	assert.ok(rounded.windows.every((window) => !isExhaustedWindow(window, new Date(general.end_time - 1000))));
+
 	for (const region of [undefined, "cn"] as const) {
 		const usage = await read({}, region);
 		assert.equal(usage.limitReached, false);
@@ -556,6 +567,7 @@ it("reads the MiniMax M Plan windows by region, and refusals MiniMax sends with 
 				limitName: "M Plan",
 				meteredFeature: null,
 				usedPercent: 8,
+				limitReached: false,
 				durationSeconds: 18_000,
 				resetsAt: new Date(general.end_time).toISOString(),
 				kind: "secondary",
@@ -564,6 +576,7 @@ it("reads the MiniMax M Plan windows by region, and refusals MiniMax sends with 
 				limitName: "M Plan",
 				meteredFeature: null,
 				usedPercent: 19,
+				limitReached: false,
 				durationSeconds: 604_800,
 				resetsAt: new Date(general.weekly_end_time).toISOString(),
 				kind: "primary",
@@ -598,13 +611,24 @@ it("reads the MiniMax M Plan windows by region, and refusals MiniMax sends with 
 
 	const unused = await read({ current_interval_used_percent: "0%", end_time: 0 });
 	assert.equal(unused.windows[0]?.resetsAt, null);
-	await assert.rejects(read({ current_weekly_used_percent: null }), /unrecognized/);
+	for (const invalid of [
+		{ current_weekly_used_percent: null },
+		{ end_time: -1 },
+		{ weekly_end_time: -1 },
+		{ current_interval_total_percent: "0%" },
+		{ current_interval_total_percent: `${"9".repeat(310)}%` },
+		{ current_interval_used_percent: `${"9".repeat(308)}%`, current_interval_total_percent: "1%" },
+	]) {
+		await assert.rejects(read(invalid), /unrecognized/);
+	}
 
 	const answer = (body: object) => fetchMiniMaxSubscriptionUsage("fixture-key", async () => jsonResponse(body));
 	for (const status_code of [1016, 1003]) {
 		await assert.rejects(answer({ base_resp: { status_code } }), SubscriptionAccessError);
 	}
-	await assert.rejects(answer({ base_resp: { status_code: 1000 } }), /code 1000/);
+	for (const status_code of [1000, -1]) {
+		await assert.rejects(answer({ base_resp: { status_code } }), new RegExp(`code ${status_code}`));
+	}
 	await assert.rejects(answer({ base_resp: { status_code: 0 }, model_remains: [] }), /unrecognized/);
 });
 

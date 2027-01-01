@@ -1441,7 +1441,7 @@ export async function fetchMistralSubscriptionUsage(
 // ---------------------------------------------------------------------------
 
 const miniMaxPercent = opt(union([str({ pattern: "^\\d+(?:\\.\\d+)?%$" }), nul()]));
-const miniMaxInt = opt(union([int(), nul()]));
+const miniMaxInt = opt(union([int({ min: 0 }), nul()]));
 const miniMaxPayloadSchema = obj({
 	base_resp: obj({ status_code: int() }),
 	model_remains: opt(
@@ -1464,6 +1464,7 @@ const miniMaxPayloadSchema = obj({
 	),
 });
 
+const MINIMAX_ACTIVE = 1;
 const MINIMAX_EXHAUSTED = 2;
 const MINIMAX_NO_LIMIT = 3;
 
@@ -1480,17 +1481,22 @@ function miniMaxWindow(raw: MiniMaxWindow, unrecognized: string): Omit<UsageWind
 	if (raw.status === MINIMAX_NO_LIMIT) return undefined;
 	const used = Number.parseFloat(raw.used ?? "");
 	const total = Number.parseFloat(raw.total ?? "100%");
-	if (!Number.isFinite(used) || !(total > 0)) throw new SubscriptionUsageError(unrecognized);
+	const usedPercent = (used / total) * 100;
+	if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(usedPercent)) {
+		throw new SubscriptionUsageError(unrecognized);
+	}
 	// A window starts with its first use, so an unused one may have no reset time.
 	const reset = raw.endsAt ? new Date(raw.endsAt) : null;
 	if (reset && !Number.isFinite(reset.getTime())) throw new SubscriptionUsageError(unrecognized);
 	return {
 		limitName: "M Plan",
 		meteredFeature: null,
-		usedPercent: (used / total) * 100,
+		usedPercent,
 		durationSeconds: raw.durationSeconds,
 		resetsAt: reset?.toISOString() ?? null,
-		...(raw.status === MINIMAX_EXHAUSTED ? { limitReached: true } : {}),
+		...(raw.status === MINIMAX_ACTIVE || raw.status === MINIMAX_EXHAUSTED
+			? { limitReached: raw.status === MINIMAX_EXHAUSTED }
+			: {}),
 	};
 }
 

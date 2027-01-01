@@ -192,11 +192,11 @@ async function resolveAccount(
 		};
 	}
 
-	if (provider === "mistral") {
-		// Use only the effective inference key. The beta endpoint may refuse it;
-		// do not substitute a dashboard login or read a different stored credential.
+	if (provider === "mistral" || provider === "minimax" || provider === "minimax-cn") {
+		// Use only the effective inference key. If it requires a model binding,
+		// skip the account rather than reading a different stored credential.
 		if (info?.method !== "api_key" || !ref?.authorize || !(await verifyCredential())) return null;
-		const token = (await ref.authorize({}, ctx))?.auth.apiKey;
+		const token = (await ref.authorize({}, ctx).catch(() => null))?.auth.apiKey;
 		return token && allowed() ? { ...identity, provider, token } : null;
 	}
 
