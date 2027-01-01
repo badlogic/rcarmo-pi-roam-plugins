@@ -180,5 +180,47 @@
   "label": "pi-roam-plugins/DESIGN.md",
   "origin": "https://github.com/rcarmo/pi-roam-plugins/blob/main/DESIGN.md",
   "revision": "rcarmo/pi-roam-plugins"
+ },
+ {
+  "id": "signin",
+  "path": "sources/sign-in-readme.md",
+  "label": "plugins/sign-in/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/sign-in/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "pubaddr",
+  "path": "sources/public-address-readme.md",
+  "label": "plugins/public-address/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/public-address/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "auth",
+  "path": "sources/auth-readme.md",
+  "label": "plugins/auth/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/auth/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "radius",
+  "path": "sources/radius-readme.md",
+  "label": "plugins/radius/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/radius/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "hostbridge",
+  "path": "sources/host-bridge-readme.md",
+  "label": "plugins/host-bridge/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/host-bridge/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "providers",
+  "path": "sources/providers-readme.md",
+  "label": "plugins/providers/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/providers/README.md",
+  "revision": "pi-roam 1.12.0"
  }
 ]

@@ -3,7 +3,7 @@
   "title": "Session harness pipeline and Code Mode execution",
   "description": "How a session worker projects inherited things and local agent state into differential prompt sections and a 64 MiB QuickJS Code Mode sandbox, paired with a prompt-budget breakdown.",
   "width": 960,
-  "height": 676,
+  "height": 640,
   "panels": [
     {
       "x": 24,
@@ -240,7 +240,5 @@
       "to": "ag-qjs"
     }
   ],
-  "notes": [
-    "Derived from docs/harness.md, pi-durable/README.md and pi-roam-plugins/AGENTS.md."
-  ]
+  "notes": []
 }

@@ -6,7 +6,7 @@ kind: Architecture reference
 edition: Version 1.12.0
 audience: System architects and plugin authors
 scope: "@earendil-works/pi-roam 1.12.0, Chord 1.12.0, Durable 1.12.0 and rcarmo/pi-roam-plugins"
-description: Workspace hierarchy, capability-admitted references, multi-host plugin facets, atomic commit pipelines, session harnesses and collaborative UI extensions across `@earendil-works/pi-roam` 1.12.0 and `rcarmo/pi-roam-plugins`.
+description: How Pi Roam organises workspaces, grants access to people and agents, commits shared state and extends the browser, server and session workers.
 ---
 
 <!--
@@ -32,19 +32,19 @@ Front matter: title, brand, subtitle, kind, edition, description (cover text) an
 
 <!-- summary -->
 
-Pi Roam organises collaborative human and agent work around a small server base, a single rooted tree of workspaces, and capability-filtered object references. Documents, execution machines, model providers and tool switches are all typed records ("things") stored inside workspaces ("places"), while a unified role calculation governs every operation across browser tabs, the central server and per-session worker processes. <!-- claims: C1 C2 C6 C8 C10 -->
+Pi Roam runs one server for a tree of workspaces. Each workspace holds typed records called things. Browser tabs and session workers use references that expose only the operations their roles permit, while trusted server plugins implement those operations. <!-- claims: C1 C2 C6 C8 C10 -->
 
 <h3>Architectural invariants</h3>
 
-1. **Workspaces and capability references replace per-handler ACLs.** Places nest from Global down to leaf sessions, content stays in its home workspace while configuration cascades downward, and Chord omits ungranted methods from every object reference before plugin code executes. [Workspaces, things and interfaces](#ia-places) <!-- claims: C6 C7 C8 C9 -->
-2. **Host features and external extensions share one facet contract.** Sessions, the Coding interface, the agent harness, machines, providers and vault storage ship among 44 built-in plugins compiled into isolated server, web and worker bundles that reload live without stopping the daemon. [Base daemon, facets and live reload](#mx-kernel) <!-- claims: C2 C3 C4 C16 C29 -->
-3. **Single-line commits couple admission, storage and live frames.** `ThingsStore` checks permissions and tree invariants inside one SQLite write transaction and flushes `World` updates before returning, paired on each session worker with Durable's checkpointed transcript log and deterministic QuickJS replay. [Chord, the World and commits](#mx-commit) <!-- claims: C19 C21 C22 C24 -->
-4. **Session workers isolate agent authority, secrets and context budgets.** Each session's agents act as a scoped party (`Editor` locally, capped at `Participant` on ancestors), never receive stored vault keys, and discover plugin and MCP tools on demand through one-line Code Mode namespaces. [Session capabilities and Code Mode](#ag-session) <!-- claims: C11 C13 C28 C37 -->
-5. **External catalogues compose backends and collaborative UI without base patches.** The 34 opt-in plugins in `rcarmo/pi-roam-plugins` implement polymorphic `Machine` and `ModelProvider` backends, partition high-rate SQLite and file state outside `ThingsStore`, and enforce human-reviewed snapshots and advisory pane closes across Elanor views. [Extending internals in rcarmo/pi-roam-plugins](#as-internals) <!-- claims: C45 C46 C48 C49 I1 -->
+1. **Workspaces and capability references replace per-handler ACLs.** Places nest from Global down to leaf sessions; content is used where it lives while configuration shapes descendants, and Chord omits ungranted members from every reference before plugin code runs. [Workspaces, things and interfaces](#ia-places) <!-- claims: C6 C7 C8 C9 -->
+2. **Built-in features and external extensions share one three-facet contract.** Subsystem plugins compile into isolated server, browser and worker bundles over public versioned APIs and reload live without stopping the daemon. [Base daemon, facets and live reload](#mx-kernel) <!-- claims: C2 C3 C4 C16 C29 -->
+3. **Server and worker stores commit atomically on separate write lines.** The server checks permissions and commits workspace changes in one SQLite transaction before publishing live frames; each worker commits transcript entries, task checkpoints and replay journals in its own store. [Chord, the World and commits](#mx-commit) <!-- claims: C19 C21 C22 C24 -->
+4. **Session workers scope agent authority, credentials and prompt budgets.** A session's agents hold Editor locally while roles granted in a child workspace contribute at most Participant on ancestor things; workers receive only per-request authorisation in memory and inspect tool schemas on demand. [Session capabilities and Code Mode](#ag-session) <!-- claims: C11 C13 C28 C37 -->
+5. **External plugins compose backends and collaborative views without base patches.** Catalogue plugins implement shared machine and model interfaces, move high-rate writes into dedicated stores, and let people preview outbound snapshots before approval while leaving unsaved drafts open on close requests. [Extending internals in rcarmo/pi-roam-plugins](#as-internals) <!-- claims: C45 C46 C48 C49 I1 -->
 
 <h3>Scope and evidence</h3>
 
-All mechanisms, contracts and state transitions are derived from the documentation and manifests in `@earendil-works/pi-roam` 1.12.0, `@earendil-works/chord` 1.12.0, `@earendil-works/pi-durable` 1.12.0, `@earendil-works/pi-codemode` 1.12.0, and the public plugin specifications in `rcarmo/pi-roam-plugins`. Planned markers in upstream design notes are excluded; every cited behaviour corresponds to a shipped contract or verified extension pattern.
+The reference describes Pi Roam 1.12.0, its companion packages and `rcarmo/pi-roam-plugins`. The claim ledger distinguishes documented behaviour from architectural inferences and excludes planned features.
 
 <!-- /summary -->
 
@@ -52,87 +52,155 @@ All mechanisms, contracts and state transitions are derived from the documentati
 
 ## Scope and reading order
 
-Designing a multi-user agentic platform requires settling how state, authority, credentials, long-running shells and user interfaces compose across process crashes and live code updates. Pi Roam addresses those requirements with a compact set of orthogonal primitives: a tree of places, typed things behind polymorphic interfaces, capability-admitted Chord references, checkpointed Durable worker logs, and stateless React projection surfaces.
+Pi Roam separates shared workspace state on the server from agent execution in session workers. Browser views render shared state over live Chord references and may keep local drafts while a person edits.
 
-This manual documents Pi Roam 1.12.0 (`@earendil-works/pi-roam`, `@earendil-works/chord`, `@earendil-works/pi-durable`, `@earendil-works/pi-codemode` and `@earendil-works/pi-env`, all at 1.12.0 with `@earendil-works/elanor-react` 0.3.3) alongside the 34 opt-in plugins in `rcarmo/pi-roam-plugins`. It treats Pi Roam both as an operational platform and as a concrete reference architecture whose internal boundaries and design trade-offs inform new systems.
+- **Part 1 -- Core abstractions and object model:** [workspaces and interfaces](#ia-places), [configuration cascade and policy locks](#ia-effect), [roles, ticks and sessions](#ia-roles), and [the host perimeter and sign-in flows](#ia-auth).
+- **Part 2 -- Runtime components and state machines:** [the base daemon and three-facet bundles](#mx-kernel), [atomic commit pipelines in Chord and Durable](#mx-commit), and [session workers, `pi-env` terminals and vault isolation](#mx-boundaries).
+- **Part 3 -- Agent harness, Code Mode and UI host:** [harness assembly and Code Mode](#ag-session), [subagents, peer messaging and transcript continuity](#ag-hands), and [the page host and UI extension points](#ag-ui).
+- **Part 4 -- Extending Pi Roam in `rcarmo/pi-roam-plugins`:** [server and worker internals](#as-internals), [collaborative UX](#as-ux), and [architectural trade-offs](#as-strain).
 
-Part 1 defines the data and capability model: [workspaces, things and interfaces](#ia-places), [configuration cascade and policy locks](#ia-effect), and [roles, ticks, reference holds and sessions](#ia-roles). Part 2 maps those abstractions onto runtime processes and state machines: [the base daemon and three-facet bundles](#mx-kernel), [atomic commit pipelines in Chord and Durable](#mx-commit), and [session workers, `pi-env` terminals and vault isolation](#mx-boundaries). Part 3 examines execution inside a session and in the browser: [harness assembly and Code Mode](#ag-session), [subagents, peer messaging and transcript continuity](#ag-hands), and [the page host and UI extension points](#ag-ui). Part 4 shows how `rcarmo/pi-roam-plugins` builds on those contracts across [server and worker internals](#as-internals) and [collaborative UX](#as-ux), closing with [architectural trade-offs](#as-strain).
-
-Diagrams assign consistent semantic roles: blue denotes code, facets and active processes; teal denotes workspaces and persisted stores; violet denotes workspace things and schemas; amber denotes role, tick and admission control; green denotes execution machines, background jobs and held PTYs; and coral marks refusals, revocations or unreachable boundaries. Solid arrows trace containment, synchronous calls or state transitions; dotted lines denote declared contracts; dashed lines mark inheritance, asynchronous wakeups or reconnect paths.
-
+| Diagram convention | Meaning across figures |
+|---|---|
+| Blue (`code`) | Facet bundles, active processes and sandbox isolates |
+| Teal (`storage`) | Workspaces, SQLite stores and persisted logs |
+| Violet (`value`) | Workspace things, contracts and typed payloads |
+| Amber (`control`) | Role resolution, ticks, admission gates and callbacks |
+| Green (`effect`) | Execution machines, background jobs and held PTYs |
+| Coral (`error`) | Refusals, revocations and unreachable boundaries |
+| Solid / dotted / dashed lines | Synchronous calls or containment / declared contracts / inheritance, wakeups or reconnects |
 
 <!-- /front -->
 
 # Core abstractions and object model
 
-<!-- part id=part-model tier="CORE" art=containment deck="Workspaces, typed things, polymorphic interfaces and capability-filtered object references." -->
+<!-- part id=part-model tier="CORE" art=containment deck="Workspaces, typed things, capability-filtered object references and the authentication perimeter." -->
 
 ## Workspaces, things and interfaces
 
 <!-- sec id=ia-places deck="A single rooted workspace tree separates container hierarchy from typed records and polymorphic service contracts." claims="C6 C14 C34 C42" -->
 
-An installation of Pi Roam is a single-owner server called a Pi, running on a host environment named `This device`. Its structural backbone is one rooted tree of workspaces ("places") stored in its own `Workspaces` table apart from domain records: Global sits at the root (exposed to agent tools as `Root`), plugin-defined intermediate workspace kinds such as Coding projects branch beneath it, and sessions sit strictly at the leaves. [[overview:14-18]] [[target:64-73]] [[names:17-20]]
+An installation of Pi Roam, called a Pi, is one server running on a local machine named `This device`; one or more people can be owners. Global is the root of the workspace tree (exposed to agent tools as `Root`); plugin-defined intermediate workspaces such as Coding projects can contain child places, and sessions are leaves. [[overview:14-18]] [[target:64-73]] [[names:17-20]]
 
-Domain objects live inside those places as things: individual UUIDv7-identified records of a plugin-declared `Kind`, such as a collaborative Markdown document, a Canvas board, an `AGENTS.md` instruction rule, an MCP server, an SSH machine or a model provider account. Every thing belongs to a single home workspace -- the data model permits no multi-parent links -- and is visible in every descendant workspace unless explicitly hidden along the path. [[target:68-73]] [[names:20-21]]
+Domain objects live inside those places as things: records of a plugin-declared `Kind` with a typed ID, such as a Markdown document or an SSH machine. Each thing has one home workspace without multi-parent links. Descendants can see things from above unless the path hides them; content is used where it lives, while configuration also shapes descendants. [[overview:22-28]] [[target:64-73]]
 
-When multiple plugins provide interchangeable implementations of the same capability, they implement a shared `thingInterface` owned by one contract plugin. Built-in `This device`, SSH hosts and Radius environments (alongside external backends such as `rcarmo.hydra`) all implement the `Machine` interface; the file vault and macOS Keychain implement `pi.secrets.vault`; provider plugins and policy wrappers implement `ModelProvider`; and switchable tool groups implement `AgentTools`. Consumer code holds the interface polymorphically without importing concrete kind definitions. [[machines:10-32]] [[secrets:10-16]] [[harness:448-456]]
+Interchangeable backends implement a shared `thingInterface` owned by one contract plugin. A caller uses the interface without importing the concrete kind, so adding another implementation requires no caller changes. [[machines:10-32]] [[secrets:10-16]] [[providers:9-24]] [[harness:448-456]] [[catreadme:63]]
 
-| Abstraction | Role in the object model | Runtime owner |
+| Abstraction | Role in the object model | Runtime owner and examples |
 |---|---|---|
-| Workspace (place) | Node in the single hierarchy: Global, intermediate project, or leaf session | `ThingsStore` workspaces table |
+| Workspace (place) | Node in the single hierarchy: Global, intermediate project, or leaf session | `ThingsStore` workspace table (separate from things) |
 | Workspace kind | Template defining child rules, default app (`opensWith`) and fixed starter things | Plugin contract + `workspaceServer` |
-| Thing | Single-home instance of a kind, visible downward unless suppressed | `ThingsStore` things table + kind store |
+| Thing | Single-home instance of a kind, visible downward unless hidden | `ThingsStore` things table + kind store |
 | Kind | Versioned schema, narrow mutation methods, tick table and creation rules | Plugin `contract.ts` + `server.ts` |
-| Interface | Polymorphic contract shared across concrete kinds (`Machine`, `ModelProvider`) | Owning plugin's `contract.ts` |
+| Interface | Polymorphic contract shared across concrete kinds | `Machine`, `ModelProvider`, `pi.secrets.vault`, `AgentTools` |
 | Party | Principal capable of holding a role: person, group, or session agents (`agent:S`) | `ThingsStore` role rows |
 | Role rung | `Viewer`, `Participant`, `Editor`, `Admin`, or `None` to sever inheritance | Set on a place or individual thing |
 | Tick | Named capability verb (`read`, `write`, `use`, `work`, `configure`, `send`) | Computed into an `Answer` by `World` |
 | Admitted reference | Live handle exposing only the methods and data granted by the caller's ticks | Chord runtime on server, tab or worker |
-| App and view | Full-page frame (`CodingApp`) or target view and session `sidePart` | Stateless `web.tsx` facet projection |
+| App and view | Full-page frame (`CodingApp`) or target view and session `sidePart` | Views render shared state and may keep local drafts |
 
-Pi Roam enforces exact naming across server contracts, UI labels and tool descriptions in `docs/names.md`: workspaces for containers, parties for principals, ticks for permissions, locations for `(machine, folder)` pairs, and conversations for individual transcript threads within a session. Presentation surfaces (`appView`, `thingPage`, `sidePart`) hold references and render snapshots, owning no authoritative persistence of their own. [[names:17-20]] [[names:51-90]] [[apps:5-18]]
+A view holds a live reference to the object it displays. The server owns the shared record; the view can retain a local draft while a person edits it, and shared naming rules keep vocabulary consistent across contracts, UI labels and agent tools. [[names:17-20]] [[names:51-90]] [[apps:5-18]]
 
 <!-- fig id=fig-ia title="Data model and object architecture" tag="source-derived · object model" source="target names machines apps" claims="C6 C14 C34 C42" -->
 ![Data model and object architecture](figures/ia.json)
 
-**Containment, polymorphic typing and capability admission form orthogonal axes.** Workspaces nest in the left column, interfaces and kinds type single-home things in the centre, and parties resolve through role rungs into method-filtered Chord references on the right.
+**A thing has one home workspace.** Its kind determines which interfaces it implements, and the caller's role determines which members the reference exposes.
 
 ## Configuration cascade and policy locks
 
-<!-- sec id=ia-effect deck="Content stays in its owning workspace while configuration propagates downward under file-level policy locks." claims="C7 C31 C33" -->
+<!-- sec id=ia-effect deck="Content is worked on in its home workspace while configuration propagates downward under commit-checked file locks." claims="C7 C31 C33" -->
 
-Every kind declares whether its instances represent content or configuration. Content things -- Markdown documents, Canvas boards, HTML widgets, System Maps -- are worked on in their home workspace and listed in the Coding sidebar. Configuration things -- prompt instructions, coding-tool switches, skills, session defaults, model providers, machines and MCP servers -- shape their workspace and every descendant beneath it, surface under Settings, and inherit sharing directly from their containing place. [[overview:20-28]] [[plugins:279-290]]
+Every kind declares whether its instances represent content or configuration. Content things stay in their home workspace, where people and agents work on them. Configuration things shape their workspace and its descendants and surface under Settings. Machines inherit sharing rules from their workspace. [[overview:20-28]] [[plugins:279-290]] [[machines:12]]
 
-Configuration kinds propagate down the workspace path through additive accumulation or nearest-visible override:
+Some configuration kinds combine values from every workspace on the path; for others, the nearest visible instance wins:
 
-- Additive kinds (the default) accumulate every active instance from Global down to the leaf session in ancestor-to-child order. A session receives Global `AGENTS.md` and instruction things followed by project-level instructions, while any child place can silence a specific inherited item with `Disable here`. [[plugins:279-283]]
-- Override kinds permit at most one instance per workspace (`AgentTools` switches, `pi.mcp.files`, session defaults, folder themes). The nearest unhidden instance along the path wins; `Override here` clones the active ancestor values into a local copy for editing, whereas `Disable here` suppresses the entire kind for that subtree without falling back to higher ancestors. Kinds that only seed child places, such as session defaults, reject creation inside leaf sessions. [[plugins:279-285]] [[harness:448-456]] [[mcp:108-109]]
+- Additive kinds (the default), such as workspace instruction records, accumulate all applicable records from Global down to the leaf session in ancestor-to-child order; any child place can silence a specific inherited item with `Disable here`. [[plugins:279-283]]
+- Override kinds permit at most one instance per workspace, including the `AGENTS.md` and MCP file switches, tool switches and session defaults. The nearest unhidden instance along the path wins; `Override here` clones the active ancestor values into a local copy for editing, whereas `Disable here` suppresses the entire kind for that subtree without falling back to higher ancestors. Kinds that only seed child places, such as session defaults, reject creation inside leaf sessions. [[plugins:279-285]] [[harness:448-456]] [[mcp:108-109]]
 
-Above interactive workspace settings sits file-backed administrative policy. Seeded global kinds accept values and field locks from JSON configuration, where `/etc/pi/pi.json` (device policy) outranks `<data>/pi.json` (instance configuration), which in turn outranks browser or RPC writes. `ThingsStore` validates locked fields inside every write commit and withholds `World` answers altogether for policy-denied kinds or disallowed `pi.mcp.server` addresses, preventing even server-side plugin code from activating blocked endpoints. Turning off an `mcp.json` switch or locking it by policy withdraws that place's file-defined MCP servers immediately before any asynchronous step settles. [[things:249-261]] [[mcp:126-140]]
+For each field on a seeded Global thing, device policy takes precedence over the Pi's configuration file (session defaults accept values without locks). The server applies an unlocked file value when that field changes in the file. A later edit stands until that field changes in the file; a locked field refuses the edit. [[target:1180-1192]] [[target:1214-1219]] [[target:1229-1244]]
 
-<!-- fig id=fig-effect title="Configuration cascade and policy precedence" tag="source-derived · cascade rules" source="overview plugins things mcp" claims="C7 C31 C33" -->
+Per-kind pushers apply file values one field at a time in order, so a reloaded plugin cannot overwrite a person's later edit. A push still unanswered a minute after its pusher ends is cancelled and sent again. [[things:254-260]]
+
+`ThingsStore` checks active field locks inside every write commit, gates newly registered kinds behind locks before serving their first answer, and withholds `World` answers altogether for things the policy blocks or disallowed `pi.mcp.server` addresses. Turning off a file switch or losing the hold while a lock takes effect withdraws the affected MCP servers immediately; reconciliation restarts those the resulting configuration permits. [[target:1229-1234]] [[target:10695-10713]] [[things:249-263]] [[mcp:126-140]]
+
+| Layer | Platform paths | Ownership and lock rule |
+|---|---|---|
+| `admin` (device policy) | Linux: `/etc/pi/<name>`, `<stem>.d/*.json`; macOS: `/Library/Application Support/Pi/<name>`, `<stem>.d/*.json`, `com.earendil.pi` (`Policy`); Windows: `HKLM\SOFTWARE\Policies\Pi` (`Policy`) | Root-owned on Linux (macOS also permits `admin` group), not writable by others; outranks `pi` field by field and may lock fields |
+| `pi` (instance config) | `~/.config/pi/server/<name>/` (or `--dir` folder) on Linux, macOS and Windows | Server user or root owned; applies unlocked values when a field changes and may set instance locks |
+
+<!-- fig id=fig-effect title="Configuration cascade and policy precedence" tag="source-derived · cascade rules" source="overview plugins target things mcp" claims="C7 C31 C33" -->
 ![Configuration cascade and policy precedence](figures/effect.json)
 
-**Effective session configuration is computed by walking from Global to the leaf under commit-time file locks.** Additive rules concatenate in path order, override switches take the nearest visible instance, subtree suppression cuts ancestor fallbacks, and `/etc/pi/pi.json` locks outrank both instance files and UI mutations.
+**A session's configuration comes from a walk from Global to the leaf.** Additive kinds combine along the path, override kinds take the nearest visible instance, and locked device-policy fields reject conflicting writes at commit.
 
 ## Parties, roles, ticks and sessions
 
-<!-- sec id=ia-roles deck="Role rungs map to per-kind ticks, Chord strips ungranted object members at admission, and server-hosted agent records decouple session metadata from worker processes." claims="C8 C9 C10 C11 C12 C26 C35 C36" -->
+<!-- sec id=ia-roles deck="A caller's role determines which operations a reference exposes across workspaces, inherited things and sessions." claims="C8 C9 C10 C11 C12 C26 C35 C36 C53" -->
 
-Access control avoids per-resource permission matrices. People assign `Viewer`, `Participant`, `Editor` or `Admin` (or `None` to cut inheritance) to a person, a group or an agent party at a workspace or on an individual thing. Role grants flow downward to child places until they encounter a `Private` workspace, where non-Admin roles from above stop. Each kind's contract maps its own capability verbs ("ticks" such as `read`, `write`, `use`, `work` or `configure`) to the minimum rung required for people, for agents, or for both. [[overview:30-35]] [[target:70-72]]
+An Admin assigns roles to people, groups and session agents at a workspace or on an individual thing. Each kind's contract maps its capability verbs ("ticks" such as `read`, `write` or `configure`) to the minimum rung required per party kind. Tool-switch and instruction edits require Editor for people and Admin for agents so a session's own agents cannot widen their rules; when a tool call fails for lack of a role that elevation could supply, `pi.harness` returns a refusal naming the missing capability and `pi__things__workspace__ask_elevation`. [[overview:30-35]] [[target:70-72]] [[target:5051-5068]] [[plugins:536-539]] [[harness:148-152]]
 
-When a caller in a child workspace reaches up to an inherited thing owned by an ancestor workspace, `World` caps the effective rung on that ancestor thing at `Participant`. A tick can opt into child-workspace evaluation (`here`), as Machine's interactive `Use` tick does at `Editor`: a project Editor can therefore open shells on a Global SSH host inside that project without holding Global Editor, while still lacking `Configure` on the host record itself. [[target:86-90]] [[machines:15-21]]
+An Admin row or live elevation anywhere on the ancestor path wins, including across `Private` and `None`. Rows from above a `Private` workspace otherwise stop at it. Elsewhere on the path, the nearest direct row takes precedence over more distant groups, while a nearer group can raise a direct row without lowering it; among eligible groups alone, the nearest workspace decides and the highest role there wins. [[target:4979-5016]] [[target:5111-5140]]
 
-Chord enforces ticks at object admission. Opening a reference from a browser tab, a session worker or a caller-scoped server handler constructs an object whose ungranted methods and data slices are omitted. Kind handlers on the server contain no permission conditionals because ungranted members cannot be invoked, and UI views, apps and Code Mode tools all traverse the same reference boundary. If a held reference loses access or its target is deleted mid-operation, synchronous reads retain the last received snapshot, subsequent method calls reject for that target, and event streams terminate cleanly; during transient WebSocket or IPC drops, Chord re-holds references automatically on reconnect. [[target:75-92]] [[plugins:482-485]] [[plugins:733-745]] [[chord:20-42]]
+A party with no role at a child workspace gets nothing through it, and a `None` row on the thing blocks access through descendants unless an overriding Admin grant applies. Otherwise, a role inherited through a child workspace contributes at most Participant on an ancestor's thing, while a higher grant on the thing or at or above its home workspace still applies. A kind may also grant specific `here` ticks using the caller's full role in the child: a project Editor with no Global grant can open interactive shells on a Global machine (`Use` at Editor with `here`) without changing the shared host record. [[target:5017-5050]] [[machines:10-21]]
 
-Sessions bind workspace hierarchy to agent identity. Creating a session commits the leaf workspace, its `agent:S` party granted `Editor` locally, and one fixed `pi.sessions.agent` thing in a single transaction, resolving omitted defaults from the nearest visible ancestor (allocating `<scratch>/<session-id>` on `This device` when location is null). Agents receive no automatic owner role on new things they create; when a tool call lacks a required rung, `pi.harness` returns a structured refusal naming `pi__things__workspace__ask_elevation` for time-bounded `Admin` elevation. [[plugins:536-539]] [[harness:148-152]] [[sessions:29-48]]
+| Resolution or boundary case | Stored rows and workspace flags | Effective outcome | Security invariant preserved |
+|---|---|---|---|
+| Direct row vs farther group | `(Project, Group, Editor)` + `(Session, Person, Viewer)` | `Viewer` in `Session` | Explicit per-person downgrade overrides ancestor group membership |
+| Direct row vs nearer group | `(Project, Person, Editor)` + `(Session, Group, Viewer)` or `None` | `Editor` in `Session` | Group changes below a direct grant can raise access, never lower it |
+| Group-only precedence | `(Project, GroupA, Editor)` + `(Session, GroupB, Viewer)`, no direct row | `Viewer` in `Session` | Without a direct row, the nearest workspace with an active group decides |
+| Person `None` vs child group | `(Project, Person, None)` + `(Session, Group, Editor)` | `none` in `Project` and `Session` | Removing a person at a place blocks group re-entry below unless a nearer direct row restores them |
+| `Private` boundary | `(Project, Person, Editor)`, `Session` marked `Private` | `none` (ancestor `Admin` still `Admin`) | Private workspaces stop inherited non-Admin access while preserving Admin oversight |
+| Ancestor thing + `here` tick | Global `Machine` (`Use` at `Editor` with `here`), caller `Editor` at `Project` only | `Participant` on record + `Use` at `Project` | Child role contributes at most `Participant` on the ancestor record while granting child-scoped `here` ticks |
+| Creator role asymmetry | Person creates workspace or thing vs `agent:S` creates either | Person gets `Admin`; `agent:S` gets no row | Agents gain no permanent ownership over resources they create |
+| External grant to `agent:S` | Role row or elevation granted to `agent:S` outside `S` | `S` locked `Private` (`staysPrivate`) in same commit | Stops inherited non-Admin access while agents can act elsewhere; removing the grant does not reopen `S` |
+| Workspace `Admin` elevation | `ask_elevation` approved at workspace (`drop_elevation` ends early) | `Admin` until withdrawal or optional `until` expiry | Previous role applies afterwards; `ThingsStore` deletes expired grants in a store transaction |
 
-Serving `pi.sessions.agent` from the server's SQLite store keeps sidebar navigation decoupled from worker processes: listing hundreds of sessions, model badges and working indicators never spawns an idle worker. Desired state written by people or agents (model, `(machine, folder)` location, compaction) lives in separate columns from worker-reported telemetry (active status fenced by incarnation and sequence), preventing late worker packets from overwriting newer configuration edits. Its tick table separates human authority (`send` and `stop` admit people at `Participant`) from agent self-management (`spawn` admits agents at `Editor`). [[sessions:54-90]]
+`World` memoises `roleAt` per place and commit; changing a row at workspace `P` invalidates only affected parties' cached entries under `P` and re-admits only holders whose effective rung changed. [[target:5169-5174]]
 
-<!-- fig id=fig-authority title="Reference admission and hold state machine" tag="source-derived · admission & state machine" source="target plugins machines sessions chord" claims="C8 C9 C10 C11 C21 C26 C36" -->
+A refused lookup reveals nothing about whether the target exists. Location lookups, admissions and watched lists return one identical `denied` error across missing, hidden and unauthorised targets; provenance fields expose only workspace IDs on the caller's path, and `agent:S` is named only for callers present in `S`. Callers can preview who would lose access before moving a workspace or toggling `Private` via `preview_move` and `preview_private`. [[things:235-248]] [[target:1726-1776]]
+
+Chord exposes only the methods and state the caller's ticks grant, so server kind handlers contain no permission conditionals. When access is revoked or a target is deleted mid-operation, synchronous reads keep the last snapshot, new method calls reject, and event streams stop without an end marker; while a transport link is down, reads keep working and calls wait until Chord holds the reference again. [[target:75-92]] [[plugins:482-485]] [[plugins:733-745]] [[chord:20-42]]
+
+Creating a session writes its leaf workspace, its agents' Editor row and one fixed `pi.sessions.agent` record in one commit. An omitted location uses the nearest usable session preset, or tries a scratch folder on `This device` when available; an explicit `null` requests that scratch folder, and a session can also start without a location. The server creates a required scratch folder before committing, and failure to create it aborts the operation. [[sessions:29-51]]
+
+The sidebar reads session status from server SQLite without starting a worker. Worker reports write only the observed columns, so they never overwrite a model or location choice; the server orders reports by the worker's Chord incarnation and a server-kept sequence number. The agent record's permissions separate human control (`send` and `stop` admit people at Participant) from agent self-management (`spawn` admits agents at Editor). [[sessions:54-90]] [[sessions:230-235]]
+
+<!-- fig id=fig-authority title="Reference admission and hold state machine" tag="source-derived · admission & state machine" source="target plugins machines sessions chord" claims="C8 C9 C10 C11 C21 C26 C36 C53" -->
 ![Reference admission and hold state machine](figures/authority.json)
 
-**Object admission strips ungranted methods up front while held references track disconnects and revocations.** Upper lanes contrast a project Editor with a child session's `agent:S` party capped at `Participant`; the lower state machine traces admission, transport re-holding and revocation.
+**A disconnected reference can recover; a revoked reference cannot.** During a disconnect, calls wait for Chord to restore the reference; after revocation, new calls fail while synchronous reads keep the last snapshot.
+
+## Authentication, host perimeter and external sign-in
+
+<!-- sec id=ia-auth deck="Host-header checks, cookie-free bearer sign-ins and in-memory OAuth flows separate human admission from stored credentials." claims="C51 C52" -->
+
+Before any Chord link or sign-in route runs, Pi Roam's HTTP server checks the `Host` header to guard against DNS rebinding. Requests whose `Host` matches neither loopback nor a plugin-allowed name -- stored in the seeded `Public address` thing or admitted until `pi-roam stop` via `--public-host` -- are rejected, and changes to the stored list apply on the next request. A reverse proxy must forward an allowed hostname while the deployment supplies TLS, DNS and forwarding separately; the first configured hostname anchors HTTPS invite and copy-link URLs unless an active relay ranks first. [[pubaddr:3-22]]
+
+Human authentication (`pi.sign-in`, required at startup) binds each browser or native shell to a `Person` party without setting HTTP cookies. The server displays each sign-in token once and stores only its hash, expiring sign-ins unused for 400 days. Signing out closes connections for that tab's sign-in immediately; owners can end every sign-in for a non-owner, and removing a person ends all of that person's sign-ins. A self-service device link opens at a configured host or the page's loopback address; a relayed page without a configured host cannot obtain one. [[signin:3-25]] [[signin:54-79]] [[target:4926-4953]] [[target:6531-6531]]
+
+| Admission channel | Route or registry | Issuer and transport scope | Lifetime and consumption | Identity and role effect |
+|---|---|---|---|---|
+| Owner link | `/_pi-roam/sign-in/owner/` | Local OS user via data-directory socket (`pi-roam`, `owner-link`) | 10 minutes, single-use; minting a new link invalidates the prior one | Signs in the installation owner (`Admin` at Global), whichever person the browser was signed in as |
+| Device link | `/_pi-roam/sign-in/link/` | Signed-in person only (`MySignIns.linkDevice`); refused to workers and server code | 10 minutes, single-use, one live link per person; direct host or loopback (unavailable on hostless relays) | Binds one additional browser or device to the same `Person` |
+| Invite link | `/_pi-roam/invite/` | Workspace or thing `Admin` (`Share`); direct host or active relay | Optional expiry; single-use spent after sign-in succeeds (retries keep the newcomer); anonymous reusable redemptions create a new `Person` | Grants the specified role and optional group membership to a newcomer or an existing signed-in `Person` |
+| Relayed identity | `SignInProviders` / `RelayedIdentities` | Upstream relay (`pi.radius`) verifying caller identity | Bound to active relay sign-in; token must match verified identity | Admits the owner or a `Person` with access through a role on this Pi or an invitation; tells others whom to ask |
+
+The server puts a small signed-out script in every page's HTML because no plugin bundle runs before sign-in. Inside a macOS, Windows or Radius shell, the script notifies the host that the page is signed out; the host signs the person back in, and a host-managed page omits its own Sign out control. [[hostbridge:8-20]]
+
+`pi.auth` runs sign-ins to external services -- model providers, OAuth MCP servers and Radius -- separately from a person's sign-in to Pi. Target plugins register flows keyed by kind for browser OAuth, device codes or masked keys; browser OAuth verifies returns at the public callback (or by state when a remote user pastes a loopback redirect), producing an in-memory credential that never reaches the page. [[auth:7-21]] [[auth:28-39]] [[auth:48-61]] [[target:3188-3189]] [[target:3222-3241]]
+
+Adopting a completed credential checks the person, flow and expected destination binding: creation forms require a sign-in started in that form, whereas re-authenticating an existing thing starts behind that thing's sign-in permission. A mismatch leaves the credential available, while taking it spends the attempt even if saving fails; once the destination plugin verifies authority, `Secrets` encrypts the credential in its own store with the active vault key, bound to the owning thing. [[auth:11-14]] [[auth:22-23]] [[auth:50-68]] [[target:3195-3220]] [[target:6122-6129]] [[secrets:20-21]]
+
+| External auth stage | Server state and scope | Security and failure boundary |
+|---|---|---|
+| Flow start (`SignInForm` / `SignInPress`) | One 10-minute attempt per person in server memory | Starting another attempt cancels the running one and drops any unclaimed credential; existing things check sign-in permission first |
+| Callback (`/x/pi.auth/callback` or paste) | Public callback checks state, origin and path; pasted loopback URL checks state in the flow | Script-free callback page; raw upstream provider errors are mapped except on flows whose messages are written for people |
+| Awaiting use (`started-here` on Make) | Held in server memory for up to 15 minutes; never sent to the page | Checks person, flow and destination binding (mismatch leaves credential in place; taking spends it); discarded on cancel, restart or flow/Auth reload |
+| Saving the credential (`saveSignInCredential`) | Adopting plugin authorises destination and verifies Make, Edit or owner authority | `Secrets` encrypts the credential in its own store with the active vault's AES-256-GCM key, bound to the owning thing |
+
+<!-- fig id=fig-auth title="Host perimeter, human sign-in channels and external OAuth handoff" tag="source-derived · perimeter & auth flows" source="pubaddr signin auth target secrets radius" claims="C51 C52" -->
+![Host perimeter, human sign-in channels and external OAuth handoff](figures/auth.json)
+
+**Signing in to Pi and signing in to an external service establish different rights.** A Pi sign-in identifies a person after `Host` verification; an external sign-in produces an in-memory credential that `Secrets` stores encrypted only after the destination plugin checks access.
 
 # Runtime components and state machines
 

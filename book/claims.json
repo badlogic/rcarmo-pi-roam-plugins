@@ -37,7 +37,7 @@
  {
   "id": "C3",
   "status": "observed",
-  "text": "Pi Roam 1.12.0 ships 44 built-in plugin directories alongside Chord 1.12.0, pi-durable 1.12.0, pi-codemode 1.12.0, pi-env 1.12.0 and Elanor React 0.3.3.",
+  "text": "Pi Roam 1.12.0 ships 44 built-in plugin directories over matching Chord, Durable, Code Mode and pi-env packages plus Elanor React.",
   "sources": [
    {
     "id": "install",
@@ -184,7 +184,7 @@
  {
   "id": "C11",
   "status": "source-stated",
-  "text": "A session's agents form a party holding Editor in their own session and capped at Participant on ancestor things unless a tick opts into child-workspace evaluation.",
+  "text": "A session's agents form a party holding Editor in their own session, and any role inherited through a child workspace contributes at most Participant on an ancestor's thing. A higher grant on the thing or at or above its home workspace still applies, and a kind may evaluate specific here ticks against the caller's full child role.",
   "sources": [
    {
     "id": "overview",
@@ -201,6 +201,13 @@
     ]
    },
    {
+    "id": "target",
+    "lines": [
+     5017,
+     5050
+    ]
+   },
+   {
     "id": "machines",
     "lines": [
      15,
@@ -212,7 +219,7 @@
  {
   "id": "C12",
   "status": "source-stated",
-  "text": "Agents receive no automatic owner role on things they create; calls failing for lack of a role name the missing capability and point to temporary elevation.",
+  "text": "Agents receive no automatic owner role on things they create; calls failing for lack of a role name the missing capability and point to temporary elevation when elevation could supply it.",
   "sources": [
    {
     "id": "plugins",
@@ -233,13 +240,27 @@
  {
   "id": "C13",
   "status": "source-stated",
-  "text": "Stored secret plaintexts, ciphertexts and vault keys never enter workers, browser tabs, tool outputs, prompts or transcripts; plugins encrypt per-thing AES-256-GCM values through the server-only Secrets contract.",
+  "text": "Server plugins resolve stored credentials for individual requests; workers and browser tabs cannot read the secrets store or obtain its vault key, and a session worker receives only the in-memory authorisation needed for its request.",
   "sources": [
    {
     "id": "secrets",
     "lines": [
      20,
      27
+    ]
+   },
+   {
+    "id": "providers",
+    "lines": [
+     93,
+     95
+    ]
+   },
+   {
+    "id": "providers",
+    "lines": [
+     142,
+     144
     ]
    },
    {
@@ -576,13 +597,41 @@
  {
   "id": "C31",
   "status": "source-stated",
-  "text": "File-backed policy in /etc/pi/pi.json outranks instance pi.json and UI writes; ThingsStore enforces field locks at commit time and withholds answers for policy-blocked kinds or MCP addresses.",
+  "text": "Device policy wins over the Pi's configuration file field by field; unlocked values apply when the corresponding field changes in the file, while ThingsStore checks locks at commit and withholds answers for policy-blocked things or disallowed MCP addresses.",
   "sources": [
+   {
+    "id": "target",
+    "lines": [
+     1180,
+     1192
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     1214,
+     1219
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     1229,
+     1244
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     10695,
+     10713
+    ]
+   },
    {
     "id": "things",
     "lines": [
      249,
-     261
+     263
     ]
    },
    {
@@ -667,13 +716,13 @@
  {
   "id": "C35",
   "status": "source-stated",
-  "text": "Creating a session atomically inserts the leaf workspace, its agent:S party at Editor and its pi.sessions.agent thing, resolving omitted model or folder defaults from the nearest visible ancestor.",
+  "text": "Creating a session writes the leaf workspace, its agent:S party at Editor and its pi.sessions.agent record in one commit after creating any required scratch folder; an omitted location uses the nearest usable session preset or falls back to scratch on This device when available, explicit null requests scratch, and a session can also start without a location.",
   "sources": [
    {
     "id": "sessions",
     "lines": [
      29,
-     48
+     51
     ]
    }
   ]
@@ -681,13 +730,20 @@
  {
   "id": "C36",
   "status": "source-stated",
-  "text": "The server-hosted agent thing separates human-only Send and Stop ticks from agent Spawn, and stores desired configuration in separate columns from sequence-fenced worker activity so sidebar listings never wake idle workers.",
+  "text": "The server-hosted agent thing separates human-only Send and Stop ticks from agent Spawn, and stores desired configuration in separate columns from incarnation- and sequence-checked worker reports so sidebar listings never start idle workers.",
   "sources": [
    {
     "id": "sessions",
     "lines": [
      54,
      90
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     230,
+     235
     ]
    }
   ]
@@ -1122,6 +1178,167 @@
     "lines": [
      3,
      6
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C51",
+  "status": "source-stated",
+  "text": "Pi Roam rejects HTTP requests whose Host header is neither loopback nor an allowed hostname, and authenticates browsers without HTTP cookies by storing hashed sign-in tokens across owner links, direct-host device links, invites and verified relay identities.",
+  "sources": [
+   {
+    "id": "pubaddr",
+    "lines": [
+     3,
+     22
+    ]
+   },
+   {
+    "id": "signin",
+    "lines": [
+     3,
+     25
+    ]
+   },
+   {
+    "id": "signin",
+    "lines": [
+     54,
+     79
+    ]
+   },
+   {
+    "id": "radius",
+    "lines": [
+     27,
+     30
+    ]
+   },
+   {
+    "id": "radius",
+    "lines": [
+     104,
+     107
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     1776,
+     1788
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     4836,
+     4850
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     4926,
+     4953
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6531,
+     6531
+    ]
+   },
+   {
+    "id": "hostbridge",
+    "lines": [
+     8,
+     28
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C52",
+  "status": "source-stated",
+  "text": "External service sign-in runs one in-memory attempt per person, verifies public OAuth callbacks by state, origin and path or pasted loopback URLs by state, checks the person, flow and expected destination binding on adoption, and encrypts saved credentials in Secrets' own store with the active vault key.",
+  "sources": [
+   {
+    "id": "auth",
+    "lines": [
+     7,
+     23
+    ]
+   },
+   {
+    "id": "auth",
+    "lines": [
+     28,
+     39
+    ]
+   },
+   {
+    "id": "auth",
+    "lines": [
+     48,
+     68
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     3188,
+     3241
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6122,
+     6129
+    ]
+   },
+   {
+    "id": "secrets",
+    "lines": [
+     20,
+     21
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C53",
+  "status": "source-stated",
+  "text": "World resolves direct and group role rows along upward walks where nearer group rows only raise direct rows, locks a session Private when its agents hold outside authority without reopening it on withdrawal, deletes expired elevations in store transactions, and returns uniform denied answers.",
+  "sources": [
+   {
+    "id": "target",
+    "lines": [
+     4979,
+     5050
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     5096,
+     5140
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     5169,
+     5174
+    ]
+   },
+   {
+    "id": "things",
+    "lines": [
+     235,
+     263
     ]
    }
   ]
