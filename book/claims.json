@@ -1318,7 +1318,7 @@
  {
   "id": "I1",
   "status": "inferred",
-  "text": "Serialising ThingsStore writes on a single SQLite commit line guarantees atomic permission and tree invariants at the cost of write concurrency, requiring high-rate metrics, token ledgers and search indexes to live in separate stores.",
+  "text": "Serialising workspace writes provides a consistent commit-time authority check at the cost of write concurrency; separate stores for high-rate counters and derived indexes reduce contention on that write path.",
   "sources": [
    {
     "id": "things",
@@ -1330,15 +1330,29 @@
    {
     "id": "things",
     "lines": [
-     303,
+     300,
      305
     ]
    },
    {
-    "id": "panes",
+    "id": "usagereadme",
     "lines": [
-     62,
-     69
+     45,
+     47
+    ]
+   },
+   {
+    "id": "telemetryreadme",
+    "lines": [
+     39,
+     45
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     272,
+     299
     ]
    }
   ]
@@ -1346,7 +1360,7 @@
  {
   "id": "I2",
   "status": "inferred",
-  "text": "Expressing authority as four workspace rungs without base per-call or per-model policy hooks eliminates handler ACL bugs while pushing human-approval queues and subagent model allowlists into plugin-layer wrappers.",
+  "text": "Capability admission removes repeated checks for the admitted object's own members while operations touching another resource still check authority there; plugins add human approval and model-selection policies where role thresholds do not express the decision.",
   "sources": [
    {
     "id": "target",
@@ -1360,6 +1374,27 @@
     "lines": [
      10581,
      10582
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     482,
+     485
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     423,
+     436
+    ]
+   },
+   {
+    "id": "stewardreadme",
+    "lines": [
+     11,
+     19
     ]
    },
    {
@@ -1381,13 +1416,20 @@
  {
   "id": "I3",
   "status": "inferred",
-  "text": "Identity, World caches and Vault keys terminate at a single Pi server, and built-in HTTP MCP requires OAuth 2.1 without custom static headers, requiring explicit bridging or peer-delegation layers across trust boundaries.",
+  "text": "Each Pi evaluates access with its own role graph and manages its own vault, so integrations crossing that boundary need explicit identity and credential handling; file-defined MCP servers reject static credential headers, requiring a compatible intermediary or another integration where those headers are needed.",
   "sources": [
    {
     "id": "overview",
     "lines": [
      14,
      16
+    ]
+   },
+   {
+    "id": "signin",
+    "lines": [
+     78,
+     79
     ]
    },
    {
@@ -1398,10 +1440,45 @@
     ]
    },
    {
+    "id": "secrets",
+    "lines": [
+     37,
+     42
+    ]
+   },
+   {
     "id": "mcp",
     "lines": [
      9,
-     13
+     19
+    ]
+   },
+   {
+    "id": "mcp",
+    "lines": [
+     149,
+     158
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2636,
+     2638
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2651,
+     2655
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2670,
+     2670
     ]
    }
   ]
@@ -1409,7 +1486,7 @@
  {
   "id": "I4",
   "status": "inferred",
-  "text": "Splitting execution across a central server, per-session V8 workers, QuickJS isolates and pi-env daemons buys secret isolation, crash recovery, live plugin reload and persistent shells in exchange for multi-process memory and IPC overhead.",
+  "text": "Separate worker processes give sessions independent execution lifetimes while Durable checkpoints recover committed work, Chord replaces plugin code on running hosts and detached terminal holders preserve shells across ordinary connection loss, adding process, memory and communication overhead.",
   "sources": [
    {
     "id": "readme",
@@ -1426,10 +1503,45 @@
     ]
    },
    {
+    "id": "durable",
+    "lines": [
+     94,
+     99
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     564,
+     570
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4068,
+     4075
+    ]
+   },
+   {
     "id": "terminals",
     "lines": [
      3,
      6
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     220,
+     258
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     295,
+     298
     ]
    }
   ]
@@ -2536,6 +2648,426 @@
     "lines": [
      764,
      808
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C77",
+  "status": "source-stated",
+  "text": "Pi Roam sets separate per-operation deadlines, defaults and flow-control thresholds for admission, worker startup, script execution, collaborative artefacts and remote transfers: a Code Mode VM has a 64 MiB heap limit without a separate CPU cap, unwindowed command output slows the producer above 4 MiB of unsent data while each kept terminal retains its last 4 MiB independently, HTTP responses use a per-response credit window without a body duration cap, and nested tool-call depth is uncapped.",
+  "sources": [
+   {
+    "id": "signin",
+    "lines": [
+     55,
+     59
+    ]
+   },
+   {
+    "id": "auth",
+    "lines": [
+     12,
+     14
+    ]
+   },
+   {
+    "id": "auth",
+    "lines": [
+     50,
+     57
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     297,
+     304
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     1368,
+     1418
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     4068,
+     4069
+    ]
+   },
+   {
+    "id": "runner",
+    "lines": [
+     9,
+     30
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     265,
+     265
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     341,
+     341
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     396,
+     396
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     248,
+     252
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     564,
+     572
+    ]
+   },
+   {
+    "id": "harnessreadme",
+    "lines": [
+     16,
+     20
+    ]
+   },
+   {
+    "id": "codingtools",
+    "lines": [
+     14,
+     16
+    ]
+   },
+   {
+    "id": "codingtools",
+    "lines": [
+     42,
+     45
+    ]
+   },
+   {
+    "id": "providers",
+    "lines": [
+     99,
+     103
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     3094,
+     3116
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6716,
+     6719
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     29,
+     84
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     159,
+     163
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     220,
+     258
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     295,
+     298
+    ]
+   },
+   {
+    "id": "terminals",
+    "lines": [
+     84,
+     87
+    ]
+   },
+   {
+    "id": "pienvhttp",
+    "lines": [
+     56,
+     94
+    ]
+   },
+   {
+    "id": "canvas",
+    "lines": [
+     92,
+     99
+    ]
+   },
+   {
+    "id": "widgets",
+    "lines": [
+     42,
+     47
+    ]
+   },
+   {
+    "id": "widgets",
+    "lines": [
+     100,
+     105
+    ]
+   },
+   {
+    "id": "git",
+    "lines": [
+     25,
+     41
+    ]
+   },
+   {
+    "id": "vcs",
+    "lines": [
+     100,
+     105
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C78",
+  "status": "source-stated",
+  "text": "Recovery depends on the operation's contract: ThingsStore retries persisted lifecycle jobs whose handlers must tolerate repetition, Durable respects tool replay declarations and preserves committed waits while replay-safe tools with external effects still need their own idempotency keys, pi-env reports lost operations without resending them while reopening file watchers with overflow, Chord waits for pong on route re-admission after denial, shared-text clients do not repeat unknown-outcome batches after membership expiry, and configured model providers reject stale definitions while external sign-in credentials are consumed once.",
+  "sources": [
+   {
+    "id": "things",
+    "lines": [
+     232,
+     246
+    ]
+   },
+   {
+    "id": "things",
+    "lines": [
+     300,
+     305
+    ]
+   },
+   {
+    "id": "chord",
+    "lines": [
+     598,
+     656
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     265,
+     265
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     341,
+     341
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     391,
+     436
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     625,
+     639
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     72,
+     84
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     220,
+     258
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     295,
+     298
+    ]
+   },
+   {
+    "id": "pienvhttp",
+    "lines": [
+     126,
+     136
+    ]
+   },
+   {
+    "id": "pienvsem",
+    "lines": [
+     90,
+     92
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     905,
+     919
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2917,
+     2937
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     3209,
+     3220
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     290,
+     302
+    ]
+   },
+   {
+    "id": "planwrk",
+    "lines": [
+     110,
+     115
+    ]
+   },
+   {
+    "id": "planwrk",
+    "lines": [
+     566,
+     605
+    ]
+   },
+   {
+    "id": "giteareadme",
+    "lines": [
+     79,
+     81
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C79",
+  "status": "source-stated",
+  "text": "Rollouts, schema upgrades and restores use separate compatibility guards: Apply orders server, worker and page rollouts (marking incomplete deliveries owed, with a dual-version provider followed by consumer updates avoiding a cross-host compatibility gap), Chord marks an object broken when a stored definition changed without a version increment (with no automatic pre-migration restore point), vault migrations retain prior keys so backups taken during migration may need both keys, and backup catch-up retries two cold workers at a time (stopping with catch_up_failed after seven days) while restore-carry-overs reapplies the new Pi's browser sign-ins, vault, Global logins and SSH hosts over restored data.",
+  "sources": [
+   {
+    "id": "chord",
+    "lines": [
+     4048,
+     4074
+    ]
+   },
+   {
+    "id": "data",
+    "lines": [
+     3,
+     8
+    ]
+   },
+   {
+    "id": "plugins",
+    "lines": [
+     617,
+     621
+    ]
+   },
+   {
+    "id": "providers",
+    "lines": [
+     108,
+     110
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     6327,
+     6336
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     9608,
+     9615
+    ]
+   },
+   {
+    "id": "ssh",
+    "lines": [
+     73,
+     74
+    ]
+   },
+   {
+    "id": "secrets",
+    "lines": [
+     10,
+     62
+    ]
+   },
+   {
+    "id": "backup",
+    "lines": [
+     17,
+     115
     ]
    }
   ]
