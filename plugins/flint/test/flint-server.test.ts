@@ -14,6 +14,7 @@ import {
 	testHarness,
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
+import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { FLINT_MAX_BYTES, FlintService, resolveRelativeMarkdownImagePath } from "../contract.ts";
 
@@ -334,6 +335,45 @@ it("builds the web facet and runs vault operations through the native machine", 
 					);
 					await flint.renameEntry({ ...rename, from: "Small.md", to: "Next.md", updateLinks: false }, call);
 				}, ctx);
+				await rm(join(root, "huge.md"));
+				await writeFile(join(server.home, "OutsideAgent.md"), "flint-agent-marker");
+				await writeFile(join(root, "AgentTemplate.md"), "# {{title}}\nflint-agent-marker\n");
+				await writeFile(join(root, "AgentLink.md"), "[[AgentDraft]]");
+				harness.respond([
+					fauxAssistantMessage(
+						fauxToolCall(CODEMODE_TOOL_NAME, {
+							code: `
+						const search = await tools.rcarmo__flint__notes__search({ query: "flint-agent-marker" });
+						const made = await tools.rcarmo__flint__notes__from_template({ template: "AgentTemplate.md", path: "AgentDraft.md" });
+						const links = await tools.rcarmo__flint__notes__backlinks({ path: "AgentDraft.md" });
+						const args = { from: "AgentDraft.md", to: "AgentRenamed.md" };
+						const rename = tools.rcarmo__flint__notes__rename;
+						const preview = await rename(args);
+						let stale = false, outside = false;
+						try { await rename({...args, expectedRevision: "1".repeat(64)}); } catch { stale = true; }
+						try { await tools.rcarmo__flint__notes__backlinks({ path: ${JSON.stringify(join(server.home, "OutsideAgent.md"))} }); } catch { outside = true; }
+						const saved = await rename({...args, expectedRevision: preview.revision});
+						return { matches: search.hits.map(h => h.path), made: made.path, links: links.hits.length, previewOnly: !preview.applied, saved: saved.applied, stale, outside };
+					`,
+						}),
+						{ stopReason: "toolUse" },
+					),
+					fauxAssistantMessage("Checked."),
+				]);
+				assert.equal((await harness.ask("Test the Flint tool scope", ctx)).status, "done");
+				const result = harness.results().at(-1);
+				assert.ok(result && !result.isError, result?.text);
+				assert.deepEqual(JSON.parse(result.text.slice(result.text.indexOf("{"))), {
+					matches: [join(root, "AgentTemplate.md")],
+					made: join(root, "AgentDraft.md"),
+					links: 1,
+					previewOnly: true,
+					saved: true,
+					stale: true,
+					outside: true,
+				});
+				assert.equal(await readFile(join(root, "AgentRenamed.md"), "utf8"), "# AgentDraft\nflint-agent-marker\n");
+				assert.equal(await readFile(join(root, "AgentLink.md"), "utf8"), "[[AgentRenamed]]");
 				assert.deepEqual(server.errors, []);
 			} finally {
 				await harness.close(ctx);

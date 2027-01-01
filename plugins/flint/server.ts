@@ -376,6 +376,9 @@ export default defineFacet((host, self) => {
 				callCtx: Ctx<PiRoamPrincipal>,
 				{ notePath, exactFolder }: { notePath?: string | undefined; exactFolder?: boolean | undefined } = {},
 			) => {
+				const worker = callCtx.principal?.kind === "worker" ? callCtx.principal : undefined;
+				if (worker && (worker.session !== workspace || !exactFolder))
+					throw forbidden("Flint agent operations need an exact folder in their own session.");
 				if (exactFolder && (!explicitMachine || !folder || !isFullPath(folder) || folder.includes("\0")))
 					throw invalid("args", "A selected vault requires a machine and folder.");
 				const { machine, reach, machineHost } = await resolveMachineAndReach(
@@ -385,7 +388,18 @@ export default defineFacet((host, self) => {
 					callCtx,
 				);
 				const startFolder = await resolveWorkspaceRootFolder(workspace, machine, folder, machineHost, callCtx);
-				const start = await reachablePath(machineHost, reach, workspace, startFolder, callCtx);
+				if (worker && reach.kind !== "use") throw forbidden("Flint agent operations need Work on the machine.");
+				const folders = worker ? await callCtx.get(PlaceFoldersOf, { workspace, machine }) : undefined;
+				const allowed = folders
+					? await valueOnce(folders.folders, callCtx).finally(() => folders.release())
+					: undefined;
+				const start = await reachablePath(
+					machineHost,
+					allowed ? { kind: "read", folders: allowed } : reach,
+					workspace,
+					startFolder,
+					callCtx,
+				);
 				if (exactFolder) {
 					const marker = await inspectVaultEntry(machineHost.env, start, ".obsidian", callCtx).catch(() => null);
 					return { machine, reach, machineHost, root: start, hasObsidian: marker?.info?.kind === "directory" };
@@ -469,6 +483,11 @@ export default defineFacet((host, self) => {
 						});
 				}
 				if (pooled.refreshing) await pooled.refreshing;
+				if (callCtx.principal?.kind === "worker") {
+					const live = await getVault(workspace, machine, folder, caller, callCtx, scope);
+					if (live.root !== root || live.machineHost.env !== machineHost.env)
+						throw forbidden("The Flint vault connection changed during indexing.");
+				}
 				return { machine, reach, machineHost, pooled, root, hasObsidian };
 			};
 
@@ -551,7 +570,17 @@ export default defineFacet((host, self) => {
 					);
 
 					let resolvedPath: string;
-					if (vaultOnly) {
+					if (callCtx.principal.kind === "worker") {
+						if (!vaultOnly) throw forbidden("Flint agents can read templates only from an exact session folder.");
+						const scoped = await getVault(workspace, explicitMachine, folder, caller, callCtx, {
+							exactFolder: true,
+						});
+						if (scoped.machineHost.env !== machineHost.env)
+							throw forbidden("The Flint vault connection changed while reading the template.");
+						const entry = await inspectVaultEntry(scoped.machineHost.env, scoped.root, path, callCtx);
+						if (entry.info?.kind !== "file") throw invalid("args", "The template was not found.");
+						resolvedPath = entry.path;
+					} else if (vaultOnly) {
 						if (!folder) throw invalid("args", "A vault folder is required for templates.");
 						const root = await reachablePath(machineHost, reach, workspace, folder, callCtx);
 						const entry = await inspectVaultEntry(machineHost.env, root, path, callCtx);
@@ -1001,7 +1030,7 @@ export default defineFacet((host, self) => {
 				backlinks: async ({ workspace, machine: explicitMachine, folder, exactFolder, path, limit }, callCtx) => {
 					if (!callCtx.principal) throw forbidden("rcarmo.flint: authentication required");
 					const caller = callerOfPrincipal(callCtx.principal);
-					const { machine, reach, machineHost, pooled } = await getIndex(
+					const { machine, reach, machineHost, pooled, root } = await getIndex(
 						workspace,
 						explicitMachine,
 						folder,
@@ -1010,6 +1039,8 @@ export default defineFacet((host, self) => {
 						{ exactFolder },
 					);
 					const resolvedPath = await reachablePath(machineHost, reach, workspace, path, callCtx);
+					if (callCtx.principal.kind === "worker" && !pathBelow(root, resolvedPath)?.length)
+						throw forbidden("The backlink target is outside the session folder.");
 					const { hits, truncated } = pooled.index.backlinks(resolvedPath, limit ?? 200);
 					return { machine, hits, truncated };
 				},
@@ -1122,6 +1153,11 @@ export default defineFacet((host, self) => {
 					if (fromPath === toPath) throw invalid("args", "The new name is the same as the old name.");
 					if (toPath.startsWith(`${fromPath}/`)) throw invalid("args", "A folder cannot be moved inside itself.");
 					const kind = fromInfo.kind === "directory" ? ("directory" as const) : ("file" as const);
+					const agent = callCtx.principal.kind === "worker";
+					if (agent && (fromInfo.kind !== "file" || !/\.md$/i.test(fromPath) || !/\.md$/i.test(toPath)))
+						throw invalid("args", "Flint agents can rename Markdown notes, not folders or attachments.");
+					if (agent && (!updateLinks || (!planOnly && expectedRevision === undefined)))
+						throw invalid("args", "Preview link updates and provide the reviewed revision before renaming.");
 					const checkDestination = async () => {
 						const { info } = await inspectVaultEntry(env, root, toPath, callCtx);
 						if (!info) return;
@@ -1156,9 +1192,13 @@ export default defineFacet((host, self) => {
 								isAlias: (note, path) => pooled.index.isAliasFor(note, path),
 							})
 						: { changes: [], totalReplacements: 0 };
+					if (agent && plan.changes.length > 50)
+						throw invalid("args", "More than 50 notes need link updates. Review this move in the Flint pane.");
 					// Bind confirmation to the source and exact set of rewrites, not just the count.
 					const revision = computeContentSha256(
 						JSON.stringify([
+							machine,
+							root,
 							fromPath,
 							toPath,
 							kind,
