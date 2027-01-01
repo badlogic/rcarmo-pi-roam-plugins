@@ -29,9 +29,9 @@ Pi Roam verifies TLS certificates by default. Use **Allow self-signed TLS** only
 
 ## Review guest readiness
 
-A Pi owner with cluster **Edit** can open a QEMU VM or LXC guest’s **Details** and select **Review guest readiness**. Pi reads the live inventory through the saved cluster connection over HTTPS with certificate verification. HTTP and connections with **Allow self-signed TLS** enabled cannot run this review. A successful review shows the cluster Thing, guest type, current node, VMID and unique registration (`uid` and `rtime`). The cluster token must have `VM.Audit` access to the guest. Pi refuses missing or conflicting registration data, templates, locked guests and a selection that no longer matches the inventory. Refresh the dashboard and review again after a move or restore, even if a restore preserves the registration.
+When a Pi owner with cluster **Edit** opens the **SSH Machine association** icon on a QEMU VM or LXC guest card, Pi checks the guest’s current registration. Pi reads the live inventory through the saved cluster connection over HTTPS with certificate verification. HTTP and connections with **Allow self-signed TLS** enabled cannot run this review. A successful review shows the cluster Thing, guest type, current node, VMID and unique registration (`uid` and `rtime`). The cluster token must have `VM.Audit` access to the guest. Pi refuses missing or conflicting registration data, templates, locked guests and a selection that no longer matches the inventory. After a move or restore, refresh the dashboard and reopen the association panel, even if a restore preserves the registration.
 
-This review verifies identity only. It adds no Machine, starts no session and does not ask for a guest account. It is separate from SSH Machine association. The review stays in Guest Details and is cleared when the cluster connection changes or inventory refreshes. Send to Agent does not include it.
+This review verifies identity only. It adds no Machine, starts no session and does not ask for a guest account. Checking readiness does not save an SSH association. The result is only shown inside the open association panel and clears when the panel closes, the cluster connection changes or inventory refreshes. Send to Agent does not include it.
 
 | Route | What this review verifies |
 | --- | --- |
@@ -64,7 +64,7 @@ Select **Disconnect console** to end the connection. Closing Details, losing acc
 
 ## Use an SSH Machine with a guest
 
-In a guest’s **Details**, open **SSH Machine association**. **Add SSH host** opens Pi’s native SSH form if the workspace lets you add one. Enter the guest’s own SSH destination and approved account, preferably non-root, and verify its host-key fingerprint through a trusted channel before accepting it. **Open workspace settings** lets you find existing SSH hosts. These native controls work without a Proxmox association. Adding a host opens its settings; it does not associate it with the guest or move a conversation.
+On the guest card, select the **SSH Machine association** icon. **Add SSH host** opens Pi’s native SSH form if the workspace lets you add one. Enter the guest’s own SSH destination and approved account, preferably non-root, and verify its host-key fingerprint through a trusted channel before accepting it. **Open workspace settings** lets you find existing SSH hosts. These native controls work without a Proxmox association. Adding a host opens its settings; it does not associate it with the guest or move a conversation.
 
 An SSH host belongs to the workspace where it is added and follows Pi’s normal inheritance and role rules in workspaces below it. People need native **Use** for hands-on access. Agents need native **Work here** to run commands. The Proxmox plugin makes no sharing or permission changes.
 

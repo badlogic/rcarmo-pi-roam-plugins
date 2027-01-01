@@ -1,4 +1,4 @@
-import { Button, Stack } from "@earendil-works/elanor-react";
+import { Stack } from "@earendil-works/elanor-react";
 import { withAbortSignal } from "@earendil-works/pi-roam/v1";
 import {
 	type Access,
@@ -9,80 +9,50 @@ import {
 	useMessages,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { type ClusterKind, type GuestMachineSelection, type GuestReadiness, messages } from "./contract.ts";
 
-type Review = { refresh: number } & (
-	| { kind: "pending" }
-	| { kind: "done"; value: GuestReadiness }
-	| { kind: "failed"; error: string }
-);
+type Review = { kind: "done"; value: GuestReadiness } | { kind: "failed"; error: string };
 
 export function GuestReadinessReview({
 	access,
-	busy,
 	guest,
-	refresh,
 	sourceRevision,
 }: {
 	access: Access<typeof ClusterKind.contract, "edit">;
-	busy: boolean;
 	guest: GuestMachineSelection;
-	refresh: number;
 	sourceRevision: string | null;
 }) {
 	const { t } = useMessages(messages);
-	const action = useAction(access);
+	const { overlap } = useAction(access);
 	const [result, setResult] = useState<Review>();
-	const current = result?.refresh === refresh ? result : undefined;
-	const pending = current?.kind === "pending";
-	const review = current?.kind === "done" ? current.value : undefined;
-	const request = useRef<{ refresh: number; controller: AbortController } | null>(null);
-	useLayoutEffect(
-		() => () => {
-			const previous = request.current;
-			if (previous?.refresh !== refresh) return;
-			request.current = null;
-			previous.controller.abort();
-		},
-		[refresh],
-	);
-
+	// The parent mounts this only for an explicit opening on this inventory. A rerender is not a new review.
+	const [opened] = useState(() => ({ access, guest, overlap, sourceRevision }));
+	useEffect(() => {
+		const request = new AbortController();
+		void Promise.resolve().then(async () => {
+			if (request.signal.aborted) return;
+			const checked = await opened.overlap((ctx) =>
+				opened.access.reviewGuestReadiness(
+					{ guest: opened.guest, sourceRevision: opened.sourceRevision },
+					withAbortSignal(request.signal, ctx),
+				),
+			);
+			if (!request.signal.aborted) setResult(checked);
+		});
+		return () => request.abort();
+	}, [opened]);
+	const review = result?.kind === "done" ? result.value : undefined;
 	return (
 		<Stack gap="small" data-proxmox-guest-readiness="">
-			<RowNote>{t("guestReadinessLead")}</RowNote>
-			<RowNote>{t("guestReadinessRoute")}</RowNote>
-			<div>
-				<Button
-					density="compact"
-					hierarchy="secondary"
-					disabled={busy || pending}
-					focusableWhenDisabled
-					pending={pending}
-					onClick={() => {
-						if (busy || request.current) return;
-						const controller = new AbortController();
-						request.current = { refresh, controller };
-						setResult({ refresh, kind: "pending" });
-						// A cancelled call might settle after a new review starts.
-						void action
-							.overlap((ctx) =>
-								access.reviewGuestReadiness({ guest, sourceRevision }, withAbortSignal(controller.signal, ctx)),
-							)
-							.then((checked) => {
-								if (controller.signal.aborted) return;
-								request.current = null;
-								setResult({ refresh, ...checked });
-							});
-					}}
-				>
-					{t("guestReadinessReview")}
-				</Button>
-			</div>
-			<ErrorLine text={current?.kind === "failed" ? current.error : undefined} />
-			<RowNote>
-				<output>{review && t("guestReadinessVerified")}</output>
-			</RowNote>
+			{!result && <LoadingStatus label={t("guestReadinessLoading")} />}
+			<ErrorLine text={result?.kind === "failed" ? result.error : undefined} />
+			{review && (
+				<RowNote>
+					<output>{t("guestReadinessVerified")}</output>
+				</RowNote>
+			)}
 			{review && (
 				<RowList>
 					<ValueRow label={t("guestReadinessCluster")} value={review.clusterName || review.cluster} />

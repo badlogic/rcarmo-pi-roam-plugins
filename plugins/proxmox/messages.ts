@@ -86,9 +86,7 @@ export const messages = proxmoxPlugin.messages({
 		showGuest: (name: string) => `Show details for ${name}`,
 		hideGuest: (name: string) => `Hide details for ${name}`,
 		guestDetails: "Details",
-		guestReadinessReview: "Review guest readiness",
-		guestReadinessLead:
-			"Check the guest’s current registration. This read-only review does not create a Machine or start a session.",
+		guestReadinessLoading: "Checking guest registration…",
 		guestReadinessVerified: "Guest registration verified",
 		guestReadinessCluster: "Cluster",
 		guestReadinessClusterThing: "Cluster Thing ID",
@@ -100,7 +98,6 @@ export const messages = proxmoxPlugin.messages({
 		guestReadinessLxc: "LXC container",
 		guestReadinessUid: "Registration UID",
 		guestReadinessRegistration: "Registration time (rtime)",
-		guestReadinessRoute: "This review does not verify a guest account, enable Work or Files, or start a console.",
 		guestMachineTitle: "Proxmox guest Machine",
 		guestMachineManage: "Manage delegation",
 		guestMachineDisconnect: "Disconnect",
@@ -147,7 +144,7 @@ export const messages = proxmoxPlugin.messages({
 			"The selected guest changed or is no longer visible. Refresh the dashboard and review again.",
 		guestReadinessMissing:
 			"Pi could not verify a unique guest registration. The guest may be locked, or its registration UID and time may be missing or conflicting.",
-		machineLinkHeading: "SSH Machine association",
+		machineLinkHeading: (guest: string) => `SSH Machine association for ${guest}`,
 		machineLinkLead:
 			"To associate an SSH Machine, Proxmox must report the guest’s registration UID and time. Verify that the Machine points to this guest and uses the approved account (prefer a non-root account). Pi does not check the SSH destination or account here.",
 		machineLinkIndependentNote:

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.2] - 2027-01-01
+
+- Move SSH Machine association to a guest-card icon. Guest registration is checked only when a Pi owner opens that panel, not when expanding Details.
+
 ## [1.2.1] - 2027-01-01
 
 - Document how agents request owner-reviewed guest enrolment and verify the resulting Machine grant.

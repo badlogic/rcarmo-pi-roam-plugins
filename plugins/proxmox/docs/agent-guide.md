@@ -24,7 +24,7 @@ A person can share resource cards from the standalone dashboard or session pane 
 
 ## Check a guest’s readiness
 
-**Review guest readiness** in Guest Details is for Pi owners with cluster **Edit**. It reads the current guest registration using the saved cluster connection over HTTPS with certificate verification. A connection change or inventory refresh clears the result. It does not choose an account, enrol a Machine, start a console or grant Work or Files. There is no readiness agent tool. The registration UID and time from the review are not included in Send to Agent. If a guest moved or was restored, ask the owner to refresh and review it again. [Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the separate guest routes.
+For Pi owners with cluster **Edit**, opening the **SSH Machine association** icon on a guest card reads the current registration using the saved cluster connection over HTTPS with certificate verification. Closing the panel, changing the connection or refreshing inventory clears the result. It does not choose an account, enrol a Machine, start a console or grant Work or Files. There is no readiness agent tool. The registration UID and time from the review are not included in Send to Agent. If a guest moved or was restored, ask the owner to refresh and reopen the panel. [Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the separate guest routes.
 
 ## Use an enrolled QEMU guest Machine
 
@@ -40,7 +40,7 @@ Only a Pi owner with cluster **Edit** can open a running guest’s console from 
 
 ## Set up an SSH Machine for a guest
 
-Only people can use **SSH Machine association** in a guest’s **Details**. They need cluster **Edit** and native Machine **Use** in that workspace and must review the guest and Machine before selecting **Save association**. Ask them to verify the Machine’s destination and approved account in Pi’s own settings. A save can retain a reference if the Machine moves or the person loses Use during the write. Opening still checks the current binding and both grants. The association adds no agent tool or execution permission. Dashboard references and Send to Agent previews never include it.
+Only people can use the **SSH Machine association** icon on a guest card. They need cluster **Edit** and native Machine **Use** in that workspace and must review the guest and Machine before selecting **Save association**. Ask them to verify the Machine’s destination and approved account in Pi’s own settings. A save can retain a reference if the Machine moves or the person loses Use during the write. Opening still checks the current binding and both grants. The association adds no agent tool or execution permission. Dashboard references and Send to Agent previews never include it.
 
 Proxmox must report both the guest UID and registration time. Do not infer a link from a reused VMID, a guest name, or a stale dashboard. Where an in-place restore or rollback could preserve the identity, ask a cluster editor to forget and re-review the link.
 
