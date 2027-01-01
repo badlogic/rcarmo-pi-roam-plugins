@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.0] - 2027-01-01
+
+- Show the five-hour and weekly M Plan allowances for MiniMax and MiniMax CN accounts.
+
 ## [1.1.0] - 2026-12-30
 
 - Show the upstream account behind a Steward you can use, even when the upstream itself is hidden in that place. The account is labelled by counts only — for example "Via Steward Careful Steward · 1 exposed · 2 masked" — in the sidebar, footer popover and session pane, and in the agent status tool. Masked model names never leave the server. An upstream that is also directly visible still appears once, with the Steward label attached. A Steward exposing no models, or whose upstream is missing, adds no account.

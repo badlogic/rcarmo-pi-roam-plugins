@@ -1435,3 +1435,119 @@ export async function fetchMistralSubscriptionUsage(
 		...(details.length > 0 ? { details } : {}),
 	};
 }
+
+// ---------------------------------------------------------------------------
+// 11. MiniMax M Plan (`https://api.minimax.io/backend/account/token_plan/remains_percent` & `.cn`)
+// ---------------------------------------------------------------------------
+
+const miniMaxPercent = opt(union([str({ pattern: "^\\d+(?:\\.\\d+)?%$" }), nul()]));
+const miniMaxInt = opt(union([int(), nul()]));
+const miniMaxPayloadSchema = obj({
+	base_resp: obj({ status_code: int() }),
+	model_remains: opt(
+		union([
+			arr(
+				obj({
+					model_name: str(),
+					current_interval_used_percent: miniMaxPercent,
+					current_interval_total_percent: miniMaxPercent,
+					current_interval_status: miniMaxInt,
+					end_time: miniMaxInt,
+					current_weekly_used_percent: miniMaxPercent,
+					current_weekly_total_percent: miniMaxPercent,
+					current_weekly_status: miniMaxInt,
+					weekly_end_time: miniMaxInt,
+				}),
+			),
+			nul(),
+		]),
+	),
+});
+
+const MINIMAX_EXHAUSTED = 2;
+const MINIMAX_NO_LIMIT = 3;
+
+interface MiniMaxWindow {
+	readonly used: string | null | undefined;
+	readonly total: string | null | undefined;
+	readonly status: number | null | undefined;
+	readonly endsAt: number | null | undefined;
+	readonly durationSeconds: number;
+}
+
+function miniMaxWindow(raw: MiniMaxWindow, unrecognized: string): Omit<UsageWindow, "kind"> | undefined {
+	// Scale has no 5-hour limit: the plan reports the window, but nothing counts towards it.
+	if (raw.status === MINIMAX_NO_LIMIT) return undefined;
+	const used = Number.parseFloat(raw.used ?? "");
+	const total = Number.parseFloat(raw.total ?? "100%");
+	if (!Number.isFinite(used) || !(total > 0)) throw new SubscriptionUsageError(unrecognized);
+	// A window starts with its first use, so an unused one may have no reset time.
+	const reset = raw.endsAt ? new Date(raw.endsAt) : null;
+	if (reset && !Number.isFinite(reset.getTime())) throw new SubscriptionUsageError(unrecognized);
+	return {
+		limitName: "M Plan",
+		meteredFeature: null,
+		usedPercent: (used / total) * 100,
+		durationSeconds: raw.durationSeconds,
+		resetsAt: reset?.toISOString() ?? null,
+		...(raw.status === MINIMAX_EXHAUSTED ? { limitReached: true } : {}),
+	};
+}
+
+export async function fetchMiniMaxSubscriptionUsage(
+	apiKey: string,
+	fetcher: Fetcher = fetch,
+	region: "global" | "cn" = "global",
+): Promise<SubscriptionUsage> {
+	const label = region === "cn" ? "MiniMax CN" : "MiniMax";
+	const host = region === "cn" ? "https://api.minimax.cn" : "https://api.minimax.io";
+	const msgs = subscriptionUsageMessages(label);
+	const payload = await fetchSubscriptionUsageJson(
+		`${host}/backend/account/token_plan/remains_percent`,
+		{ headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" } },
+		miniMaxPayloadSchema,
+		msgs,
+		fetcher,
+	);
+	// MiniMax refuses a key with HTTP 200 and the reason in the body.
+	const code = payload.base_resp.status_code;
+	if (code === 1016) throw new SubscriptionAccessError(msgs.rejected);
+	if (code === 1003) {
+		throw new SubscriptionAccessError(
+			`${label} did not grant this API key access to M Plan usage. Use an M Plan key.`,
+		);
+	}
+	if (code !== 0) throw new SubscriptionUsageError(`${label} usage is unavailable (code ${code}). Try again later.`);
+	const plan = payload.model_remains?.find((entry) => entry.model_name === "general");
+	if (!plan) throw new SubscriptionUsageError(msgs.unrecognized);
+	const windows = [
+		miniMaxWindow(
+			{
+				used: plan.current_interval_used_percent,
+				total: plan.current_interval_total_percent,
+				status: plan.current_interval_status,
+				endsAt: plan.end_time,
+				durationSeconds: 5 * 3600,
+			},
+			msgs.unrecognized,
+		),
+		miniMaxWindow(
+			{
+				used: plan.current_weekly_used_percent,
+				total: plan.current_weekly_total_percent,
+				status: plan.current_weekly_status,
+				endsAt: plan.weekly_end_time,
+				durationSeconds: 7 * 86400,
+			},
+			msgs.unrecognized,
+		),
+	].flatMap((window) => (window ? [window] : []));
+	return {
+		plan: null,
+		checkedAt: new Date().toISOString(),
+		allowed: null,
+		// The weekly limit covers every model; past the 5-hour one, some models still run.
+		limitReached: plan.current_weekly_status === MINIMAX_EXHAUSTED,
+		windows: windows.map((window, index) => ({ ...window, kind: index === 0 ? "primary" : "secondary" })),
+	};
+}

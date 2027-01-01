@@ -20,6 +20,7 @@ import {
 	fetchCodexSubscriptionUsage,
 	fetchDeepSeekUsage,
 	fetchGitHubCopilotSubscriptionUsage,
+	fetchMiniMaxSubscriptionUsage,
 	fetchMistralSubscriptionUsage,
 	fetchMoonshotUsage,
 	fetchOpenCodeGoSubscriptionUsage,
@@ -519,6 +520,83 @@ it("reads Mistral API and Vibe allowances independently on the same key-authenti
 		fetchMistralSubscriptionUsage("fixture-key", async () => jsonResponse({}, 403)),
 		SubscriptionAccessError,
 	);
+});
+
+it("reads the MiniMax M Plan windows by region, and refusals MiniMax sends with HTTP 200", async () => {
+	// The example response of MiniMax's M Plan usage documentation.
+	const general = {
+		model_name: "general",
+		current_interval_used_percent: "8%",
+		current_interval_total_percent: "100%",
+		current_interval_status: 1,
+		end_time: 1796731215319,
+		remains_time: 1553506,
+		current_weekly_used_percent: "19%",
+		current_weekly_total_percent: "100%",
+		current_weekly_status: 1,
+		weekly_end_time: 1797274352477,
+		weekly_remains_time: 544690664,
+	};
+	const read = (plan: object, region?: "global" | "cn") =>
+		fetchMiniMaxSubscriptionUsage(
+			"fixture-key",
+			async (url, init) => {
+				const host = region === "cn" ? "api.minimax.cn" : "api.minimax.io";
+				assert.equal(url, `https://${host}/backend/account/token_plan/remains_percent`);
+				assert.equal(new Headers(init.headers).get("Authorization"), "Bearer fixture-key");
+				return jsonResponse({ model_remains: [{ ...general, ...plan }], base_resp: { status_code: 0 } });
+			},
+			region,
+		);
+	for (const region of [undefined, "cn"] as const) {
+		const usage = await read({}, region);
+		assert.equal(usage.limitReached, false);
+		assert.deepEqual(usage.windows, [
+			{
+				limitName: "M Plan",
+				meteredFeature: null,
+				usedPercent: 8,
+				durationSeconds: 18_000,
+				resetsAt: new Date(general.end_time).toISOString(),
+				kind: "primary",
+			},
+			{
+				limitName: "M Plan",
+				meteredFeature: null,
+				usedPercent: 19,
+				durationSeconds: 604_800,
+				resetsAt: new Date(general.weekly_end_time).toISOString(),
+				kind: "secondary",
+			},
+		]);
+	}
+
+	const scale = await read({
+		current_interval_status: 3,
+		current_weekly_used_percent: "100%",
+		current_weekly_status: 2,
+	});
+	assert.deepEqual(
+		scale.windows.map((w) => [w.durationSeconds, w.kind, w.limitReached]),
+		[[604_800, "primary", true]],
+		"Scale has a weekly limit only",
+	);
+	assert.equal(scale.limitReached, true);
+
+	const fiveHoursGone = await read({ current_interval_used_percent: "100%", current_interval_status: 2 });
+	assert.equal(fiveHoursGone.windows[0]?.limitReached, true);
+	assert.equal(fiveHoursGone.limitReached, false, "models on the weekly limit still run");
+
+	const unused = await read({ current_interval_used_percent: "0%", end_time: 0 });
+	assert.equal(unused.windows[0]?.resetsAt, null);
+	await assert.rejects(read({ current_weekly_used_percent: null }), /unrecognized/);
+
+	const answer = (body: object) => fetchMiniMaxSubscriptionUsage("fixture-key", async () => jsonResponse(body));
+	for (const status_code of [1016, 1003]) {
+		await assert.rejects(answer({ base_resp: { status_code } }), SubscriptionAccessError);
+	}
+	await assert.rejects(answer({ base_resp: { status_code: 1000 } }), /code 1000/);
+	await assert.rejects(answer({ base_resp: { status_code: 0 }, model_remains: [] }), /unrecognized/);
 });
 
 it("selects a confirmed exhausted or sooner forecast window without guessing a reset", () => {
