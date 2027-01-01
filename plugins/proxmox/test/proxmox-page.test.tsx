@@ -578,7 +578,10 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	);
 	const storageSearch = await screen.findByRole<HTMLInputElement>("searchbox", { name: /Filter storage/ });
 	assert.equal(storageSearch.value, "");
-	await user.type(storageSearch, "nfs");
+	// This field moves as the dashboard relays out; type without a coordinate click.
+	storageSearch.focus();
+	assert.equal(document.activeElement === storageSearch, true);
+	await user.keyboard("nfs");
 	assert.ok(screen.getByText("No matching storage pools."));
 	assert.equal(search.value, "117");
 	await user.keyboard("{Escape}");
