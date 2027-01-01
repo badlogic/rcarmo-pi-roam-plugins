@@ -58,7 +58,7 @@ Tables inside lists or quotes and tables over 4,096 cells stay in source form.
 
 ## Send a file reference or excerpt
 
-In the session’s **Editor** pane, choose **Send to Agent** to preview a file reference. To include a short excerpt, first select a range in the source editor. Editor limits excerpts to 1,200 characters and never sends the entire buffer. It omits excerpts from common credential files and excerpts where it detects a private-key block or credential assignment. In Markdown, choose **Source** to include selected text. Check the preview for private material before sending. The **Files** viewers do not offer this action.
+In the session’s **Editor** pane, choose **Send to Agent** to preview a file reference. To include a short excerpt, first select a range in the editor. Editor limits excerpts to 1,200 characters and never sends the entire buffer. It omits excerpts from common credential files and excerpts where it detects a private-key block or credential assignment. For Markdown, both **Source** and **Live preview** include the selected range as Markdown source. Check the preview for private material before sending. The **Files** viewers do not offer this action.
 
 ## Set editing preferences
 

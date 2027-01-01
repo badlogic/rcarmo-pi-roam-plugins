@@ -747,7 +747,6 @@ export function EditorFileViewer({
 									target={sendTarget}
 									context={() => {
 										const fileRef = t("shareFile", file.path);
-										if (live) return fileRef;
 										const selected = cmHandleRef.current?.selectedExcerpt();
 										if (
 											!selected ||
