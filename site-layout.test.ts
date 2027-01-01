@@ -18,6 +18,7 @@ import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
 import { pluginsByLastChange } from "./scripts/lib/catalog-order.ts";
 import { wrapSocialDescription } from "./scripts/lib/social-cards.ts";
 import { configureBookBrowserCache, findBookBrowserCache } from "./scripts/site/book/browser-cache.ts";
+import { bookPublicationLabel } from "./scripts/site/book/build-pdf.ts";
 import { componentConsumers, validateExample } from "./scripts/site/components.ts";
 import type { Catalog } from "./scripts/sync-catalog.ts";
 
@@ -43,7 +44,7 @@ describe("static catalog site layout & copy hygiene", () => {
 		const source = join(scratch, "standalone.html");
 		const proc = Bun.spawn(["bun", "build.ts"], {
 			cwd: ROOT,
-			env: { ...process.env, BOOK_TEST_STANDALONE: source, BOOK_PUBLISHED_AT: "2026-02-03T01:04:59+02:00" },
+			env: { ...process.env, BOOK_TEST_STANDALONE: source },
 			stdout: "inherit",
 			stderr: "inherit",
 		});
@@ -190,14 +191,14 @@ describe("static catalog site layout & copy hygiene", () => {
 		}
 	});
 
-	test("publishes a tagged, bookmarked, Letter-size 45-page PDF", async () => {
+	test("publishes a tagged, bookmarked, Letter-size 47-page PDF", async () => {
 		const file = join(DOCS, "book/pi-roam-architecture.pdf");
 		expect(statSync(file).size).toBeGreaterThan(500_000);
 		const bytes = readFileSync(file);
 		expect(bytes.subarray(0, 5).toString()).toBe("%PDF-");
 		const pdf = await PDFDocument.load(bytes);
 		expect(pdf.getTitle()).toBe("Pi Roam architecture");
-		expect(pdf.getPageCount()).toBe(45);
+		expect(pdf.getPageCount()).toBe(47);
 		for (const page of pdf.getPages()) {
 			for (const box of [page.getMediaBox(), page.getTrimBox()]) expect([box.width, box.height]).toEqual([612, 792]);
 		}
@@ -206,13 +207,18 @@ describe("static catalog site layout & copy hygiene", () => {
 	});
 
 	test("uses one UTC publication timestamp for the book without renaming its PDF", () => {
-		const label = "Last published at 2026-02-02 23:04 UTC";
+		expect(bookPublicationLabel("2027-01-01T14:04:59+02:00")).toBe("Last published at 2027-01-01 12:04 UTC");
 		const standalone = new JSDOM(standaloneHtml);
 		const web = new JSDOM(readFileSync(join(DOCS, "book/index.html"), "utf8"));
 		try {
-			for (const { window } of [standalone, web]) {
-				expect(window.document.querySelector(".cover .masthead .book-published")?.textContent).toBe(label);
+			const label = standalone.window.document.querySelector(".cover .masthead .book-published")?.textContent ?? "";
+			const match = /^Last published at (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC$/u.exec(label);
+			expect(match).not.toBeNull();
+			if (!process.env.BOOK_PUBLISHED_AT) {
+				const builtMs = Date.parse(`${match![1]}T${match![2]}:00Z`);
+				expect(Math.abs(Date.now() - builtMs)).toBeLessThan(15 * 60_000);
 			}
+			expect(web.window.document.querySelector(".cover .masthead .book-published")?.textContent).toBe(label);
 			expect(standaloneHtml).toContain(`--manual-mark:"${label}"`);
 			expect(standaloneHtml).toContain("@bottom-left{content:var(--manual-mark);");
 			for (const selector of [".book-bar-meta", ".book-rail-foot .book-pdf-meta", ".book-end .book-pdf-meta"]) {
@@ -232,9 +238,9 @@ describe("static catalog site layout & copy hygiene", () => {
 
 	test("reproduces the frozen book text block for block before adding catalogue links", () => {
 		const hashes = {
-			"memo.md": "cce2d63d4a6c6b1a43f76fff6e20f14b157bf6e01643445cc412d2d59e4bcb43",
-			"claims.json": "d2fba3fccee3cb2441d4a81139f3317eda7cddd8297ffb2e432f6a106c1d2e54",
-			"sources.json": "9980e23734cb2a3278b39fea075ddda92adaa70362b0467a50179283d763489a",
+			"memo.md": "950b0c5a74d0aa5bfbc3243064da6e124dd2f32cfccd4863a04357bd403a4364",
+			"claims.json": "71671084172e4785e3c8d1d88a9f26161b27bd137c0ad3360d7045b642941c4f",
+			"sources.json": "cc65bb5ef2a7df08e0c6606ddf387fbc3cd125c3aea105080b310b3073223a94",
 		};
 		for (const [name, hash] of Object.entries(hashes)) {
 			expect(
@@ -255,7 +261,7 @@ describe("static catalog site layout & copy hygiene", () => {
 					expect(rule).not.toMatch(/&(?:amp;)*gt;/u);
 				}
 				const styles = [...page.window.document.querySelectorAll("svg[data-pmw-scene] > style")];
-				expect(styles).toHaveLength(12);
+				expect(styles).toHaveLength(13);
 				for (const style of styles) {
 					for (const selector of [
 						"[data-kind=node]>rect:first-child",
@@ -293,8 +299,8 @@ describe("static catalog site layout & copy hygiene", () => {
 			const ids = [...doc.querySelectorAll("[id]")].map(({ id }) => id);
 			expect(new Set(ids).size).toBe(ids.length);
 			expect(article.querySelectorAll(".sec").length).toBe(14);
-			expect(article.querySelectorAll("figure.fig svg[data-pmw-scene]").length).toBe(12);
-			expect(article.querySelectorAll('#book-sources tbody tr[id^="source-"]').length).toBe(45);
+			expect(article.querySelectorAll("figure.fig svg[data-pmw-scene]").length).toBe(13);
+			expect(article.querySelectorAll('#book-sources tbody tr[id^="source-"]').length).toBe(50);
 			for (const area of [".book-bar", ".book-rail", ".book-end"]) {
 				expect(doc.querySelector(`${area} a[href="pi-roam-architecture.pdf"][download]`)).not.toBeNull();
 			}

@@ -954,13 +954,48 @@
  {
   "id": "C39",
   "status": "source-stated",
-  "text": "Subagents map to rows on the agent thing with child Durable conversations; main-only tools are stripped unconditionally, non-empty tool allowlists include sibling coordination and codemode, and an empty allowlist withholds codemode.",
+  "text": "Subagents pair server-side metadata with child Durable conversations in the session worker; main-only tools are never granted, an effective tool selection adds Code Mode and subagent coordination tools while an empty or unmatched selection grants neither (preserving schema-backed replies when requested), and waiting callers park until the child submission settles.",
   "sources": [
    {
     "id": "sessions",
     "lines": [
      134,
      148
+    ]
+   },
+   {
+    "id": "subagents",
+    "lines": [
+     7,
+     65
+    ]
+   },
+   {
+    "id": "subagents",
+    "lines": [
+     98,
+     113
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     4133,
+     4153
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     261,
+     261
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     435,
+     435
     ]
    },
    {
@@ -975,13 +1010,27 @@
  {
   "id": "C40",
   "status": "source-stated",
-  "text": "Cross-session peer messages route through pi.agent-to-agent on the server outside the human Send tick and arrive stamped with sender kind agent.",
+  "text": "Each effective Agent to agent thing defines a peer network: to initiate a message, read answers or stop another session, the main agent needs an effective network at both ends and either a shared network with an open target inbox or Admin at the target, while each newly initiated message grants one return send needing only two live sessions and an unspent grant, and Private sessions default to replies only.",
   "sources": [
+   {
+    "id": "a2a",
+    "lines": [
+     3,
+     85
+    ]
+   },
    {
     "id": "sessions",
     "lines": [
      54,
      75
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     4499,
+     4518
     ]
    }
   ]
@@ -989,13 +1038,34 @@
  {
   "id": "C41",
   "status": "source-stated",
-  "text": "Compaction summarises older turns in place and handoff appends a pi.reset marker with a continuation note, while pi.context search and read tools still query the full SQLite transcript.",
+  "text": "Compaction appends a summary entry and retained-context boundary while handoff appends a reset entry and continues the conversation with a note; open workers index committed user and assistant text in server/search.sqlite so people search readable sessions without starting workers while agents search their calling conversation and read bounded quotations directly from its Durable store.",
   "sources": [
    {
     "id": "durable",
     "lines": [
      96,
      96
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     717,
+     730
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     247,
+     251
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     272,
+     299
     ]
    },
    {
@@ -1010,6 +1080,20 @@
     "lines": [
      593,
      611
+    ]
+   },
+   {
+    "id": "search",
+    "lines": [
+     7,
+     52
+    ]
+   },
+   {
+    "id": "context",
+    "lines": [
+     7,
+     55
     ]
    }
   ]
@@ -1969,6 +2053,55 @@
     "lines": [
      645,
      646
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C65",
+  "status": "source-stated",
+  "text": "Repeated submission IDs identify the same input; steers normally join the current run after the tool round whereas follow-ups wait in pi.inbox for the next run, and messages addressed to people create display-only chat entries unless @Pi is mentioned, with up to 100 unread chat lines included in the next person-to-agent input.",
+  "sources": [
+   {
+    "id": "durable",
+    "lines": [
+     96,
+     99
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     129,
+     145
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     645,
+     660
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     60,
+     72
+    ]
+   },
+   {
+    "id": "sessions",
+    "lines": [
+     703,
+     738
+    ]
+   },
+   {
+    "id": "transcript",
+    "lines": [
+     42,
+     49
     ]
    }
   ]

@@ -313,5 +313,40 @@
   "label": "plugins/prompt/README.md",
   "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/prompt/README.md",
   "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "a2a",
+  "path": "sources/agent-to-agent-readme.md",
+  "label": "plugins/agent-to-agent/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/agent-to-agent/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "search",
+  "path": "sources/search-readme.md",
+  "label": "plugins/search/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/search/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "context",
+  "path": "sources/context-readme.md",
+  "label": "plugins/context/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/context/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "transcript",
+  "path": "sources/transcript-readme.md",
+  "label": "plugins/transcript/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/transcript/README.md",
+  "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "subagents",
+  "path": "sources/subagents-readme.md",
+  "label": "plugins/subagents/README.md",
+  "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/subagents/README.md",
+  "revision": "pi-roam 1.12.0"
  }
 ]
