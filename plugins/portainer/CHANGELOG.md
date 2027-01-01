@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.2] - 2027-01-01
+
+- Document how agents request a person-reviewed Machine or sandbox and verify its Work grant.
+
 ## [1.2.1] - 2026-12-31
 
 - Use working API keys saved by older Portainer versions when making a Machine, without re-entering the key. If Pi cannot unlock the key, Machine setup points to Vault or endpoint Settings before contacting Portainer.
