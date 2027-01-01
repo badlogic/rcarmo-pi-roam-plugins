@@ -745,6 +745,7 @@ const opened = await tools.rcarmo__kanban__board__open({ path: "team/current.kan
 						},
 						ctx,
 					);
+				await delay(1050);
 				for (const [flip, expected] of [
 					[(on: boolean) => editSwitch("change", on), /switched off/],
 					[work, /requires Work|switched off/],
