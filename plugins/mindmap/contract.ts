@@ -434,6 +434,27 @@ export const MindmapGuidance = mindmapPlugin.remote("guidance", {
 	},
 });
 
+export const MindmapCreateResult = obj({ machine: MachineId, path: str(), revision: revisionSchema });
+
+export const MindmapStarter = mindmapPlugin.remote("starter", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: {},
+	methods: {
+		create: method(
+			obj({
+				workspace: WorkspaceId,
+				machine: MachineId,
+				path: str({ min: 1, max: 4096 }),
+				title: str({ min: 1, max: 240 }),
+			}),
+			MindmapCreateResult,
+		),
+	},
+});
+
 export const MindmapService = mindmapPlugin.remote("service", {
 	version: 1,
 	params: {},

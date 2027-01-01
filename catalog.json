@@ -593,7 +593,7 @@
       "pluginName": "rcarmo.mindmap",
       "packageName": "@rcarmo/pi-roam-plugin-mindmap",
       "title": "Mindmap",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "description": "Open .mindmap.yaml, .mindmap.yml and .myaml files in a visual mind map editor with cross-references, four layouts, keyboard and drag editing, and SVG/PNG export.",
       "icon": "call_split",
       "iconSvg": "plugins/mindmap/icon.svg",
@@ -628,7 +628,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.mindmap"
       },
-      "updatedAt": "2026-12-31",
+      "updatedAt": "2027-01-01",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"

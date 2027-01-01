@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs, { mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -35,6 +35,7 @@ import {
 	type MindmapGuide,
 	MindmapRoom,
 	MindmapService,
+	MindmapStarter,
 	MindmapToolsKind,
 	parseMindmapYaml,
 } from "../contract.ts";
@@ -378,10 +379,21 @@ it("uses live session grants for Mindmap multiplayer and attributes watcher chan
 
 					assert.deepEqual(await until(separate.here, () => true, scoped(call)), []);
 					await extra(true);
+					const starter = { ...spot, path: join(dirname(path), "starter.myaml"), title: "Roadmap: next" };
+					const create = () =>
+						worker(async (agent) => (await agent.get(MindmapStarter, {})).create(starter, agent));
 					const directChange = () =>
 						worker(async (agent) => (await agent.get(MindmapService, {})).changeMap(change, agent));
 					await assert.rejects(directChange(), /switched off/);
+					await assert.rejects(create(), /switched off/);
 					await flip("change", true);
+					const created = await create();
+					const seeded = await worker(async (agent) =>
+						(await agent.get(MindmapService, {})).readFile({ ...spot, path: created.path }, agent),
+					);
+					assert.equal(seeded.revision, created.revision);
+					assert.match(seeded.content, /title: "Roadmap: next"/);
+					await assert.rejects(create(), /already exists/);
 					await worker(async (agent) => {
 						const svc = await agent.get(MindmapService, {});
 						await assert.rejects(

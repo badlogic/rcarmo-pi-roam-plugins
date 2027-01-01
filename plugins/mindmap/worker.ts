@@ -59,12 +59,14 @@ import {
 	MindmapCalloutSchema,
 	MindmapChangeRecordSchema,
 	MindmapChangeResultSchema,
+	MindmapCreateResult,
 	MindmapDiagnosticSchema,
 	type MindmapGuide,
 	MindmapOperationSchema,
 	MindmapRoom,
 	MindmapSerializedRootSchema,
 	MindmapService,
+	MindmapStarter,
 	type MindmapToolSwitch,
 	MindmapToolsKind,
 	MindmapViewerSchema,
@@ -618,6 +620,40 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>, facetSelf) => {
 			},
 		});
 
+		const createTool = defineTool({
+			name: "rcarmo__mindmap__map__create",
+			description:
+				"Create a new Mindmap YAML file with one titled root node in an existing session folder. Needs machine Work and the same session-local File editor grant and change switch as edits. Refuses an existing target.",
+			parameters: obj({
+				path: str({ min: 1, max: 4096 }),
+				machine: opt(MachineId),
+				title: str({ min: 1, max: 240 }),
+			}),
+			structuredOutputSchema: MindmapCreateResult,
+			replay: "unsafe",
+			execute: async ({ path, machine: explicitMachine, title }, api, context) => {
+				const { machine, candidatePath } = await resolveTargetMachineAndPath(
+					path,
+					explicitMachine,
+					api.conversationId,
+					api.env,
+					context,
+				);
+				return answered(
+					await chord(async (ctx) => {
+						const service = await ctx.get(MindmapStarter, {});
+						try {
+							return await service.create(
+								{ workspace: workerRuntime.value.session, machine, path: candidatePath, title },
+								ctx,
+							);
+						} finally {
+							service.release();
+						}
+					}, context),
+				);
+			},
+		});
 		const changeTool = defineTool({
 			name: "rcarmo__mindmap__map__change",
 			description:
@@ -875,6 +911,7 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>, facetSelf) => {
 		}[] = [
 			{ tool: readTool, switchName: "read", requireLocalChangeFiles: false },
 			{ tool: viewTool, switchName: "view", requireLocalChangeFiles: false },
+			{ tool: createTool, switchName: "change", requireLocalChangeFiles: true },
 			{ tool: changeTool, switchName: "change", requireLocalChangeFiles: true },
 			{ tool: pointTool, switchName: "guide", requireLocalChangeFiles: false },
 			{ tool: highlightTool, switchName: "guide", requireLocalChangeFiles: false },
