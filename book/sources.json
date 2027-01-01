@@ -376,5 +376,40 @@
   "label": "plugins/html-widgets/README.md",
   "origin": "npm:@earendil-works/pi-roam@1.12.0 plugins/html-widgets/README.md",
   "revision": "pi-roam 1.12.0"
+ },
+ {
+  "id": "pienv",
+  "path": "sources/pienv-readme.md",
+  "label": "@earendil-works/pi-env/README.md",
+  "origin": "npm:@earendil-works/pi-env@1.12.0 README.md",
+  "revision": "pi-env 1.12.0"
+ },
+ {
+  "id": "pienvproto",
+  "path": "sources/pienv-protocol.md",
+  "label": "@earendil-works/pi-env/docs/protocol.md",
+  "origin": "npm:@earendil-works/pi-env@1.12.0 docs/protocol.md",
+  "revision": "pi-env 1.12.0"
+ },
+ {
+  "id": "pienvagent",
+  "path": "sources/pienv-agent.md",
+  "label": "@earendil-works/pi-env/docs/agent.md",
+  "origin": "npm:@earendil-works/pi-env@1.12.0 docs/agent.md",
+  "revision": "pi-env 1.12.0"
+ },
+ {
+  "id": "pienvhttp",
+  "path": "sources/pienv-http.md",
+  "label": "@earendil-works/pi-env/docs/http.md",
+  "origin": "npm:@earendil-works/pi-env@1.12.0 docs/http.md",
+  "revision": "pi-env 1.12.0"
+ },
+ {
+  "id": "pienvsem",
+  "path": "sources/pienv-semantics.md",
+  "label": "@earendil-works/pi-env/docs/semantics.md",
+  "origin": "npm:@earendil-works/pi-env@1.12.0 docs/semantics.md",
+  "revision": "pi-env 1.12.0"
  }
 ]

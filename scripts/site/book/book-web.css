@@ -624,20 +624,33 @@
 }
 .book-article table {
 	width: 100%;
-	min-width: 30rem;
+	min-width: 36rem;
 	border-collapse: collapse;
 	font-size: 0.94rem;
+	overflow-wrap: normal;
+	word-break: normal;
+}
+.book-article table:not(:has(th:nth-child(3))) {
+	min-width: 26rem;
 }
 .book-article :is(th, td) {
 	padding: 0.48rem 0.6rem;
 	border-bottom: 1px solid var(--border);
 	vertical-align: top;
+	min-width: 8.5rem;
+}
+.book-article :is(.reference, table:not(:has(th:nth-child(3)))) :is(th, td) {
+	min-width: 0;
 }
 .book-article th {
 	text-align: start;
 	color: var(--muted);
 	background: var(--surface);
 	border-bottom-color: var(--border-strong);
+}
+.book-article .reference :is(th, td):nth-child(2),
+.book-article .reference :is(th, td):nth-child(3) {
+	white-space: nowrap;
 }
 .book-article .reference :is(th, td):nth-child(3) {
 	text-align: end;

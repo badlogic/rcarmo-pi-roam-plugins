@@ -2210,5 +2210,138 @@
     ]
    }
   ]
+ },
+ {
+  "id": "C69",
+  "status": "source-stated",
+  "text": "A pi-env connection multiplexes requests, progress events and results by request ID over a duplex byte stream after a token synchronisation line; the daemon gives control replies priority over bulk output, monitors link activity with five-second pings and ends its active execution session on EOF or 30 seconds of silence subject to platform process-cleanup rules, while the client fails outstanding requests without automatic replay and reopens file watchers on the next daemon with overflow.",
+  "sources": [
+   {
+    "id": "pienv",
+    "lines": [
+     1,
+     145
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     1,
+     84
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     159,
+     163
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     295,
+     319
+    ]
+   },
+   {
+    "id": "pienvsem",
+    "lines": [
+     63,
+     92
+    ]
+   },
+   {
+    "id": "pienvagent",
+    "lines": [
+     178,
+     188
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C70",
+  "status": "source-stated",
+  "text": "RemoteExecutionEnv resolves paths and maps errors using the target platform's rules while the daemon performs filesystem operations and commands with feature-negotiated support for multi-write staged files, gitignore-aware directory listings and fuzzy search; separate binary modes provide detached terminal holders retaining 4 MiB of output, nested machine-origin HTTP helpers with per-response credit windows, and outbound Radius relay agents with localhost port forwards.",
+  "sources": [
+   {
+    "id": "pienv",
+    "lines": [
+     8,
+     140
+    ]
+   },
+   {
+    "id": "pienvproto",
+    "lines": [
+     86,
+     334
+    ]
+   },
+   {
+    "id": "pienvhttp",
+    "lines": [
+     1,
+     146
+    ]
+   },
+   {
+    "id": "pienvagent",
+    "lines": [
+     1,
+     248
+    ]
+   },
+   {
+    "id": "pienvsem",
+    "lines": [
+     1,
+     43
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C71",
+  "status": "source-stated",
+  "text": "For pi-env-backed machines, the server shares one connection per machine through the kind's MachineHosts connector while refusing machines held back by ThingBlocks; each session worker obtains an execution environment through MachineEnvs while retaining Work, connecting directly over SSH with server-prepared targets or routing Radius channels through a server relay that follows Work, without sending stored SSH credentials or the Radius bearer to the worker.",
+  "sources": [
+   {
+    "id": "machines",
+    "lines": [
+     34,
+     43
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2556,
+     2631
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2695,
+     2708
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2726,
+     2732
+    ]
+   },
+   {
+    "id": "radius",
+    "lines": [
+     55,
+     56
+    ]
+   }
+  ]
  }
 ]

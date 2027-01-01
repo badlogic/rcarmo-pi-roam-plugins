@@ -274,7 +274,7 @@ body {
   font-kerning: normal;
   font-variant-ligatures: common-ligatures contextual;
   font-variant-numeric: lining-nums proportional-nums;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -819,19 +819,31 @@ main {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
+table {
+  overflow-wrap: normal;
+  word-break: normal;
+}
 .prose table {
   width: 100%;
+  min-width: 30rem;
   border-collapse: collapse;
   font-family: var(--font-sans);
   font-size: 0.84rem;
   line-height: 1.42;
   font-variant-numeric: lining-nums tabular-nums;
 }
+.prose table:not(:has(th:nth-child(3))) {
+  min-width: 0;
+}
 .prose th, .prose td {
   border-bottom: 1px solid var(--border);
   padding: 0.5rem 0.65rem;
   text-align: left;
   vertical-align: top;
+  min-width: 7.5rem;
+}
+.prose table:not(:has(th:nth-child(3))) :is(th, td) {
+  min-width: 0;
 }
 .prose th {
   font-size: 0.7rem;
