@@ -345,7 +345,7 @@
  {
   "id": "C17",
   "status": "source-stated",
-  "text": "The runner forks one OS worker per active session, stops idle workers after five minutes, serialises transitions so two workers never overlap, and backs off crashes from one second to ten minutes.",
+  "text": "The runner forks one OS worker per active session in its own process group (killing starts over 60 seconds), stops idle workers after five minutes without references, calls, jobs or lingering objects, serialises transitions so two workers never overlap, backs off crashes and a second link loss within 60 seconds of recovery from one second to ten minutes, and suspends explicitly stopped sessions until retry.",
   "sources": [
    {
     "id": "runner",
@@ -464,7 +464,7 @@
  {
   "id": "C23",
   "status": "source-stated",
-  "text": "Durable records tool intent before execution, retries interrupted calls only when marked replay-safe, parks sleeping calls without holding a process, and faults tasks after five consecutive crash restarts.",
+  "text": "Durable commits tool intent before execution; an interrupted call reruns only when replay-safe while a committed park survives restart without running tool code, replay-safe callers reuse nested calls by key, and by default five interruptions without a new committed task state exhaust the restart limit with an error result or custom-task fault.",
   "sources": [
    {
     "id": "durable",
@@ -483,7 +483,14 @@
    {
     "id": "durable",
     "lines": [
-     400,
+     391,
+     396
+    ]
+   },
+   {
+    "id": "durable",
+    "lines": [
+     398,
      436
     ]
    }
@@ -1605,6 +1612,97 @@
     "lines": [
      698,
      699
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C59",
+  "status": "source-stated",
+  "text": "On This device, Node handles ordinary file access by default and uses the local daemon where available while a Unix watchdog cleans up tracked child process groups without a daemon; SSH workers connect through server-prepared targets without receiving Pi-managed keys or passwords (sharing the server's OS user), Radius traffic passes through the server relay, and machine and project MCP files originate HTTPS requests and token exchanges on the location machine.",
+  "sources": [
+   {
+    "id": "target",
+    "lines": [
+     2591,
+     2615
+    ]
+   },
+   {
+    "id": "target",
+    "lines": [
+     2630,
+     2708
+    ]
+   },
+   {
+    "id": "machines",
+    "lines": [
+     93,
+     96
+    ]
+   },
+   {
+    "id": "ssh",
+    "lines": [
+     7,
+     78
+    ]
+   },
+   {
+    "id": "radius",
+    "lines": [
+     17,
+     57
+    ]
+   },
+   {
+    "id": "harness",
+    "lines": [
+     638,
+     657
+    ]
+   }
+  ]
+ },
+ {
+  "id": "C60",
+  "status": "source-stated",
+  "text": "Files checks resolved paths against the caller's current machine access so Read permits workspace-contributed folders and uploads while Use permits every folder the connection can reach; Git inspection runs without a shell or optional locks under a 15-second limit, and port forwarding requires a carrier supplied for the machine kind.",
+  "sources": [
+   {
+    "id": "files",
+    "lines": [
+     24,
+     30
+    ]
+   },
+   {
+    "id": "files",
+    "lines": [
+     86,
+     101
+    ]
+   },
+   {
+    "id": "git",
+    "lines": [
+     25,
+     41
+    ]
+   },
+   {
+    "id": "ports",
+    "lines": [
+     8,
+     28
+    ]
+   },
+   {
+    "id": "ports",
+    "lines": [
+     56,
+     79
     ]
    }
   ]

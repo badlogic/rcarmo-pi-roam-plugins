@@ -1,12 +1,11 @@
 {
  "generated": "scripts/autolayout.ts",
- "fingerprint": "98d3e27b8ee96d5bf97cb0ff5f504edd173dee78512f9ceb3a1dd11745aec33e",
- "score": 175.1,
- "pages": 40,
+ "fingerprint": "e7bbcb7ce6a40e461c4d6d575f50950da3f67a0b359f252d0d1c50b92af0cf7b",
+ "score": 176.1,
+ "pages": 41,
  "sparse": [],
  "short": [
-  36,
-  39
+  37
  ],
  "figures": {
   "fig-auth": {
