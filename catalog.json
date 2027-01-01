@@ -419,7 +419,7 @@
       "pluginName": "rcarmo.goals",
       "packageName": "@rcarmo/pi-roam-plugin-goals",
       "title": "Goals",
-      "version": "0.2.9",
+      "version": "0.2.10",
       "description": "Bounded autonomous session goal continuation loops with per-goal model overrides, Preferences defaults, token/turn/time budgets, 3-strike no-progress circuit breaker, and rcarmo.plan composition.",
       "icon": "task_alt",
       "iconSvg": "plugins/goals/icon.svg",
@@ -454,7 +454,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.goals"
       },
-      "updatedAt": "2026-12-30",
+      "updatedAt": "2027-01-01",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"

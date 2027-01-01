@@ -62,6 +62,8 @@ Use the `rcarmo__goals` tools to inspect or change the session’s saved goal (`
 - `goal__checkpoint` records a note. `progressMade` is for display. Set `status` to `complete` or `blocked` to end automatic follow-ups.
 - `goal__pause` and `goal__stop` halt follow-ups. `goal__resume` resumes a paused goal without clearing strikes. `pane__open` and `pane__close` control the pane (`~side/rcarmo.goals.pane`).
 
+The portable `bounded-session-work` skill explains when to use a checklist, a bounded goal or a timed prompt. See the [agent guide](docs/agent-guide.md) for manual skill installation.
+
 ## Installation
 
 ```sh
