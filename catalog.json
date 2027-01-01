@@ -1381,7 +1381,7 @@
       "pluginName": "rcarmo.usage",
       "packageName": "@rcarmo/pi-roam-plugin-usage",
       "title": "Usage",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "description": "Local 30-day token and cost ledger, prompt-cache re-bill diagnostics, and Usage charts pane for Pi Roam.",
       "icon": "monitoring",
       "iconSvg": "plugins/usage/icon.svg",
@@ -1416,7 +1416,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.usage"
       },
-      "updatedAt": "2026-12-28",
+      "updatedAt": "2027-01-01",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"

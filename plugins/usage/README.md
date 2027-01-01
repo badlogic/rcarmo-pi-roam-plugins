@@ -38,6 +38,8 @@ Use the bubble on **Token usage**, **Prompt caching** or **Prompt-cache re-bill 
 
 Use `rcarmo__usage__ledger__read` in the `rcarmo__usage` namespace for local totals and a breakdown by provider and model. Set `windowDays` to `7` or `30`. Pass `sessionOnly: true` for the calling session’s totals and re-bill events. Agents cannot request another session’s details.
 
+`rcarmo__usage__ledger__fleet({ windowDays: 7 })` reads anonymised **All instances** totals from the configured remote usage source. It omits instance names, model routes and individual events. It does not substitute local totals if the remote source is unavailable.
+
 Agents can also open and close the pane with `rcarmo__usage__pane__open` and `rcarmo__usage__pane__close`.
 
 ## What Pi Roam records
