@@ -12,7 +12,7 @@ return await tools.rcarmo__astgrep__code__search({
 });
 ```
 
-`$A` captures one node, `$$$ARGS` captures many. Set `lang` when you know it; omit it to let ast-grep infer per file. `paths` are workspace-relative files or folders and default to the whole folder. `globs` use .gitignore syntax, with `!` to exclude. `strictness` is one of `cst`, `smart` (default), `ast`, `relaxed`, `signature` or `template`. Each match gives file, 1-based line and column, matched text, the source line and captured meta-variables. `count` is the number found within the output budget; `truncated: true` means there may be more, so narrow `paths` or `globs` rather than raising `limit` past 500.
+`$A` captures one node, `$$$ARGS` captures many. Set `lang` when you know it; omit it to let ast-grep infer per file. `paths` are workspace-relative files or folders and default to the whole folder. `globs` use .gitignore syntax, with `!` to exclude. `strictness` is one of `cst`, `smart` (default), `ast`, `relaxed`, `signature` or `template`. Each match gives file, 1-based line and column, matched text, the source line and up to 16 meta-variable values, including single, multi and transformed values. Multi-captures preserve the source text between the first and last nodes when the offsets are usable. Otherwise, node texts are joined with spaces. An empty capture returns an empty string. `count` is the number found within the output budget; `truncated: true` means there may be more, so narrow `paths` or `globs` rather than raising `limit` past 500.
 
 Use `rcarmo__astgrep__code__scan` for rules that need more than a pattern, such as relations or constraints:
 
@@ -40,7 +40,7 @@ const preview = await tools.rcarmo__astgrep__code__rewrite({
 });
 ```
 
-Rewrite defaults to `dryRun: true`: inspect `files[].preview` and `totalReplacements` first. Only pass `dryRun: false` when the person asked for the change or the preview is exactly what the task needs. Applying is bounded to 64 files, 512 replacements and 8 MiB of matched files, and is refused if the match set was truncated, so narrow the paths and preview again instead of forcing a wider apply.
+Rewrite defaults to `dryRun: true`: inspect `files[].preview` and `totalReplacements` first. A preview uses the matched node’s source excerpt and may omit other lines in a wider replacement span. Only pass `dryRun: false` when the person asked for the change or the preview is exactly what the task needs. Applying is bounded to 64 files, 512 replacements and 8 MiB of matched files, and is refused if the match set was truncated, so narrow the paths and preview again instead of forcing a wider apply.
 
 ## Workflow
 

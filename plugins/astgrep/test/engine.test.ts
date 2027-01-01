@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import { LIMITS } from "../contract.ts";
 import { type AstEnv, AstGrep, relativeParts, validateGlobs, validateLanguage, validateRule } from "../engine.ts";
 
 const SOURCE = "const a = foo(1);\nconst b = foo(2, 3);\nconsole.log(foo(4));\n";
@@ -86,7 +87,7 @@ async function fixture(test: { after: (fn: () => Promise<void>) => void }, handl
 		flushDir: (path, ctx) => real.flushDir(path, ctx),
 	};
 	const open = (assertCurrent: () => Promise<void> = async () => {}) => AstGrep.open(env, context, assertCurrent);
-	return { root, calls, open };
+	return { root, calls, env, open };
 }
 
 const versioned =
@@ -129,6 +130,48 @@ it("searches by pattern with argv only and bounded, presented matches", async (t
 	assert.equal(limited.count, 2);
 	assert.equal(limited.matches.length, 1);
 	assert.equal(limited.truncated, true);
+});
+
+it("returns single, variadic and transformed captures within one shared limit", async (test) => {
+	const text = "foo(é,\t  3)";
+	const node = (text: string, start: number) => ({
+		text,
+		range: { byteOffset: { start, end: start + Buffer.byteLength(text) } },
+	});
+	const matches = [
+		matchLine("src/app.ts", text, 10, {
+			metaVariables: {
+				single: { A: node("é", 14) },
+				multi: {
+					ARGS: [node("é", 14), node("3", 10 + Buffer.byteLength("foo(é,\t  "))],
+					FALLBACK: [node("first", 0), { text: "last" }],
+					EMPTY: [],
+				},
+				transformed: { NORMALIZED: "É", INVALID: 7 },
+			},
+		}),
+		matchLine("src/app.ts", text, 10, {
+			metaVariables: {
+				single: Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`A${i}`, { text: "é" }])),
+				multi: { ARGS: [] },
+				transformed: { OVER_LIMIT: "discarded" },
+			},
+		}),
+	];
+	const { open } = await fixture(
+		test,
+		versioned(() => ({ exitCode: 0, stdout: matches.join("\n") })),
+	);
+	const result = await (await open()).search({ pattern: "foo($$$ARGS)" });
+	assert.deepEqual(result.matches[0]?.meta, [
+		{ name: "A", text: "é" },
+		{ name: "ARGS", text: "é,\t  3" },
+		{ name: "FALLBACK", text: "first last" },
+		{ name: "EMPTY", text: "" },
+		{ name: "NORMALIZED", text: "É" },
+	]);
+	assert.equal(result.matches[1]?.meta.length, 16);
+	assert.deepEqual(result.matches[1]?.meta.at(-1), { name: "ARGS", text: "" });
 });
 
 it("passes a leading-dash pattern as one argv value, never a flag", async (test) => {
@@ -202,6 +245,75 @@ it("rewrites as a dry run by default and applies only on request", async (test) 
 	assert.deepEqual(await readdir(join(root, "src")), ["app.ts"]);
 });
 
+it("applies the full replacement span while verifying the first statement as the anchor", async (test) => {
+	const first = SOURCE.split("\n")[0]!;
+	const replacement = "const combined = bar();\n";
+	const rewritten = matchLine("src/app.ts", first, 0, {
+		replacement,
+		replacementOffsets: { start: 0, end: SOURCE.indexOf("console.log") },
+	});
+	const { root, open } = await fixture(
+		test,
+		versioned(() => ({ exitCode: 0, stdout: rewritten })),
+	);
+	const result = await (await open()).rewrite({ pattern: "const a = $A", rewrite: replacement, dryRun: false });
+	assert.deepEqual(result.changedFiles, ["src/app.ts"]);
+	assert.equal(await readFile(join(root, "src", "app.ts"), "utf8"), `${replacement}console.log(foo(4));\n`);
+});
+
+it("refuses invalid replacement offsets and anchors outside the replacement", async (test) => {
+	let offsets: unknown;
+	const { root, open } = await fixture(
+		test,
+		versioned(() => ({
+			exitCode: 0,
+			stdout: matchLine("src/app.ts", "foo(1)", 10, { replacement: "bar(1)", replacementOffsets: offsets }),
+		})),
+	);
+	const astgrep = await open();
+	const apply = () => astgrep.rewrite({ pattern: "foo($A)", rewrite: "bar($A)", dryRun: false });
+	for (offsets of [null, { start: -1, end: 16 }, { start: 10, end: 15.5 }, { start: 16, end: 10 }, { start: 10 }]) {
+		await assert.rejects(apply(), /could not be parsed/);
+	}
+	for (offsets of [
+		{ start: 11, end: 16 },
+		{ start: 10, end: 15 },
+		{ start: 0, end: SOURCE.length + 1 },
+	]) {
+		await assert.rejects(apply(), /out-of-range/);
+	}
+	assert.equal(await readFile(join(root, "src", "app.ts"), "utf8"), SOURCE);
+});
+
+it("plans one file for normalized paths and previews dollar sequences literally", async (test) => {
+	const replacement = 'bar("$$1/$&")';
+	const matches = [
+		matchLine("./src/app.ts", "foo(1)", 10, { replacement }),
+		matchLine("src/app.ts", "foo(4)", 51, { replacement: "bar(4)" }, 2, 12),
+	].join("\n");
+	const { root, open } = await fixture(
+		test,
+		versioned(() => ({ exitCode: 0, stdout: matches })),
+	);
+	const astgrep = await open();
+	const params = { pattern: "foo($A)", rewrite: "bar($A)" };
+	const search = await astgrep.search(params);
+	assert.deepEqual(
+		search.matches.map(({ file }) => file),
+		["src/app.ts", "src/app.ts"],
+	);
+	const preview = await astgrep.rewrite(params);
+	assert.equal(preview.files.length, 1);
+	assert.equal(preview.files[0]?.replacements, 2);
+	assert.ok(preview.files[0]?.preview.includes(`+ const a = ${replacement};`));
+	const applied = await astgrep.rewrite({ ...params, dryRun: false });
+	assert.deepEqual(applied.changedFiles, ["src/app.ts"]);
+	assert.equal(
+		await readFile(join(root, "src", "app.ts"), "utf8"),
+		`const a = ${replacement};\nconst b = foo(2, 3);\nconsole.log(bar(4));\n`,
+	);
+});
+
 it("refuses paths, globs, languages and rules that escape or do not validate", async (test) => {
 	const { root, open } = await fixture(
 		test,
@@ -213,7 +325,9 @@ it("refuses paths, globs, languages and rules that escape or do not validate", a
 	for (const paths of [["../outside"], ["/etc"], ["alias"], ["link.ts"], ["missing"], ["-rf"]]) {
 		await assert.rejects(astgrep.search({ pattern: "foo($A)", paths }), /workspace-relative|symbolic|does not exist/);
 	}
-	await assert.rejects(astgrep.search({ pattern: "foo($A)", globs: ["../*.ts"] }), /inside the working folder/);
+	for (const glob of ["../*.ts", "..\\*.ts", "!src/..\\*.ts", "\\abs\\**"]) {
+		await assert.rejects(astgrep.search({ pattern: "foo($A)", globs: [glob] }), /inside the working folder/);
+	}
 	await assert.rejects(astgrep.search({ pattern: "  " }), /Pattern/);
 	await assert.rejects(astgrep.scan({ rule: "language: TypeScript\nrule:\n  pattern: foo($A)" }), /needs an id/);
 	await assert.rejects(
@@ -236,7 +350,12 @@ it("refuses paths, globs, languages and rules that escape or do not validate", a
 });
 
 it("drops results outside the folder and redacts CLI failures", async (test) => {
-	const outside = [matchLine("../evil.ts", "foo(9)", 0), matchLine("src/app.ts", "foo(1)", 10)].join("\n");
+	const outside = [
+		matchLine("../evil.ts", "foo(9)", 0),
+		matchLine("./", "foo(9)", 0),
+		matchLine(`src/${"x".repeat(LIMITS.maxPathChars)}.ts`, "foo(9)", 0),
+		matchLine("src/app.ts", "foo(1)", 10),
+	].join("\n");
 	const first = await fixture(
 		test,
 		versioned(() => ({ exitCode: 0, stdout: `${outside}\n` })),
@@ -312,6 +431,46 @@ it("bounds output, refuses truncated or oversized applies, and times out cleanly
 		versioned(() => ({ errorCode: "timeout", message: "timed out" })),
 	);
 	await assert.rejects((await slow.open()).search({ pattern: "foo($A)" }), /timed out after 30s/);
+});
+
+it("refuses staging or publishing when the canonical path no longer matches", async (test) => {
+	const rewritten = matchLine("src/app.ts", "foo(1)", 10, { replacement: "bar(1)" });
+	for (const phase of ["parent", "scratch"] as const) {
+		const { root, env, open } = await fixture(
+			test,
+			versioned(() => ({ exitCode: 0, stdout: rewritten })),
+		);
+		const astgrep = await open();
+		const canonicalPath = env.canonicalPath;
+		const parent = join(astgrep.root, "src");
+		let staged = false;
+		const writeFile = env.writeFile;
+		const write = test.mock.method(env, "writeFile", (...args: Parameters<AstEnv["writeFile"]>) => {
+			staged = true;
+			return writeFile(...args);
+		});
+		const rename = test.mock.method(env, "renameFile");
+		let disagreed = false;
+		test.mock.method(env, "canonicalPath", (path: string, ctx: typeof context) => {
+			if (
+				!disagreed &&
+				(phase === "parent" ? path === parent : staged && path.startsWith(join(parent, ".pi-astgrep-")))
+			) {
+				disagreed = true;
+				return Promise.resolve({ ok: true, value: `${path}-different` } as const);
+			}
+			return canonicalPath(path, ctx);
+		});
+		await assert.rejects(
+			astgrep.rewrite({ pattern: "foo($A)", rewrite: "bar($A)", dryRun: false }),
+			/staging path|staging folder/,
+		);
+		assert.equal(disagreed, true);
+		assert.equal(write.mock.callCount(), phase === "parent" ? 0 : 1);
+		assert.equal(rename.mock.callCount(), 0);
+		assert.deepEqual(await readdir(parent), ["app.ts"]);
+		assert.equal(await readFile(join(root, "src", "app.ts"), "utf8"), SOURCE);
+	}
 });
 
 it("refuses stale, overlapping and moved-session rewrites before writing", async (test) => {

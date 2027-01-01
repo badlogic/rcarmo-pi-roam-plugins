@@ -97,6 +97,8 @@ interface RawMatch {
 	endColumn: number;
 	byteStart: number;
 	byteEnd: number;
+	replaceStart?: number;
+	replaceEnd?: number;
 	replacement?: string;
 	meta: { name: string; text: string }[];
 	ruleId?: string;
@@ -164,7 +166,7 @@ export function validateGlobs(globs: readonly string[] | undefined): string[] {
 	for (const glob of globs) {
 		checkText(glob, "Glob", LIMITS.maxGlobChars);
 		const body = glob.startsWith("!") ? glob.slice(1) : glob;
-		if (!body || body.startsWith("/") || /^[A-Za-z]:/.test(body) || body.split("/").includes("..")) {
+		if (!body || /^[\\/]/.test(body) || /^[A-Za-z]:/.test(body) || body.split(/[/\\]/).includes("..")) {
 			throw Error(`Glob "${truncate(glob, 128)}" must stay inside the working folder`);
 		}
 	}
@@ -194,6 +196,55 @@ export function validateRule(rule: string): void {
 	}
 }
 
+function record(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function isOffset(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function byteRange(value: unknown): { start: number; end: number } | undefined {
+	const { start, end } = record(value) ?? {};
+	return isOffset(start) && isOffset(end) && end >= start ? { start, end } : undefined;
+}
+
+function matchMeta(value: unknown, text: string, byteStart: number, byteEnd: number): RawMatch["meta"] {
+	const groups = record(value);
+	const meta: RawMatch["meta"] = [];
+	let source: Buffer | undefined;
+	const multiText = (nodes: unknown): string | undefined => {
+		if (!Array.isArray(nodes)) return undefined;
+		const texts = nodes.map((node) => record(node)?.text);
+		if (!texts.every((text) => typeof text === "string")) return undefined;
+		const first = byteRange(record(record(nodes[0])?.range)?.byteOffset);
+		const last = byteRange(record(record(nodes.at(-1))?.range)?.byteOffset);
+		if (
+			first &&
+			last &&
+			first.start >= byteStart &&
+			first.start <= last.start &&
+			first.end <= last.end &&
+			last.end <= byteEnd
+		) {
+			source ??= Buffer.from(text);
+			if (source.length === byteEnd - byteStart) {
+				return source.toString("utf8", first.start - byteStart, last.end - byteStart);
+			}
+		}
+		return texts.join(" ");
+	};
+	for (const kind of ["single", "multi", "transformed"] as const) {
+		for (const [name, entry] of Object.entries(record(groups?.[kind]) ?? {})) {
+			const captured = kind === "single" ? record(entry)?.text : kind === "multi" ? multiText(entry) : entry;
+			if (typeof captured !== "string") continue;
+			meta.push({ name: truncate(name, 64), text: truncate(captured, LIMITS.maxTextChars) });
+			if (meta.length === 16) return meta;
+		}
+	}
+	return meta;
+}
+
 function parseMatch(line: string): RawMatch | undefined {
 	let value: unknown;
 	try {
@@ -201,42 +252,31 @@ function parseMatch(line: string): RawMatch | undefined {
 	} catch {
 		return undefined;
 	}
-	if (!value || typeof value !== "object") return undefined;
-	const row = value as Record<string, unknown>;
-	const range = row.range as Record<string, unknown> | undefined;
-	const start = range?.start as Record<string, unknown> | undefined;
-	const end = range?.end as Record<string, unknown> | undefined;
-	const bytes = range?.byteOffset as Record<string, unknown> | undefined;
-	const ints = [start?.line, start?.column, end?.line, end?.column, bytes?.start, bytes?.end];
-	if (
-		typeof row.file !== "string" ||
-		typeof row.text !== "string" ||
-		ints.some((n) => typeof n !== "number" || !Number.isInteger(n) || n < 0)
-	) {
+	const row = record(value);
+	if (!row || typeof row.file !== "string" || typeof row.text !== "string") return undefined;
+	const range = record(row.range);
+	const { line: startLine, column: startColumn } = record(range?.start) ?? {};
+	const { line: endLine, column: endColumn } = record(range?.end) ?? {};
+	const bytes = byteRange(range?.byteOffset);
+	if (!bytes || !isOffset(startLine) || !isOffset(startColumn) || !isOffset(endLine) || !isOffset(endColumn)) {
 		return undefined;
 	}
-	const meta: { name: string; text: string }[] = [];
-	const single = (row.metaVariables as Record<string, unknown> | undefined)?.single;
-	if (single && typeof single === "object") {
-		for (const [name, entry] of Object.entries(single as Record<string, unknown>).slice(0, 16)) {
-			const text = (entry as Record<string, unknown> | undefined)?.text;
-			if (typeof text === "string")
-				meta.push({ name: truncate(name, 64), text: truncate(text, LIMITS.maxTextChars) });
-		}
-	}
+	const replacementOffsets = byteRange(row.replacementOffsets);
+	if (row.replacementOffsets !== undefined && !replacementOffsets) return undefined;
 	return {
 		file: row.file,
 		text: row.text,
 		lines: typeof row.lines === "string" ? row.lines : row.text,
 		language: typeof row.language === "string" ? row.language : "unknown",
-		startLine: start!.line as number,
-		startColumn: start!.column as number,
-		endLine: end!.line as number,
-		endColumn: end!.column as number,
-		byteStart: bytes!.start as number,
-		byteEnd: bytes!.end as number,
+		startLine,
+		startColumn,
+		endLine,
+		endColumn,
+		byteStart: bytes.start,
+		byteEnd: bytes.end,
+		...(replacementOffsets ? { replaceStart: replacementOffsets.start, replaceEnd: replacementOffsets.end } : {}),
 		...(typeof row.replacement === "string" ? { replacement: row.replacement } : {}),
-		meta,
+		meta: matchMeta(row.metaVariables, row.text, bytes.start, bytes.end),
 		...(typeof row.ruleId === "string" ? { ruleId: row.ruleId } : {}),
 		...(typeof row.severity === "string" ? { severity: row.severity } : {}),
 		...(typeof row.message === "string" ? { message: row.message } : {}),
@@ -410,17 +450,18 @@ export class AstGrep {
 				unparseable++;
 				continue;
 			}
+			let file: string;
 			try {
-				relativeParts(row.file);
+				file = relativeParts(row.file).join("/");
 			} catch {
 				dropped++;
 				continue;
 			}
-			if (row.file === ".") {
+			if (!file || file.length > LIMITS.maxPathChars) {
 				dropped++;
 				continue;
 			}
-			rows.push(row);
+			rows.push({ ...row, file });
 		}
 		// Exit 1 is ast-grep's "no matches" (and error-severity scan findings, which still print JSON).
 		if (outcome.exitCode !== 0 && outcome.exitCode !== 1) {
@@ -548,7 +589,7 @@ export class AstGrep {
 		const lines: string[] = [];
 		for (const row of rows.slice(0, 3)) {
 			const before = truncate(row.lines.replace(/\s+$/, ""), 200);
-			const after = truncate(row.lines.replace(row.text, row.replacement ?? "").replace(/\s+$/, ""), 200);
+			const after = truncate(row.lines.replace(row.text, () => row.replacement ?? "").replace(/\s+$/, ""), 200);
 			lines.push(`- ${before}`, `+ ${after}`);
 		}
 		if (rows.length > 3) lines.push(`… and ${rows.length - 3} more replacement(s) in this file`);
@@ -566,6 +607,10 @@ export class AstGrep {
 		if (existing.ok || existing.error.code !== "not_found") {
 			throw Error(`Refusing to rewrite "${label}": staging path is unavailable`);
 		}
+		const canonicalParent = await this.env.canonicalPath(parent, this.ctx);
+		if (!canonicalParent.ok || canonicalParent.value !== parent) {
+			throw Error(`Refusing to rewrite "${label}": staging folder changed`);
+		}
 		let published = false;
 		try {
 			const written = await this.env.writeFile(scratch, updated, this.ctx);
@@ -575,6 +620,10 @@ export class AstGrep {
 				throw Error(`"${label}" changed during the rewrite; it was not written`);
 			}
 			await this.assertCurrent();
+			const canonicalScratch = await this.env.canonicalPath(scratch, this.ctx);
+			if (!canonicalScratch.ok || canonicalScratch.value !== scratch) {
+				throw Error(`Refusing to rewrite "${label}": staging path changed`);
+			}
 			this.ctx.abortSignal?.throwIfAborted();
 			const moved = await this.env.renameFile(scratch, joined, this.ctx);
 			if (!moved.ok) throw Error(`Could not publish the rewrite of "${label}"`);
@@ -587,6 +636,9 @@ export class AstGrep {
 
 	async #cleanup(scratch: string): Promise<void> {
 		try {
+			const canonical = await this.env.canonicalPath(scratch, BACKGROUND_CONTEXT);
+			if (!canonical.ok && canonical.error.code === "not_found") return;
+			if (!canonical.ok || canonical.value !== scratch) throw Error("Could not verify the staged rewrite path");
 			const removed = await this.env.remove(scratch, { recursive: false, force: true }, BACKGROUND_CONTEXT);
 			if (!removed.ok && removed.error.code !== "not_found") {
 				throw Error("Could not remove a staged rewrite file");
@@ -653,18 +705,29 @@ export class AstGrep {
 			if (totalBytes > LIMITS.maxApplyTotalBytes) {
 				throw Error(`Refusing to apply: matched files exceed ${LIMITS.maxApplyTotalBytes} bytes in total`);
 			}
-			const sorted = [...rows].sort((a, b) => a.byteStart - b.byteStart);
+			const sorted = rows
+				.map((row) => ({
+					row,
+					replaceStart: row.replaceStart ?? row.byteStart,
+					replaceEnd: row.replaceEnd ?? row.byteEnd,
+				}))
+				.sort((a, b) => a.replaceStart - b.replaceStart);
 			const chunks: Buffer[] = [];
 			let cursor = 0;
-			for (const row of sorted) {
-				if (row.byteStart < cursor || row.byteEnd > original.byteLength || row.byteEnd < row.byteStart) {
+			for (const { row, replaceStart, replaceEnd } of sorted) {
+				if (
+					replaceStart < cursor ||
+					replaceEnd > original.byteLength ||
+					row.byteStart < replaceStart ||
+					row.byteEnd > replaceEnd
+				) {
 					throw Error(`Refusing to apply: overlapping or out-of-range matches in "${file}"`);
 				}
 				if (!original.subarray(row.byteStart, row.byteEnd).equals(Buffer.from(row.text))) {
 					throw Error(`Refusing to apply: "${file}" changed since ast-grep scanned it; run the dry run again`);
 				}
-				chunks.push(original.subarray(cursor, row.byteStart), Buffer.from(row.replacement!));
-				cursor = row.byteEnd;
+				chunks.push(original.subarray(cursor, replaceStart), Buffer.from(row.replacement!));
+				cursor = replaceEnd;
 			}
 			chunks.push(original.subarray(cursor));
 			planned.push({ parts, label: file, original, updated: Buffer.concat(chunks) });
