@@ -148,7 +148,7 @@
     },
     "plugins/gitea": {
       "name": "@rcarmo/pi-roam-plugin-gitea",
-      "version": "1.3.1",
+      "version": "1.3.2",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.12.0",
       },
@@ -178,7 +178,7 @@
     },
     "plugins/hydra": {
       "name": "pi-roam-hydra",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -276,7 +276,7 @@
     },
     "plugins/portainer": {
       "name": "@rcarmo/pi-roam-plugin-portainer",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -302,7 +302,7 @@
     },
     "plugins/proxmox": {
       "name": "@rcarmo/pi-roam-plugin-proxmox",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "dependencies": {
         "@xterm/addon-fit": "0.11.0",
         "@xterm/xterm": "6.0.0",

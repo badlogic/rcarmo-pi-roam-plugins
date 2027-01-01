@@ -1,3 +1,7 @@
+## [1.2.3] - 2027-01-01
+
+- Put installation and account first in pairing. Optional relay settings show the selected route and discovery state while collapsed.
+
 ## [1.2.2] - 2027-01-01
 
 - Read the current Hydra transport and bounded link history from Code Mode with Work on the machine.

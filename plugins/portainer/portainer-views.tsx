@@ -46,6 +46,8 @@ import { useDashboardRefresh } from "../../shared/resource-dashboard/refresh.web
 import resourceStyles from "../../shared/resource-dashboard/resource-dashboard.module.css";
 import { useDashboardSend } from "../../shared/resource-dashboard/resource-send.tsx";
 import { useDashboardLayout } from "../../shared/resource-dashboard/view-layout.web.ts";
+import { ConnectionPreferencesAction } from "../../shared/saved-connection/preferences.web.tsx";
+import { useStagedCredential } from "../../shared/saved-connection/staged-credential.web.ts";
 import type { SendTarget } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import {
@@ -54,7 +56,6 @@ import {
 	extractPortainerHostLabel,
 	messages,
 	PortainerAutoRefreshPreference,
-	type PortainerConnectionTestResult,
 	PortainerDashboardPreference,
 	PortainerDraft,
 	type PortainerEndpointInput,
@@ -76,14 +77,6 @@ import styles from "./portainer.module.css";
 export const SUMMARY_READ = ["summary"] as const;
 export const DASHBOARD_READ = ["summary", "connectionStamp"] as const;
 const EMPTY_READ = [] as const;
-
-function useConnectionMessage() {
-	const { t } = useMessages(messages);
-	return (result: PortainerConnectionTestResult): string =>
-		result.ok
-			? t("makeEndpointReady", result.latencyMs, result.portainerVersion ?? "", result.environmentCount)
-			: t("connectionFailure", result.error ?? t("connectionUnreachable"));
-}
 
 function formatHealthLine(
 	summary: PortainerEndpointSummary,
@@ -129,24 +122,17 @@ export function PortainerEndpointStatus({ held }: ThingSettingsProps<typeof Endp
 
 export function PortainerEndpointMake({ onState, blocked, prefill }: MakeProps<PortainerEndpointInput>) {
 	const { t } = useMessages(messages);
-	const connectionMessage = useConnectionMessage();
 	const draftHold = useHeld(PortainerDraft, {}, EMPTY_READ);
 	const draftClient = draftHold.kind === "ready" ? draftHold.held.plain : undefined;
-	const testAction = useAction();
+	const stageAction = useAction();
 
 	const [hostInput, setHostInput] = useState(prefill?.baseUrl ?? "");
 	const [secretInput, setSecretInput] = useState("");
-	const [allowInsecureTls, setAllowInsecureTls] = useState(prefill?.allowInsecureTls ?? false);
 	const [readOnly, setReadOnly] = useState(prefill?.readOnly ?? true);
 	const [allowDestructive, setAllowDestructive] = useState(prefill?.allowDestructive ?? false);
 
-	const [staged, setStaged] = useState<{
-		readonly handle: SecretHandle;
-		readonly keyHint: string;
-	} | null>(null);
-	const [testResult, setTestResult] = useState<PortainerConnectionTestResult | null>(null);
-	const [saveAnyway, setSaveAnyway] = useState(false);
-	const ticketRef = useRef(0);
+	const staging = useStagedCredential<{ readonly handle: SecretHandle; readonly keyHint: string }>();
+	const staged = staging.value;
 
 	const normalizedUrl = useMemo(() => tryNormalizePortainerBaseUrl(hostInput), [hostInput]);
 	const proposedName = useMemo(() => {
@@ -167,46 +153,23 @@ export function PortainerEndpointMake({ onState, blocked, prefill }: MakeProps<P
 		}
 	}, [secretInput]);
 
-	const invalidateDraftTest = () => {
-		ticketRef.current += 1;
-		if (staged && draftClient)
-			void draftClient.dropKey({ keyHandle: staged.handle }, BACKGROUND_CONTEXT).catch(() => undefined);
-		setStaged(null);
-		setTestResult(null);
-		setSaveAnyway(false);
-	};
-
-	const handleTestConnection = () => {
-		if (!draftClient || !normalizedUrl || (!staged && !parsedCandidate)) return;
-		const ticket = ++ticketRef.current;
-		setSaveAnyway(false);
-		void testAction.run(async (ctx) => {
-			let next = staged;
-			if (next === null) {
-				if (!parsedCandidate) return;
-				const { keyHandle, keyHint } = await draftClient.stageKey({ secret: parsedCandidate.apiKey }, ctx);
-				next = { handle: keyHandle, keyHint };
+	const stageCredential = () => {
+		if (!draftClient || !normalizedUrl || staged || !parsedCandidate) return;
+		const ticket = staging.begin();
+		void stageAction.run(async (ctx) => {
+			const { keyHandle, keyHint } = await draftClient.stageKey({ secret: parsedCandidate.apiKey }, ctx);
+			if (
+				staging.finish(ticket, { handle: keyHandle, keyHint }, () => {
+					void draftClient.dropKey({ keyHandle }, BACKGROUND_CONTEXT).catch(() => undefined);
+				})
+			) {
+				setSecretInput("");
 			}
-			if (ticket !== ticketRef.current) {
-				if (!staged) await draftClient.dropKey({ keyHandle: next.handle }, ctx);
-				return;
-			}
-			setStaged(next);
-			const probe = await draftClient.testDraft(
-				{
-					baseUrl: normalizedUrl,
-					allowInsecureTls,
-					keyHandle: next.handle,
-				},
-				ctx,
-			);
-			if (ticket !== ticketRef.current) return;
-			setTestResult(probe);
 		});
 	};
 
 	useMakeState(onState, (): MakeState<PortainerEndpointInput> => {
-		if (draftHold.kind === "loading" || testAction.pending) {
+		if (draftHold.kind === "loading" || stageAction.pending) {
 			return { kind: "waiting", name: proposedName };
 		}
 		if (!normalizedUrl) {
@@ -218,40 +181,37 @@ export function PortainerEndpointMake({ onState, blocked, prefill }: MakeProps<P
 		if (!staged && !parsedCandidate) {
 			return { kind: "missing", line: t("makeInvalidKey"), name: proposedName };
 		}
-		if (staged && (testResult?.ok === true || saveAnyway)) {
+		if (staged) {
 			return {
 				kind: "ready",
 				name: proposedName,
 				input: {
 					baseUrl: normalizedUrl,
-					allowInsecureTls,
 					readOnly,
 					allowDestructive,
 					keyHandle: staged.handle,
 				},
 			};
 		}
-		return { kind: "missing", line: t("makeTestFirst"), name: proposedName };
+		return { kind: "missing", line: t("makeStageFirst"), name: proposedName };
 	}, [
 		draftHold.kind,
-		testAction.pending,
+		stageAction.pending,
 		normalizedUrl,
 		proposedName,
 		staged,
 		parsedCandidate,
 		secretInput,
-		testResult,
-		saveAnyway,
-		allowInsecureTls,
 		readOnly,
 		allowDestructive,
 		t,
 	]);
 
-	const busy = blocked || testAction.pending;
+	const busy = blocked || stageAction.pending;
 
 	return (
 		<div className={styles.settingsWrap} data-portainer-make="">
+			<RowNote>{t("makeConnectionNext")}</RowNote>
 			<RowNote>{t("setupLead")}</RowNote>
 			<div className={styles.fieldGrid}>
 				<Field.Root disabled={busy}>
@@ -261,7 +221,7 @@ export function PortainerEndpointMake({ onState, blocked, prefill }: MakeProps<P
 						data-portainer-input="make-url"
 						onValueChange={(next) => {
 							setHostInput(next);
-							invalidateDraftTest();
+							staging.reset();
 						}}
 						placeholder={t("hostOrUrlPlaceholder")}
 						value={hostInput}
@@ -279,7 +239,7 @@ export function PortainerEndpointMake({ onState, blocked, prefill }: MakeProps<P
 						data-portainer-input="make-secret"
 						onValueChange={(next) => {
 							setSecretInput(next);
-							invalidateDraftTest();
+							staging.reset();
 						}}
 						placeholder={t("apiKeyPlaceholder")}
 						type="password"
@@ -289,17 +249,6 @@ export function PortainerEndpointMake({ onState, blocked, prefill }: MakeProps<P
 			</div>
 
 			<RowList>
-				<CheckRow
-					checked={allowInsecureTls}
-					data={{ "data-portainer-make-insecure-tls": "" }}
-					description={t("allowInsecureTlsDescription")}
-					disabled={busy}
-					label={t("allowInsecureTlsLabel")}
-					onChange={(next) => {
-						setAllowInsecureTls(next);
-						invalidateDraftTest();
-					}}
-				/>
 				<CheckRow
 					checked={readOnly}
 					data={{ "data-portainer-make-readonly": "" }}
@@ -319,43 +268,19 @@ export function PortainerEndpointMake({ onState, blocked, prefill }: MakeProps<P
 			</RowList>
 
 			<div className={styles.rowActions}>
-				{staged && testResult && !testResult.ok && !saveAnyway ? (
-					<span data-portainer-save-anyway="" style={{ display: "contents" }}>
-						<Button
-							density="compact"
-							disabled={busy}
-							hierarchy="tertiary"
-							onClick={() => setSaveAnyway(true)}
-							type="button"
-						>
-							{t("saveAnywayButton")}
-						</Button>
-					</span>
-				) : null}
-				<span data-portainer-make-test="" style={{ display: "contents" }}>
-					<Button
-						density="compact"
-						disabled={busy || !draftClient || !normalizedUrl || (!staged && !parsedCandidate)}
-						hierarchy="secondary"
-						onClick={handleTestConnection}
-						type="button"
-					>
-						{testAction.pending ? t("testingConnection") : t("testConnectionButton")}
-					</Button>
-				</span>
-			</div>
-
-			<ErrorLine text={testAction.error} />
-
-			{testResult ? (
-				<output
-					className={testResult.ok ? styles.noticeOk : styles.noticeErr}
-					data-portainer-test-result={testResult.ok ? "ok" : "error"}
+				<Button
+					density="compact"
+					disabled={busy || !draftClient || !normalizedUrl || Boolean(staged) || !parsedCandidate}
+					hierarchy="secondary"
+					pending={stageAction.pending}
+					onClick={stageCredential}
+					type="button"
 				>
-					{connectionMessage(testResult)}
-				</output>
-			) : null}
-			{testResult?.ok && testResult.environmentCount === 0 ? <RowNote>{t("makeEndpointNoHosts")}</RowNote> : null}
+					{t("stageCredentialButton")}
+				</Button>
+			</div>
+			{staged && <RowNote>{t("credentialStaged", staged.keyHint)}</RowNote>}
+			<ErrorLine text={stageAction.error} />
 		</div>
 	);
 }
@@ -364,10 +289,11 @@ export function PortainerEndpointMake({ onState, blocked, prefill }: MakeProps<P
 
 export function PortainerEndpointSettings({
 	held,
+	workspace,
+	thing,
 	readOnly: viewReadOnly,
 }: ThingSettingsProps<typeof EndpointKind, typeof SUMMARY_READ>) {
 	const { t } = useMessages(messages);
-	const connectionMessage = useConnectionMessage();
 	const { summary } = held.data;
 	const editing = held.can.edit;
 	const config = useWatch(editing?.config);
@@ -379,21 +305,17 @@ export function PortainerEndpointSettings({
 	const connAction = useAction(editing);
 	const keyAction = useAction(editing);
 	const safetyAction = useAction(editing);
-	const testAction = useAction(editing);
 
 	const [baseUrlInput, setBaseUrlInput] = useState(config?.baseUrl ?? summary.baseUrlHost);
-	const [allowInsecureTls, setAllowInsecureTls] = useState(config?.allowInsecureTls ?? summary.allowInsecureTls);
 	const [dirtyConn, setDirtyConn] = useState(false);
 
 	// Ephemeral write-only secret input (immediately cleared after sealing in `pi.secrets`).
 	const [secretInput, setSecretInput] = useState("");
 	const [notice, setNotice] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
-	const [noHosts, setNoHosts] = useState(false);
 
 	useEffect(() => {
 		if (!config || dirtyConn) return;
 		setBaseUrlInput(config.baseUrl);
-		setAllowInsecureTls(config.allowInsecureTls);
 	}, [config, dirtyConn]);
 
 	if (!canEdit || !config) {
@@ -411,7 +333,7 @@ export function PortainerEndpointSettings({
 						label={t("credentialsHeading")}
 						value={summary.keyConfigured ? (summary.keyHint ?? t("keyStored")) : t("keyMissing")}
 					/>
-					<ValueRow label={t("allowInsecureTlsLabel")} value={summary.allowInsecureTls ? "On" : "Off"} />
+					<ValueRow label={t("connectionSkipVerification")} value={summary.allowInsecureTls ? "On" : "Off"} />
 					<ValueRow label={t("readOnlyModeLabel")} value={summary.readOnly ? "On" : "Off"} />
 					<ValueRow
 						label={t("allowDestructiveLabel")}
@@ -422,7 +344,7 @@ export function PortainerEndpointSettings({
 		);
 	}
 
-	const busy = connAction.pending || keyAction.pending || safetyAction.pending || testAction.pending;
+	const busy = connAction.pending || keyAction.pending || safetyAction.pending;
 	const previewNormalizedUrl = tryNormalizePortainerBaseUrl(baseUrlInput);
 	const destinationChanging =
 		previewNormalizedUrl !== null && config.keyConfigured && previewNormalizedUrl !== config.baseUrl;
@@ -441,13 +363,11 @@ export function PortainerEndpointSettings({
 			await editing.setConnection(
 				{
 					baseUrl: baseUrlInput.trim(),
-					allowInsecureTls,
 					...(stagedHandle !== undefined ? { keyHandle: stagedHandle } : {}),
 				},
 				ctx,
 			);
 			setDirtyConn(false);
-			setNoHosts(false);
 			setNotice({ ok: true, text: t("savedConnectionNotice") });
 		});
 	};
@@ -460,7 +380,6 @@ export function PortainerEndpointSettings({
 			const staged = await draftClient.stageKey({ secret: secretInput.trim() }, ctx);
 			await editing.setApiKey({ keyHandle: staged.keyHandle }, ctx);
 			setSecretInput("");
-			setNoHosts(false);
 			setNotice({ ok: true, text: t("sealedKeyNotice") });
 		});
 	};
@@ -469,17 +388,7 @@ export function PortainerEndpointSettings({
 		setNotice(null);
 		void keyAction.run(async (ctx) => {
 			await editing.clearApiKey({}, ctx);
-			setNoHosts(false);
 			setNotice({ ok: true, text: t("clearedKeyNotice") });
-		});
-	};
-
-	const handleTestConnection = () => {
-		setNotice(null);
-		void testAction.run(async (ctx) => {
-			const res = await editing.testConnection({}, ctx);
-			setNotice({ ok: res.ok, text: connectionMessage(res) });
-			setNoHosts(res.ok && res.environmentCount === 0);
 		});
 	};
 
@@ -491,19 +400,14 @@ export function PortainerEndpointSettings({
 					{config.keyConfigured ? (config.keyHint ?? t("keyStored")) : t("keyMissing")}
 				</span>
 
-				<div className={styles.headTools}>
-					<span data-portainer-test-connection="" style={{ display: "contents" }}>
-						<Button
-							density="compact"
-							disabled={busy || !config.keyConfigured}
-							hierarchy="secondary"
-							onClick={handleTestConnection}
-							type="button"
-						>
-							{testAction.pending ? t("testingConnection") : t("testConnectionButton")}
-						</Button>
-					</span>
-				</div>
+				<ConnectionPreferencesAction
+					section="portainer"
+					kind={EndpointKind}
+					workspace={workspace}
+					thing={thing}
+					label={t("connectionPreferences")}
+					disabled={busy}
+				/>
 			</header>
 
 			{notice ? (
@@ -515,10 +419,9 @@ export function PortainerEndpointSettings({
 				</p>
 			) : null}
 
-			{notice && noHosts ? <RowNote>{t("makeEndpointNoHosts")}</RowNote> : null}
-			<ErrorLine text={connAction.error ?? keyAction.error ?? safetyAction.error ?? testAction.error} />
+			<ErrorLine text={connAction.error ?? keyAction.error ?? safetyAction.error} />
 
-			{/* 1. Connection URL & TLS policy */}
+			{/* 1. Connection URL */}
 			<form className={styles.section} onSubmit={handleSaveConnection}>
 				<h3 className={styles.sectionHeading}>
 					<span>{t("connectionHeading")}</span>
@@ -539,19 +442,7 @@ export function PortainerEndpointSettings({
 				</Field.Root>
 				{previewNormalizedUrl ? <p className={styles.urlPreview}>{previewNormalizedUrl}</p> : null}
 				{destinationChanging ? <RowNote>{t("keyRequiredForNewOrigin")}</RowNote> : null}
-				<RowList>
-					<CheckRow
-						checked={allowInsecureTls}
-						data={{ "data-portainer-settings-insecure-tls": "" }}
-						description={t("allowInsecureTlsDescription")}
-						disabled={busy}
-						label={t("allowInsecureTlsLabel")}
-						onChange={(next) => {
-							setAllowInsecureTls(next);
-							setDirtyConn(true);
-						}}
-					/>
-				</RowList>
+
 				<div className={styles.rowActions}>
 					<span data-portainer-save-connection="" style={{ display: "contents" }}>
 						<Button density="compact" disabled={busy || !baseUrlInput.trim()} hierarchy="secondary" type="submit">

@@ -36,6 +36,7 @@ import {
 	type RefreshScale,
 } from "../../shared/resource-dashboard/refresh.ts";
 import { dashboardSectionSchema, MAX_LAYOUT_SECTIONS } from "../../shared/resource-dashboard/view-layout.ts";
+import { ConnectionMatch, ConnectionStamp } from "../../shared/saved-connection/preferences.ts";
 import { messages } from "./messages.ts";
 import { portainerPlugin } from "./plugin.ts";
 import { PORTAINER_WORKFLOW_FAMILIES, PORTAINER_WORKFLOW_IDS } from "./workflows.ts";
@@ -193,7 +194,7 @@ export const PortainerEndpointSummarySchema = obj({
 });
 export type PortainerEndpointSummary = Static<typeof PortainerEndpointSummarySchema>;
 
-export const PortainerEndpointConfigSchema = obj({
+const PortainerEndpointConfigFields = {
 	baseUrl: str(),
 	origin: str(),
 	keyConfigured: bool(),
@@ -201,7 +202,8 @@ export const PortainerEndpointConfigSchema = obj({
 	allowInsecureTls: bool(),
 	readOnly: bool(),
 	allowDestructive: bool(),
-});
+};
+export const PortainerEndpointConfigSchema = obj(PortainerEndpointConfigFields);
 export type PortainerEndpointConfig = Static<typeof PortainerEndpointConfigSchema>;
 
 export const PortainerConnectionTestResultSchema = obj({
@@ -445,11 +447,12 @@ export const PortainerEndpointInputSchema = obj({
 });
 export type PortainerEndpointInput = Static<typeof PortainerEndpointInputSchema>;
 
-export const SetPortainerConnectionSchema = obj({
+const SetPortainerConnectionFields = {
 	baseUrl: opt(str({ min: 1, max: 2048 })),
 	allowInsecureTls: opt(bool()),
 	keyHandle: opt(SecretHandle),
-});
+};
+export const SetPortainerConnectionSchema = obj(SetPortainerConnectionFields);
 export type SetPortainerConnection = Static<typeof SetPortainerConnectionSchema>;
 
 /** Main Portainer dashboard view (`rcarmo.portainer.endpoint`). */
@@ -511,10 +514,18 @@ export const EndpointKindV1 = portainerPlugin.thing("endpoint", {
 });
 
 // Keep the v1 summary and overview wire shapes intact. A dashboard can opt in to the v2 stamp.
-export const EndpointKind = EndpointKindV1.evolve((e) =>
+const EndpointKindV2 = EndpointKindV1.evolve((e) =>
 	e
 		.addState("connectionStamp", union([str({ min: 36, max: 36 }), nul()]))
 		.changeTick("use", { gives: ["summary", "overview", "workflow", "request", "connectionStamp"] }),
+);
+
+// Extend the existing Edit methods; unscoped callers keep their previous argument shapes.
+export const EndpointKind = EndpointKindV2.evolve((e) =>
+	e
+		.state("config", obj({ ...PortainerEndpointConfigFields, connectionStamp: opt(ConnectionStamp) }))
+		.args("setConnection", obj({ ...SetPortainerConnectionFields, match: opt(ConnectionMatch) }))
+		.args("testConnection", obj({ match: opt(ConnectionMatch) })),
 );
 
 export type EndpointId = IdOf<typeof EndpointKind>;

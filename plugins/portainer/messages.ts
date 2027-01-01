@@ -1,3 +1,4 @@
+import { connectionPreferenceLabels } from "../../shared/saved-connection/preferences.ts";
 // Sentence-case UI labels, preference captions, and refusal messages for `rcarmo.portainer`.
 
 import { recipientLabels, sendLabels } from "../../shared/send-to-agent/messages.ts";
@@ -5,6 +6,7 @@ import { portainerPlugin } from "./plugin.ts";
 
 export const messages = portainerPlugin.messages({
 	en: {
+		...connectionPreferenceLabels,
 		...sendLabels,
 		...recipientLabels,
 		sendReferenceLabel: (item: string) => `Send to Agent — ${item}`,
@@ -233,8 +235,6 @@ export const messages = portainerPlugin.messages({
 		noSessionEndpointsHint: "Add a Portainer endpoint in This Pi, your project, or this session's Settings → Things.",
 		refreshButton: "Refresh",
 		testConnectionButton: "Test connection",
-		testingConnection: "Testing…",
-		saveAnywayButton: "Save anyway",
 		saveConnectionButton: "Save connection",
 		sealKeyButton: "Seal API key",
 		replaceKeyButton: "Replace API key",
@@ -247,16 +247,17 @@ export const messages = portainerPlugin.messages({
 		apiKeyLabel: "API key",
 		apiKeyPlaceholder: "Paste Portainer access token (ptr_…)",
 		replaceKeyPlaceholder: "•••••••• (enter new API key to replace)",
-		allowInsecureTlsLabel: "Allow self-signed TLS",
-		allowInsecureTlsDescription: "Accept self-signed certificates on port 9443 for lab Portainer servers.",
 		readOnlyModeLabel: "Read-only mode",
 		readOnlyModeDescription: "Block mutating workflows and non-GET raw API requests.",
 		allowDestructiveLabel: "Allow destructive workflows",
 		allowDestructiveDescription:
 			"Permit destructive workflows (deletes, prunes, forced volume cleanup) and non-GET raw API requests. Read-only mode still blocks all changes.",
 		makeMissingUrl: "Enter a Portainer host or API URL.",
-		makeMissingSecret: "Enter the Portainer API key, then test the connection.",
-		makeTestFirst: "Test the connection before adding this endpoint, or choose Save anyway after a failed test.",
+		makeMissingSecret: "Enter the Portainer API key, then stage it.",
+		makeStageFirst: "Stage the credential, then use Make to save the connection.",
+		stageCredentialButton: "Stage API key",
+		credentialStaged: (hint: string) => `Credential staged · ${hint}`,
+		makeConnectionNext: "After Make, test the saved connection in Preferences.",
 		statusConnected: "Connected",
 		statusUnconfigured: "API key required",
 		statusError: "Connection failed",

@@ -22,9 +22,10 @@ Pi Roam keeps the most recent 24 pins per list and 64 changed sections across yo
 
 1. In **This Pi**, a project or a session, open **Settings → Things → + New → Portainer endpoint**. Sessions below that workspace can inherit the connection.
 2. Enter a hostname, IP address or full URL. A bare hostname uses HTTPS on port 9443. Paste a Portainer access token (`ptr_…`) into **API key**. Use an account with access only to the environments and actions you want to share.
-3. Select **Test connection**. Pi Roam checks the Portainer version and counts the Docker environments the key can see. Draft tests only dial public addresses. For a LAN or tailnet server, select **Save anyway** when the draft test is refused, then run **Test connection** from the saved connection’s settings. The saved test requires **Edit**.
+3. Select **Stage API key**, then **Make**. Pi saves the connection without contacting the server.
+4. Open the saved Thing’s **Connection preferences**, or choose it under **Your preferences → Portainer → Connections**. Select **Test connection**. Pi checks the Portainer version and counts the Docker environments the key can see. You need **Edit** in the connection’s home workspace, including for inherited connections.
 
-Pi Roam verifies TLS certificates by default. Use **Allow self-signed TLS** only on a trusted network. Prefer HTTPS: an `http://` proxy URL sends `X-API-Key` to the proxy in clear text. If you change the API URL, enter the key again.
+Pi verifies HTTPS certificates by default. **Skip certificate verification** appears only for saved HTTPS URLs. Use it only on trusted local networks. Portainer Machine routes still require certificate verification. Ordinary connections still support explicit HTTP. HTTP sends credentials without encryption. Changing the full API destination resets the certificate setting and requires re-entering the API key.
 
 ## Share a resource with the agent
 

@@ -22,7 +22,7 @@ Confirm the exact target, impact and recovery plan before any change, especially
 
 To refresh images for an existing stack, `stack.pull_and_update` uses the original file and variables internally. Do not copy a tool result into `stack.update` or a raw write. Logs, command output and unrelated raw response fields can still contain secrets.
 
-People with Edit can test a saved LAN connection in Settings. Draft tests only dial public addresses. After a credential or guardrail change, inspect the service before retrying: it may already have acted on a dispatched request.
+People with **Edit** in the connection’s home workspace can test a saved connection in **Your preferences → Portainer → Connections**. They can open that exact connection with **Connection preferences** in its Settings. New stages the credential without a probe; only the person starts the saved test. The certificate option is for HTTPS only and applies to that saved destination. After a credential or guardrail change, inspect the service before retrying: it may already have acted on a dispatched request.
 
 People with **Use** can pin hosts and containers and save collapsed sections per endpoint and Docker environment from the dashboard. These are personal preferences. Agent tools and Send to Agent previews never include them.
 

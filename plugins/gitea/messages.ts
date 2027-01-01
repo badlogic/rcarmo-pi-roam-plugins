@@ -1,3 +1,4 @@
+import { trustedLocalNetworks } from "../../shared/saved-connection/preferences.ts";
 import { sendLabels } from "../../shared/send-to-agent/messages.ts";
 import { giteaPlugin } from "./plugin.ts";
 export const messages = giteaPlugin.messages({
@@ -15,7 +16,7 @@ export const messages = giteaPlugin.messages({
 		accessToken: "Access token",
 		tokenNote: "Pi stores the token on the server and never displays it again.",
 		allowInsecureTlsLabel: "Trust this certificate",
-		allowInsecureTlsDescription: "Use only on trusted local networks.",
+		allowInsecureTlsDescription: trustedLocalNetworks,
 		allowInsecureTlsNote:
 			"A CA configured for this origin on the Pi server automatically accepts certificate renewals. Otherwise this option trusts only the current certificate.",
 		customCa: "This connection has a saved certificate. A CA configured for this origin takes precedence.",

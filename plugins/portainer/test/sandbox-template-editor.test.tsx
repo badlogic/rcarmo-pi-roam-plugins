@@ -19,7 +19,7 @@ it("edits personal sandbox templates, retains a refused or stale draft, and can 
 		context,
 	);
 	t.after(() => page.close(context));
-	page.render(<PortainerPreferenceSection />);
+	page.render(<PortainerPreferenceSection piece={[]} onPiece={() => {}} />);
 	const { screen, user } = page;
 	const begin = await screen.findByRole("button", { name: "Edit image templates" });
 	const view = within(document.querySelector<HTMLElement>("[data-portainer-templates]")!);

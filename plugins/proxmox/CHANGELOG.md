@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.3] - 2027-01-01
+
+- Stage the API token without a probe in New. Test saved connections and manage the HTTPS certificate setting in Preferences.
+- Summarise the exact QEMU target in native Machine intake and keep SSH setup separate from association.
+
 ## [1.2.2] - 2027-01-01
 
 - Move SSH Machine association to a guest-card icon. Guest registration is checked only when a Pi owner opens that panel, not when expanding Details.

@@ -835,6 +835,21 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 					assert.equal(updated.readOnly, false);
 					assert.equal(updated.allowDestructive, false);
 
+					const beforeProbe = await until(
+						ref.config!,
+						(c) => c.keyConfigured && c.connectionStamp !== undefined,
+						within("connection stamp", ctx),
+					);
+					const match = { scope: pi, stamp: beforeProbe.connectionStamp! };
+					assert.equal(beforeProbe.baseUrl.startsWith("http://"), true);
+					const tested = await ref.testConnection!({ match }, ctx);
+					assert.equal(tested.ok, true, "ordinary saved HTTP still works");
+					await assert.rejects(
+						ref.testConnection!({ match: { ...match, scope: "missing-workspace" as typeof pi } }, ctx),
+						/no longer available/,
+					);
+					await assert.rejects(ref.setConnection!({ match, allowInsecureTls: true }, ctx), /changed/);
+
 					// Revoking the key aborts an in-flight overview instead of
 					// letting the snapshot credential run to completion.
 					const held = mockPortainer.holdNextRead();
@@ -851,6 +866,56 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 					assert.equal(await held.closedWithoutReply(), true);
 					assert.equal(cleared.keyConfigured, false);
 					assert.equal(cleared.keyHint, null);
+
+					const switched = await ref.setConnection!(
+						{ baseUrl: "https://fixture.invalid:9443/api", allowInsecureTls: true },
+						ctx,
+					);
+					assert.equal(
+						switched.allowInsecureTls,
+						false,
+						"old requests cannot carry the exception to a new destination",
+					);
+					await assert.rejects(ref.setConnection!({ match, allowInsecureTls: true }, ctx), /changed/);
+					const saved = await until(
+						ref.config!,
+						(c) => c.baseUrl === switched.baseUrl && c.connectionStamp !== undefined,
+						within("saved HTTPS", ctx),
+					);
+					const httpsMatch = { scope: pi, stamp: saved.connectionStamp! };
+					assert.equal(
+						(await ref.setConnection!({ match: httpsMatch, allowInsecureTls: true }, ctx)).allowInsecureTls,
+						true,
+					);
+					const draft = await ctx.get(PortainerDraft, {});
+					try {
+						const replacement = await draft.stageKey({ secret: KEY }, ctx);
+						assert.equal(
+							(await ref.setApiKey!({ keyHandle: replacement.keyHandle }, ctx)).allowInsecureTls,
+							true,
+						);
+						assert.equal(
+							(await ref.setConnection!({ baseUrl: "https://fixture.invalid:9443/api/" }, ctx)).allowInsecureTls,
+							true,
+						);
+						await assert.rejects(
+							ref.testConnection!({ match: httpsMatch }, ctx),
+							/changed/,
+							"stale probes refuse before transport",
+						);
+						const fresh = await draft.stageKey({ secret: KEY }, ctx);
+						const changedPath = await ref.setConnection!(
+							{
+								baseUrl: "https://fixture.invalid:9443/different/api",
+								keyHandle: fresh.keyHandle,
+								allowInsecureTls: true,
+							},
+							ctx,
+						);
+						assert.equal(changedPath.allowInsecureTls, false, "same-origin API paths are distinct destinations");
+					} finally {
+						draft.release();
+					}
 				} finally {
 					ref.release();
 				}

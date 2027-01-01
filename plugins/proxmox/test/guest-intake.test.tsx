@@ -192,6 +192,7 @@ it(
 		await screen.findByRole("dialog");
 		await form().findByText("Lab · pve1 · QEMU #117: k3s-worker");
 		assert.equal(form().queryByRole("textbox", { name: "Node" }), null);
+		assert.equal(form().queryByRole("checkbox", { name: /certificate|self-signed/i }), null);
 		assert.ok(make().disabled);
 		const account = form().getByRole<HTMLInputElement>("textbox", { name: "Linux guest account" });
 		await user.type(account, "fixture");

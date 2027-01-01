@@ -16,7 +16,7 @@ New clusters default to read-only. People with Edit manage the token and guardra
 
 Confirm the precise target, downtime and recovery plan before changes such as a restart, migration or rollback. Check workflow restrictions first. Use `backup.restore` for backups, with the source storage, backup volume, and QEMU or LXC guest type when needed. Leave `force` off unless the person explicitly approved replacing a guest. Read the task status before retrying an interrupted operation.
 
-People with Edit can test a saved LAN connection in Settings. Draft tests only dial public addresses. After a credential or guardrail change, inspect the service before retrying: it may already have acted on a dispatched request.
+People with **Edit** in the connection’s home workspace can test a saved connection in **Your preferences → Proxmox → Connections**. They can open that exact connection with **Connection preferences** in its Settings. New stages the credential without a probe; only the person starts the saved test. The certificate option is for HTTPS only and applies to that saved destination. After a credential or guardrail change, inspect the service before retrying: it may already have acted on a dispatched request.
 
 People with **Use** can pin nodes and guests and save collapsed sections per cluster from the dashboard. These are personal preferences. Agent tools and Send to Agent previews never include them.
 
@@ -24,7 +24,7 @@ A person can share resource cards from the standalone dashboard or session pane 
 
 ## Check a guest’s readiness
 
-For Pi owners with cluster **Edit**, opening the **SSH Machine association** icon on a guest card reads the current registration using the saved cluster connection over HTTPS. Certificate verification is on by default. Only enable **Allow self-signed TLS** for a trusted cluster; the saved setting also applies to QEMU guest Machines and both console API and WebSocket requests. These guest routes refuse HTTP. Closing the panel, changing the connection or refreshing inventory clears the result. It does not choose an account, enrol a Machine, start a console or grant Work or Files. There is no readiness agent tool. The registration UID and time from the review are not included in Send to Agent. If a guest moved or was restored, ask the owner to refresh and reopen the panel. [Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the separate guest routes.
+For Pi owners with cluster **Edit**, opening the **SSH Machine association** icon on a guest card reads the current registration using the saved cluster connection over HTTPS. Certificate verification is on by default. Only enable **Skip certificate verification** for a trusted cluster; the saved setting also applies to QEMU guest Machines and both console API and WebSocket requests. These guest routes refuse HTTP. Closing the panel, changing the connection or refreshing inventory clears the result. It does not choose an account, enrol a Machine, start a console or grant Work or Files. There is no readiness agent tool. The registration UID and time from the review are not included in Send to Agent. If a guest moved or was restored, ask the owner to refresh and reopen the panel. [Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the separate guest routes.
 
 ## Use an enrolled QEMU guest Machine
 

@@ -1,3 +1,4 @@
+import { connectionPreferenceLabels } from "../../shared/saved-connection/preferences.ts";
 // Sentence-case UI labels, preference captions, and refusal messages for `rcarmo.proxmox`.
 
 import { recipientLabels, sendLabels } from "../../shared/send-to-agent/messages.ts";
@@ -5,6 +6,7 @@ import { proxmoxPlugin } from "./plugin.ts";
 
 export const messages = proxmoxPlugin.messages({
 	en: {
+		...connectionPreferenceLabels,
 		...sendLabels,
 		...recipientLabels,
 		sendReferenceLabel: (item: string) => `Send to Agent — ${item}`,
@@ -207,8 +209,10 @@ export const messages = proxmoxPlugin.messages({
 		noSessionClustersHint: "Add a Proxmox cluster in This Pi, your project, or this session's Settings → Things.",
 		refreshButton: "Refresh",
 		testConnectionButton: "Test connection",
-		testingConnection: "Testing…",
-		saveAnywayButton: "Save anyway",
+		connectionFailure: (error: string) => `Connection test failed — ${error}`,
+		connectionUnreachable: "unreachable",
+		connectionReady: (latency: number, version: string | null, nodes: number, guests: number) =>
+			`Connected (${latency} ms)${version ? ` · PVE ${version}` : ""} · ${nodes} node${nodes === 1 ? "" : "s"} · ${guests} guest${guests === 1 ? "" : "s"}`,
 		saveConnectionButton: "Save connection",
 		sealTokenButton: "Seal token",
 		replaceTokenButton: "Replace token",
@@ -223,9 +227,6 @@ export const messages = proxmoxPlugin.messages({
 		tokenSecretLabel: "Token secret",
 		tokenSecretPlaceholder: "Paste UUID secret or user@realm!id=secret",
 		replaceTokenPlaceholder: "•••••••• (enter new secret to replace)",
-		allowInsecureTlsLabel: "Allow self-signed TLS",
-		allowInsecureTlsDescription:
-			"Skip certificate verification for this HTTPS connection. Use only on a trusted network.",
 		readOnlyModeLabel: "Read-only mode",
 		readOnlyModeDescription: "Block mutating workflows and non-GET raw API requests.",
 		allowDestructiveLabel: "Allow destructive workflows",
@@ -233,8 +234,11 @@ export const messages = proxmoxPlugin.messages({
 			"Permit destructive workflows and non-GET raw API requests. Read-only mode still blocks all changes.",
 		makeMissingUrl: "Enter a Proxmox host or API URL.",
 		makeMissingTokenId: "Enter a Proxmox API token ID (such as root@pam!piroam).",
-		makeMissingSecret: "Enter the Proxmox API token secret, then test the connection.",
-		makeTestFirst: "Test the connection before adding this cluster, or choose Save anyway after a failed test.",
+		makeMissingSecret: "Enter the Proxmox API token secret, then stage it.",
+		makeStageFirst: "Stage the credential, then use Make to save the connection.",
+		stageCredentialButton: "Stage API token",
+		credentialStaged: (hint: string) => `Credential staged · ${hint}`,
+		makeConnectionNext: "After Make, test the saved connection in Preferences.",
 		statusConnected: "Connected",
 		statusUnconfigured: "Token required",
 		statusError: "Connection failed",

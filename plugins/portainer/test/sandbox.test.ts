@@ -1881,7 +1881,7 @@ it(
 		const modern = await readFile(file, "utf8");
 		const contractFile = join(plugin, "contract.ts");
 		const modernContract = await readFile(contractFile, "utf8");
-		const declaration = /^export const EndpointKind = EndpointKindV1\.evolve\([\s\S]+?^\);/m;
+		const declaration = /^export const EndpointKind = EndpointKindV2\.evolve\([\s\S]+?^\);/m;
 		assert.match(modernContract, declaration);
 		await writeFile(contractFile, modernContract.replace(declaration, "export const EndpointKind = EndpointKindV1;"));
 		const discoveryFile = join(plugin, "machine-contract.ts");
@@ -1897,8 +1897,12 @@ it(
 		await writeFile(problemsFile, modernProblems.replace('\t"machineSourceVault",\n', ""));
 		// The legacy record really has the old schema and is migrated when the fixed server opens it.
 		const legacy = modern
-			.replace("\t\taccepts: { 1: {} },\n", "")
+			.replace("\t\taccepts: { 1: acceptsPreviousConnection, 2: acceptsPreviousConnection },\n", "")
 			.replace(/\t{4}\/\/ Only a random saved edit ID[\s\S]+?(?=\t{4}config:)/, "")
+			.replace(
+				/\t{4}config: [\s\S]+?(?=\n\t{4}overview:)/,
+				"\t\t\t\tconfig: () => objSelf.derive([record.value], ([stored]) => toEndpointConfig(stored)),\n\n",
+			)
 			.replace(
 				"import { Secrets, valueUnavailable, withSecret }",
 				"import { Sealed as SealedSchema, Secrets, valueUnavailable, withSecret }",
@@ -1962,6 +1966,9 @@ it(
 					const overview = await held.overview!({}, c);
 					assert.equal(overview.summary.status.state, "connected");
 					assert.equal("connectionStamp" in overview.summary, false);
+					const config = await until(held.config!, () => true, c);
+					assert.equal("connectionStamp" in config, false);
+					assert.equal((await held.setConnection!({ baseUrl: fixture.url }, c)).keyConfigured, true);
 				});
 				try {
 					await Promise.race([openedOld.promise, liveOld]);
@@ -1977,7 +1984,7 @@ it(
 						?.hosts.find((host) => host.kind === "reloaded");
 					assert.ok(loaded?.kind === "reloaded", JSON.stringify(applied));
 					assert.deepEqual(loaded.report.failed, []);
-					assert.equal(await endpointVersion(), 2);
+					assert.equal(await endpointVersion(), EndpointKind.contract.version);
 				} finally {
 					tryOld.resolve();
 					await liveOld;

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.3.2] - 2027-01-01
+
+- Label the owner Preferences control **Trust this certificate** and keep the local-network guidance with the checkbox.
+
 ## [1.3.1] - 2026-12-31
 
 - Remove the private read grant panel and its scoped private-read service, restoring the previous overview. Browsing older items and reviewed comment posting are unchanged; the agent has no private read access.

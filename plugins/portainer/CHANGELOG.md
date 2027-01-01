@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.3] - 2027-01-01
+
+- Stage the API key without a probe in New. Test saved connections and manage the HTTPS certificate setting in Preferences.
+- Show the exact card target and one sandbox image source at a time in native Machine intake. Keep the existing transport requirements.
+
 ## [1.2.2] - 2027-01-01
 
 - Document how agents request a person-reviewed Machine or sandbox and verify its Work grant.
