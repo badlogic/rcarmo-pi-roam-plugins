@@ -149,16 +149,18 @@ export default defineFacet((host, facet) => {
 	});
 	// A successful Turnstile passkey sign-in lands at /. Reopen Preferences once in the same tab.
 	// The marker is only a time limit; it carries no identity, credential or URL.
+	// Pi's app on an Android home screen has /pwa in front of every address and must stay under it.
 	facet.contribute(PageHeadScripts, {
 		when: "always",
 		source: `(() => {
-		if (location.pathname !== '/' || location.search || location.hash) return;
+		const path = location.pathname.replace(/^\\/pwa(?=\\/|$)/, '');
+		if (path !== '/' || location.search || location.hash) return;
 		try {
 			const key = ${JSON.stringify(RETURN_KEY)};
 			const until = Number(sessionStorage.getItem(key));
 			sessionStorage.removeItem(key);
 			const left = until - Date.now();
-			if (left > 0 && left <= 120000) history.replaceState(history.state, '', ${JSON.stringify(PREFERENCES_PATH)});
+			if (left > 0 && left <= 120000) history.replaceState(history.state, '', location.pathname.slice(0, -1) + ${JSON.stringify(PREFERENCES_PATH)});
 		} catch { /* The person can reopen Turnstile from Your settings. */ }
 	})()`,
 	});
