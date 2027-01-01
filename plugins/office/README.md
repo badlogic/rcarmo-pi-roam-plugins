@@ -40,6 +40,8 @@ Both writers create missing parent folders. They reject symbolic links at the ta
 
 Use `rcarmo__office__doc__open` to show a file in the **Office** pane for everyone viewing the session. Each reader needs access through **Files**. `rcarmo__office__doc__close` closes all Office tabs in the session, or only those matching an optional `path`.
 
+Use `rcarmo__office__doc__export_sheet({ path, sheet?, format })` to read an XLSX, ODS or XLS sheet as `csv` or `json`. Omit `sheet` for the first sheet. JSON returns typed row arrays as text, including the first row. Formulas are not run. The tool refuses oversized output instead of returning a partial export (`maxChars`, default 100,000, maximum 500,000).
+
 ## How Office handles files
 
 The browser reads binary files or UTF-8 text through **Files** and renders them locally, without an external conversion service. Code Mode tools run in the session worker.
