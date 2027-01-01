@@ -56,8 +56,6 @@ jobs:
           node-version-file: NODE_VERSION
       - name: Install workspace devDependencies
         run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Playwright Chromium headless shell for book PDF
-        run: bun ./node_modules/playwright/cli.js install --with-deps chromium-headless-shell
       - name: Validate catalog, manifests, TypeScript, and Biome
         if: needs.routes.outputs.site_only != 'true'
         run: bun run check

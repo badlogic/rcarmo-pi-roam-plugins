@@ -1,7 +1,7 @@
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LaunchOptions } from "playwright";
 
@@ -20,6 +20,8 @@ const executables: Record<string, [headlessShell: string, chromium: string]> = {
 	],
 	"win32-x64": ["chrome-headless-shell-win64/chrome-headless-shell.exe", "chrome-win64/chrome.exe"],
 };
+
+export type BookBrowserOptions = Pick<LaunchOptions, "channel" | "executablePath">;
 
 type ChromiumCacheFiles = { shell?: string; chromium?: string };
 
@@ -56,34 +58,66 @@ function installedChromiumFiles(): ChromiumCacheFiles {
 	};
 }
 
-function defaultCache() {
+function defaultCache(env: NodeJS.ProcessEnv) {
 	const home = homedir();
 	const parent =
 		process.platform === "darwin"
 			? join(home, "Library", "Caches")
 			: process.platform === "win32"
-				? process.env.LOCALAPPDATA || join(home, "AppData", "Local")
-				: process.env.XDG_CACHE_HOME || join(home, ".cache");
-	return resolve(process.env.INIT_CWD || process.cwd(), parent, "ms-playwright");
+				? env.LOCALAPPDATA || join(home, "AppData", "Local")
+				: env.XDG_CACHE_HOME || join(home, ".cache");
+	return resolve(env.INIT_CWD || process.cwd(), parent, "ms-playwright");
 }
 
-/** Choose a cache before importing Playwright, which configures its registry on import. */
-export function configureBookBrowserCache(): Pick<LaunchOptions, "channel"> {
-	const explicit = process.env.PLAYWRIGHT_BROWSERS_PATH;
-	const files = installedChromiumFiles();
-	if (explicit) {
-		if (explicit === "0") return {};
-		const dir = resolve(process.env.INIT_CWD || process.cwd(), explicit);
-		const channel = findBookBrowserCache([dir], files)?.channel;
-		return channel ? { channel } : {};
+const browserNames = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"];
+
+function installedBrowser(env: NodeJS.ProcessEnv) {
+	const suffix = process.platform === "win32" ? ".exe" : "";
+	for (const folder of (env.PATH ?? "").split(delimiter).filter(Boolean)) {
+		for (const name of browserNames) {
+			const candidate = resolve(folder, `${name}${suffix}`);
+			if (isExecutable(candidate)) return candidate;
+		}
 	}
-	const dirs = [
-		defaultCache(),
+	if (process.platform === "darwin") {
+		return [
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		].find(isExecutable);
+	}
+	if (process.platform === "win32") {
+		return [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA]
+			.filter((folder): folder is string => !!folder)
+			.map((folder) => join(folder, "Google", "Chrome", "Application", "chrome.exe"))
+			.find(isExecutable);
+	}
+}
+
+/** Choose a browser before importing Playwright, which configures its registry on import. */
+export function configureBookBrowserCache(
+	env: NodeJS.ProcessEnv = process.env,
+	cacheDirs = [
+		defaultCache(env),
 		"/tmp/technical-manual/cache/ms-playwright",
 		"/workspace/bin/pw-browsers",
 		"/workspace/tmp/technical-manual/cache/ms-playwright",
-	];
-	const match = findBookBrowserCache(dirs, files);
-	if (match && match.dir !== dirs[0]) process.env.PLAYWRIGHT_BROWSERS_PATH = match.dir;
-	return match?.channel ? { channel: match.channel } : {};
+	],
+): BookBrowserOptions {
+	if (env.CHROMIUM_BIN && isExecutable(env.CHROMIUM_BIN)) return { executablePath: env.CHROMIUM_BIN };
+
+	const explicit = env.PLAYWRIGHT_BROWSERS_PATH;
+	const explicitDir = explicit && explicit !== "0" ? resolve(env.INIT_CWD || process.cwd(), explicit) : undefined;
+	const dirs = explicitDir ? [explicitDir, ...cacheDirs] : cacheDirs;
+	const match = findBookBrowserCache(dirs, installedChromiumFiles());
+	if (match) {
+		if (match.dir !== explicitDir && (explicit || match.dir !== cacheDirs[0])) {
+			env.PLAYWRIGHT_BROWSERS_PATH = match.dir;
+		}
+		return match.channel ? { channel: match.channel } : {};
+	}
+
+	// GitHub's Ubuntu runners already ship Chrome, even when Playwright has no
+	// browser download for that runner's Ubuntu version.
+	const executablePath = installedBrowser(env);
+	return executablePath ? { executablePath } : {};
 }

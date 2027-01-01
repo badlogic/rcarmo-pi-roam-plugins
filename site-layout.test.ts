@@ -12,12 +12,12 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { JSDOM } from "jsdom";
 import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
 import { pluginsByLastChange } from "./scripts/lib/catalog-order.ts";
 import { wrapSocialDescription } from "./scripts/lib/social-cards.ts";
-import { findBookBrowserCache } from "./scripts/site/book/browser-cache.ts";
+import { configureBookBrowserCache, findBookBrowserCache } from "./scripts/site/book/browser-cache.ts";
 import { buildBookArtifacts } from "./scripts/site/book/build-pdf.ts";
 import { componentConsumers, validateExample } from "./scripts/site/components.ts";
 import type { Catalog } from "./scripts/sync-catalog.ts";
@@ -77,6 +77,32 @@ describe("static catalog site layout & copy hygiene", () => {
 			expect(findBookBrowserCache(dirs, files)).toEqual({ dir: valid });
 			install(preferred, files.shell);
 			expect(findBookBrowserCache(dirs, files)).toEqual({ dir: preferred });
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("honours CHROMIUM_BIN and falls back to Chrome on PATH without a matching Playwright cache", () => {
+		const root = mkdtempSync(join(tmpdir(), "book-system-browser-test-"));
+		try {
+			const unusable = join(root, "incomplete-bin");
+			const bin = join(root, "bin");
+			const name = process.platform === "win32" ? "google-chrome.exe" : "google-chrome";
+			mkdirSync(join(unusable, name), { recursive: true });
+			mkdirSync(bin);
+			const chrome = join(bin, name);
+			const override = join(root, process.platform === "win32" ? "selected-browser.exe" : "selected-browser");
+			writeFileSync(chrome, "stand-in", { mode: 0o755 });
+			writeFileSync(override, "stand-in", { mode: 0o755 });
+			const cache = join(root, "no-playwright-cache");
+			const env = { PATH: [unusable, bin].join(delimiter), PLAYWRIGHT_BROWSERS_PATH: cache };
+			expect(configureBookBrowserCache({ ...env, CHROMIUM_BIN: override }, [cache])).toEqual({
+				executablePath: override,
+			});
+			expect(configureBookBrowserCache({ ...env, CHROMIUM_BIN: unusable }, [cache])).toEqual({
+				executablePath: chrome,
+			});
+			expect(configureBookBrowserCache({ PATH: bin }, [cache])).toEqual({ executablePath: chrome });
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

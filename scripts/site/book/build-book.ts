@@ -4,8 +4,9 @@ import { realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { parseHTML } from "linkedom";
-import type { Browser, LaunchOptions } from "playwright";
+import type { Browser } from "playwright";
 import { finishPDF, inspectBook } from "./book-audit.ts";
+import type { BookBrowserOptions } from "./browser-cache.ts";
 import { restoreBookStyleCombinators } from "./html.ts";
 
 export type Source = { id: string; path: string; sha256: string; origin: string; revision: string; label?: string };
@@ -129,7 +130,7 @@ type PagedWindow = Window & {
 	};
 };
 
-export async function buildBook(input: string, browserOptions: Pick<LaunchOptions, "channel"> = {}) {
+export async function buildBook(input: string, browserOptions: BookBrowserOptions = {}) {
 	const started = new Date().toISOString();
 	const warnings: string[] = [];
 	let layoutFile: { path: string; sha256: string } | undefined;
@@ -601,7 +602,7 @@ export async function buildBook(input: string, browserOptions: Pick<LaunchOption
 		for (const name of ["playwright", "pagedjs", "linkedom", "pdf-lib"])
 			versions[name] = JSON.parse(await Bun.file(require.resolve(`${name}/package.json`)).text()).version;
 		const pw = await import("playwright");
-		browser = await pw.chromium.launch({ ...browserOptions, headless: true, timeout: 30000 });
+		browser = await pw.chromium.launch({ headless: true, timeout: 30000, ...browserOptions });
 		const page = await browser.newPage();
 		page.setDefaultTimeout(30000);
 		page.setDefaultNavigationTimeout(30000);
