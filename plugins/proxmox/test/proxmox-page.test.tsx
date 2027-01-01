@@ -567,7 +567,6 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	// Each query is independent; guest selection and the timeframe survive a refresh.
 	await user.type(search, "117");
 	const nodeSearch = screen.getByRole<HTMLInputElement>("searchbox", { name: /Filter nodes/ });
-	const storageSearch = screen.getByRole<HTMLInputElement>("searchbox", { name: /Filter storage/ });
 	await user.type(nodeSearch, "STAGING online");
 	assert.equal(document.querySelectorAll("[data-proxmox-node]").length, 1);
 	assert.ok(document.querySelector('[data-proxmox-node="pve-staging"]'));
@@ -577,6 +576,8 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 		(await screen.findByRole<HTMLInputElement>("searchbox", { name: /Filter nodes/ })).value,
 		"STAGING online",
 	);
+	const storageSearch = await screen.findByRole<HTMLInputElement>("searchbox", { name: /Filter storage/ });
+	assert.equal(storageSearch.value, "");
 	await user.type(storageSearch, "nfs");
 	assert.ok(screen.getByText("No matching storage pools."));
 	assert.equal(search.value, "117");
@@ -605,7 +606,10 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	await user.click(refresh);
 	await screen.findByText("Refresh failed");
 	assert.ok(chart('node="pve1"', "cpu"));
-	assert.equal(storageSearch.value, "rootdir pve1");
+	assert.equal(
+		(await screen.findByRole<HTMLInputElement>("searchbox", { name: /Filter storage/ })).value,
+		"rootdir pve1",
+	);
 	assert.equal(
 		document.querySelector("[data-proxmox-dashboard-summary] time")?.getAttribute("datetime"),
 		new Date(SAMPLE_SUMMARY.status.checkedAt!).toISOString(),
