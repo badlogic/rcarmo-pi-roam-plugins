@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.14] - 2027-01-01
+
+- Path inspections include a revision. Use it to update a saved diagram without overwriting a version that has changed since inspection.
+
 ## [0.1.13] - 2027-01-01
 
 - Load the editor through the signed-in page instead of the sandboxed frame requesting its own files, so diagrams open when Pi is reached through Radius or another sign-in proxy.
