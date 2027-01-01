@@ -500,7 +500,7 @@ export function renderDiagram(scene: Scene): string {
 			2,
 			(base + bytes.length - 1).toString(16).length + ((base + bytes.length - 1).toString(16).length % 2),
 		);
-		const offsetW = textWidth("0x" + "0".repeat(digits), TYPE.body, { mono: true }) + 16;
+		const offsetW = textWidth(`0x${"0".repeat(digits)}`, TYPE.body, { mono: true }) + 16;
 		const rows = Math.ceil(bytes.length / columns);
 		const out: string[] = [];
 		for (let r = 0; r < rows; r++) {
@@ -509,7 +509,7 @@ export function renderDiagram(scene: Scene): string {
 				text(
 					h.x,
 					y + rh / 2 + 6,
-					"0x" + (base + r * columns).toString(16).padStart(digits, "0"),
+					`0x${(base + r * columns).toString(16).padStart(digits, "0")}`,
 					TYPE.body,
 					"start",
 					false,
@@ -693,5 +693,5 @@ export function renderDiagram(scene: Scene): string {
 			fill: ANNOTATION,
 		}),
 	);
-	return `<svg xmlns="http://www.w3.org/2000/svg" id="${xml(scene.id)}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="${xml(scene.id + "--title")} ${xml(scene.id + "--description")}" data-validation="geometry-only" data-semantic-review="required" font-family="'Source Sans 3', Arial, sans-serif" fill="${palette.ink}"><title id="${xml(scene.id + "--title")}">${xml(scene.title)}</title><desc id="${xml(scene.id + "--description")}">${xml(scene.description)} Automatic validation covers geometry and estimated text containment, not semantic correctness or final visual review.</desc>${rect({ x: 0, y: 0, w: width, h: height }, palette.paper, "none")}${panelSVG.join("")}${edgeSVG.join("")}${nodeSVG.join("")}${stripSVG.join("")}${tableSVG.join("")}${hexSVG.join("")}${barSVG.join("")}${edgeLabels.join("")}${labelSVG.join("")}${markerSVG.join("")}${noteSVG.join("")}</svg>`;
+	return `<svg xmlns="http://www.w3.org/2000/svg" id="${xml(scene.id)}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="${xml(`${scene.id}--title`)} ${xml(`${scene.id}--description`)}" data-validation="geometry-only" data-semantic-review="required" font-family="'Source Sans 3', Arial, sans-serif" fill="${palette.ink}"><title id="${xml(`${scene.id}--title`)}">${xml(scene.title)}</title><desc id="${xml(`${scene.id}--description`)}">${xml(scene.description)} Automatic validation covers geometry and estimated text containment, not semantic correctness or final visual review.</desc>${rect({ x: 0, y: 0, w: width, h: height }, palette.paper, "none")}${panelSVG.join("")}${edgeSVG.join("")}${nodeSVG.join("")}${stripSVG.join("")}${tableSVG.join("")}${hexSVG.join("")}${barSVG.join("")}${edgeLabels.join("")}${labelSVG.join("")}${markerSVG.join("")}${noteSVG.join("")}</svg>`;
 }

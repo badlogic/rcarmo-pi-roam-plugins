@@ -766,7 +766,7 @@ ${perPart((c, t) => `  section.sec[data-part="${c.index}"] .sec-number{color:${d
 ${perPart((c, t) => `  section.sec[data-part="${c.index}"]{--tier:${t.darkPrimary}}`)}
 }
 `;
-	await write("book/book.css", catalogCss.trim() + "\n");
+	await write("book/book.css", `${catalogCss.trim()}\n`);
 
 	const topicChips = chapters
 		.map((c) => {

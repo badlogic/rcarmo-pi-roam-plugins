@@ -231,9 +231,12 @@
 .book-article :is(.summary, .front, .toc, .sec, .reference, .figure-index) {
 	margin-block: 3rem;
 }
-.book-article :is(.summary, .front, .toc, .reference, .figure-index) > h1 {
+.book-article :is(.summary, .front, .toc, .figure-index) > h1 {
 	padding-block-end: 1.1rem;
 	background: var(--sep-neutral) left bottom / 100% auto no-repeat;
+}
+.book-article .reference > h1 {
+	margin-block-end: 0.6rem;
 }
 .book-article :is(figure.fig, .table-wrap, pre) {
 	width: min(var(--col-media), 100%);
@@ -255,6 +258,9 @@
 	color: var(--muted);
 	padding-block-end: 1.1rem;
 	background: var(--sep, var(--sep-neutral)) left bottom / 100% auto no-repeat;
+}
+.book-article .reference > .deck {
+	margin-block-start: 0;
 }
 .book-article .lede {
 	font-size: 1.16rem;
@@ -312,7 +318,7 @@
 	gap: 0.55rem;
 	font: 400 clamp(0.95rem, 2.6cqw, 1.35rem) / 1 var(--font-serif);
 }
-.book-article .cover .brand svg {
+.book-article :where(.cover) .brand svg {
 	flex: none;
 }
 .book-article .cover .meta-right {
@@ -350,7 +356,7 @@
 	color: var(--plate-muted);
 	margin-block: 0.7cqw 1.8cqw;
 }
-.book-article .cover code {
+.book-article :where(.cover) code {
 	color: var(--plate-fg);
 	background: #2d2d2a;
 }
@@ -520,24 +526,30 @@
 	margin-top: 0.85rem;
 }
 .book-article .toc .toc-part .toc-num {
-	position: relative;
-	isolation: isolate;
 	border: 1px solid var(--pmw-frame);
 	border-radius: 4px;
 	padding: 0.25rem 0.45rem;
 	text-align: center;
 	font: 400 0.95rem / 1 var(--font-pixel);
-	color: #000;
-	background: #fff;
+	color: var(--fg);
+	background: var(--card);
 }
-.book-article .toc .toc-part .toc-num::after {
-	content: "";
-	position: absolute;
-	inset: 0;
-	border-radius: inherit;
-	background: linear-gradient(var(--badge-coral) 0 40%, var(--badge-blue) 40% 70%, var(--badge-yellow) 70%);
-	mix-blend-mode: screen;
-	pointer-events: none;
+.book-article .toc-num-glyph {
+	display: block;
+}
+/* DepartureMono's raised cap, stem and foot occupy separate rows in the glyph's line box. */
+@media (forced-colors: none) {
+	@supports (background-clip: text) {
+		.book-article .toc-num-glyph {
+			background: linear-gradient(
+				var(--badge-coral) 0 0.32em,
+				var(--badge-blue) 0.32em 0.73em,
+				var(--badge-yellow) 0.73em
+			);
+			background-clip: text;
+			color: transparent;
+		}
+	}
 }
 .book-article .figure-finding {
 	margin-block: 0.4rem 0.9rem;
@@ -703,7 +715,7 @@
 	max-width: none;
 	height: auto;
 }
-:is(.book-article, .book-rail, .book-mobile-toc, .book-bar, .book-banner, .book-end, #book-zoom) :focus-visible {
+:where(.book-article, .book-rail, .book-mobile-toc, .book-bar, .book-banner, .book-end, #book-zoom) :focus-visible {
 	outline: 2px solid var(--link-hover);
 	outline-offset: 2px;
 }
@@ -738,13 +750,6 @@
 	}
 	.book-article :is(.cover, .part) {
 		border-color: var(--border-strong);
-	}
-	.book-article .toc .toc-part .toc-num {
-		color: #fff;
-		background: #161615;
-	}
-	.book-article .toc .toc-part .toc-num::after {
-		mix-blend-mode: multiply;
 	}
 }
 @media (max-width: 760px) {

@@ -4,8 +4,9 @@ import { realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { parseHTML } from "linkedom";
-import type { Browser, Route } from "playwright";
+import type { Browser, LaunchOptions } from "playwright";
 import { finishPDF, inspectBook } from "./book-audit.ts";
+import { restoreBookStyleCombinators } from "./html.ts";
 
 export type Source = { id: string; path: string; sha256: string; origin: string; revision: string; label?: string };
 type Claim = {
@@ -64,10 +65,10 @@ async function within(root: string, base: string, name: string) {
 	if (decoded.includes("\\") || isAbsolute(decoded)) fail(`Unsafe path: ${name}`);
 	const file = await realpath(resolve(base, decoded)),
 		rel = relative(await realpath(root), file);
-	if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) fail(`Resource escapes root: ${name}`);
+	if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) fail(`Resource escapes root: ${name}`);
 	return file;
 }
-function range(lines: string[], pair: any, context: string) {
+function range(lines: string[], pair: unknown, context: string) {
 	if (
 		!Array.isArray(pair) ||
 		pair.length !== 2 ||
@@ -97,7 +98,7 @@ function cssText(s: string) {
 	if (/["\\\u0000-\u001f]/.test(s)) fail(`Running-head text may not contain quotes, backslashes or controls: ${s}`);
 	return `"${s}"`;
 }
-function pointer(value: any, path: string) {
+function pointer(value: unknown, path: string) {
 	if (path === "") return value;
 	if (!path.startsWith("/") || /~(?![01])/.test(path)) fail(`Invalid RFC6901 pointer: ${path}`);
 	for (const raw of path.slice(1).split("/")) {
@@ -109,15 +110,29 @@ function pointer(value: any, path: string) {
 			(Array.isArray(value) && !/^(0|[1-9]\d*)$/.test(key))
 		)
 			fail(`Missing JSON pointer: ${path}`);
-		value = value[key];
+		value = (value as Record<string, unknown>)[key];
 	}
 	return value;
 }
 const zoom = `<style>@media screen{svg{cursor:zoom-in}body{max-width:960px;margin:auto;padding:24px}.part,.cover{padding:40px}.diagram-hint{font:14px sans-serif}}@media print{#book-zoom,.diagram-hint{display:none!important}}#book-zoom{width:94vw;max-width:none;height:90vh;background:#faf8f3;color:#161d27}#book-zoom::backdrop{background:#0e1826dd}#book-zoom .scroll{overflow:auto;height:calc(100% - 48px);touch-action:pan-x pan-y pinch-zoom}#book-zoom button{padding:8px 16px}#book-zoom svg{height:auto;max-width:none;cursor:default}</style><p class="diagram-hint">Select a diagram to enlarge it. Use +/− or touch zoom; Escape closes the view.</p><dialog id="book-zoom" aria-label="Enlarged diagram"><button data-zoom="close">Close</button><button data-zoom="in" aria-label="Zoom in">+</button><button data-zoom="out" aria-label="Zoom out">−</button><div class="scroll"></div></dialog><script>(()=>{const d=document.getElementById('book-zoom'),s=d.querySelector('.scroll');let trigger;function open(svg){trigger=svg;const c=svg.cloneNode(true),ids=new Map;[c,...c.querySelectorAll('[id]')].forEach(e=>{if(e.id){ids.set(e.id,'zoom-'+e.id);e.id='zoom-'+e.id}});[c,...c.querySelectorAll('*')].forEach(e=>{for(const a of [...e.attributes]){let v=a.value.replace(/url\\(#([^)]*)\\)/g,(m,id)=>'url(#'+(ids.get(id)||id)+')');if((a.name==='href'||a.name==='xlink:href')&&v.startsWith('#'))v='#'+(ids.get(v.slice(1))||v.slice(1));if(a.name.startsWith('aria-'))v=v.split(' ').map(id=>ids.get(id)||id).join(' ');e.setAttribute(a.name,v)}});c.removeAttribute('tabindex');c.style.width=Math.max(960,innerWidth-100)+'px';s.replaceChildren(c);d.showModal()}document.querySelectorAll('svg').forEach(svg=>{svg.setAttribute('tabindex','0');svg.setAttribute('role','img');svg.setAttribute('aria-label',(svg.querySelector('title')?.textContent||'Diagram')+'. Select to enlarge');svg.addEventListener('click',()=>open(svg));svg.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open(svg)}})});d.addEventListener('close',()=>trigger?.focus());d.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.zoom==='close')d.close();else{const svg=s.querySelector('svg');if(svg)svg.style.width=Math.max(320,parseFloat(svg.style.width)*(b.dataset.zoom==='in'?1.25:.8))+'px'}}))})()</script>`;
 const layout = `@page{size:Letter;margin:54pt 58pt 48pt;@top-left{content:string(section);font-size:7pt}@bottom-right{content:counter(page);font-size:8pt}}body{font-size:10pt;line-height:1.5;color:#161d27;background:var(--paper,#faf8f3)}body[data-theme=warm]{--paper:#faf8f3;--accent:#8a5a18}body[data-theme=cool]{--paper:#f5f8fb;--accent:#2a5f88}.cover,.part{break-before:page;break-after:page}.part{background:#0e1826;color:#eef1f6;padding:24pt}.sec{break-before:page}.sec-open{break-inside:avoid}.sec[data-layout-break]{break-before:page}[data-running]{string-set:section attr(data-running)}h1,h2,h3{break-after:avoid}figure,.fig{break-inside:avoid;margin:16pt 0}svg,img{max-width:100%;height:auto}figcaption,.sources{font-size:8.5pt}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:8pt}thead{display:table-header-group}tr{break-inside:avoid}.toc,.figure-index{break-before:page;break-after:page}.toc a,.figure-index a,.part a{display:block}.page-ref::after{content:target-counter(attr(href url),page)}a.xref::after{content:' (p. ' target-counter(attr(href url),page) ')'}.sec-number,.fig-number{color:var(--accent)}.deck{font-size:11pt}.pagedjs_page{background:var(--paper,#faf8f3)}`;
 
-export async function buildBook(input: string) {
-	const receipt: any = { schema: 1, passed: false, started: new Date().toISOString(), errors: [], warnings: [] };
+// The Paged.js polyfill injects these globals into the isolated browser document.
+type PagedHandler = new () => object;
+type PagedWindow = Window & {
+	PagedConfig: { auto: boolean };
+	Paged: {
+		Handler: PagedHandler;
+		Previewer: new () => { preview(): Promise<unknown> };
+		registerHandlers(...handlers: PagedHandler[]): void;
+		registeredHandlers: PagedHandler[];
+	};
+};
+
+export async function buildBook(input: string, browserOptions: Pick<LaunchOptions, "channel"> = {}) {
+	const started = new Date().toISOString();
+	const warnings: string[] = [];
+	let layoutFile: { path: string; sha256: string } | undefined;
 	let browser: Browser | undefined;
 	try {
 		const manifestPath = await realpath(resolve(input)),
@@ -145,7 +160,7 @@ export async function buildBook(input: string) {
 			const lp = resolve(root, m.layout);
 			if (await Bun.file(lp).exists()) {
 				layoutPlan = JSON.parse(await Bun.file(lp).text());
-				receipt.layoutFile = {
+				layoutFile = {
 					path: m.layout,
 					sha256: createHash("sha256")
 						.update(await Bun.file(lp).text())
@@ -205,7 +220,7 @@ export async function buildBook(input: string) {
 		doc.body.setAttribute("data-theme", m.theme);
 		const usedClaims = new Set<string>(),
 			inlineCites = new Set<string>();
-		const claimRefs = (el: any, required = false): Claim[] => {
+		const claimRefs = (el: Element, required = false): Claim[] => {
 			const ids = words(el.getAttribute("data-claims"));
 			if (required && !ids.length) fail(`Missing data-claims: ${el.id || el.tagName}`);
 			return ids.map((id) => {
@@ -239,14 +254,14 @@ export async function buildBook(input: string) {
 			if (type === "image/svg+xml") {
 				const { document: d } = parseHTML(await Bun.file(file).text());
 				const svg = d.querySelector("svg");
-				if (!svg) fail(`No SVG: ${file}`);
+				if (!svg) throw new Error(`No SVG: ${file}`);
 				await bind(svg, dirname(file), allowed);
 				return `data:image/svg+xml;base64,${Buffer.from(svg!.outerHTML).toString("base64")}`;
 			}
 			return `data:${type};base64,${Buffer.from(await Bun.file(file).arrayBuffer()).toString("base64")}`;
 		}
 		let nesting = 0;
-		async function bind(container: any, base: string, allowed: string) {
+		async function bind(container: Element, base: string, allowed: string) {
 			if (++nesting > 24) fail("Asset nesting/cycle limit exceeded");
 			for (const el of [container, ...container.querySelectorAll("*")]) {
 				if (
@@ -266,7 +281,7 @@ export async function buildBook(input: string) {
 						fail(`Unsafe SVG/CSS reference: ${a.value}`);
 				}
 				if (el.hasAttribute?.("data-value")) {
-					const spec = el.getAttribute("data-value"),
+					const spec = el.getAttribute("data-value")!,
 						split = spec.indexOf("#");
 					if (split < 1) fail(`Invalid data-value: ${spec}`);
 					const s = sources.get(spec.slice(0, split));
@@ -277,7 +292,7 @@ export async function buildBook(input: string) {
 					el.removeAttribute("data-value");
 				}
 				if (el.hasAttribute?.("data-include")) {
-					const id = el.getAttribute("data-include"),
+					const id = el.getAttribute("data-include")!,
 						s = sources.get(id),
 						match = /^(\d+)-(\d+)$/.exec(el.getAttribute("data-lines") || "");
 					if (!s || !match) fail(`Invalid source include: ${id}`);
@@ -305,10 +320,10 @@ export async function buildBook(input: string) {
 					el.setAttribute("class", `${el.getAttribute("class") || ""} source-cite`.trim());
 				}
 				if (el.hasAttribute?.("data-svg")) {
-					const file = await within(allowed, base, el.getAttribute("data-svg"));
+					const file = await within(allowed, base, el.getAttribute("data-svg")!);
 					const { document: d } = parseHTML(await Bun.file(file).text());
 					const svg = d.querySelector("svg");
-					if (!svg) fail(`No SVG: ${file}`);
+					if (!svg) throw new Error(`No SVG: ${file}`);
 					await bind(svg, dirname(file), allowed);
 					el.replaceChildren(doc.importNode(svg, true));
 					el.removeAttribute("data-svg");
@@ -319,18 +334,18 @@ export async function buildBook(input: string) {
 						if (!sources.has(id)) fail(`Unknown data-source: ${id}`);
 				if (el.tagName?.toLowerCase() === "link") {
 					if (el.getAttribute("rel") !== "stylesheet") fail("Only stylesheet links supported");
-					const file = await within(allowed, base, el.getAttribute("href"));
+					const file = await within(allowed, base, el.getAttribute("href")!);
 					const style = doc.createElement("style");
 					style.textContent = await css(await Bun.file(file).text(), dirname(file), allowed);
 					el.replaceWith(style);
 					continue;
 				}
-				if (el.tagName?.toLowerCase() === "style") el.textContent = await css(el.textContent, base, allowed);
+				if (el.tagName?.toLowerCase() === "style") el.textContent = await css(el.textContent ?? "", base, allowed);
 				if (el.hasAttribute?.("style"))
-					el.setAttribute("style", await css(el.getAttribute("style"), base, allowed));
+					el.setAttribute("style", await css(el.getAttribute("style")!, base, allowed));
 				for (const attr of ["src", "href", "xlink:href", "poster", "background"])
 					if (el.hasAttribute?.(attr)) {
-						const value = el.getAttribute(attr);
+						const value = el.getAttribute(attr)!;
 						if (value.startsWith("#")) continue;
 						if (el.tagName?.toLowerCase() === "a" && attr === "href" && /^https?:\/\//i.test(value)) {
 							new URL(value);
@@ -356,13 +371,13 @@ export async function buildBook(input: string) {
 		const style = doc.createElement("style");
 		if (!m.stylesheet) return fail("Missing book stylesheet");
 		const sheet = await within(root, root, m.stylesheet);
-		style.textContent = layout + "\n" + (await css(await Bun.file(sheet).text(), dirname(sheet), root));
+		style.textContent = `${layout}\n${await css(await Bun.file(sheet).text(), dirname(sheet), root)}`;
 		const short = m.short || m.title;
 		// Paged.js merges same-named margin boxes and keeps only the last rule's declarations, so the
 		// stylesheet owns the boxes and the build supplies their text through custom properties.
-		style.textContent += `\n:root{--manual-short:${cssText(short)};--manual-mark:${cssText(short.toUpperCase() + " / " + (m.kind || "Technical manual").toUpperCase())}}`;
+		style.textContent += `\n:root{--manual-short:${cssText(short)};--manual-mark:${cssText(`${short.toUpperCase()} / ${(m.kind || "Technical manual").toUpperCase()}`)}}`;
 		doc.head.appendChild(style);
-		const append = (box: any) => {
+		const append = (box: Element) => {
 			while (box.firstChild) doc.body.appendChild(box.firstChild);
 		};
 		if (m.cover) {
@@ -393,12 +408,12 @@ export async function buildBook(input: string) {
 			sum.innerHTML = '<h1 id="book-summary-title" data-running="Summary">Summary</h1>';
 			sum.append(...[...box.childNodes]);
 			doc.body.appendChild(sum);
-		} else receipt.warnings.push('No summary: set manifest "summary" to an HTML fragment stating the main findings');
+		} else warnings.push('No summary: set manifest "summary" to an HTML fragment stating the main findings');
 		// Front matter and contents carry no running head of their own; an empty value stops the
 		// summary's head from running on to them.
 		if (m.front) {
 			const box = await fragment(m.front),
-				first = [...box.children].find((e: any) => !/^(style|link)$/i.test(e.tagName));
+				first = [...box.children].find((e) => !/^(style|link)$/i.test(e.tagName));
 			if (first && !box.querySelector("[data-running]")) first.setAttribute("data-running", "");
 			append(box);
 		}
@@ -433,12 +448,12 @@ export async function buildBook(input: string) {
 					sec.setAttribute("data-layout-break", "page");
 					layoutSeen.add(sec.id);
 				}
-				for (const fig of [...sec.children].filter((e: any) => e.matches?.("figure.fig"))) {
+				for (const fig of [...sec.children].filter((e) => e.matches?.("figure.fig"))) {
 					const want = layoutPlan.figures?.[fig.id];
 					if (!want || !Number.isInteger(want.after) || want.after < 0) continue;
 					layoutSeen.add(fig.id);
 					fig.remove();
-					const flow = [...sec.children].filter((e: any) => !e.matches?.("figure.fig"));
+					const flow = [...sec.children].filter((e) => !e.matches?.("figure.fig"));
 					const k = Math.min(want.after, flow.length);
 					if (k === 0) sec.insertBefore(fig, sec.firstChild);
 					else flow[k - 1].after(fig);
@@ -524,7 +539,7 @@ export async function buildBook(input: string) {
 		reference.className = "reference";
 		reference.id = "book-sources";
 		for (const id of [...Object.keys(layoutPlan.figures ?? {}), ...Object.keys(layoutPlan.sections ?? {})])
-			if (!layoutSeen.has(id)) receipt.warnings.push(`Layout names unknown id: ${id}`);
+			if (!layoutSeen.has(id)) warnings.push(`Layout names unknown id: ${id}`);
 		reference.innerHTML = `<h1 data-running="Sources and versions">Sources and versions</h1><p class="deck">The claims in this ${escapeHtml(m.kind ? m.kind.toLowerCase() : "manual")} cite these files by line range. Each file was copied at the listed revision, and its SHA-256 hash was checked when this edition was built.</p><table><thead><tr><th>Source</th><th>Revision</th><th>Lines in copy</th><th>Origin</th></tr></thead><tbody>${m.sources
 			.filter((s) => cited.has(s.id))
 			.map(
@@ -579,20 +594,20 @@ export async function buildBook(input: string) {
 				for (const match of attr.value.matchAll(/url\(\s*['"]?#([^)'"\s]+)['"]?\s*\)/g))
 					if (!ids.has(match[1])) fail(`Unresolved SVG/CSS reference: ${match[1]}`);
 		}
-		for (const c of claims.keys()) if (!usedClaims.has(c)) receipt.warnings.push(`Unused claim: ${c}`);
-		const html = "<!doctype html>\n" + doc.documentElement.outerHTML;
+		for (const c of claims.keys()) if (!usedClaims.has(c)) warnings.push(`Unused claim: ${c}`);
+		const serialize = () => `<!doctype html>\n${restoreBookStyleCombinators(doc.documentElement.outerHTML)}`;
+		const html = serialize();
 		const versions: Record<string, string> = { bun: Bun.version };
 		for (const name of ["playwright", "pagedjs", "linkedom", "pdf-lib"])
-			versions[name] = JSON.parse(await Bun.file(require.resolve(name + "/package.json")).text()).version;
-		receipt.versions = versions;
+			versions[name] = JSON.parse(await Bun.file(require.resolve(`${name}/package.json`)).text()).version;
 		const pw = await import("playwright");
-		browser = await pw.chromium.launch({ headless: true, timeout: 30000 });
+		browser = await pw.chromium.launch({ ...browserOptions, headless: true, timeout: 30000 });
 		const page = await browser.newPage();
 		page.setDefaultTimeout(30000);
 		page.setDefaultNavigationTimeout(30000);
 		const errors: string[] = [];
 		page.on("pageerror", (e) => errors.push(e.message));
-		await page.route("**/*", (route: Route) => {
+		await page.route("**/*", (route) => {
 			errors.push(`Network blocked: ${route.request().url()}`);
 			return route.abort();
 		});
@@ -601,30 +616,30 @@ export async function buildBook(input: string) {
 		await page.emulateMedia({ media: "screen", colorScheme: "light" });
 		await page.setContent(html, { waitUntil: "load", timeout: 30000 });
 		await page.evaluate(() => {
-			(window as any).PagedConfig = { auto: false };
+			(window as PagedWindow).PagedConfig = { auto: false };
 		});
 		await page.addScriptTag({
 			path: resolve(dirname(require.resolve("pagedjs/package.json")), "dist/paged.polyfill.js"),
 			timeout: 30000,
 		});
 		await page.evaluate(async () => {
-			const bounded = (p: Promise<any>, ms: number, label: string) =>
+			const bounded = (p: Promise<unknown>, ms: number, label: string) =>
 				Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error(label)), ms))]);
 			await bounded(Promise.all([...document.fonts].map((f) => f.load())), 30000, "Font load timeout");
 			await bounded(document.fonts.ready, 30000, "Fonts ready timeout");
 			await bounded(Promise.all([...document.images].map((i) => i.decode())), 30000, "Image decode timeout");
 			// Paged.js 0.4.3 rebuilds a split table without its <thead>. Repeat the header on every continuation
 			// during layout (not afterwards), so the rows that follow are measured below it and cannot overflow.
-			const P = (window as any).Paged;
+			const P = (window as PagedWindow).Paged;
 			P.registerHandlers(
 				class extends P.Handler {
-					renderNode(clone: any, node: any) {
+					renderNode(clone: Element | undefined, node: Element | undefined) {
 						if (clone?.nodeName !== "TR") return;
 						const table = clone.closest?.("table[data-split-from]");
 						if (!table || table.querySelector(":scope>thead")) return;
-						const head = node.closest?.("table")?.querySelector(":scope>thead");
+						const head = node?.closest?.("table")?.querySelector(":scope>thead");
 						if (!head) return;
-						const copy = head.cloneNode(true);
+						const copy = head.cloneNode(true) as Element;
 						copy.setAttribute("data-repeated-header", "");
 						for (const el of [copy, ...copy.querySelectorAll("[data-ref]")]) el.removeAttribute("data-ref");
 						table.insertBefore(copy, table.firstChild);
@@ -638,20 +653,20 @@ export async function buildBook(input: string) {
 			const movedIds = new Map<string, string>();
 			P.registeredHandlers.unshift(
 				class extends P.Handler {
-					afterPageLayout(pageElement: any) {
-						for (const el of pageElement.querySelectorAll("[id][data-ref]")) {
-							const empty = !el.textContent.trim() && !el.querySelector("img,svg,table,figure");
+					afterPageLayout(pageElement: Element) {
+						for (const el of pageElement.querySelectorAll<HTMLElement>("[id][data-ref]")) {
+							const empty = !el.textContent?.trim() && !el.querySelector("img,svg,table,figure");
 							if (empty && el.nextElementSibling === null && el.dataset.ref) {
 								movedIds.set(el.dataset.ref, el.id);
 								el.removeAttribute("id");
 							}
 						}
 					}
-					renderNode(clone: any) {
+					renderNode(clone: Element | undefined) {
 						const host = clone?.closest?.("[data-split-from]");
 						const ref = host?.getAttribute("data-split-from");
-						if (ref && movedIds.has(ref) && !host.id) {
-							host.id = movedIds.get(ref);
+						if (host && ref && movedIds.has(ref) && !host.id) {
+							host.id = movedIds.get(ref)!;
 							host.removeAttribute("data-id");
 							movedIds.delete(ref);
 						}
@@ -674,35 +689,33 @@ export async function buildBook(input: string) {
 				const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
 				let before = false;
 				while (walker.nextNode()) {
-					const n = walker.currentNode as any;
+					const n = walker.currentNode;
 					if (n === heads[0]) break;
-					if (n.nodeType === 3 ? n.textContent.trim() : /^(img|svg|table)$/i.test(n.nodeName)) {
+					if (n.nodeType === 3 ? n.textContent?.trim() : /^(img|svg|table)$/i.test(n.nodeName)) {
 						before = true;
 						break;
 					}
 				}
 				if (before) {
 					page.setAttribute("data-running-carried", "");
-					page.style.setProperty("--pagedjs-string-first-section", '"' + carry.replace(/["\\]/g, "\\$&") + '"');
+					page.style.setProperty("--pagedjs-string-first-section", `"${carry.replace(/["\\]/g, "\\$&")}"`);
 				}
 				carry = heads[heads.length - 1].getAttribute("data-running") || "";
 			}
-			await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+			await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
 		});
 		const audit = await page.evaluate(inspectBook);
-		receipt.layout = audit;
-		receipt.runningHeadCarried = await page.evaluate(() =>
+		const runningHeadCarried = await page.evaluate(() =>
 			[...document.querySelectorAll(".pagedjs_page")].flatMap((p, i) =>
 				p.hasAttribute("data-running-carried") ? [i + 1] : [],
 			),
 		);
-		receipt.summaryPages = await page.evaluate(() =>
+		const summaryPages = await page.evaluate(() =>
 			[...document.querySelectorAll(".pagedjs_page")].flatMap((p, i) =>
 				p.querySelector(".summary") ? [i + 1] : [],
 			),
 		);
-		if (receipt.summaryPages.length > 1)
-			fail(`Summary must fit on one page; it spans pages ${receipt.summaryPages.join(", ")}`);
+		if (summaryPages.length > 1) fail(`Summary must fit on one page; it spans pages ${summaryPages.join(", ")}`);
 		if (errors.length || audit.errors.length) {
 			fail(JSON.stringify({ browser: errors, layout: audit.errors }));
 		}
@@ -710,12 +723,12 @@ export async function buildBook(input: string) {
 			const id = decodeURIComponent(a.getAttribute("href")!.slice(1));
 			a.setAttribute("data-page", String(audit.anchorPages[id]));
 		}
-		const screen = ("<!doctype html>\n" + doc.documentElement.outerHTML)
+		const screen = serialize()
 			.replace(
 				"</head>",
 				'<style>@media screen{.page-ref::after{content:" · " attr(data-page)}a.xref::after{content:" (p. " attr(data-page) ")"}}</style></head>',
 			)
-			.replace("</body>", zoom + "</body>");
+			.replace("</body>", `${zoom}</body>`);
 		await page.emulateMedia({ media: "print" });
 		const bytes = await page.pdf({
 			preferCSSPageSize: true,
@@ -734,7 +747,16 @@ export async function buildBook(input: string) {
 			m,
 			audit.pages.length,
 		);
-		Object.assign(receipt, {
+		const receipt = {
+			schema: 1,
+			started,
+			errors,
+			warnings,
+			layoutFile,
+			versions,
+			layout: audit,
+			runningHeadCarried,
+			summaryPages,
 			passed: true,
 			finished: new Date().toISOString(),
 			pages: audit.pages.length,
@@ -746,7 +768,7 @@ export async function buildBook(input: string) {
 			outline: finished.outline,
 			tagged: finished.tagged,
 			limitations: ["Automated gates do not replace all-page visual, contrast, reading-order and evidence review."],
-		});
+		};
 		return {
 			pdfBytes: finished.bytes,
 			standaloneHtml: screen,

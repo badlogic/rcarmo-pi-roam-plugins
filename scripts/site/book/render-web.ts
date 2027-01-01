@@ -5,6 +5,7 @@ import type { Catalog } from "../../sync-catalog.ts";
 import type { Gallery } from "../components.ts";
 import { sourceLabel } from "./build-book.ts";
 import { BOOK_PDF, type BookArtifacts } from "./build-pdf.ts";
+import { restoreBookStyleCombinators } from "./html.ts";
 
 const esc = (s: string) =>
 	s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
@@ -107,8 +108,15 @@ function linkedArticle(book: BookArtifacts, catalog: Catalog, gallery: Gallery) 
 		table.before(wrap);
 		wrap.append(table);
 	}
+	// Apply colour to just the DepartureMono glyph, not the badge's tile.
+	for (const badge of body.querySelectorAll(".toc-part .toc-num")) {
+		const glyph = document.createElement("span");
+		glyph.className = "toc-num-glyph";
+		glyph.append(...badge.childNodes);
+		badge.append(glyph);
+	}
 	if (body.textContent !== textBefore) throw new Error("Catalogue linking changed the book text");
-	return body.innerHTML;
+	return restoreBookStyleCombinators(body.innerHTML);
 }
 
 export function renderBookWeb(book: BookArtifacts, catalog: Catalog, gallery: Gallery) {

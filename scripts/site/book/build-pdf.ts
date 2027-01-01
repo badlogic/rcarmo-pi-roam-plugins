@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { configureBookBrowserCache } from "./browser-cache.ts";
 import { buildBook } from "./build-book.ts";
 import { stageBookMarkup } from "./md2book.ts";
 import { readStructure } from "./structure.ts";
@@ -12,28 +13,9 @@ const ROOT = resolve(import.meta.dir, "../../..");
 export const BOOK_PDF = "pi-roam-architecture.pdf";
 export const BOOK_PAGES = 32;
 
-export function configureBookBrowserCache() {
-	if (process.env.PLAYWRIGHT_BROWSERS_PATH) return;
-	for (const dir of [
-		"/tmp/technical-manual/cache/ms-playwright",
-		"/workspace/bin/pw-browsers",
-		"/workspace/tmp/technical-manual/cache/ms-playwright",
-	]) {
-		let entries: string[];
-		try {
-			entries = readdirSync(dir);
-		} catch {
-			continue;
-		}
-		if (!entries.some((name) => name.startsWith("chromium"))) continue;
-		process.env.PLAYWRIGHT_BROWSERS_PATH = dir;
-		break;
-	}
-}
-
 /** All transient inputs and PDF checks run outside the canonical source tree. */
 export async function buildBookArtifacts() {
-	configureBookBrowserCache();
+	const browserOptions = configureBookBrowserCache();
 	const stage = mkdtempSync(join(tmpdir(), "pi-roam-book-"));
 	try {
 		cpSync(join(ROOT, "book"), stage, { recursive: true });
@@ -41,7 +23,7 @@ export async function buildBookArtifacts() {
 		const structure = readStructure(memo);
 		const decorations = await stageBookGraphics(stage, structure);
 		await stageBookMarkup(stage);
-		const result = await buildBook(join(stage, "manual.json"));
+		const result = await buildBook(join(stage, "manual.json"), browserOptions);
 		const { audit, pdfBytes, standaloneHtml, sourcesManifest } = result;
 		verifyBookCopy(memo, sourcesManifest.claims, sourcesManifest.sources, standaloneHtml);
 		if (
@@ -60,7 +42,7 @@ export async function buildBookArtifacts() {
 		if (
 			!(audit.diagramMinimumPt >= 6.95) ||
 			!audit.layout.fonts.length ||
-			audit.layout.fonts.some((f: { status: string }) => f.status !== "loaded")
+			audit.layout.fonts.some((f) => f.status !== "loaded")
 		)
 			throw new Error("Book font audit failed");
 		for (const page of audit.layout.pages) {

@@ -17,6 +17,7 @@ import { JSDOM } from "jsdom";
 import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
 import { pluginsByLastChange } from "./scripts/lib/catalog-order.ts";
 import { wrapSocialDescription } from "./scripts/lib/social-cards.ts";
+import { findBookBrowserCache } from "./scripts/site/book/browser-cache.ts";
 import { buildBookArtifacts } from "./scripts/site/book/build-pdf.ts";
 import { componentConsumers, validateExample } from "./scripts/site/components.ts";
 import type { Catalog } from "./scripts/sync-catalog.ts";
@@ -40,6 +41,46 @@ describe("static catalog site layout & copy hygiene", () => {
 		const proc = Bun.spawn(["bun", "build.ts"], { cwd: ROOT, stdout: "inherit", stderr: "inherit" });
 		expect(await proc.exited).toBe(0);
 	}, 120_000);
+
+	// Site-only CI still runs the repository tests, even when it skips the plugin check.
+	test("checks site scripts with Biome even on site-only CI", async () => {
+		const proc = Bun.spawn([process.execPath, "run", "check:site"], {
+			cwd: ROOT,
+			stdout: "ignore",
+			stderr: "inherit",
+		});
+		expect(await proc.exited).toBe(0);
+	}, 30_000);
+
+	test("prefers the default Playwright cache and ignores wrong revisions or missing executables", () => {
+		const root = mkdtempSync(join(tmpdir(), "book-browser-cache-test-"));
+		try {
+			const files = {
+				shell: "chromium_headless_shell-1223/chrome-linux/headless_shell",
+				chromium: "chromium-1223/chrome-linux/chrome",
+			};
+			const preferred = join(root, "default");
+			const stale = join(root, "stale");
+			const valid = join(root, "valid");
+			const dirs = [preferred, stale, valid];
+			const install = (cache: string, file: string) => {
+				const path = join(cache, file);
+				mkdirSync(dirname(path), { recursive: true });
+				writeFileSync(path, "stand-in", { mode: 0o755 });
+			};
+			install(stale, files.shell.replace("1223", "1222"));
+			mkdirSync(join(stale, files.shell), { recursive: true }); // A directory is not a binary.
+			expect(findBookBrowserCache(dirs, files)).toBeUndefined();
+			install(valid, files.chromium);
+			expect(findBookBrowserCache(dirs, files)).toEqual({ dir: valid, channel: "chromium" });
+			install(valid, files.shell);
+			expect(findBookBrowserCache(dirs, files)).toEqual({ dir: valid });
+			install(preferred, files.shell);
+			expect(findBookBrowserCache(dirs, files)).toEqual({ dir: preferred });
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 
 	test("includes the GitHub Pages marker in the validated output", () => {
 		expect(existsSync(join(DOCS, ".nojekyll"))).toBe(true);
@@ -141,8 +182,29 @@ describe("static catalog site layout & copy hygiene", () => {
 		}
 		const { standaloneHtml } = await buildBookArtifacts();
 		const standalone = new JSDOM(standaloneHtml);
-		const web = new JSDOM(readFileSync(join(DOCS, "book/index.html"), "utf8"));
+		const webHtml = readFileSync(join(DOCS, "book/index.html"), "utf8");
+		const web = new JSDOM(webHtml);
 		try {
+			for (const [html, page] of [
+				[standaloneHtml, standalone],
+				[webHtml, web],
+			] as const) {
+				for (const [, rule] of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gu)) {
+					expect(rule).not.toMatch(/&(?:amp;)*gt;/u);
+				}
+				const styles = [...page.window.document.querySelectorAll("svg[data-pmw-scene] > style")];
+				expect(styles).toHaveLength(9);
+				for (const style of styles) {
+					for (const selector of [
+						"[data-kind=node]>rect:first-child",
+						"[data-kind=panel]>rect",
+						"[data-kind=cell]>rect",
+						"[data-kind=edge]>path:first-child",
+					]) {
+						expect(style.textContent).toContain(selector);
+					}
+				}
+			}
 			const blocks = (root: Element) =>
 				[...root.querySelectorAll("h1,h2,h3,h4,p,li,th,td,figcaption,.deck,.part-deck,svg text,svg title,svg desc")]
 					.filter((el) => !el.matches(".diagram-hint"))
