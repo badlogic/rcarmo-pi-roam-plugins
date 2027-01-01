@@ -38,9 +38,29 @@ This review verifies identity only. It adds no Machine, starts no session and do
 | Proxmox inventory | A fresh guest registration through the authorised cluster connection. |
 | QEMU Guest Agent | No execution or account check. Existing workflows and their guardrails are unchanged. |
 | QEMU serial or LXC console | No console access or login test. |
-| Native Work and Files | Unavailable. Pi has no verified Proxmox transport for this route. |
+| Native Work and Files | Not part of this review. A Linux QEMU VM can be enrolled separately as a guest Machine. |
 
-[Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the remaining work: a supported authenticated duplex transport for guest `pi-env`, approved account verification and workspace-scoped operation checks. A successful identity review establishes none of these.
+[Issue #384](https://github.com/rcarmo/pi-roam-plugins/issues/384) tracks the guest routes. A registration review alone does not grant guest access.
+
+## Enrol a Linux QEMU guest as a Machine
+
+In a running QEMU VM’s **Details**, select **Enrol QEMU Machine**, or add a **Proxmox guest Machine** in workspace Settings. You must be a Pi owner with cluster **Edit** and permission to add a Machine in the workspace. Enter an existing non-root Linux account, approve the standing delegation, then select **Review guest Machine**. Review shows the source Thing, node, VMID, registration when available, and the account’s UID, GID and home. Select **Make** to confirm. Pi checks the source, running guest and account again. The review does not install software or create a VM.
+
+The saved source needs verified HTTPS, read-only off and destructive workflows enabled. The token needs `VM.Audit` and `VM.GuestAgent.Unrestricted` on the VM. The current VM config must enable the guest agent, and the agent must respond. The guest needs an existing account and standard Linux tools, including a noninteractive `sudo`, `runuser` or `su` route, `setsid`, GNU coreutils and `/proc`. Use a restricted account without unnecessary sudo grants. Pi checks the identity after switching accounts; it does not change the guest’s own privilege policy.
+
+The Machine uses the enrolled owner’s live cluster authority for native Files. People still need the native Machine grants for what they do in Files. Agents need **Work** on the Machine and **Use** on the cluster in the workspace where they work. Pi pins the cluster connection, guest registration, running VM process and guest boot. On older PVE, missing registration fields require the same running VM process and guest boot instead. A source change or guest identity change requires a fresh enrolment. Stop, restart, migrate, restore, rollback and template conversion through the saved Proxmox connection invalidate the affected native Machine and close its consoles. If a restore or rollback was performed outside Pi, revoke and enrol again even if the guest still reports the same identity.
+
+Work runs commands through bounded guest-agent calls under the approved account. Output arrives on exit; this is not a PTY or a streaming process interface. A command has at most 120 seconds. Pi attempts to cancel the marked process group and never retries a command that might have started. If the source or guest is unreachable, Pi cannot confirm the cancellation; the guest-side watchdog still applies. Processes that detach from the group are outside that guarantee. Files uses binary chunks and stages replacements until commit. A single whole-file operation has a 16 MiB limit, file readers have short leases, and directory watches are not supported.
+
+The enrolled owner can select **Disconnect** in the Machine’s Settings to end the current connections and runs. New connections can open again. Use **Revoke delegation** to also prevent future Work and Files. Neither action deletes the VM. The route offers no Windows or LXC Machine, console, remote HTTP, or external process attachment. QEMU serial and LXC consoles below are separate. Native Work and Files have synthetic and loopback coverage; live PVE interoperability has not been verified.
+
+## Open a guest console
+
+A Pi owner with cluster **Edit** can open a running guest’s **Details** and select **Open serial console** or **Open LXC console**. This is **Console only**: it does not add a Machine or give agents access. Choose a configured QEMU serial socket, `serial0` through `serial3`. LXC uses the container’s configured console mode. In `shell` mode, it can open as root without a login prompt. Pi forwards your keyboard input and resizes, but does not enter a login or boot input for you.
+
+The saved cluster connection must use verified HTTPS, with read-only off and destructive workflows enabled. The API token needs `VM.Audit` and `VM.Console` on the guest. Pi checks the inventory’s unique registration UID and time. On older PVE where both fields are absent, it checks the running host PID instead. Partial or ambiguous registration is refused. The PVE endpoint and any reverse proxy must pass the authenticated WebSocket upgrade. Pi does not retry a refused or interrupted connection. This route has synthetic protocol and browser coverage; interoperability with a live PVE endpoint has not been verified.
+
+Select **Disconnect console** to end the connection. Closing Details, losing access, or changing the saved connection also ends it. Pi rechecks the running guest’s registration and console configuration, and closes idle or expired sessions. A console lasts at most 30 minutes. Use a fresh review after a known restore. Tickets stay on the server; neither terminal bytes nor a session reference enter Send to Agent.
 
 ## Use an SSH Machine with a guest
 

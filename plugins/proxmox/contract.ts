@@ -614,7 +614,7 @@ export type GuestReadiness = Static<typeof GuestReadiness>;
 const GuestReadinessSource = union([str({ min: 1, max: 128 }), nul()]);
 
 // A read-only identity snapshot, not an enrolment or execution grant.
-export const ClusterKind = ClusterKindV2.evolve((e) =>
+export const ClusterKindV3 = ClusterKindV2.evolve((e) =>
 	e
 		.addState("guestReadinessSource", GuestReadinessSource)
 		.addMethod(
@@ -623,6 +623,46 @@ export const ClusterKind = ClusterKindV2.evolve((e) =>
 			GuestReadiness,
 		)
 		.changeTick("edit", { gives: [...CLUSTER_EDIT_V2, "guestReadinessSource", "reviewGuestReadiness"] }),
+);
+
+const GuestConsoleId = str({ min: 36, max: 36 });
+const GuestConsoleKey = obj({ console: GuestConsoleId });
+export const GuestConsoleSerial = oneOf("serial0", "serial1", "serial2", "serial3");
+export type GuestConsoleSerial = Static<typeof GuestConsoleSerial>;
+
+// Human session operations. No tool or Machine provider consumes these methods.
+export const ClusterKind = ClusterKindV3.evolve((e) =>
+	e
+		.addMethod(
+			"openGuestConsole",
+			obj({
+				guest: GuestMachineSelection,
+				sourceRevision: GuestReadinessSource,
+				serial: GuestConsoleSerial,
+				acceptLxcRoot: bool(),
+			}),
+			GuestConsoleId,
+		)
+		.addMethod("readGuestConsole", GuestConsoleKey, obj({ closed: bool(), output: str({ max: 32_768 }) }))
+		.addMethod("inputGuestConsole", obj({ console: GuestConsoleId, input: str({ min: 4, max: 21_848 }) }), nul())
+		.addMethod(
+			"resizeGuestConsole",
+			obj({ console: GuestConsoleId, cols: int({ min: 2, max: 500 }), rows: int({ min: 2, max: 300 }) }),
+			nul(),
+		)
+		.addMethod("closeGuestConsole", GuestConsoleKey, nul())
+		.changeTick("edit", {
+			gives: [
+				...CLUSTER_EDIT_V2,
+				"guestReadinessSource",
+				"reviewGuestReadiness",
+				"openGuestConsole",
+				"readGuestConsole",
+				"inputGuestConsole",
+				"resizeGuestConsole",
+				"closeGuestConsole",
+			],
+		}),
 );
 
 export type ClusterId = IdOf<typeof ClusterKind>;

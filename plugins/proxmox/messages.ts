@@ -100,8 +100,43 @@ export const messages = proxmoxPlugin.messages({
 		guestReadinessLxc: "LXC container",
 		guestReadinessUid: "Registration UID",
 		guestReadinessRegistration: "Registration time (rtime)",
-		guestReadinessRoute:
-			"Native Work, Files and console are unavailable here. This review does not verify a guest account or a connection route.",
+		guestReadinessRoute: "This review does not verify a guest account, enable Work or Files, or start a console.",
+		guestMachineTitle: "Proxmox guest Machine",
+		guestMachineManage: "Manage delegation",
+		guestMachineDisconnect: "Disconnect",
+		guestMachineRevoke: "Revoke delegation",
+		guestMachineRevokeTitle: "Revoke this guest Machine's delegation?",
+		guestMachineRevokeNote:
+			"This ends the current Work and Files connections and prevents new ones. It does not change the guest. To grant access again, enrol a new Machine.",
+		guestMachineRevoked: "Guest Machine delegation was revoked.",
+		guestMachineManageNote:
+			"Disconnect ends current Work and Files connections. They can reconnect while access is still granted.",
+		guestMachineEnrol: "Enrol QEMU Machine",
+		guestMachineLead:
+			"Connect Work and Files to a running Linux QEMU VM using its guest agent. Choose an existing non-root guest account. This does not install anything or open a console.",
+		guestMachineChooseCluster: "Choose a Proxmox cluster",
+		guestMachineAccount: "Linux guest account",
+		guestMachineStandingConsent:
+			"Delegate Files and Work for this account to people and agents with native Machine access",
+		guestMachineReview: "Review guest Machine",
+		guestMachineReviewFirst: "Review the running guest and account before making a Machine.",
+		guestMachineOwnerRequired: "Only a Pi owner with cluster Edit and permission to add a Machine can enrol a guest.",
+		guestMachineHome: "Account home",
+		guestMachineRunningInstance: "Current running instance only (no inventory registration available)",
+		guestMachineRoute: "Route",
+		guestMachineWorkFiles: "QEMU Guest Agent · Work and Files",
+
+		guestConsoleRootWarning:
+			"Console only. An LXC console can open a root shell without a login prompt. Open it only if you intend to use that access.",
+		guestConsoleSerialNote:
+			"Console only. Opens the configured QEMU serial port. Pi does not enter a login or boot input.",
+		guestConsoleSerial: "Serial port",
+		guestConsoleOpenSerial: "Open serial console",
+		guestConsoleOpenLxc: "Open LXC console",
+		guestConsoleDisconnect: "Disconnect console",
+		guestConsoleTerminal: "Guest console terminal",
+		guestConsoleUnavailable:
+			"The guest console is unavailable. Check the cluster connection, token permissions and guest configuration.",
 		guestReadinessAuthority: "This review requires a Pi owner with cluster Edit in this workspace.",
 		guestReadinessSourceChanged: "The cluster connection changed. Review the guest again.",
 		guestReadinessVerifiedHttps:
