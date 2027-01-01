@@ -37,6 +37,8 @@ import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { Secrets, valueUnavailable, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { serveCredentialCleanup } from "../../shared/saved-connection/credential-cleanup.server.ts";
 import { createSavedConnectionGate, type SavedConnectionGuard } from "../../shared/saved-connection/guard.server.ts";
+import { assertConnectionScope, publicConnectionStamp } from "../../shared/saved-connection/preferences.server.ts";
+import type { ConnectionMatch } from "../../shared/saved-connection/preferences.ts";
 import {
 	assertPublicProxmoxHost,
 	DraftProbePolicyError,
@@ -374,9 +376,24 @@ export default defineFacet((host, self) => {
 	);
 
 	// 2. Workspace-inheritable `rcarmo.proxmox.cluster` Thing server.
+	const acceptsPreviousConnection = {
+		state: {
+			config: ({ connectionStamp: _stamp, ...config }: ProxmoxClusterConfig & { connectionStamp?: string | null }) =>
+				config,
+		},
+		methods: {
+			setConnection: { args: (old: SetProxmoxConnection) => old },
+			testConnection: { args: () => ({}) },
+		},
+	};
 	thingServer(host, ClusterKind, {
 		policy: { restrict: {} },
-		accepts: { 1: {}, 2: {}, 3: {} },
+		accepts: {
+			1: acceptsPreviousConnection,
+			2: acceptsPreviousConnection,
+			3: acceptsPreviousConnection,
+			4: acceptsPreviousConnection,
+		},
 		values: [ClusterRecord, GuestEpoch],
 		making: async ({ thing, input, by }, ctx) => {
 			let baseUrl: string;
@@ -573,6 +590,12 @@ export default defineFacet((host, self) => {
 				return transition.committed;
 			};
 
+			const checkScope = (match: ConnectionMatch, ctx: Context) =>
+				assertConnectionScope(things, caller, ClusterKind.name, thing, workspace, match.scope, ctx);
+			const checkStamp = (match: ConnectionMatch, stored: StoredClusterRecord) => {
+				if (publicConnectionStamp(stored.connectionRevision) !== match.stamp) throw changedConnection();
+			};
+
 			const withClusterAuth = async <T>(
 				ctx: Ctx<PiRoamPrincipal>,
 				run: (
@@ -587,17 +610,20 @@ export default defineFacet((host, self) => {
 					guard: SavedConnectionGuard<StoredClusterRecord>,
 				) => void | Promise<void>,
 				validate?: (stored: StoredClusterRecord) => void,
+				match?: ConnectionMatch,
 			): Promise<T> => {
 				try {
 					return await gate.run(
 						thing,
 						ctx.abortSignal,
 						async () => {
+							if (match) await checkScope(match, ctx);
 							const stored = await readCurrent(ctx);
 							if (!stored?.baseUrl || !stored.tokenId || stored.secretToken === null) {
 								throw invalid("args", "Proxmox cluster has no bound API token. Add one in cluster Settings.");
 							}
 							validate?.(stored);
+							if (match) checkStamp(match, stored);
 							return stored;
 						},
 						() => readCurrent(ctx),
@@ -615,7 +641,13 @@ export default defineFacet((host, self) => {
 											allowInsecureTls: stored.allowInsecureTls,
 											readOnly: stored.readOnly,
 											allowDestructive: stored.allowDestructive,
-											dispatch: guard.dispatch,
+											dispatch: match
+												? (start, beforeStart) =>
+														guard.dispatch(start, async () => {
+															await beforeStart?.();
+															await checkScope(match, withAbortSignal(guard.signal, ctx));
+														})
+												: guard.dispatch,
 										},
 										stored,
 										guard.signal,
@@ -624,7 +656,12 @@ export default defineFacet((host, self) => {
 								withAbortSignal(guard.signal, ctx),
 							);
 						},
-						publish,
+						match
+							? async (result, stored, guard) => {
+									await checkScope(match, withAbortSignal(guard.signal, ctx));
+									await publish?.(result, stored, guard);
+								}
+							: publish,
 					);
 				} catch (err) {
 					if (valueUnavailable(err))
@@ -648,8 +685,21 @@ export default defineFacet((host, self) => {
 				await guard.assertCurrent();
 			};
 
-			const setConnection = async (input: SetProxmoxConnection, ctx: Ctx<PiRoamPrincipal>) =>
+			const setConnection = async (
+				input: SetProxmoxConnection & { match?: ConnectionMatch },
+				ctx: Ctx<PiRoamPrincipal>,
+			) =>
 				gate.edit(thing, ctx.abortSignal, async () => {
+					if (input.match) {
+						if (
+							input.allowInsecureTls === undefined ||
+							input.baseUrl !== undefined ||
+							input.tokenHandle !== undefined ||
+							input.tokenId !== undefined
+						)
+							throw invalid("args", "A saved certificate preference can only change certificate verification.");
+						await checkScope(input.match, ctx);
+					}
 					let baseUrl: string | undefined;
 					let origin: string | undefined;
 					let tokenId: string | undefined;
@@ -685,6 +735,10 @@ export default defineFacet((host, self) => {
 					}
 
 					const committed = await commitEdit(ctx, (cur) => {
+						if (input.match) {
+							checkStamp(input.match, cur);
+							if (!cur.baseUrl.startsWith("https://")) throw changedConnection();
+						}
 						if (expected && !credentialEdit(cur, expected)) {
 							if (expected.baseUrl !== cur.baseUrl) {
 								throw invalid("args", "proxmox: destination changed during token replacement", {
@@ -710,7 +764,10 @@ export default defineFacet((host, self) => {
 							tokenId: tokenId ?? cur.tokenId,
 							secretToken: candidate ?? cur.secretToken,
 							tokenHint: hint ?? cur.tokenHint,
-							allowInsecureTls: input.allowInsecureTls ?? cur.allowInsecureTls,
+							allowInsecureTls:
+								baseUrl !== undefined && baseUrl !== cur.baseUrl
+									? false
+									: (input.allowInsecureTls ?? cur.allowInsecureTls),
 						};
 					});
 					return toClusterConfig(committed);
@@ -845,7 +902,11 @@ export default defineFacet((host, self) => {
 					serialize: (ctx, run) => gate.edit(thing, ctx.abortSignal, run),
 				}),
 				summary: () => objSelf.derive([record.value], ([stored]) => toClusterSummary(stored)),
-				config: () => objSelf.derive([record.value], ([stored]) => toClusterConfig(stored)),
+				config: () =>
+					objSelf.derive([record.value], ([stored]) => ({
+						...toClusterConfig(stored),
+						connectionStamp: publicConnectionStamp(stored.connectionRevision),
+					})),
 
 				overview: async ({ refresh }, ctx) => {
 					if (!refresh && overviewCache.has(thing)) {
@@ -947,7 +1008,7 @@ export default defineFacet((host, self) => {
 						return toClusterConfig(committed);
 					}),
 
-				testConnection: async (_args, ctx) => {
+				testConnection: async ({ match }, ctx) => {
 					const { result } = await withClusterAuth(
 						ctx,
 						(auth, _stored, signal) => probeProxmoxConnection(auth, { signal }),
@@ -955,6 +1016,8 @@ export default defineFacet((host, self) => {
 							await publishHealth(health, guard, ctx);
 							overviewCache.delete(thing);
 						},
+						undefined,
+						match,
 					);
 					return result;
 				},

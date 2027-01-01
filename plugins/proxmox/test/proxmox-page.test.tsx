@@ -744,12 +744,13 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 
 it("renders editable ClusterSettings with Edit tick, surfaces refusals, and falls back to read-only with Use alone", async (t) => {
 	const summaryCell = standInValue(SAMPLE_SUMMARY);
-	const configCell = standInValue(SAMPLE_CONFIG);
+	const configCell = standInValue({ ...SAMPLE_CONFIG, connectionStamp: null as string | null });
 	let stagedTokens = 0;
 	let lastConnectionTokenHandle: string | undefined;
 
 	const page = await fixturePage(
 		{
+			as: { person: ids.person("connection-editor"), name: "Fixture editor", owner: true },
 			tree: {
 				workspace: pi,
 				kind: ids.kind("pi.things.pi"),
@@ -873,8 +874,8 @@ it("renders editable ClusterSettings with Edit tick, surfaces refusals, and fall
 
 	page.render(
 		<div>
-			<ThingPart part="Status" thing={cluster} workspace={pi} />
-			<ThingPart part="Settings" thing={cluster} workspace={pi} />
+			<ThingPart part="Status" thing={cluster} workspace={page.pi} />
+			<ThingPart part="Settings" thing={cluster} workspace={page.pi} />
 		</div>,
 	);
 
@@ -883,11 +884,8 @@ it("renders editable ClusterSettings with Edit tick, surfaces refusals, and fall
 		assert.equal(document.querySelector("[data-proxmox-token-hint]")?.textContent, "root@pam!piroam · ••••9988");
 	});
 
-	// Test connection shows latency & PVE version notice
-	await page.user.click(document.querySelector<HTMLButtonElement>("[data-proxmox-test-connection] button")!);
-	await waitFor(() => {
-		assert.match(document.querySelector('[data-proxmox-settings-notice="ok"]')?.textContent ?? "", /PVE 8\.3\.2/);
-	});
+	assert.equal(page.screen.queryByRole("button", { name: "Test connection" }), null);
+	assert.equal(page.screen.queryByRole("checkbox", { name: /certificate|self-signed/i }), null);
 
 	const { screen, user } = page;
 	const urlField = screen.getByRole<HTMLInputElement>("textbox", { name: "Host or API URL" });
@@ -914,11 +912,14 @@ it("renders editable ClusterSettings with Edit tick, surfaces refusals, and fall
 
 	fireEvent.change(urlField, { target: { value: "pve.lan" } });
 	assert.ok(screen.getByText(SAMPLE_CONFIG.baseUrl));
-	await user.click(screen.getByRole("checkbox", { name: "Allow self-signed TLS" }));
 	tokenField.focus();
 	await user.keyboard("{Enter}");
 	await screen.findByText("Connection settings saved.");
-	assert.equal(configCell.value.allowInsecureTls, false);
+	assert.equal(configCell.value.allowInsecureTls, SAMPLE_CONFIG.allowInsecureTls);
+	assert.equal(
+		"allowInsecureTls" in (page.log.calls.findLast(({ method }) => method === "setConnection")?.args as object),
+		false,
+	);
 	assert.equal(configCell.value.tokenHint, SAMPLE_CONFIG.tokenHint);
 	assert.equal(lastConnectionTokenHandle, undefined);
 	assert.equal(stagedTokens, 0);
@@ -951,17 +952,53 @@ it("renders editable ClusterSettings with Edit tick, surfaces refusals, and fall
 	await waitFor(() => {
 		assert.ok(document.querySelector('[data-proxmox-settings="readonly"]') !== null);
 		assert.equal(document.querySelector('[data-proxmox-input="settings-secret"]') === null, true);
-		assert.equal(document.querySelector("[data-proxmox-test-connection]") === null, true);
+		assert.equal(screen.queryByRole("button", { name: "Connection preferences" }), null);
 	});
+	page.behavior.setTicks(cluster, ["use", "edit"]);
+	const connection = await screen.findByRole<HTMLButtonElement>("button", { name: "Connection preferences" });
+	await waitFor(() => assert.equal(connection.disabled, false));
+	await user.click(connection);
+	await waitFor(() => assert.ok(location.search.includes("/connection/")));
+	page.render(<PreferencesProbe />);
+	const check = await screen.findByRole("checkbox", { name: "Skip certificate verification" });
+	assert.ok(screen.getByText("Use only on trusted local networks."));
+	assert.equal(screen.getAllByText("Changes apply to everyone using this saved connection.").length, 1);
+	assert.ok(screen.getByText(SAMPLE_CONFIG.baseUrl));
+	assert.equal(page.log.calls.filter(({ method }) => method === "testConnection").length, 0);
+	check.focus();
+	await page.behavior.setViewport(DESKTOP, "dark");
+	assert.equal(document.activeElement === check, true);
+	await user.keyboard(" ");
+	await waitFor(() => assert.equal(check.getAttribute("aria-checked"), String(!SAMPLE_CONFIG.allowInsecureTls)));
+	const testSaved = async () => user.click(await screen.findByRole("button", { name: "Test connection" }));
+	await testSaved();
+	await screen.findByText(/PVE 8\.3\.2/);
+	configCell.set({
+		...configCell.value,
+		baseUrl: "http://saved.lan/api",
+		connectionStamp: "11111111-2222-4333-8444-555555555555",
+	});
+	await screen.findByText("HTTP sends credentials without encryption.");
+	assert.equal(screen.queryByRole("checkbox", { name: "Skip certificate verification" }), null);
+	assert.equal(screen.queryByText(/PVE 8\.3\.2/), null);
+	await testSaved();
+	await screen.findByText(/PVE 8\.3\.2/);
+	const tested = page.log.calls.filter(({ method }) => method === "testConnection");
+	assert.deepEqual(
+		tested.map((call) => call.args),
+		[
+			{ match: { scope: page.pi, stamp: null } },
+			{ match: { scope: page.pi, stamp: "11111111-2222-4333-8444-555555555555" } },
+		],
+	);
 	assert.deepEqual(page.errors, []);
 });
 
-it("validates Cluster Make fields, tests the staged token, and wires Your preferences -> Proxmox", async (t) => {
-	const lanHelp =
-		"Before saving, Proxmox can only test public hosts. Choose Save anyway, then use Test connection in Settings.";
+it("validates Cluster Make fields, stages the token without a probe, and wires Your preferences -> Proxmox", async (t) => {
 	let latestMakeState: MakeState<ProxmoxClusterInput> | undefined;
-	const firstProbe = Promise.withResolvers<void>();
-	const testTlsChoices: boolean[] = [];
+	const firstStage = Promise.withResolvers<void>();
+	let stages = 0;
+	let drops = 0;
 
 	const page = await fixturePage(
 		{
@@ -993,31 +1030,19 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 							ProxmoxDraft,
 							() => ({
 								stageToken: async ({ tokenId }) => {
-									if (!tokenId) throw invalid("args", "Expected a token ID for the fixture.");
+									stages++;
+									await firstStage.promise;
 									return {
 										tokenHandle: "abcdef0123456789abcdef0123456789",
-										tokenId,
+										tokenId: tokenId!,
 										tokenHint: `${tokenId} · ••••1234`,
 									};
 								},
-								dropToken: async () => ({ dropped: true }),
-								testDraft: async ({ baseUrl, allowInsecureTls }) => {
-									const ok = baseUrl !== SAMPLE_CONFIG.baseUrl;
-									testTlsChoices.push(allowInsecureTls ?? false);
-									if (!ok) await firstProbe.promise;
-									return {
-										ok,
-										checkedAt: Date.now(),
-										latencyMs: 8,
-										pveVersion: ok ? "8.3.2" : null,
-										release: ok ? "8.3" : null,
-										clusterName: ok ? "homelab" : null,
-										quorum: ok ? true : null,
-										nodeCount: ok ? 1 : 0,
-										guestCount: ok ? 2 : 0,
-										error: ok ? null : lanHelp,
-									};
+								dropToken: async () => {
+									drops++;
+									return { dropped: true };
 								},
+								testDraft: async () => assert.fail("New must not probe"),
 							}),
 							{ admit: () => constant(allow({})) },
 						);
@@ -1030,7 +1055,10 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 		},
 		context,
 	);
-	t.after(() => page.close(context));
+	t.after(async () => {
+		firstStage.resolve();
+		await page.close(context);
+	});
 
 	// 1. Verify ProxmoxClusterMake stages token secret and never places plaintext secret into MakeState input
 	page.render(
@@ -1052,7 +1080,7 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 	const urlField = screen.getByRole<HTMLInputElement>("textbox", { name: "Host or API URL" });
 	const tokenField = screen.getByRole<HTMLInputElement>("textbox", { name: "Token ID" });
 	const secretField = screen.getByLabelText<HTMLInputElement>("Token secret");
-	const test = screen.getByRole<HTMLButtonElement>("button", { name: "Test connection" });
+	const test = screen.getByRole<HTMLButtonElement>("button", { name: "Stage API token" });
 	const missingLine = () => (latestMakeState?.kind === "missing" ? latestMakeState.line : undefined);
 	const fixtureSecret = "fixture-make-1234";
 	assert.equal(urlField.autocomplete, "off");
@@ -1067,7 +1095,7 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 	assert.equal(test.disabled, true);
 
 	fireEvent.change(tokenField, { target: { value: SAMPLE_CONFIG.tokenId } });
-	await waitFor(() => assert.equal(missingLine(), "Enter the Proxmox API token secret, then test the connection."));
+	await waitFor(() => assert.equal(missingLine(), "Enter the Proxmox API token secret, then stage it."));
 	assert.equal(test.disabled, true);
 
 	fireEvent.change(tokenField, { target: { value: "" } });
@@ -1076,55 +1104,44 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 	await waitFor(() => assert.equal(missingLine(), "Enter a Proxmox host or API URL."));
 	assert.equal(test.disabled, true);
 	assert.ok(!screen.queryByText(SAMPLE_CONFIG.baseUrl));
-	assert.deepEqual(testTlsChoices, []);
+	assert.equal(stages, 0);
+	assert.equal(screen.queryByRole("button", { name: "Test connection" }), null);
+	assert.equal(screen.queryByRole("checkbox", { name: /certificate|self-signed/i }), null);
 
 	fireEvent.change(urlField, { target: { value: "pve.lan" } });
 	try {
 		await user.click(test);
-		await screen.findByRole("button", { name: "Testing…" });
-		assert.equal(urlField.disabled, true);
-		assert.equal(tokenField.disabled, true);
-		assert.equal(secretField.disabled, true);
 		await waitFor(() => assert.equal(latestMakeState?.kind, "waiting"));
+		assert.equal(urlField.disabled, true);
+		assert.equal(secretField.disabled, true);
 	} finally {
-		firstProbe.resolve();
+		firstStage.resolve();
 	}
-	// Failed connection test holds Make until "Save anyway" is chosen.
-	await screen.findByText(`Connection test failed — ${lanHelp}`);
-	assert.equal(tokenField.value, SAMPLE_CONFIG.tokenId);
-	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
-	await user.click(screen.getByRole("button", { name: "Save anyway" }));
-	await waitFor(() => {
-		assert.equal(latestMakeState?.kind, "ready");
-		if (latestMakeState?.kind === "ready") {
-			const { input } = latestMakeState;
-			assert.equal(input.baseUrl, "https://pve.lan:8006/api2/json");
-			assert.equal(input.tokenId, "root@pam!piroam");
-			assert.equal(input.tokenHandle, "abcdef0123456789abcdef0123456789");
-			assert.equal(input.allowInsecureTls, false);
-			assert.equal(input.readOnly, true);
-			assert.equal(input.allowDestructive, false);
-			assert.equal(JSON.stringify(input).includes(fixtureSecret), false);
-		}
-	});
-
-	// Changes invalidate Save anyway. A LAN draft still refuses, even with self-signed TLS enabled.
-	await user.click(screen.getByRole("checkbox", { name: "Allow self-signed TLS" }));
-	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
-	assert.ok(!screen.queryByText(/Connection test failed/));
+	const assertStaged = async (baseUrl: string) => {
+		await waitFor(() => assert.equal(latestMakeState?.kind, "ready"));
+		if (latestMakeState?.kind !== "ready") assert.fail();
+		const { input } = latestMakeState;
+		assert.equal(input.baseUrl, baseUrl);
+		assert.equal(input.tokenId, SAMPLE_CONFIG.tokenId);
+		assert.equal(input.tokenHandle, "abcdef0123456789abcdef0123456789");
+		assert.equal("allowInsecureTls" in input, false);
+		assert.equal(input.readOnly, true);
+		assert.equal(input.allowDestructive, false);
+		assert.equal(JSON.stringify(input).includes(fixtureSecret), false);
+		assert.equal(secretField.value, "");
+	};
+	await assertStaged(SAMPLE_CONFIG.baseUrl);
+	fireEvent.change(urlField, { target: { value: "http://pve.lan:8006/api2/json" } });
+	await waitFor(() => assert.equal(drops, 1));
+	assert.equal(latestMakeState?.kind, "missing");
+	fireEvent.change(secretField, { target: { value: fixtureSecret } });
 	await user.click(test);
-	await screen.findByText(`Connection test failed — ${lanHelp}`);
-	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
+	await assertStaged("http://pve.lan:8006/api2/json");
+	assert.equal(stages, 2);
+	assert.equal(page.log.calls.filter(({ method }) => method === "testDraft").length, 0);
 
-	// The stand-in accepts the ordinary public-host draft.
-	fireEvent.change(urlField, { target: { value: "proxmox.example.net" } });
-	await user.click(test);
-	await screen.findByText(/Connected .*PVE 8\.3\.2/);
-	await waitFor(() => assert.ok(latestMakeState?.kind === "ready" && latestMakeState.input.allowInsecureTls === true));
-	assert.deepEqual(testTlsChoices, [false, true, true]);
-
-	// 2. Verify `Your preferences -> Proxmox` toggles `ProxmoxPanePreference` and lists Global clusters
 	page.render(<PreferencesProbe />);
+	await waitFor(() => assert.equal(drops, 2));
 	await waitFor(() => {
 		assert.ok(document.querySelector("[data-proxmox-preferences]") !== null);
 		assert.equal(document.querySelector("[data-proxmox-opens]")?.getAttribute("data-proxmox-opens"), "menu");
@@ -1754,6 +1771,7 @@ it("uses the native SSH Thing picker, discards late or revoked reviews and opens
 	assert.equal(saved, null, "closing the panel cancels a save that has not committed");
 	assert.deepEqual(opens, []);
 	await user.click(disclosure);
+	assert.ok(await screen.findByText(/link an existing SSH Machine/));
 	await user.click(await screen.findByRole("combobox", { name: "Choose an SSH Machine" }));
 	await user.click(await screen.findByRole("option", { name: "Approved SSH" }));
 	await user.click(await screen.findByRole("button", { name: "Review association" }));
@@ -1853,6 +1871,7 @@ it("offers native SSH setup independently after Proxmox refuses an unpinned gues
 	const { screen, user } = page;
 	const disclosure = await screen.findByRole("button", { name: "SSH Machine association for k3s-worker #117" });
 	await user.click(disclosure);
+	assert.ok(await screen.findByText(/Add SSH host opens separate setup/));
 	await user.click(await screen.findByRole("combobox", { name: "Choose an SSH Machine" }));
 	await user.click(await screen.findByRole("option", { name: "Approved SSH" }));
 	await user.click(screen.getByRole("button", { name: "Review association" }));

@@ -12,3 +12,13 @@ An abort cannot undo a request the remote API has already received. Clients stil
 The shared queue and guard tests are in [`plugins/proxmox/test/saved-connection-guard.test.ts`](../../plugins/proxmox/test/saved-connection-guard.test.ts).
 
 [Retire saved credentials](credential-cleanup.md) describes how Proxmox and Portainer remove replaced or cleared credentials from the vault.
+
+## Show and test a saved connection
+
+Portainer and Proxmox use `preferences.web.tsx` in their native **Your preferences** sections. Pass the section’s `piece` and `onPiece`, the Pi workspace ID, and the Thing kind to `ConnectionSelector`. The selector lists This Pi and the active workspace, including visible inherited connections. `ConnectionPreferencesAction` links Thing Settings to a specific selection. The route contains IDs only. The selector checks live placement and requires **Edit** at the Thing’s actual home. It leaves a missing selection empty.
+
+Admit the selected Thing at its home before showing `SavedConnectionControls`. Pass its saved URL, opaque revision, and credential availability together. The presenter shows the certificate checkbox only for HTTPS and never probes on mount. The plugin supplies the methods and formats its own probe result. A new target or revision discards the old result.
+
+The contract in `preferences.ts` carries the selection scope and opaque revision on each action. `preferences.server.ts` rechecks visibility in that scope and **Edit** at the exact home. The plugin compares the revision in its own queue. Expose opaque revision IDs only, never legacy digests, credential identifiers or secrets. For legacy records, `null` lasts until a connection edit assigns a new revision.
+
+The Portainer and Proxmox page tests cover the native Settings link, HTTPS and HTTP controls, and credential staging. Their server tests exercise explicit saved HTTP probes, stale revisions and exception reset on URL changes.

@@ -146,7 +146,10 @@ export async function daemonFromArchive(archive: Buffer, arch: DockerArch, signa
 }
 
 async function getArchive(req: OutboundHttpRequest, maxBytes: number) {
-	const failed = () => refused("Pi Roam could not download the pinned pi-env package from npm over verified HTTPS");
+	const failed = () =>
+		refused(
+			"Pi Roam could not download the pinned pi-env package from npm. Check the Pi server’s connection to npm before retrying",
+		);
 	try {
 		const { status, bytes } = await sendNodeHttp(req, {
 			accepts: (status) => status === 200,

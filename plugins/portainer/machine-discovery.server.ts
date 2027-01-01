@@ -3,9 +3,9 @@ import type { PortainerAuthConfig } from "./client.ts";
 import { dockerRequest, inspectMachineHost } from "./machine-client.server.ts";
 import type { SandboxHost } from "./machine-contract.ts";
 import {
+	assessEndpoint,
 	dedicatedWorkload,
-	endpointProblems,
-	inspectEndpoint,
+	describeEndpointIssue,
 	portainerInstance,
 	refused,
 	WORKLOAD_LABEL,
@@ -53,17 +53,15 @@ export async function listMachineHosts(auth: PortainerAuthConfig, revision: stri
 		const id = entry.Id;
 		if (typeof id !== "number" || !Number.isInteger(id) || id < 1 || id > 2147483647 || seen.has(id)) return [];
 		seen.add(id);
-		const [issue] = endpointProblems(entry, id);
+		const { issues, backend } = assessEndpoint(entry, id);
 		const name = label(entry.Name, auth.apiKey);
 		return [
 			{
 				id,
 				name,
-				...(issue
-					? { issue }
-					: {
-							choice: machineHostChoice({ instance, backend: inspectEndpoint(entry, id) }, revision, id),
-						}),
+				...(backend === undefined
+					? { issue: describeEndpointIssue(issues[0]!) }
+					: { choice: machineHostChoice({ instance, backend }, revision, id) }),
 			},
 		];
 	});

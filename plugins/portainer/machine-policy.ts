@@ -57,85 +57,112 @@ export function portainerInstance(value: unknown) {
 	return identity(field(value).InstanceID);
 }
 
-/**
- * Plain-English deployment problems for a Docker environment, for sandbox preflight.
- * The enrolment path keeps refusing generically; this only explains the same checks.
- * Portainer environment types: 1 Docker, 2 Agent, 4 Edge Agent, 7 Kubernetes.
- */
-export function endpointProblems(value: unknown, expected: number): string[] {
-	const problems: string[] = [];
+const endpointIssueText = {
+	missing: "Portainer did not return the Docker environment. Check the environment ID and the API key's access.",
+	different: "Portainer returned a different environment than the one selected.",
+	agent: "This environment uses Portainer Agent, which cannot host a container Machine. Choose a direct Docker environment.",
+	edgeAgent:
+		"This environment uses Edge Agent, which cannot host a container Machine. Choose a direct Docker environment.",
+	type: "This is not a direct Docker environment. Choose a direct Docker environment to make a container Machine.",
+	offline: "The Docker environment is offline in Portainer. Bring it online, then review again.",
+	engine: "The environment's container engine is not Docker.",
+	connectionPolicy:
+		"This Docker environment does not meet the connection requirements for Machines. Check its settings in Portainer or choose another host.",
+	address:
+		"The Docker environment does not have a supported direct address. Check the environment in Portainer or choose another host.",
+} as const;
+export type EndpointIssue = keyof typeof endpointIssueText;
+export const describeEndpointIssue = (issue: EndpointIssue) => endpointIssueText[issue];
+
+// One classification for discovery, review and the checks before Make or Work.
+// Portainer environment types: 1 Docker, 2 Agent, 4 Edge Agent, 7 Kubernetes.
+export function assessEndpoint(value: unknown, expected: number): { issues: EndpointIssue[]; backend?: string } {
 	let endpoint: Record<string, unknown>;
 	try {
 		endpoint = field(value);
 	} catch {
-		return ["Portainer did not return the Docker environment. Check the environment ID and the API key's access."];
+		return { issues: ["missing"] };
 	}
+	const issues: EndpointIssue[] = [];
 	const { Id, Type, Status, URL, TLSConfig, ContainerEngine } = endpoint;
-	if (Id !== expected) problems.push("Portainer returned a different environment than the one selected.");
-	if (Type === 2)
-		problems.push(
-			"This environment is reached through the Portainer Agent. Container Machines need a direct Docker environment (type 1, tcp://) with verified mutual TLS: the Agent tunnel has not been proven to carry the fixed exec upgrade, so it stays unsupported. Add the Docker host to Portainer directly with TLS client certificates.",
-		);
-	else if (Type === 4)
-		problems.push(
-			"This is an Edge Agent environment. Container Machines need a direct Docker environment (type 1, tcp://) with verified mutual TLS; Edge polling cannot carry the exec upgrade. Add the Docker host to Portainer directly with TLS client certificates.",
-		);
-	else if (Type !== 1)
-		problems.push(
-			"This is not a direct Docker environment (Portainer type 1). Kubernetes and other environment types cannot host a container Machine.",
-		);
-	if (Status !== 1)
-		problems.push("The Docker environment is offline in Portainer. Bring it online, then review again.");
-	if (ContainerEngine !== "docker") problems.push("The environment's container engine is not Docker.");
+	if (Id !== expected) issues.push("different");
+	if (Type !== 1) issues.push(Type === 2 ? "agent" : Type === 4 ? "edgeAgent" : "type");
+	if (Status !== 1) issues.push("offline");
+	if (ContainerEngine !== "docker") issues.push("engine");
 	let tls: Record<string, unknown> = {};
 	try {
 		tls = field(TLSConfig);
 	} catch {
-		problems.push("The environment has no TLS configuration. Configure verified mutual TLS to Docker.");
+		// An absent or malformed configuration fails the same policy below.
 	}
-	if (tls.TLS !== true)
-		problems.push("TLS to Docker is off for this environment. Enable TLS with certificate verification.");
-	if (tls.TLSSkipVerify !== false)
-		problems.push("Portainer skips Docker certificate verification for this environment. Turn verification on.");
-	if (tls.TLSSkipClientVerify !== undefined && tls.TLSSkipClientVerify !== false)
-		problems.push(
-			"Docker does not verify Portainer's client certificate. Require the client certificate on the Docker daemon.",
-		);
-	if (!TLS_FILE(tls.TLSCACert) || !TLS_FILE(tls.TLSCert) || !TLS_FILE(tls.TLSKey))
-		problems.push(
-			"Portainer has no CA, client certificate and key for this environment. Upload all three in Portainer.",
-		);
 	if (
-		typeof URL !== "string" ||
-		URL.length > 300 ||
-		!/^tcp:\/\/(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:]+\]):[0-9]{1,5}$/.test(URL)
-	)
-		problems.push(
-			"The environment URL is not tcp://host:port. Unix-socket and plain-HTTP Docker endpoints are unsupported: expose Docker over verified mutual TLS (usually port 2376) and point Portainer at it.",
-		);
-	return problems;
-}
-export function inspectEndpoint(value: unknown, expected: number) {
-	const { Id, Type, Status, URL, TLSConfig, ContainerEngine } = field(value);
-	const tls = field(TLSConfig);
-	if (
-		Id !== expected ||
-		Type !== 1 ||
-		Status !== 1 ||
-		ContainerEngine !== "docker" ||
 		tls.TLS !== true ||
 		tls.TLSSkipVerify !== false ||
 		(tls.TLSSkipClientVerify !== undefined && tls.TLSSkipClientVerify !== false) ||
 		!TLS_FILE(tls.TLSCACert) ||
 		!TLS_FILE(tls.TLSCert) ||
-		!TLS_FILE(tls.TLSKey) ||
+		!TLS_FILE(tls.TLSKey)
+	)
+		issues.push("connectionPolicy");
+	if (
 		typeof URL !== "string" ||
 		URL.length > 300 ||
 		!/^tcp:\/\/(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:]+\]):[0-9]{1,5}$/.test(URL)
-	)
-		throw refused("an online direct Docker endpoint with verified mutual TLS is required");
-	return URL;
+	) {
+		issues.push("address");
+		return { issues };
+	}
+	return issues.length ? { issues } : { issues, backend: URL };
 }
+
+export function inspectEndpoint(value: unknown, expected: number) {
+	const { issues, backend } = assessEndpoint(value, expected);
+	if (backend === undefined) throw refused(describeEndpointIssue(issues[0]!));
+	return backend;
+}
+
+/** A refusal specific to the saved Portainer connection, not a Docker response or a transient network failure. */
+export class MachineConnectionError extends Error {
+	constructor(cause?: unknown) {
+		super(
+			"Portainer container Machine: This saved connection cannot be used for Machines. Check Endpoint Settings or choose another source.",
+			{ cause },
+		);
+	}
+}
+
+const PEER_VERIFICATION_ERRORS = new Set([
+	"DEPTH_ZERO_SELF_SIGNED_CERT",
+	"SELF_SIGNED_CERT_IN_CHAIN",
+	"UNABLE_TO_GET_ISSUER_CERT",
+	"UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+	"UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+	"UNABLE_TO_GET_CRL",
+	"UNABLE_TO_DECRYPT_CERT_SIGNATURE",
+	"UNABLE_TO_DECRYPT_CRL_SIGNATURE",
+	"UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY",
+	"CRL_SIGNATURE_FAILURE",
+	"CRL_NOT_YET_VALID",
+	"CRL_HAS_EXPIRED",
+	"INVALID_CA",
+	"INVALID_PURPOSE",
+	"PATH_LENGTH_EXCEEDED",
+]);
+
+export function machineConnectionFailure(error: unknown): unknown {
+	if (!(error instanceof Error)) return error;
+	const { code, message } = error as NodeJS.ErrnoException;
+	if (!code) return error;
+	const handshakeReset =
+		code === "ECONNRESET" &&
+		message === "Client network socket disconnected before secure TLS connection was established";
+	return handshakeReset ||
+		/^(?:CERT_|ERR_TLS_|ERR_SSL_|ERR_OSSL_(?:SSL|X509)_)/.test(code) ||
+		PEER_VERIFICATION_ERRORS.has(code)
+		? new MachineConnectionError(error)
+		: error;
+}
+
 export function inspectEngine(value: unknown) {
 	const info = field(value);
 	if (info.OSType !== "linux") throw refused("a Linux Docker Engine is required");

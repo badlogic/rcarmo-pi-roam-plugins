@@ -32,14 +32,20 @@ import {
 	useLinks,
 	useMe,
 	useMessages,
+	useThing,
 	useThings,
+	useWatch,
 	useWorkspace,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
-import { preferenceSection, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
+import {
+	type PreferenceSectionProps,
+	preferenceSection,
+	usePreference,
+} from "@earendil-works/pi-roam/v1/web/preferences";
 import {
 	type SessionPart,
 	SessionParts,
@@ -47,9 +53,16 @@ import {
 	sidePart,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect } from "react";
+import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { RefreshMinutesField } from "../../shared/resource-dashboard/refresh-field.tsx";
 import {
+	ConnectionSelector,
+	localizeConnectionLabels,
+	SavedConnectionControls,
+} from "../../shared/saved-connection/preferences.web.tsx";
+import {
+	type EndpointId,
 	EndpointKind,
 	EndpointView,
 	PortainerAutoRefreshPreference,
@@ -257,7 +270,48 @@ function GlobalEndpointsList({ piWorkspace }: { readonly piWorkspace: WorkspaceI
 	);
 }
 
-export function PortainerPreferenceSection() {
+function PortainerSavedConnection({
+	scope,
+	home,
+	thing,
+}: {
+	scope: WorkspaceId;
+	home: WorkspaceId;
+	thing: EndpointId;
+}) {
+	const { t } = useMessages(messages);
+	const labels = localizeConnectionLabels(t);
+	const held = useThing(EndpointKind, home, thing, CLOSE_READ);
+	const edit = held.kind === "ready" ? held.held.can.edit : undefined;
+	const config = useWatch(edit?.config);
+	if (held.kind === "loading" || (edit && !config)) return <LoadingStatus label={labels.connections} />;
+	if (!edit || !config?.baseUrl || config.connectionStamp === undefined)
+		return <RowNote>{labels.connectionUnavailable}</RowNote>;
+	return (
+		<SavedConnectionControls
+			baseUrl={config.baseUrl}
+			stamp={config.connectionStamp}
+			skipVerification={config.allowInsecureTls}
+			credentialConfigured={config.keyConfigured}
+			scope={scope}
+			labels={labels}
+			testLabel={t("testConnectionButton")}
+			save={(next, match, ctx) => edit.setConnection({ allowInsecureTls: next, match }, ctx)}
+			probe={async (match, ctx) => {
+				const result = await edit.testConnection({ match }, ctx);
+				return {
+					ok: result.ok,
+					text: result.ok
+						? t("makeEndpointReady", result.latencyMs, result.portainerVersion ?? "", result.environmentCount)
+						: t("connectionFailure", result.error ?? t("connectionUnreachable")),
+					...(result.ok && result.environmentCount === 0 ? { note: t("makeEndpointNoHosts") } : {}),
+				};
+			}}
+		/>
+	);
+}
+
+export function PortainerPreferenceSection(props: PreferenceSectionProps) {
 	const { t } = useMessages(messages);
 	const [refreshMinutes, setRefreshMinutes] = usePreference(PortainerRefreshMinutesPreference);
 	const minutesAction = useAction();
@@ -286,6 +340,15 @@ export function PortainerPreferenceSection() {
 			style={{ paddingBlockStart: "var(--semantic-dimension-space-padding-medium)" }}
 		>
 			<RowNote>{t("sectionLead")}</RowNote>
+			{piInfo && (
+				<ConnectionSelector
+					root={piInfo.workspace}
+					kind={EndpointKind}
+					{...props}
+					labels={localizeConnectionLabels(t)}
+					render={(target) => <PortainerSavedConnection {...target} thing={target.thing as EndpointId} />}
+				/>
+			)}
 			<RowList>
 				<CheckRow
 					checked={paneEnabled}

@@ -23,9 +23,10 @@ Pi Roam keeps the most recent 24 pins per list and 64 changed sections across yo
 1. In **This Pi**, a project or a session, open **Settings → Things → + New → Proxmox cluster**. Sessions below that workspace can inherit the connection.
 2. Enter a hostname, IP address or full API URL. A bare hostname uses HTTPS on port 8006. Use a Proxmox API token with access only to the resources and actions you want to share.
 3. Enter the **Token ID** (for example, `monitor@pve!piroam`) and **Token secret**. Pasting `PVEAPIToken=user@realm!id=secret` or `user@realm!id=secret` into **Token secret** fills in the ID too.
-4. Select **Test connection**. Pi Roam checks the Proxmox VE version and reads available cluster details. Draft tests only dial public addresses. For a LAN or tailnet server, select **Save anyway** when the draft test is refused, then run **Test connection** from the saved connection’s settings. The saved test requires **Edit**.
+4. Select **Stage API token**, then **Make**. Pi saves the connection without contacting the server.
+5. Open the saved Thing’s **Connection preferences**, or choose it under **Your preferences → Proxmox → Connections**. Select **Test connection**. Pi checks the Proxmox VE version and reads available cluster details. You need **Edit** in the connection’s home workspace, including for inherited connections.
 
-Pi Roam verifies TLS certificates by default. The saved **Allow self-signed TLS** setting skips certificate verification for that connection; use it only on a trusted network. Guest readiness, QEMU guest Machines and guest consoles require HTTPS and use that setting. An `http://` proxy URL sends the token to the proxy in clear text. If you change the API URL, enter the secret again.
+Pi verifies HTTPS certificates by default. **Skip certificate verification** appears only for saved HTTPS URLs. Use it only on trusted local networks. Guest readiness, QEMU guest Machines and guest consoles require HTTPS and use that setting. Ordinary connections still support explicit HTTP. HTTP sends credentials without encryption. Changing the full API destination resets the certificate setting and requires re-entering the token secret.
 
 ## Review guest readiness
 
@@ -44,7 +45,7 @@ This review verifies identity only. It adds no Machine, starts no session and do
 
 ## Enrol a Linux QEMU guest as a Machine
 
-In a running QEMU VM’s **Details**, select **Enrol QEMU Machine**, or add a **Proxmox guest Machine** in workspace Settings. You must be a Pi owner with cluster **Edit** and permission to add a Machine in the workspace. Enter an existing non-root Linux account, approve the standing delegation, then select **Review guest Machine**. Review shows the source Thing, node, VMID, registration when available, and the account’s UID, GID and home. Select **Make** to confirm. Pi checks the source, running guest and account again. The review does not install software or create a VM.
+In a running QEMU VM’s **Details**, select **Enrol QEMU Machine**, or add a **Proxmox guest Machine** in workspace Settings. You must be a Pi owner with cluster **Edit** and permission to add a Machine in the workspace. A card start shows the exact cluster, node and VM. Use **Change target** to edit its details. A direct Add selects the cluster only if one editable cluster is listed. Enter an existing non-root Linux account, approve the standing delegation, then select **Review guest Machine**. Review shows the source Thing, node, VMID, registration when available, and the account’s UID, GID and home. Select **Make** to confirm. Pi checks the source, running guest and account again. The review does not install software or create a VM.
 
 The saved source needs HTTPS, read-only off and destructive workflows enabled. The token needs `VM.Audit` and `VM.GuestAgent.Unrestricted` on the VM. The current VM config must enable the guest agent, and the agent must respond. The guest needs an existing account and standard Linux tools, including a noninteractive `sudo`, `runuser` or `su` route, `setsid`, GNU coreutils and `/proc`. Use a restricted account without unnecessary sudo grants. Pi checks the identity after switching accounts; it does not change the guest’s own privilege policy.
 

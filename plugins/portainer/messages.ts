@@ -1,3 +1,4 @@
+import { connectionPreferenceLabels } from "../../shared/saved-connection/preferences.ts";
 // Sentence-case UI labels, preference captions, and refusal messages for `rcarmo.portainer`.
 
 import { recipientLabels, sendLabels } from "../../shared/send-to-agent/messages.ts";
@@ -5,6 +6,7 @@ import { portainerPlugin } from "./plugin.ts";
 
 export const messages = portainerPlugin.messages({
 	en: {
+		...connectionPreferenceLabels,
 		...sendLabels,
 		...recipientLabels,
 		sendReferenceLabel: (item: string) => `Send to Agent — ${item}`,
@@ -56,12 +58,16 @@ export const messages = portainerPlugin.messages({
 		machineSourceDestructive:
 			"Allow destructive workflows is off. Choose a dedicated endpoint or ask its owner to enable it.",
 		machineSourceTls: "Allow self-signed TLS is on. Use a verified TLS connection and turn this setting off.",
+		machineSourceConnectionPolicy:
+			"This saved connection cannot be used for Machines. Check Endpoint Settings or choose another source.",
 		machineSourceCheckFailed: "Could not check the saved source. Check your access and retry.",
 		machineSourceSettings: "Endpoint Settings",
 		machineRetrySource: "Retry source check",
 		machineSourceMissing: "No Portainer endpoint with Edit access is available here.",
+		machinePrefillSourceMissing: "The selected endpoint is unavailable here. Choose a source to change the target.",
+		machineChangeTarget: "Change target",
 		machineTransportLead:
-			"Use a dedicated direct Docker environment with verified TLS and HTTP/1.1 upgrade support. Review does not start a container process.",
+			"Use a dedicated direct Docker environment with HTTP/1.1 upgrade support. Review does not start a container process.",
 		machineEnvironment: "Docker environment ID",
 		machineContainer: "Full Docker container ID",
 		machineManual: "Enter target details manually",
@@ -128,6 +134,10 @@ export const messages = portainerPlugin.messages({
 		sandboxTemplateRemove: "Remove",
 		sandboxTemplateRemoveRow: (n: number) => `Remove template ${n}`,
 		sandboxTemplateAdd: "Add image template",
+		sandboxImageSource: "Sandbox image source",
+		sandboxImageSourceLocal: "Prepared local image",
+		sandboxImageSourceTemplate: "Use a template",
+		sandboxChooseStockTemplate: "Choose a supported template or switch to a prepared local image.",
 		sandboxTemplatePicker: "Saved image template",
 		sandboxTemplateOption: (name: string, image: string) => `${name} — ${image}`,
 		sandboxStockConsent: (version: string) =>
@@ -225,8 +235,6 @@ export const messages = portainerPlugin.messages({
 		noSessionEndpointsHint: "Add a Portainer endpoint in This Pi, your project, or this session's Settings → Things.",
 		refreshButton: "Refresh",
 		testConnectionButton: "Test connection",
-		testingConnection: "Testing…",
-		saveAnywayButton: "Save anyway",
 		saveConnectionButton: "Save connection",
 		sealKeyButton: "Seal API key",
 		replaceKeyButton: "Replace API key",
@@ -239,16 +247,17 @@ export const messages = portainerPlugin.messages({
 		apiKeyLabel: "API key",
 		apiKeyPlaceholder: "Paste Portainer access token (ptr_…)",
 		replaceKeyPlaceholder: "•••••••• (enter new API key to replace)",
-		allowInsecureTlsLabel: "Allow self-signed TLS",
-		allowInsecureTlsDescription: "Accept self-signed certificates on port 9443 for lab Portainer servers.",
 		readOnlyModeLabel: "Read-only mode",
 		readOnlyModeDescription: "Block mutating workflows and non-GET raw API requests.",
 		allowDestructiveLabel: "Allow destructive workflows",
 		allowDestructiveDescription:
 			"Permit destructive workflows (deletes, prunes, forced volume cleanup) and non-GET raw API requests. Read-only mode still blocks all changes.",
 		makeMissingUrl: "Enter a Portainer host or API URL.",
-		makeMissingSecret: "Enter the Portainer API key, then test the connection.",
-		makeTestFirst: "Test the connection before adding this endpoint, or choose Save anyway after a failed test.",
+		makeMissingSecret: "Enter the Portainer API key, then stage it.",
+		makeStageFirst: "Stage the credential, then use Make to save the connection.",
+		stageCredentialButton: "Stage API key",
+		credentialStaged: (hint: string) => `Credential staged · ${hint}`,
+		makeConnectionNext: "After Make, test the saved connection in Preferences.",
 		statusConnected: "Connected",
 		statusUnconfigured: "API key required",
 		statusError: "Connection failed",

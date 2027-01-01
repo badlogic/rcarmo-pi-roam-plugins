@@ -30,11 +30,13 @@ import {
 	union,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import { ServerRuntime, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { ServerRuntime, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { Secrets, valueUnavailable, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { serveCredentialCleanup } from "../../shared/saved-connection/credential-cleanup.server.ts";
 import { createSavedConnectionGate, type SavedConnectionGuard } from "../../shared/saved-connection/guard.server.ts";
+import { assertConnectionScope, publicConnectionStamp } from "../../shared/saved-connection/preferences.server.ts";
+import type { ConnectionMatch } from "../../shared/saved-connection/preferences.ts";
 import {
 	assertPublicPortainerHost,
 	DraftProbePolicyError,
@@ -156,7 +158,6 @@ function effectiveConnectionRevision(stored: StoredEndpointRecord): string {
 	);
 }
 
-const EDIT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const KEY_UNAVAILABLE =
 	"Pi could not unlock the saved Portainer API key. Check the vault or replace the key in endpoint Settings.";
 const vaultUnavailable = (error: unknown) =>
@@ -414,8 +415,20 @@ export default defineFacet((host, self) => {
 	);
 
 	// 2. Workspace-inheritable `rcarmo.portainer.endpoint` Thing server.
+	const acceptsPreviousConnection = {
+		state: {
+			config: ({
+				connectionStamp: _stamp,
+				...config
+			}: PortainerEndpointConfig & { connectionStamp?: string | null }) => config,
+		},
+		methods: {
+			setConnection: { args: (old: SetPortainerConnection) => old },
+			testConnection: { args: () => ({}) },
+		},
+	};
 	thingServer(host, EndpointKind, {
-		accepts: { 1: {} },
+		accepts: { 1: acceptsPreviousConnection, 2: acceptsPreviousConnection },
 		policy: { restrict: {} },
 		values: [EndpointRecord],
 		making: async ({ thing, input, by }, ctx) => {
@@ -469,11 +482,12 @@ export default defineFacet((host, self) => {
 				await secrets.keepOnly({ thing }, ctx);
 			});
 		},
-		implement: ({ thing, caller, self: objSelf }) => {
+		implement: ({ thing, workspace, caller, self: objSelf }) => {
 			const record = EndpointRecord.at(objSelf, thing);
 			const runtime = objSelf.registry(ServerRuntime);
 			const secrets = objSelf.get(Secrets, {});
 			const person = caller.kind === "person" ? caller.person : undefined;
+			const things = objSelf.get(Things, {});
 
 			const store = objSelf.get(EndpointRecord["~owner"].Store, {});
 			const readCurrent = async (ctx: Context) =>
@@ -542,6 +556,12 @@ export default defineFacet((host, self) => {
 				return transition.committed;
 			};
 
+			const checkScope = (match: ConnectionMatch, ctx: Context) =>
+				assertConnectionScope(things, caller, EndpointKind.name, thing, workspace, match.scope, ctx);
+			const checkStamp = (match: ConnectionMatch, stored: StoredEndpointRecord) => {
+				if (publicConnectionStamp(stored.connectionRevision) !== match.stamp) throw changedConnection();
+			};
+
 			const withEndpointAuth = async <T>(
 				ctx: Ctx<PiRoamPrincipal>,
 				run: (auth: PortainerAuthConfig, stored: StoredEndpointRecord, signal: AbortSignal) => Promise<T>,
@@ -551,16 +571,19 @@ export default defineFacet((host, self) => {
 					guard: SavedConnectionGuard<StoredEndpointRecord>,
 				) => void | Promise<void>,
 				onVaultUnavailable?: () => T,
+				match?: ConnectionMatch,
 			): Promise<T> => {
 				try {
 					return await gate.run(
 						thing,
 						ctx.abortSignal,
 						async () => {
+							if (match) await checkScope(match, ctx);
 							const stored = await readCurrent(ctx);
 							if (!stored?.baseUrl || stored.secretToken === null) {
 								throw invalid("args", "Portainer endpoint has no bound API key. Add one in endpoint Settings.");
 							}
+							if (match) checkStamp(match, stored);
 							return stored;
 						},
 						() => readCurrent(ctx),
@@ -577,7 +600,13 @@ export default defineFacet((host, self) => {
 											allowInsecureTls: stored.allowInsecureTls,
 											readOnly: stored.readOnly,
 											allowDestructive: stored.allowDestructive,
-											dispatch: guard.dispatch,
+											dispatch: match
+												? (start, beforeStart) =>
+														guard.dispatch(start, async () => {
+															await beforeStart?.();
+															await checkScope(match, withAbortSignal(guard.signal, ctx));
+														})
+												: guard.dispatch,
 										},
 										stored,
 										guard.signal,
@@ -588,7 +617,12 @@ export default defineFacet((host, self) => {
 								throw error;
 							});
 						},
-						publish,
+						match
+							? async (result, stored, guard) => {
+									await checkScope(match, withAbortSignal(guard.signal, ctx));
+									await publish?.(result, stored, guard);
+								}
+							: publish,
 					);
 				} catch (err) {
 					if (vaultUnavailable(err)) throw invalid("args", KEY_UNAVAILABLE);
@@ -608,8 +642,20 @@ export default defineFacet((host, self) => {
 				await guard.assertCurrent();
 			};
 
-			const setConnection = async (input: SetPortainerConnection, ctx: Ctx<PiRoamPrincipal>) =>
+			const setConnection = async (
+				input: SetPortainerConnection & { match?: ConnectionMatch },
+				ctx: Ctx<PiRoamPrincipal>,
+			) =>
 				gate.edit(thing, ctx.abortSignal, async () => {
+					if (input.match) {
+						if (
+							input.allowInsecureTls === undefined ||
+							input.baseUrl !== undefined ||
+							input.keyHandle !== undefined
+						)
+							throw invalid("args", "A saved certificate preference can only change certificate verification.");
+						await checkScope(input.match, ctx);
+					}
 					let baseUrl: string | undefined;
 					let origin: string | undefined;
 					try {
@@ -643,6 +689,10 @@ export default defineFacet((host, self) => {
 					}
 
 					const committed = await commitEdit(ctx, (cur) => {
+						if (input.match) {
+							checkStamp(input.match, cur);
+							if (!cur.baseUrl.startsWith("https://")) throw changedConnection();
+						}
 						if (expected && !credentialEdit(cur, expected)) {
 							if (expected.baseUrl !== cur.baseUrl) {
 								throw invalid("args", "portainer: destination changed during API key replacement", {
@@ -667,7 +717,10 @@ export default defineFacet((host, self) => {
 							origin: origin ?? cur.origin,
 							secretToken: candidate ?? cur.secretToken,
 							keyHint: hint ?? cur.keyHint,
-							allowInsecureTls: input.allowInsecureTls ?? cur.allowInsecureTls,
+							allowInsecureTls:
+								baseUrl !== undefined && baseUrl !== cur.baseUrl
+									? false
+									: (input.allowInsecureTls ?? cur.allowInsecureTls),
 						};
 					});
 					return toEndpointConfig(committed);
@@ -677,12 +730,12 @@ export default defineFacet((host, self) => {
 				summary: () => objSelf.derive([record.value], ([stored]) => toEndpointSummary(stored)),
 				// Only a random saved edit ID, never the legacy digest or vault item reference.
 				connectionStamp: () =>
-					objSelf.derive([record.value], ([stored]) =>
-						stored.connectionRevision && EDIT_UUID.test(stored.connectionRevision)
-							? stored.connectionRevision
-							: null,
-					),
-				config: () => objSelf.derive([record.value], ([stored]) => toEndpointConfig(stored)),
+					objSelf.derive([record.value], ([stored]) => publicConnectionStamp(stored.connectionRevision)),
+				config: () =>
+					objSelf.derive([record.value], ([stored]) => ({
+						...toEndpointConfig(stored),
+						connectionStamp: publicConnectionStamp(stored.connectionRevision),
+					})),
 
 				overview: async ({ refresh, environmentId }, ctx) => {
 					const cacheKey = `${thing}:${environmentId ?? "default"}`;
@@ -800,7 +853,7 @@ export default defineFacet((host, self) => {
 						return toEndpointConfig(committed);
 					}),
 
-				testConnection: async (_args, ctx) => {
+				testConnection: async ({ match }, ctx) => {
 					const { result } = await withEndpointAuth(
 						ctx,
 						(auth, _stored, signal) => probePortainerConnection(auth, { signal }),
@@ -808,6 +861,8 @@ export default defineFacet((host, self) => {
 							await publishHealth(health, guard, ctx);
 							clearOverviewCacheForThing(thing);
 						},
+						undefined,
+						match,
 					);
 					return result;
 				},

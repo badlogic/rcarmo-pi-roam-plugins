@@ -65,7 +65,7 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 - [Pane read cache](pane-read-cache/README.md): share matching reports, histories and pending reads across authorised pane instances.
 - [Presence cursor](presence-cursor/README.md): show a person or agent’s position in Daisy, Kanban, Mindmap and System Map.
 - [Rail slots](rail-slot/README.md): mount a dock or a single footer control in the Coding rail.
-- [Saved connection guard](saved-connection/README.md): guard server transport attempts and replies against connection edits in Proxmox and Portainer.
+- [Saved connection guard](saved-connection/README.md): select and test an exact saved connection in Preferences, and guard server transport against edits in Proxmox and Portainer.
 - [Send to Agent](send-to-agent/README.md): review a bounded pane snapshot before sending it to the conversation.
 - [Sparkline](sparkline/README.md): draw compact histories with gaps in Gitea Tracker, GitHub Tracker, Hydra, PowerToys, Proxmox and Telemetry.
 - [Sunburst](sunburst/README.md): partition chart for a weighted tree, with zoom and a breadcrumb, used by Daisy.

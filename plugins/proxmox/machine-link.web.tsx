@@ -91,7 +91,7 @@ function IndependentSshActions({
 	const [adding, setAdding] = useState(false);
 	return (
 		<Stack gap="small">
-			<RowNote>{t("machineLinkIndependentNote")}</RowNote>
+			{canAdd && <RowNote>{t("machineLinkIndependentNote")}</RowNote>}
 			<div className={styles.itemMeta}>
 				{canAdd && (
 					<Button density="compact" hierarchy="secondary" disabled={disabled} onClick={() => setAdding(true)}>

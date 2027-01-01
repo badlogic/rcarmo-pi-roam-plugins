@@ -6,7 +6,8 @@ import type { PortainerAuthConfig } from "./client.ts";
 import { dockerRequest } from "./machine-client.server.ts";
 import type { SandboxHost } from "./machine-contract.ts";
 import {
-	endpointProblems,
+	assessEndpoint,
+	describeEndpointIssue,
 	field,
 	fullId,
 	inspectContainer,
@@ -66,9 +67,9 @@ export async function preflightSandbox(
 			`Portainer has no environment ${environment} visible to this API key. Check the environment ID in Portainer and the key's access.`,
 		);
 	else {
-		const details = endpointProblems(endpoint.value, environment);
-		problems.push(...details);
-		if (!details.length) backend = inspectEndpoint(endpoint.value, environment);
+		const assessment = assessEndpoint(endpoint.value, environment);
+		problems.push(...assessment.issues.map(describeEndpointIssue));
+		backend = assessment.backend ?? "";
 	}
 
 	const info = await dockerRequest(auth, signal, `${route}/info`);

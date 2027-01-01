@@ -37,10 +37,11 @@ import {
 	ContainerMachine,
 	type ContainerMachineId,
 	MachineDiscovery,
+	MachineDraft,
 	SandboxBootstrap,
 	SandboxDraft,
 } from "../machine-contract.ts";
-import { endpointProblems, inspectContainer, WORKLOAD_LABEL } from "../machine-policy.ts";
+import { assessEndpoint, describeEndpointIssue, inspectContainer, WORKLOAD_LABEL } from "../machine-policy.ts";
 import { MachineRemoval, MachineRemovalReports } from "../machine-removal.ts";
 import { MachineTargets } from "../machine-targets.ts";
 import { rollbackCreatedMachine } from "../sandbox-client.server.ts";
@@ -355,17 +356,23 @@ it("explains unsupported Docker deployments without changing host requirements",
 		TLSConfig: { TLS: true, TLSSkipVerify: false, TLSCACert: "ca", TLSCert: "cert", TLSKey: "key" },
 		...patch,
 	});
-	assert.deepEqual(endpointProblems(endpoint({}), ENV), []);
-	assert.match(endpointProblems(endpoint({ Type: 2 }), ENV)[0]!, /Portainer Agent/);
-	assert.match(endpointProblems(endpoint({ Type: 4 }), ENV)[0]!, /Edge Agent/);
-	assert.match(endpointProblems(endpoint({ URL: "unix:///var/run/docker.sock" }), ENV).join(" "), /Unix-socket/);
-	assert.match(
-		endpointProblems(
-			endpoint({ TLSConfig: { TLS: true, TLSSkipVerify: true, TLSCACert: "ca", TLSCert: "c", TLSKey: "k" } }),
-			ENV,
-		).join(" "),
-		/skips Docker certificate verification/,
-	);
+	assert.deepEqual(assessEndpoint(endpoint({}), ENV), { issues: [], backend: "tcp://engine.invalid:2376" });
+	const withoutInstructions = /TLS|HTTPS|certificat|verify|verification/i;
+	for (const [patch, code, words] of [
+		[{ Type: 2 }, "agent", /Portainer Agent/],
+		[{ Type: 4 }, "edgeAgent", /Edge Agent/],
+		[{ Status: 0 }, "offline", /offline/],
+		[{ URL: "unix:///var/run/docker.sock" }, "address", /supported direct address/],
+		[
+			{ TLSConfig: { TLS: true, TLSSkipVerify: true, TLSCACert: "ca", TLSCert: "c", TLSKey: "k" } },
+			"connectionPolicy",
+			/connection requirements/,
+		],
+	] as const) {
+		assert.deepEqual(assessEndpoint(endpoint(patch), ENV), { issues: [code] });
+		assert.match(describeEndpointIssue(code), words);
+		assert.doesNotMatch(describeEndpointIssue(code), withoutInstructions);
+	}
 });
 
 /** Stateful fake Portainer/Docker. It does not run Docker or start a process. */
@@ -420,6 +427,8 @@ async function fakePortainer(t: TestContext, dir: string) {
 		deletes: 0,
 		requests: 0,
 		endpointType: 1,
+		endpointStatus: 1,
+		skipDockerVerification: false,
 		instance: "fixture-portainer",
 		engine: "fixture-engine",
 		backend: "tcp://engine.invalid:2376",
@@ -519,10 +528,16 @@ async function fakePortainer(t: TestContext, dir: string) {
 			Id: ENV,
 			Name: "Fixture Docker",
 			Type: record.endpointType,
-			Status: 1,
+			Status: record.endpointStatus,
 			ContainerEngine: "docker",
 			URL: record.backend,
-			TLSConfig: { TLS: true, TLSSkipVerify: false, TLSCACert: "ca", TLSCert: "cert", TLSKey: "key" },
+			TLSConfig: {
+				TLS: true,
+				TLSSkipVerify: record.skipDockerVerification,
+				TLSCACert: "ca",
+				TLSCert: "cert",
+				TLSKey: "key",
+			},
 		};
 		if (request.method === "GET" && path === `/prefix/api/endpoints/${ENV}`) return void send(endpoint);
 		if (request.method === "GET" && path === "/prefix/api/endpoints") {
@@ -973,7 +988,18 @@ it(
 					assert.match(selected.choice, /^[a-f0-9]{64}$/);
 					choice = selected.choice;
 					assert.match(listed.items[1]?.issue ?? "", /Portainer Agent/);
-					assert.ok(!/secret\.invalid|engine\.invalid|TLSConfig/.test(JSON.stringify(listed)));
+					assert.doesNotMatch(JSON.stringify(listed), /secret\.invalid|engine\.invalid|TLS|HTTPS|certificat/i);
+					fixture.record.skipDockerVerification = true;
+					const policyRefusal = (await hosts(by)).items[0];
+					assert.equal(policyRefusal?.choice, undefined);
+					assert.match(policyRefusal?.issue ?? "", /connection requirements/);
+					assert.doesNotMatch(policyRefusal?.issue ?? "", /TLS|HTTPS|certificat|verification/i);
+					fixture.record.skipDockerVerification = false;
+					fixture.record.endpointStatus = 0;
+					const offline = (await hosts(by)).items[0];
+					assert.equal(offline?.choice, undefined);
+					assert.match(offline?.issue ?? "", /offline/);
+					fixture.record.endpointStatus = 1;
 					await assert.rejects(targets("sandbox", ENV + 99));
 					const beforeDrift = fixture.record.imageReads;
 					fixture.record.backend = "tcp://replacement.invalid:2376";
@@ -1403,7 +1429,35 @@ it(
 				const agentEnv = await review(by);
 				assert.equal(agentEnv.review, "");
 				assert.match(agentEnv.problems.join(" "), /Portainer Agent/);
+				assert.doesNotMatch(agentEnv.problems.join(" "), /TLS|HTTPS|certificat|verification/i);
 				fixture.record.endpointType = 1;
+				fixture.record.skipDockerVerification = true;
+				const unacceptableHost = await review(by);
+				assert.equal(unacceptableHost.review, "");
+				assert.match(unacceptableHost.problems.join(" "), /connection requirements/);
+				assert.doesNotMatch(unacceptableHost.problems.join(" "), /TLS|HTTPS|certificat|verification/i);
+				const assertNeutralPolicy = (error: unknown) => {
+					assert.match(String(error), /connection requirements/);
+					assert.doesNotMatch(String(error), /TLS|HTTPS|certificat|verification/i);
+					return true;
+				};
+				await assert.rejects(
+					run(by, async (c) =>
+						(await c.get(MachineDraft, { workspace: h.workspace })).review(
+							{ source, environment: ENV, container: "a".repeat(64), verifiedHttp1: true },
+							c,
+						),
+					),
+					assertNeutralPolicy,
+				);
+				fixture.record.skipDockerVerification = false;
+				const beforePolicyChange = await review(by);
+				assert.ok(beforePolicyChange.review);
+				fixture.record.skipDockerVerification = true;
+				const createsBefore = fixture.record.creates;
+				await assert.rejects(make(by, beforePolicyChange.review, "Changed host policy"), assertNeutralPolicy);
+				assert.equal(fixture.record.creates, createsBefore);
+				fixture.record.skipDockerVerification = false;
 				fixture.record.imageMissing = true;
 				const missing = await review(by);
 				assert.match(missing.problems.join(" "), /never pulls images/);
@@ -1881,7 +1935,7 @@ it(
 		const modern = await readFile(file, "utf8");
 		const contractFile = join(plugin, "contract.ts");
 		const modernContract = await readFile(contractFile, "utf8");
-		const declaration = /^export const EndpointKind = EndpointKindV1\.evolve\([\s\S]+?^\);/m;
+		const declaration = /^export const EndpointKind = EndpointKindV2\.evolve\([\s\S]+?^\);/m;
 		assert.match(modernContract, declaration);
 		await writeFile(contractFile, modernContract.replace(declaration, "export const EndpointKind = EndpointKindV1;"));
 		const discoveryFile = join(plugin, "machine-contract.ts");
@@ -1897,8 +1951,12 @@ it(
 		await writeFile(problemsFile, modernProblems.replace('\t"machineSourceVault",\n', ""));
 		// The legacy record really has the old schema and is migrated when the fixed server opens it.
 		const legacy = modern
-			.replace("\t\taccepts: { 1: {} },\n", "")
+			.replace("\t\taccepts: { 1: acceptsPreviousConnection, 2: acceptsPreviousConnection },\n", "")
 			.replace(/\t{4}\/\/ Only a random saved edit ID[\s\S]+?(?=\t{4}config:)/, "")
+			.replace(
+				/\t{4}config: [\s\S]+?(?=\n\t{4}overview:)/,
+				"\t\t\t\tconfig: () => objSelf.derive([record.value], ([stored]) => toEndpointConfig(stored)),\n\n",
+			)
 			.replace(
 				"import { Secrets, valueUnavailable, withSecret }",
 				"import { Sealed as SealedSchema, Secrets, valueUnavailable, withSecret }",
@@ -1962,6 +2020,9 @@ it(
 					const overview = await held.overview!({}, c);
 					assert.equal(overview.summary.status.state, "connected");
 					assert.equal("connectionStamp" in overview.summary, false);
+					const config = await until(held.config!, () => true, c);
+					assert.equal("connectionStamp" in config, false);
+					assert.equal((await held.setConnection!({ baseUrl: fixture.url }, c)).keyConfigured, true);
 				});
 				try {
 					await Promise.race([openedOld.promise, liveOld]);
@@ -1977,7 +2038,7 @@ it(
 						?.hosts.find((host) => host.kind === "reloaded");
 					assert.ok(loaded?.kind === "reloaded", JSON.stringify(applied));
 					assert.deepEqual(loaded.report.failed, []);
-					assert.equal(await endpointVersion(), 2);
+					assert.equal(await endpointVersion(), EndpointKind.contract.version);
 				} finally {
 					tryOld.resolve();
 					await liveOld;

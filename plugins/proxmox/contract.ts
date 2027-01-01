@@ -35,6 +35,7 @@ import {
 	MIN_REFRESH_MINUTES,
 } from "../../shared/resource-dashboard/refresh.ts";
 import { dashboardSectionSchema, MAX_LAYOUT_SECTIONS } from "../../shared/resource-dashboard/view-layout.ts";
+import { ConnectionMatch, ConnectionStamp } from "../../shared/saved-connection/preferences.ts";
 import { messages } from "./messages.ts";
 import { proxmoxPlugin } from "./plugin.ts";
 import { PROXMOX_WORKFLOW_FAMILIES, PROXMOX_WORKFLOW_IDS } from "./workflows.ts";
@@ -190,7 +191,7 @@ export const ProxmoxClusterSummarySchema = obj({
 export type ProxmoxClusterSummary = Static<typeof ProxmoxClusterSummarySchema>;
 
 /** Configuration visible exclusively to people holding `Edit`. Never includes plaintext or ciphertext secrets. */
-export const ProxmoxClusterConfigSchema = obj({
+const ProxmoxClusterConfigFields = {
 	baseUrl: str(),
 	origin: str(),
 	tokenId: str(),
@@ -199,7 +200,8 @@ export const ProxmoxClusterConfigSchema = obj({
 	allowInsecureTls: bool(),
 	readOnly: bool(),
 	allowDestructive: bool(),
-});
+};
+export const ProxmoxClusterConfigSchema = obj(ProxmoxClusterConfigFields);
 export type ProxmoxClusterConfig = Static<typeof ProxmoxClusterConfigSchema>;
 
 export const ProxmoxConnectionTestResultSchema = obj({
@@ -500,12 +502,13 @@ export const ProxmoxClusterInputSchema = obj({
 });
 export type ProxmoxClusterInput = Static<typeof ProxmoxClusterInputSchema>;
 
-export const SetProxmoxConnectionSchema = obj({
+const SetProxmoxConnectionFields = {
 	baseUrl: opt(str({ min: 1, max: 2048 })),
 	tokenId: opt(str({ min: 3, max: 256 })),
 	allowInsecureTls: opt(bool()),
 	tokenHandle: opt(SecretHandle),
-});
+};
+export const SetProxmoxConnectionSchema = obj(SetProxmoxConnectionFields);
 export type SetProxmoxConnection = Static<typeof SetProxmoxConnectionSchema>;
 
 /** Main cluster dashboard view (`rcarmo.proxmox.cluster`). */
@@ -631,7 +634,7 @@ export const GuestConsoleSerial = oneOf("serial0", "serial1", "serial2", "serial
 export type GuestConsoleSerial = Static<typeof GuestConsoleSerial>;
 
 // Human session operations. No tool or Machine provider consumes these methods.
-export const ClusterKind = ClusterKindV3.evolve((e) =>
+const ClusterKindV4 = ClusterKindV3.evolve((e) =>
 	e
 		.addMethod(
 			"openGuestConsole",
@@ -663,6 +666,14 @@ export const ClusterKind = ClusterKindV3.evolve((e) =>
 				"closeGuestConsole",
 			],
 		}),
+);
+
+// Extend the existing Edit methods; unscoped callers keep their previous argument shapes.
+export const ClusterKind = ClusterKindV4.evolve((e) =>
+	e
+		.state("config", obj({ ...ProxmoxClusterConfigFields, connectionStamp: opt(ConnectionStamp) }))
+		.args("setConnection", obj({ ...SetProxmoxConnectionFields, match: opt(ConnectionMatch) }))
+		.args("testConnection", obj({ match: opt(ConnectionMatch) })),
 );
 
 export type ClusterId = IdOf<typeof ClusterKind>;

@@ -1,4 +1,4 @@
-import { Button, Field, Input, Stack } from "@earendil-works/elanor-react";
+import { Button, Field, Input, Stack, Text } from "@earendil-works/elanor-react";
 import { type WorkspaceId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import {
 	AddThing,
@@ -20,7 +20,7 @@ import {
 	useWorkspace,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TargetPicker } from "../../shared/target-picker/target-picker.tsx";
 import { type ClusterId, ClusterKind } from "./contract.ts";
 import {
@@ -76,6 +76,14 @@ export function ProxmoxGuestMachineMake({ workspace, onState, blocked }: MakePro
 					.map((row) => ({ value: row.thing as ClusterId, label: row.name }))
 			: [];
 	const [source, setSource] = useState<ClusterId | null>(initial?.source ?? null);
+	const [editingTarget, setEditingTarget] = useState(false);
+	const targetEditor = useRef<HTMLFieldSetElement>(null);
+	const focusTargetEditor = useRef(false);
+	useLayoutEffect(() => {
+		if (!editingTarget || !focusTargetEditor.current) return;
+		focusTargetEditor.current = false;
+		targetEditor.current?.focus();
+	}, [editingTarget]);
 	const [node, setNode] = useState(initial?.guest.node ?? "");
 	const [vmid, setVmid] = useState(initial ? String(initial.guest.vmid) : "");
 	const [name, setName] = useState(initial?.guest.name ?? "");
@@ -87,20 +95,50 @@ export function ProxmoxGuestMachineMake({ workspace, onState, blocked }: MakePro
 	const held = useHeld(GuestMachineDraft, owner ? { workspace } : undefined, EMPTY);
 	const api = held.kind === "ready" ? held.held.plain : undefined;
 	const action = useAction(api);
+	const destination = useWorkspace(workspace, EMPTY);
+	const can = destination.kind === "ready" ? destination.held.can : undefined;
+	const makes = useWatch(can?.present?.makes);
+	const canMake = Boolean(can?.make && makes?.includes(GuestMachine.name));
+	const onlyChoice = choices.length === 1 ? choices[0]?.value : undefined;
+	const checkedDefault = useRef(false);
+	useLayoutEffect(() => {
+		// Only the first complete, admitted list can pick a default for an untouched Add.
+		if (
+			checkedDefault.current ||
+			initial ||
+			editingTarget ||
+			source !== null ||
+			!owner ||
+			!canMake ||
+			candidates.kind !== "ready"
+		)
+			return;
+		checkedDefault.current = true;
+		if (onlyChoice) setSource(onlyChoice);
+	}, [initial, editingTarget, source, owner, canMake, candidates.kind, onlyChoice]);
+	const sourceChoice = choices.find((choice) => choice.value === source);
+	const canReviewTarget = Boolean(sourceChoice && api);
 	const id = Number(vmid);
-	const key = JSON.stringify([workspace, source, node, vmid, name, account, consent]);
-	const valid =
-		!!api &&
-		consent &&
-		source !== null &&
-		choices.some((item) => item.value === source) &&
+	const guestValid =
 		/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(node) &&
 		/^[1-9][0-9]{2,8}$/.test(vmid) &&
 		Number.isSafeInteger(id) &&
-		name.trim().length > 0 &&
-		/^[a-z_][a-z0-9_-]{0,30}$/.test(account) &&
-		account !== "root";
+		name.trim().length > 0;
+	const key = JSON.stringify([workspace, source, node, vmid, name, account, consent]);
+	const valid =
+		canReviewTarget && consent && guestValid && /^[a-z_][a-z0-9_-]{0,30}$/.test(account) && account !== "root";
+	const compactTarget = initial && !editingTarget && sourceChoice && guestValid;
 	const reviewed = review?.key === key ? review.value : undefined;
+	const invalidateReview = () => {
+		running.current?.controller.abort();
+		setReview(undefined);
+	};
+	useLayoutEffect(() => {
+		if (canReviewTarget) return;
+		running.current?.controller.abort();
+		setReview(undefined);
+		setConsent(false);
+	}, [canReviewTarget]);
 	useEffect(
 		() => () => {
 			if (running.current?.key === key) running.current.controller.abort();
@@ -119,6 +157,11 @@ export function ProxmoxGuestMachineMake({ workspace, onState, blocked }: MakePro
 		return { kind: "ready", name, input: { review: reviewed.review } };
 	}, [action.pending, name, owner, valid, reviewed, t]);
 	const disabled = blocked || action.pending;
+	const changeTargetField = (set: (value: string) => void) => (value: string) => {
+		invalidateReview();
+		setConsent(false);
+		set(value);
+	};
 	const field = (label: string, value: string, set: (value: string) => void, maxLength: number) => (
 		<Field.Root disabled={disabled}>
 			<Field.Label>{label}</Field.Label>
@@ -132,22 +175,68 @@ export function ProxmoxGuestMachineMake({ workspace, onState, blocked }: MakePro
 				<RowNote>{t("guestMachineOwnerRequired")}</RowNote>
 			) : (
 				<>
-					<TargetPicker
-						label={t("guestReadinessCluster")}
-						items={choices}
-						value={source}
-						onChange={setSource}
-						placeholder={t("guestMachineChooseCluster")}
-						disabled={disabled}
-					/>
-					{field(t("guestReadinessNode"), node, setNode, 63)}
-					{field(t("guestReadinessVmid"), vmid, setVmid, 9)}
-					{field(t("guestReadinessGuest"), name, setName, 255)}
-					{field(t("guestMachineAccount"), account, setAccount, 31)}
+					{compactTarget ? (
+						<Stack gap="small" style={{ overflowWrap: "anywhere" }}>
+							<Text>{t("guestMachineTarget", sourceChoice.label, node, id, name)}</Text>
+							<div>
+								<Button
+									type="button"
+									density="compact"
+									hierarchy="tertiary"
+									disabled={disabled}
+									onClick={() => {
+										focusTargetEditor.current = true;
+										setEditingTarget(true);
+									}}
+								>
+									{t("guestMachineChangeTarget")}
+								</Button>
+							</div>
+						</Stack>
+					) : (
+						<fieldset
+							ref={targetEditor}
+							tabIndex={-1}
+							aria-label={t("guestMachineTargetFields")}
+							onFocus={() => setEditingTarget(true)}
+							style={{ border: 0, margin: 0, minInlineSize: 0, padding: 0 }}
+						>
+							<Stack gap="small">
+								{source && candidates.kind !== "loading" && !sourceChoice && (
+									<RowNote>{t("guestMachineClusterMissing")}</RowNote>
+								)}
+								<TargetPicker
+									label={t("guestReadinessCluster")}
+									items={choices}
+									value={sourceChoice?.value ?? null}
+									onChange={(next) => {
+										if (next === source) return;
+										invalidateReview();
+										setConsent(false);
+										setSource(next);
+										if (source !== null) {
+											setNode("");
+											setVmid("");
+											setName("");
+										}
+									}}
+									placeholder={t("guestMachineChooseCluster")}
+									disabled={disabled}
+								/>
+								{field(t("guestReadinessNode"), node, changeTargetField(setNode), 63)}
+								{field(t("guestReadinessVmid"), vmid, changeTargetField(setVmid), 9)}
+								{field(t("guestReadinessGuest"), name, changeTargetField(setName), 255)}
+							</Stack>
+						</fieldset>
+					)}
+					{field(t("guestMachineAccount"), account, changeTargetField(setAccount), 31)}
 					<CheckRow
 						label={t("guestMachineStandingConsent")}
 						checked={consent}
-						onChange={setConsent}
+						onChange={(value) => {
+							invalidateReview();
+							setConsent(value);
+						}}
 						disabled={disabled}
 					/>
 					<div>
