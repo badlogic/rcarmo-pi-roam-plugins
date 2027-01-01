@@ -27,8 +27,8 @@ function readRoot(lease: string) {
 	return guestShellArg(`/tmp/pi-proxmox-reader.${lease}`);
 }
 
-// dd opens fd 0 with O_NOFOLLOW (when requested), then waits at its output FIFO. Linux's proc fd
-// link retains the original inode rather than re-opening the caller's path on each byte-range read.
+// dd opens the file with O_NOFOLLOW (when requested), then waits at its output FIFO. GNU dd
+// uses fd 0; uutils may use another descriptor. Match the opened inode before publishing the lease.
 export function holdGuestFile(path: string, lease: string, noFollow: boolean) {
 	const root = readRoot(lease);
 	return `set -eu
@@ -37,6 +37,7 @@ umask 077
 file=${filePath(path)}
 [ -f "$file" ] || exit 74
 ${noFollow ? '[ ! -L "$file" ] || exit 74' : ""}
+inode=$(stat -Lc '%d:%i' -- "$file") || exit 74
 mkdir -m 700 -- ${root}
 ${inspectDir(root)}child=
 cleanup() {
@@ -47,19 +48,26 @@ trap cleanup EXIT
 trap 'exit 125' TERM HUP INT
 mkfifo -m 600 -- "$root/hold"
 dd if="$file" of="$root/hold" iflag=${noFollow ? "nofollow,nonblock" : "nonblock"} status=none </dev/null & child=$!
+descriptor=
 for attempt in $(seq 1 50); do
-  [ -f "/proc/$child/fd/0" ] && break
+  for fd in "/proc/$child/fd/"[0-9]*; do
+    candidate=\${fd##*/}
+    case "$candidate" in 1|2) continue ;; esac
+    [ -f "$fd" ] && [ "$(stat -Lc '%d:%i' -- "$fd" 2>/dev/null)" = "$inode" ] || continue
+    descriptor=$candidate
+    break
+  done
+  [ -z "$descriptor" ] || break
   kill -0 "$child" 2>/dev/null || exit 74
   sleep .02
 done
-[ -f "/proc/$child/fd/0" ] || exit 74
-inode=$(stat -Lc '%d:%i' -- "/proc/$child/fd/0")
+[ -n "$descriptor" ] || exit 74
 state=$(cat -- "/proc/$child/stat")
 set -f
 set -- \${state##*) }
 [ "$#" -ge 20 ] || exit 74
 shift 19
-printf '%s %s %s\\n' "$child" "$1" "$inode" > "$root/.marker"
+printf '%s %s %s %s\\n' "$child" "$1" "$descriptor" "$inode" > "$root/.marker"
 mv -T -- "$root/.marker" "$root/marker"
 wait "$child"`;
 }
@@ -68,10 +76,15 @@ function pinnedFile(lease: string) {
 	return `set -eu
 export LC_ALL=C
 ${inspectDir(readRoot(lease))}[ -f "$root/marker" ] && [ ! -L "$root/marker" ] || exit 74
-IFS=' ' read -r pid started inode < "$root/marker"
-case "$pid:$started:$inode" in *[!0-9:]*|:*|*:) exit 74;; esac
+IFS=' ' read -r pid started descriptor inode extra < "$root/marker"
+[ -z "$extra" ] || exit 74
+for number in "$pid" "$started" "$descriptor"; do
+  case "$number" in ''|*[!0-9]*) exit 74 ;; esac
+done
+case "$descriptor" in 1|2) exit 74 ;; esac
+case "$inode" in *[!0-9:]*|:*|*:) exit 74 ;; esac
 [ "$pid" -gt 1 ] || exit 74
-fd=/proc/$pid/fd/0
+fd=/proc/$pid/fd/$descriptor
 verify() {
   [ "$(stat -c %u -- "/proc/$pid" 2>/dev/null)" = "$uid" ] || return 1
   state=$(cat -- "/proc/$pid/stat" 2>/dev/null) || return 1

@@ -48,7 +48,7 @@ it(
 		const original = Buffer.concat([Buffer.alloc(32_768, 0xff), Buffer.from([0, 0x80, 10])]);
 		assert.deepEqual(await env.writeFile("binary.bin", original, ctx), { ok: true, value: undefined });
 		const read = await env.openBinaryReader("binary.bin", { noFollow: true }, ctx);
-		assert.ok(read.ok);
+		assert.ok(read.ok, !read.ok ? `${read.error.code}: ${read.error.message}` : undefined);
 		await rename(join(root, "binary.bin"), join(root, "moved.bin"));
 		await writeFile(join(root, "binary.bin"), "replacement");
 		assert.deepEqual(await read.value.read(32_768, 3, ctx), { ok: true, value: Buffer.from([0, 0x80, 10]) });
