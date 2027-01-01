@@ -484,6 +484,45 @@ it("rejects image payloads with invalid MIME or excessive size", () => {
 	assert.equal(imageExportResult({ ...result, blob: huge }, pending), null);
 });
 
+it("fetches frame assets in the signed-in page and refuses paths outside the bundle", async (test) => {
+	const page = await pageFor(async () => ({ writable: true, xml, revision, frame }), []);
+	const fetched: string[] = [];
+	const fetch = globalThis.fetch;
+	test.mock.method(globalThis, "fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		if (!url.includes("/frame/")) return fetch(input, init);
+		fetched.push(url);
+		assert.equal(init?.credentials, "same-origin");
+		return Promise.resolve(new Response("asset", { headers: { "content-type": "text/javascript" } }));
+	});
+	try {
+		page.render(<Viewer file={fileNamed("assets.drawio")} />);
+		const iframe = await waitFor(() => {
+			const result = document.querySelector("iframe");
+			assert.ok(result);
+			return result;
+		});
+		const channel = new MessageChannel();
+		const replies = new Map<number, Record<string, unknown>>();
+		channel.port1.onmessage = ({ data }) => replies.set(data.id, data);
+		broadcast(JSON.stringify({ event: "drawio-asset-connect", token }), "null", iframe.contentWindow, [
+			channel.port2,
+		]);
+		channel.port1.postMessage({ id: 1, path: "js/app.min.js" });
+		channel.port1.postMessage({ id: 2, path: "../private.txt" });
+		await waitFor(() => assert.equal(replies.size, 2));
+		assert.equal(replies.get(1)?.ok, true);
+		assert.equal(replies.get(1)?.type, "text/javascript");
+		assert.equal(new TextDecoder().decode(replies.get(1)?.body as ArrayBuffer), "asset");
+		assert.deepEqual(replies.get(2), { id: 2, ok: false, status: 404 });
+		assert.deepEqual(fetched, [`${FRAME_ROUTE}/${token}/js/app.min.js`]);
+		channel.port1.close();
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(ctx);
+	}
+});
+
 it("reports unreadable diagrams without mounting an iframe", async () => {
 	const page = await pageFor(async () => {
 		throw forbidden("Machine access denied");
