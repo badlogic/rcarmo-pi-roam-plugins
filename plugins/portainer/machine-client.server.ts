@@ -8,6 +8,8 @@ import {
 	inspectContainer,
 	inspectEndpoint,
 	inspectEngine,
+	MachineConnectionError,
+	machineConnectionFailure,
 	PI_ENV,
 	portainerInstance,
 	refused,
@@ -60,7 +62,10 @@ export async function dockerRequest(
 				tooLarge: () => refused("inspection response exceeded its limit"),
 				timedOut: () => refused("inspection timed out"),
 			},
-		);
+		).catch((error: unknown) => {
+			signal.throwIfAborted();
+			throw machineConnectionFailure(error);
+		});
 	const direct = async () => {
 		await beforeStart?.();
 		return send();
@@ -88,7 +93,8 @@ async function readJson(
 		const { status, value } = await dockerRequest(auth, signal, path, method, body);
 		if (status !== (method === "GET" ? 200 : 201)) throw new DockerHttpError(status);
 		return value;
-	} catch {
+	} catch (error) {
+		if (error instanceof MachineConnectionError) throw error;
 		throw refused("inspection or exec-create was refused");
 	}
 }

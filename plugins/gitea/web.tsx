@@ -1176,6 +1176,7 @@ function Preferences({ client, state }: Props) {
 	const { t } = useMessages(messages);
 	const origin = httpsOrigin(state.origin);
 	const [value, setValue] = useState(origin ?? "");
+	const draftOrigin = httpsOrigin(value.trim());
 	const [token, setToken] = useState("");
 	const [allowInsecureTls, setAllowInsecureTls] = useState(false);
 	const [error, setError] = useState<string>();
@@ -1200,10 +1201,9 @@ function Preferences({ client, state }: Props) {
 	};
 	const reviewConnect = () => {
 		if (action.pending || replacement || !token.trim()) return;
-		const next = httpsOrigin(value.trim());
-		if (!next) return setError(t("invalidOrigin"));
+		if (!draftOrigin) return setError(t("invalidOrigin"));
 		setError(undefined);
-		const request = { origin: next, token: token.trim(), allowInsecureTls, binding: state.binding };
+		const request = { origin: draftOrigin, token: token.trim(), allowInsecureTls, binding: state.binding };
 		if (origin) setReplacement(request);
 		else void connect(request);
 	};
@@ -1244,16 +1244,20 @@ function Preferences({ client, state }: Props) {
 					/>
 				</Field.Root>
 				<RowNote>{t("tokenNote")}</RowNote>
-				<RowList>
-					<CheckRow
-						label={t("allowInsecureTlsLabel")}
-						description={t("allowInsecureTlsDescription")}
-						checked={allowInsecureTls}
-						disabled={action.pending}
-						onChange={setAllowInsecureTls}
-					/>
-				</RowList>
-				<RowNote>{t("allowInsecureTlsNote")}</RowNote>
+				{draftOrigin && (
+					<>
+						<RowList>
+							<CheckRow
+								label={t("allowInsecureTlsLabel")}
+								description={t("allowInsecureTlsDescription")}
+								checked={allowInsecureTls}
+								disabled={action.pending}
+								onChange={setAllowInsecureTls}
+							/>
+						</RowList>
+						<RowNote>{t("allowInsecureTlsNote")}</RowNote>
+					</>
+				)}
 				{origin && state.customCa && <RowNote>{t("customCa")}</RowNote>}
 				<ErrorLine text={error ?? action.error} />
 				<div className={styles.actions}>

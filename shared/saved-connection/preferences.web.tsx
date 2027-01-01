@@ -255,6 +255,7 @@ export function SavedConnectionControls({
 				<RowNote>{labels.connectionDestination}</RowNote>
 				<Text>{baseUrl}</Text>
 			</div>
+			<RowNote>{labels.connectionSharedChanges}</RowNote>
 			{baseUrl.startsWith("https://") && (
 				<RowList>
 					<CheckRow

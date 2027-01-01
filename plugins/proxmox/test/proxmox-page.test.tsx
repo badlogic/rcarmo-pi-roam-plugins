@@ -962,6 +962,7 @@ it("renders editable ClusterSettings with Edit tick, surfaces refusals, and fall
 	page.render(<PreferencesProbe />);
 	const check = await screen.findByRole("checkbox", { name: "Skip certificate verification" });
 	assert.ok(screen.getByText("Use only on trusted local networks."));
+	assert.equal(screen.getAllByText("Changes apply to everyone using this saved connection.").length, 1);
 	assert.ok(screen.getByText(SAMPLE_CONFIG.baseUrl));
 	assert.equal(page.log.calls.filter(({ method }) => method === "testConnection").length, 0);
 	check.focus();

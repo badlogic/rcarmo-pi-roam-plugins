@@ -904,6 +904,7 @@ it("renders editable EndpointSettings with Edit tick, surfaces refusals, and fal
 	page.render(<PreferencesProbe />);
 	const check = await screen.findByRole("checkbox", { name: "Skip certificate verification" });
 	assert.ok(screen.getByText("Use only on trusted local networks."));
+	assert.equal(screen.getAllByText("Changes apply to everyone using this saved connection.").length, 1);
 	assert.ok(screen.getByText(SAMPLE_CONFIG.baseUrl));
 	assert.equal(page.log.calls.filter(({ method }) => method === "testConnection").length, 0);
 	check.focus();
@@ -1019,6 +1020,7 @@ it(
 		assert.equal(screen.queryByRole("button", { name: "Test connection" }), null);
 		await pick(/^Inherited endpoint · Fixture root$/);
 		await screen.findByText("https://inherited.example.test/api");
+		assert.equal(screen.getAllByText("Changes apply to everyone using this saved connection.").length, 1);
 		assert.deepEqual(calls(), []);
 		const probe = async () => user.click(await screen.findByRole("button", { name: "Test connection" }));
 		await probe();

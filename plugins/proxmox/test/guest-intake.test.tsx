@@ -207,6 +207,17 @@ it(
 		await user.click(reviewButton);
 		await form().findByText("fixture (1001:1002)");
 		await waitFor(() => assert.equal(make().disabled, false));
+		fireEvent.change(account, { target: { value: "another-user" } });
+		assert.equal(consent.getAttribute("aria-checked"), "false");
+		assert.ok(make().disabled);
+		assert.ok(reviewButton.disabled);
+		reviewButton.click();
+		assert.equal(page.log.calls.filter(({ method }) => method === "review").length, 1);
+		fireEvent.change(account, { target: { value: "fixture" } });
+		assert.ok(reviewButton.disabled);
+		await user.click(consent);
+		await user.click(reviewButton);
+		await waitFor(() => assert.equal(make().disabled, false));
 		const change = form().getByRole("button", { name: "Change target" });
 		change.focus();
 		await page.behavior.setViewport(PHONE, "light");
@@ -253,7 +264,7 @@ it(
 		page.behavior.setTicks(secondCluster, ["use"]);
 		await waitFor(() => assert.equal(screen.queryByRole("option", { name: "Unavailable Lab" }), null));
 		assert.equal(picker.textContent, "Choose a Proxmox cluster", "a later list update does not pick for the person");
-		assert.equal(page.log.calls.filter(({ method }) => method === "review").length, 1);
+		assert.equal(page.log.calls.filter(({ method }) => method === "review").length, 2);
 		assert.equal(page.log.calls.filter(({ method }) => method === "makeThing").length, 0);
 		assert.deepEqual(page.errors, []);
 	},

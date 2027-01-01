@@ -10,6 +10,7 @@ export const connectionPreferenceLabels = {
 	connections: "Connections",
 	connectionPreferences: "Connection preferences",
 	connectionDestination: "Saved API destination",
+	connectionSharedChanges: "Changes apply to everyone using this saved connection.",
 	connectionChoose: "Choose a saved connection",
 	connectionUnavailable: "This saved connection is unavailable here. Choose a connection to continue.",
 	connectionNeedsEdit: "Edit access in the connection’s home workspace is required.",

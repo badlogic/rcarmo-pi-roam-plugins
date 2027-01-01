@@ -229,15 +229,7 @@ export function ProxmoxGuestMachineMake({ workspace, onState, blocked }: MakePro
 							</Stack>
 						</fieldset>
 					)}
-					{field(
-						t("guestMachineAccount"),
-						account,
-						(value) => {
-							invalidateReview();
-							setAccount(value);
-						},
-						31,
-					)}
+					{field(t("guestMachineAccount"), account, changeTargetField(setAccount), 31)}
 					<CheckRow
 						label={t("guestMachineStandingConsent")}
 						checked={consent}
