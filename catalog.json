@@ -891,7 +891,7 @@
       "pluginName": "rcarmo.proxmox",
       "packageName": "@rcarmo/pi-roam-plugin-proxmox",
       "title": "Proxmox",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "description": "Workspace-inheritable Proxmox VE cluster things with pi.secrets API tokens, live cluster inspection, and VM, LXC, snapshot, backup, guest-agent, and RRD metrics workflows.",
       "icon": "computer",
       "iconSvg": "plugins/proxmox/icon.svg",
@@ -927,7 +927,7 @@
         "source": "git:github.com/rcarmo/pi-roam-plugins",
         "enable": "pi-roam plugin on rcarmo.proxmox"
       },
-      "updatedAt": "2026-12-31",
+      "updatedAt": "2027-01-01",
       "owner": {
         "login": "rcarmo",
         "url": "https://github.com/rcarmo"

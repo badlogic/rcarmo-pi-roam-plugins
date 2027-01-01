@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.1] - 2027-01-01
+
+- Document how agents request owner-reviewed guest enrolment and verify the resulting Machine grant.
+
 ## [1.2.0] - 2026-12-31
 
 - Enrol an owner-reviewed Linux QEMU guest as a Machine for bounded Work and Files using its guest agent and an existing non-root account. Verify source and guest authority at use. Disconnect or revoke in the Machine’s Settings without deleting the VM. Guest lifecycle changes invalidate the native Machine and close consoles.
