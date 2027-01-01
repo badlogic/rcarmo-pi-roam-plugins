@@ -43,7 +43,7 @@ describe("static catalog site layout & copy hygiene", () => {
 		const source = join(scratch, "standalone.html");
 		const proc = Bun.spawn(["bun", "build.ts"], {
 			cwd: ROOT,
-			env: { ...process.env, BOOK_TEST_STANDALONE: source },
+			env: { ...process.env, BOOK_TEST_STANDALONE: source, BOOK_PUBLISHED_AT: "2026-02-03T01:04:59+02:00" },
 			stdout: "inherit",
 			stderr: "inherit",
 		});
@@ -203,6 +203,31 @@ describe("static catalog site layout & copy hygiene", () => {
 		}
 		expect(pdf.catalog.lookup(PDFName.of("Outlines"), PDFDict).has(PDFName.of("First"))).toBe(true);
 		expect(pdf.catalog.lookup(PDFName.of("StructTreeRoot"), PDFDict).has(PDFName.of("K"))).toBe(true);
+	});
+
+	test("uses one UTC publication timestamp for the book without renaming its PDF", () => {
+		const label = "Last published at 2026-02-02 23:04 UTC";
+		const standalone = new JSDOM(standaloneHtml);
+		const web = new JSDOM(readFileSync(join(DOCS, "book/index.html"), "utf8"));
+		try {
+			for (const { window } of [standalone, web]) {
+				expect(window.document.querySelector(".cover .masthead .book-published")?.textContent).toBe(label);
+			}
+			expect(standaloneHtml).toContain(`--manual-mark:"${label}"`);
+			expect(standaloneHtml).toContain("@bottom-left{content:var(--manual-mark);");
+			for (const selector of [".book-bar-meta", ".book-rail-foot .book-pdf-meta", ".book-end .book-pdf-meta"]) {
+				expect(web.window.document.querySelector(selector)?.textContent).toContain(label);
+			}
+			const links = [...web.window.document.querySelectorAll("a.book-pdf-btn")];
+			expect(links).toHaveLength(3);
+			for (const link of links) {
+				expect(link.getAttribute("href")).toBe("pi-roam-architecture.pdf");
+				expect(link.getAttribute("download")).toBe("pi-roam-architecture.pdf");
+			}
+		} finally {
+			web.window.close();
+			standalone.window.close();
+		}
 	});
 
 	test("reproduces the frozen book text block for block before adding catalogue links", () => {
